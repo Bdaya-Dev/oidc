@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Repro/regression harness for Bdaya-Dev/oidc#503 (iOS: chained ASWebAuthenticationSession).
-# Usage: tool/repro_503.sh <SIM_UDID>   (env: CHAIN_ROUNDS=5 CHAIN_WAIT_S=20 OUT=~/scratch/repro503-out)
+# Usage: tool/repro_503.sh <SIM_UDID>   (env: CHAIN_ROUNDS=5 CHAIN_WAIT_S=20 OUT=build/repro503)
 # Exit 0 = every end-session -> authorize chain completed (bug absent / fixed).
 # Exit non-zero = a Future hung (bug reproduced) or the build failed.
-# Why build + drive instead of `flutter test`: on this Mac xcodebuild cannot see simulators
-# (CoreSimulator 1051 older than Xcode 27.2's 1174), so `flutter test` cannot resolve build
-# settings; `flutter build ios --simulator` and `flutter drive --use-application-binary` work.
+# It builds with `flutter build ios --simulator` and runs `flutter drive --use-application-binary`
+# instead of `flutter test`, which fails to resolve build settings when the installed
+# CoreSimulator is older than the one Xcode expects.
 set -u
-export PATH=$HOME/scratch/oidc-503/.flutter/bin:$PATH:/opt/homebrew/bin   # pod lives in /opt/homebrew/bin
+export PATH="$PATH:/opt/homebrew/bin"   # CocoaPods from Homebrew; flutter must already be on PATH
 export LANG=en_US.UTF-8
 cd "$(dirname "$0")/.."
 UDID="${1:?usage: repro_503.sh <sim-udid>}"
-OUT="${OUT:-$HOME/scratch/repro503-out}"; mkdir -p "$OUT"
+OUT="${OUT:-build/repro503}"; mkdir -p "$OUT"
 ROUNDS="${CHAIN_ROUNDS:-14}"; WAIT="${CHAIN_WAIT_S:-20}"
 DEFS=(--dart-define=CHAIN_ROUNDS="$ROUNDS" --dart-define=CHAIN_WAIT_S="$WAIT" --dart-define=CHAIN_GAPS="${CHAIN_GAPS:-0,100,300}" --dart-define=STUB_DELAY_MS="${STUB_DELAY_MS:-0}")
 xcrun simctl boot "$UDID" 2>/dev/null || true
