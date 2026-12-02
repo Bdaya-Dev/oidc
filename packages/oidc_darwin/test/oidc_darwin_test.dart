@@ -395,4 +395,101 @@ void main() {
       expect(event.hasError, isFalse);
     });
   });
+  group('multiple managers sharing the one native plugin (#503)', () {
+    test('concurrent authorize calls both complete: the superseded one '
+        'resolves to null, the later one to a response', () async {
+      var calls = 0;
+      mockHostApi('authorizeApple', (args) async {
+        calls++;
+        if (calls == 1) {
+          throw PlatformException(code: 'USER_CANCELLED', message: 'x');
+        }
+        return 'com.example.app://callback?code=c&state=state-1';
+      });
+      final a = OidcDarwin();
+      final b = OidcDarwin();
+      Future<OidcAuthorizeResponse?> go(OidcDarwin d) =>
+          d.getAuthorizationResponse(
+            metadata,
+            _authRequest(),
+            const OidcPlatformSpecificOptions(),
+            const {},
+          );
+      final results = await Future.wait([go(a), go(b)]);
+      expect(results[0], isNull);
+      expect(results[1]!.code, 'c');
+    });
+
+    test('chained end-session then authorize both complete', () async {
+      mockHostApi('endSessionApple', (args) async {
+        return 'com.example.app://logout?state=state-1';
+      });
+      mockHostApi('authorizeApple', (args) async {
+        return 'com.example.app://callback?code=c&state=state-1';
+      });
+      final end = await OidcDarwin().getEndSessionResponse(
+        metadata,
+        OidcEndSessionRequest(
+          postLogoutRedirectUri: Uri.parse('com.example.app://logout'),
+          state: 'state-1',
+        ),
+        const OidcPlatformSpecificOptions(),
+        const {},
+      );
+      expect(end, isNotNull);
+      final auth = await OidcDarwin().getAuthorizationResponse(
+        metadata,
+        _authRequest(),
+        const OidcPlatformSpecificOptions(),
+        const {},
+      );
+      expect(auth!.code, 'c');
+    });
+
+    test('START_FAILED surfaces as an OidcException, never a hang', () async {
+      mockHostApi('authorizeApple', (args) async {
+        throw PlatformException(code: 'START_FAILED', message: 'no sheet');
+      });
+      await expectLater(
+        OidcDarwin().getAuthorizationResponse(
+          metadata,
+          _authRequest(),
+          const OidcPlatformSpecificOptions(),
+          const {},
+        ),
+        throwsA(isA<OidcException>()),
+      );
+    });
+
+    test(
+      'the iOS dismissal-gate warning codes reach nativeBrowserEvents',
+      () async {
+        const eventChannel = EventChannel(
+          'dev.flutter.pigeon.oidc_platform_interface.OidcNativeEventApi'
+          '.streamNativeEvents',
+        );
+        messenger.setMockStreamHandler(
+          eventChannel,
+          MockStreamHandler.inline(
+            onListen: (arguments, events) {
+              events
+                ..success({
+                  'type': 'warning',
+                  'flowId': '2',
+                  'code': 'waitingForDismissal',
+                })
+                ..success({'type': 'warning', 'flowId': '1', 'code': 'settled'})
+                ..endOfStream();
+            },
+          ),
+        );
+        final events = await OidcDarwin().nativeBrowserEvents().toList();
+        messenger.setMockStreamHandler(eventChannel, null);
+        expect(
+          events.whereType<OidcBrowserNativeWarningEvent>().map((e) => e.code),
+          ['waitingForDismissal', 'settled'],
+        );
+      },
+    );
+  });
 }
