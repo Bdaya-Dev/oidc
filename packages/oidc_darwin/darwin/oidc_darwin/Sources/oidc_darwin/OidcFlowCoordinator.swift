@@ -179,7 +179,18 @@ final class OidcFlowCoordinator {
 
   // MARK: public
 
-  func request(_ req: FlowRequest) {
+  func request(_ rawReq: FlowRequest) {
+    // I1 belt and braces: every reply is delivered at most once.
+    var replied = false
+    let rawReply = rawReq.reply
+    let req = FlowRequest(
+      url: rawReq.url, redirectUri: rawReq.redirectUri, callbackScheme: rawReq.callbackScheme,
+      preferEphemeral: rawReq.preferEphemeral, opts: rawReq.opts,
+      reply: { r in
+        if replied { return }
+        replied = true
+        rawReply(r)
+      })
     counter += 1
     let id = String(counter)
     events.emit("opening", flowId: id, [:])
@@ -234,7 +245,10 @@ final class OidcFlowCoordinator {
 
   /// Cancels the live session now, or once its sheet has appeared (iOS).
   private func cancelActive(_ a: Active) {
-    if probe.isActive && !a.sawSheet {
+    // Only ephemeral sessions are probe-observable from the start. A standard
+    // session first shows the system consent alert, which the probe cannot see,
+    // so its cancel is never deferred.
+    if probe.isActive && !a.sawSheet && a.req.preferEphemeral {
       a.cancelPending = true
       return
     }
@@ -256,6 +270,9 @@ final class OidcFlowCoordinator {
       startedAt: scheduler.now())
     active = a
     if !handle.start() {
+      // A completion delivered inside start() already retired this flow; its
+      // settle gate owns the one reply (and the queue pump). Reply only if not.
+      guard active === a else { return }
       active = nil
       cancelFlowTimer()
       let msg = "ASWebAuthenticationSession.start() returned false"
@@ -301,7 +318,9 @@ final class OidcFlowCoordinator {
         return
       }
       let waitedMs = Int((self.scheduler.now() - a.startedAt) * 1000)
-      if waitedMs >= self.config.presenceDeadlineMs {
+      // The no-sheet watchdog is armed for ephemeral sessions only: a standard
+      // session shows a consent alert the probe cannot see (review of #504).
+      if a.req.preferEphemeral && waitedMs >= self.config.presenceDeadlineMs {
         self.presentationMissing(a)
       } else {
         self.pollPresence(a)

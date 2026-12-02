@@ -125,12 +125,12 @@ final class Rig {
       factory: factory, probe: probe, scheduler: clock, events: events, config: config)
   }
   func request(
-    _ name: String, opts: [String: Any] = [:],
+    _ name: String, ephemeral: Bool = true, opts: [String: Any] = [:],
     onReply: (() -> Void)? = nil
   ) {
     let req = FlowRequest(
       url: URL(string: "https://\(name)/auth")!, redirectUri: nil, callbackScheme: "app",
-      preferEphemeral: false, opts: opts,
+      preferEphemeral: ephemeral, opts: opts,
       reply: { [unowned self] r in
         self.replies[name, default: 0] += 1
         switch r {
@@ -386,6 +386,60 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertNotNil(r.log.index("reply:A:startFailed"))
     r.request("B")
     XCTAssertEqual(r.factory.handles.count, 2)
+  }
+
+  // Review 504 B1: the default (non-ephemeral) session first shows the system
+  // consent alert, which the probe cannot see. The watchdog must never cancel it.
+  func testB1NonEphemeralNeverWatchdogged() {
+    let r = Rig()
+    r.request("A", ephemeral: false)
+    r.clock.advance(30_000)  // the user reads the consent alert for a long time
+    XCTAssertEqual(r.events.warnings("presentationNotObserved"), 0)
+    XCTAssertEqual(r.factory.handles.count, 1)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 0)
+    XCTAssertEqual(r.replies["A"] ?? 0, 0)
+    // the user finally continues and the login completes
+    r.factory.last("A")!.complete(Rig.redirect)
+    r.clock.advance(500)
+    XCTAssertEqual(r.replies["A"], 1)
+    XCTAssertNotNil(r.log.index("reply:A:ok:app://cb?code=1"))
+  }
+
+  func testB1NonEphemeralSupersedeCancelsAtOnce() {
+    let r = Rig()
+    r.request("A", ephemeral: false)  // consent alert is up, probe sees nothing
+    r.request("B", ephemeral: false)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1, "cancel is not deferred")
+    r.clock.advance(400)
+    XCTAssertNotNil(r.log.index("reply:A:cancelled"))
+    XCTAssertNotNil(r.factory.last("B"))
+  }
+
+  // Review 504 B2 (I1): the completion handler runs inside start(), then
+  // start() returns false. Exactly one reply.
+  func testB2SynchronousCompletionThenStartFalseRepliesOnce() {
+    for ios in [true, false] {
+      let r = Rig()
+      r.probe.isActive = ios
+      r.factory.startResults = [false]
+      r.factory.onStart = { h in
+        h.complete(.failure(NSError(domain: "WebAuthenticationSession", code: 3)))
+      }
+      r.request("A")
+      r.clock.advance(5000)
+      XCTAssertEqual(r.replies["A"], 1, "ios=\(ios) log=\(r.log.lines)")
+      r.request("B")
+      XCTAssertEqual(r.factory.handles.count, 2, "queue not blocked")
+    }
+  }
+
+  func testB2CallOnceGuardOnReply() {
+    let r = Rig()
+    r.request("A")
+    r.factory.last("A")!.complete(Rig.redirect)
+    r.coordinator.teardown()
+    r.clock.advance(5000)
+    XCTAssertEqual(r.replies["A"], 1)
   }
 
   func testS14ReentrantRequestFromReply() {
