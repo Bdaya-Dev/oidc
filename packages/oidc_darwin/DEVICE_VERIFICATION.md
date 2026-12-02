@@ -34,6 +34,24 @@ Run the `packages/oidc/example` app on each platform.
       window) — including from an `LSUIElement` / pre-window state if applicable.
 - [ ] `nativeBrowserEvents()` streams on macOS.
 
+## Chained and multi-manager flows (#503, iOS)
+
+Not verified on a real device or on iOS 27.x until these are done. The
+simulator run (iOS 26.5) is described in the PR.
+
+- [ ] End-session, then login immediately (no delay): the login sheet appears,
+      no "Attempted to present ... being dismissed" in the device log, both
+      Futures complete.
+- [ ] Two `OidcUserManager` instances start a login at the same instant: the
+      first resolves `null` (superseded), the second shows its sheet and completes.
+- [ ] Two managers chained: A completes, B starts right away: B waits for A's
+      sheet to go (`waitingForDismissal`), then presents.
+- [ ] Logout while an app modal is open (multi-scene iPad if available): the
+      Future still completes (at most about 2 s late, `settleCapReached`).
+- [ ] `sheetSeen` warning reports `SFAuthenticationViewController` each round
+      (proves the presentation probe sees the sheet).
+- [ ] macOS behaves as before (no added latency, no new warnings).
+
 ## Both build systems
 
 - [ ] One pass with **Swift Package Manager** enabled.

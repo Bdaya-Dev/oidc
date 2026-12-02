@@ -25,18 +25,16 @@ import Foundation
 /// The Dart<->native transport is the Pigeon-generated `OidcAppleHostApi` plus
 /// a Pigeon event channel for observability events.
 public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
-  private var session: ASWebAuthenticationSession?
-  // A strong reference to the presentation-context provider is required: if it
-  // is deallocated while the session is in flight the app crashes with
-  // EXC_BAD_ACCESS (#213).
-  private var contextProvider: OidcPresentationContextProvider?
-  // Held so an in-flight flow can be resolved exactly once — by the session
-  // completion handler, an explicit `cancel`, or being superseded by a new
-  // flow.
-  private var pendingCompletion: ((Result<String?, Error>) -> Void)?
   private let eventStreamHandler = OidcEventStreamHandler()
-  private var flowId: String?
-  private var flowCounter = 0
+  // The coordinator owns every flow (active, settling, queued). It is the
+  // process-wide serialization point (#503): any number of OidcUserManager
+  // instances share this plugin, and the system sheet is a process-wide
+  // singleton, so nothing is keyed by manager.
+  private lazy var coordinator = OidcFlowCoordinator(
+    factory: OidcSessionFactory(),
+    probe: OidcPlatformProbe(),
+    scheduler: OidcMainScheduler(),
+    events: OidcNativeEvents(handler: eventStreamHandler))
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     let instance = OidcPlugin()
@@ -52,16 +50,8 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
       with: messenger, streamHandler: instance.eventStreamHandler)
   }
 
-  /// Emits an observability event to Dart on the main thread.
-  private func emit(_ type: String, _ extra: [String: Any?] = [:]) {
-    guard let sink = eventStreamHandler.sink else { return }
-    var event: [String: Any?] = [
-      "type": type,
-      "flowId": flowId as Any?,
-      "timestampMs": Int(Date().timeIntervalSince1970 * 1000),
-    ]
-    for (k, v) in extra { event[k] = v }
-    onMain { sink.success(event) }
+  public func detachFromEngine(for registrar: FlutterPluginRegistrar) {
+    coordinator.teardown()
   }
 
   // region OidcAppleHostApi — both flows are identical natively: open a URL,
@@ -71,7 +61,7 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
     preferEphemeral: Bool, options: [String: Any?],
     completion: @escaping (Result<String?, Error>) -> Void
   ) {
-    startSession(
+    startFlow(
       url: url, redirectUri: redirectUri, callbackScheme: callbackScheme,
       preferEphemeral: preferEphemeral, options: options, completion: completion)
   }
@@ -81,114 +71,19 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
     preferEphemeral: Bool, options: [String: Any?],
     completion: @escaping (Result<String?, Error>) -> Void
   ) {
-    startSession(
+    startFlow(
       url: url, redirectUri: redirectUri, callbackScheme: callbackScheme,
       preferEphemeral: preferEphemeral, options: options, completion: completion)
   }
 
   public func cancelApple() throws {
-    cancelInFlight()
+    onMain { self.coordinator.cancelCurrent() }
   }
   // endregion
 
-  private func onMain(_ work: @escaping () -> Void) {
-    if Thread.isMainThread {
-      work()
-    } else {
-      DispatchQueue.main.async(execute: work)
-    }
-  }
-
-  /// Resolves an in-flight flow as cancelled and tears it down. Calling
-  /// `cancel()` on the session does NOT invoke its completion handler, so the
-  /// pending Dart Future must be resolved here explicitly.
-  private func cancelInFlight() {
-    onMain {
-      self.session?.cancel()
-      if let pending = self.pendingCompletion {
-        self.pendingCompletion = nil
-        self.emit("cancelled")
-        pending(.failure(OidcPlugin.cancelledError()))
-      }
-      self.session = nil
-      self.contextProvider = nil
-    }
-  }
-
-  /// Mirrors Android's `flowTimeoutSeconds` (OidcPlugin.kt `scheduleFlowTimeout`):
-  /// when the caller set `OidcNativeOptionsApple.flowTimeoutSeconds`, arm a
-  /// main-queue deadline that cancels a still-in-flight flow. On headless CI
-  /// simulators the `ASWebAuthenticationSession` redirect can never arrive (no
-  /// user can interact — and the iOS-26 simulator no longer auto-completes the
-  /// programmatic conformance redirect that the iOS-18 simulator did), so without
-  /// this the Dart Future never resolves and `loginAuthorizationCodeFlow` hangs
-  /// to the test/job timeout. `flowId` guards against cancelling a newer flow
-  /// that has already superseded this one.
-  private func scheduleFlowTimeout(_ opts: [String: Any]) {
-    guard let seconds = (opts["flowTimeoutSeconds"] as? NSNumber)?.intValue,
-      seconds > 0
-    else { return }
-    let expectedFlowId = flowId
-    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(seconds)) {
-      [weak self] in
-      guard let self = self, self.pendingCompletion != nil,
-        self.flowId == expectedFlowId
-      else { return }
-      self.emit("timeout", ["afterSeconds": seconds])
-      self.cancelInFlight()
-    }
-  }
-
-  /// Emits a redacted `redirectReceived` event (no raw URI / secrets).
-  private func emitRedirect(_ url: URL?) {
-    guard let url = url else { return }
-    let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-    func has(_ name: String) -> Bool { items.contains { $0.name == name } }
-    emit(
-      "redirectReceived",
-      [
-        "scheme": url.scheme as Any?,
-        "host": url.host as Any?,
-        "hasCode": has("code"),
-        "hasState": has("state"),
-        "hasError": has("error"),
-      ])
-  }
-
-  /// Emits a `cancelled` or structured `failed` event from a session error.
-  private func emitError(_ error: NSError) {
-    if error.domain == ASWebAuthenticationSessionError.errorDomain,
-      error.code == ASWebAuthenticationSessionError.canceledLogin.rawValue
-    {
-      emit("cancelled")
-      return
-    }
-    var kind = "platformError"
-    if error.domain == ASWebAuthenticationSessionError.errorDomain {
-      switch error.code {
-      case ASWebAuthenticationSessionError.presentationContextNotProvided.rawValue:
-        kind = "presentationContextNotProvided"
-      case ASWebAuthenticationSessionError.presentationContextInvalid.rawValue:
-        kind = "presentationContextInvalid"
-      default:
-        break
-      }
-    }
-    emit(
-      "failed",
-      [
-        "error": [
-          "kind": kind,
-          "nativeDomain": error.domain,
-          "nativeCode": error.code,
-          "message": error.localizedDescription,
-        ] as [String: Any?]
-      ])
-  }
-
-  private func startSession(
-    url urlString: String, redirectUri redirectUriString: String?,
-    callbackScheme: String?, preferEphemeral: Bool, options: [String: Any?],
+  private func startFlow(
+    url urlString: String, redirectUri: String?, callbackScheme: String?,
+    preferEphemeral: Bool, options: [String: Any?],
     completion: @escaping (Result<String?, Error>) -> Void
   ) {
     guard let url = URL(string: urlString) else {
@@ -198,111 +93,21 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
             code: "BAD_ARGS", message: "Invalid `url` argument", details: nil)))
       return
     }
-    // Drop nil values so the option reads below match the previous
-    // `[String: Any]` shape.
-    let opts = options.compactMapValues { $0 }
-    let callbackMode = (opts["callbackMode"] as? String) ?? "auto"
-    let additionalHeaders = opts["additionalHeaderFields"] as? [String: String]
-
-    // Supersede any flow still in flight (resolving its Future as cancelled)
-    // before starting a new one, so we never silently leak a pending session.
-    cancelInFlight()
-
-    flowCounter += 1
-    flowId = String(flowCounter)
-    emit("opening")
-
-    // All `pendingCompletion`/session/provider mutation + the reply stay on the
-    // main thread; the completion handler carries no documented thread
-    // guarantee and may run off it.
-    let onComplete: (URL?, Error?) -> Void = { [weak self] callbackURL, error in
-      guard let self = self else { return }
-      self.onMain {
-        guard let pending = self.pendingCompletion else { return }
-        self.pendingCompletion = nil
-        self.session = nil
-        self.contextProvider = nil
-        if let error = error as NSError? {
-          self.emitError(error)
-          pending(.failure(OidcPlugin.mapError(error)))
-        } else {
-          self.emitRedirect(callbackURL)
-          pending(.success(callbackURL?.absoluteString))
+    // Drop nil values so the option reads match the previous `[String: Any]` shape.
+    let req = FlowRequest(
+      url: url, redirectUri: redirectUri, callbackScheme: callbackScheme,
+      preferEphemeral: preferEphemeral, opts: options.compactMapValues { $0 },
+      reply: { result in
+        switch result {
+        case .success(let value): completion(.success(value))
+        case .failure(.cancelled): completion(.failure(OidcPlugin.cancelledError()))
+        case .failure(.startFailed(let message)):
+          completion(
+            .failure(PigeonError(code: "START_FAILED", message: message, details: nil)))
+        case .failure(.platform(let error)): completion(.failure(OidcPlugin.mapError(error)))
         }
-      }
-    }
-
-    let newSession: ASWebAuthenticationSession
-    // `init(url:callbackURLScheme:)` is deprecated on iOS 17.4 / macOS 14.4; the
-    // newer `init(url:callback:)` additionally supports https / Universal-Link
-    // redirects via `Callback.https(host:path:)`. One combined availability
-    // check covers both platforms.
-    if #available(iOS 17.4, macOS 14.4, *), let scheme = callbackScheme {
-      let callback: ASWebAuthenticationSession.Callback
-      // Honor the explicit callbackMode; "auto" derives it from the scheme.
-      let wantsHttps =
-        callbackMode == "https"
-        || (callbackMode == "auto"
-          && scheme.caseInsensitiveCompare("https") == .orderedSame)
-      if wantsHttps,
-        let redirectUriString,
-        let redirectUrl = URL(string: redirectUriString),
-        let host = redirectUrl.host
-      {
-        // Universal-Link redirect. NOTE: this requires the consuming app to
-        // declare an Associated Domains entitlement (`webcredentials:<host>`).
-        callback = .https(host: host, path: redirectUrl.path)
-      } else {
-        callback = .customScheme(scheme)
-      }
-      newSession = ASWebAuthenticationSession(
-        url: url, callback: callback, completionHandler: onComplete)
-    } else {
-      newSession = ASWebAuthenticationSession(
-        url: url, callbackURLScheme: callbackScheme,
-        completionHandler: onComplete)
-    }
-
-    // Extra headers on the initial request (iOS 17.4+ / macOS 14.4+); ignored
-    // before that.
-    if #available(iOS 17.4, macOS 14.4, *), let additionalHeaders {
-      newSession.additionalHeaderFields = additionalHeaders
-    }
-
-    let provider = OidcPresentationContextProvider()
-    contextProvider = provider
-    newSession.presentationContextProvider = provider
-    newSession.prefersEphemeralWebBrowserSession = preferEphemeral
-    session = newSession
-    pendingCompletion = completion
-
-    if newSession.start() {
-      emit(
-        "opened",
-        [
-          "sessionType": preferEphemeral ? "ephemeral" : "standard",
-          "captureMode": "asWebAuthenticationSession",
-        ])
-      scheduleFlowTimeout(opts)
-    } else {
-      pendingCompletion = nil
-      session = nil
-      contextProvider = nil
-      emit(
-        "failed",
-        [
-          "error": [
-            "kind": "startFailed",
-            "message": "ASWebAuthenticationSession.start() returned false",
-          ] as [String: Any?]
-        ])
-      completion(
-        .failure(
-          PigeonError(
-            code: "START_FAILED",
-            message: "ASWebAuthenticationSession.start() returned false",
-            details: nil)))
-    }
+      })
+    onMain { self.coordinator.request(req) }
   }
 
   private static func cancelledError() -> PigeonError {
@@ -331,6 +136,208 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
       code: "PLATFORM_ERROR", message: error.localizedDescription,
       details: ["domain": error.domain, "code": String(error.code)])
   }
+}
+
+private func onMain(_ work: @escaping () -> Void) {
+  if Thread.isMainThread {
+    work()
+  } else {
+    DispatchQueue.main.async(execute: work)
+  }
+}
+
+/// Emits observability events to Dart on the main thread.
+private final class OidcNativeEvents: EventSink {
+  let handler: OidcEventStreamHandler
+  init(handler: OidcEventStreamHandler) { self.handler = handler }
+
+  func emit(_ type: String, flowId: String, _ extra: [String: Any?]) {
+    guard let sink = handler.sink else { return }
+    var event: [String: Any?] = [
+      "type": type,
+      "flowId": flowId,
+      "timestampMs": Int(Date().timeIntervalSince1970 * 1000),
+    ]
+    for (k, v) in extra { event[k] = v }
+    onMain { sink.success(event) }
+  }
+
+  func emitCompletion(flowId: String, _ result: Result<URL?, NSError>) {
+    switch result {
+    case .success(let url): emitRedirect(flowId, url)
+    case .failure(let error): emitError(flowId, error)
+    }
+  }
+
+  private func emit(_ flowId: String, _ type: String, _ extra: [String: Any?] = [:]) {
+    emit(type, flowId: flowId, extra)
+  }
+
+  /// Emits a redacted `redirectReceived` event (no raw URI / secrets).
+  private func emitRedirect(_ flowId: String, _ url: URL?) {
+    guard let url = url else { return }
+    let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    func has(_ name: String) -> Bool { items.contains { $0.name == name } }
+    emit(flowId, "redirectReceived",
+      [
+        "scheme": url.scheme as Any?,
+        "host": url.host as Any?,
+        "hasCode": has("code"),
+        "hasState": has("state"),
+        "hasError": has("error"),
+      ])
+  }
+
+  /// Emits a `cancelled` or structured `failed` event from a session error.
+  private func emitError(_ flowId: String, _ error: NSError) {
+    if error.domain == ASWebAuthenticationSessionError.errorDomain,
+      error.code == ASWebAuthenticationSessionError.canceledLogin.rawValue
+    {
+      emit(flowId, "cancelled")
+      return
+    }
+    var kind = "platformError"
+    if error.domain == ASWebAuthenticationSessionError.errorDomain {
+      switch error.code {
+      case ASWebAuthenticationSessionError.presentationContextNotProvided.rawValue:
+        kind = "presentationContextNotProvided"
+      case ASWebAuthenticationSessionError.presentationContextInvalid.rawValue:
+        kind = "presentationContextInvalid"
+      default:
+        break
+      }
+    }
+    emit(flowId, "failed",
+      [
+        "error": [
+          "kind": kind,
+          "nativeDomain": error.domain,
+          "nativeCode": error.code,
+          "message": error.localizedDescription,
+        ] as [String: Any?]
+      ])
+  }
+
+}
+
+private final class OidcCancellable: Cancellable {
+  private let item: DispatchWorkItem
+  init(_ item: DispatchWorkItem) { self.item = item }
+  func cancel() { item.cancel() }
+}
+
+private struct OidcMainScheduler: Scheduler {
+  func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+  func after(ms: Int, _ work: @escaping () -> Void) -> Cancellable {
+    let item = DispatchWorkItem(block: work)
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms), execute: item)
+    return OidcCancellable(item)
+  }
+}
+
+/// Wraps one ASWebAuthenticationSession. The presentation-context provider is
+/// retained here: if it is deallocated while the session is in flight the app
+/// crashes with EXC_BAD_ACCESS (#213).
+private final class OidcSessionHandle: SessionHandle {
+  let session: ASWebAuthenticationSession
+  let provider: OidcPresentationContextProvider
+  init(session: ASWebAuthenticationSession, provider: OidcPresentationContextProvider) {
+    self.session = session
+    self.provider = provider
+  }
+  func start() -> Bool { session.start() }
+  func cancel() { session.cancel() }
+}
+
+private struct OidcSessionFactory: SessionFactory {
+  func make(_ req: FlowRequest, onComplete: @escaping (Result<URL?, NSError>) -> Void)
+    -> SessionHandle
+  {
+    let callbackMode = (req.opts["callbackMode"] as? String) ?? "auto"
+    let additionalHeaders = req.opts["additionalHeaderFields"] as? [String: String]
+    // The completion handler carries no documented thread guarantee and may
+    // run off the main thread: hop before touching coordinator state.
+    let handler: (URL?, Error?) -> Void = { callbackURL, error in
+      onMain {
+        if let error = error as NSError? {
+          onComplete(.failure(error))
+        } else {
+          onComplete(.success(callbackURL))
+        }
+      }
+    }
+    let session: ASWebAuthenticationSession
+    // `init(url:callbackURLScheme:)` is deprecated on iOS 17.4 / macOS 14.4; the
+    // newer `init(url:callback:)` additionally supports https / Universal-Link
+    // redirects via `Callback.https(host:path:)`. One combined availability
+    // check covers both platforms.
+    if #available(iOS 17.4, macOS 14.4, *), let scheme = req.callbackScheme {
+      let callback: ASWebAuthenticationSession.Callback
+      // Honor the explicit callbackMode; "auto" derives it from the scheme.
+      let wantsHttps =
+        callbackMode == "https"
+        || (callbackMode == "auto"
+          && scheme.caseInsensitiveCompare("https") == .orderedSame)
+      if wantsHttps,
+        let redirectUriString = req.redirectUri,
+        let redirectUrl = URL(string: redirectUriString),
+        let host = redirectUrl.host
+      {
+        // Universal-Link redirect. NOTE: this requires the consuming app to
+        // declare an Associated Domains entitlement (`webcredentials:<host>`).
+        callback = .https(host: host, path: redirectUrl.path)
+      } else {
+        callback = .customScheme(scheme)
+      }
+      session = ASWebAuthenticationSession(
+        url: req.url, callback: callback, completionHandler: handler)
+    } else {
+      session = ASWebAuthenticationSession(
+        url: req.url, callbackURLScheme: req.callbackScheme, completionHandler: handler)
+    }
+    // Extra headers on the initial request (iOS 17.4+ / macOS 14.4+); ignored before that.
+    if #available(iOS 17.4, macOS 14.4, *), let additionalHeaders {
+      session.additionalHeaderFields = additionalHeaders
+    }
+    let provider = OidcPresentationContextProvider()
+    session.presentationContextProvider = provider
+    session.prefersEphemeralWebBrowserSession = req.preferEphemeral
+    return OidcSessionHandle(session: session, provider: provider)
+  }
+}
+
+/// iOS: reports the view controllers currently presented in any window of any
+/// connected scene. A dismissing SFAuthenticationViewController keeps its
+/// `presentingViewController` until the dismissal completes, so "presented set
+/// has nothing new compared to the baseline" means the sheet is really gone
+/// (`isBeingDismissed` and transition coordinators cannot tell, #503).
+/// macOS: inactive, so every gate opens synchronously.
+private struct OidcPlatformProbe: PresentationProbe {
+  #if os(iOS)
+    var isActive: Bool { true }
+    func snapshot() -> PresentedSnapshot {
+      var refs: [WeakRef] = []
+      // `presentedViewController` of a child forwards to its parent's presented
+      // controller, so without a visited set the walk revisits the same subtree
+      // exponentially (it stalled the main thread for minutes in testing).
+      var visited = Set<ObjectIdentifier>()
+      func walk(_ vc: UIViewController?, _ depth: Int) {
+        guard let vc = vc, depth < 32, visited.insert(ObjectIdentifier(vc)).inserted else {
+          return
+        }
+        if vc.presentingViewController != nil { refs.append(WeakRef(vc)) }
+        for child in vc.children { walk(child, depth + 1) }
+        walk(vc.presentedViewController, depth + 1)
+      }
+      for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+        for window in scene.windows { walk(window.rootViewController, 0) }
+      }
+      return PresentedSnapshot(refs)
+    }
+  #else
+    var isActive: Bool { false }
+    func snapshot() -> PresentedSnapshot { PresentedSnapshot() }
+  #endif
 }
 
 /// Captures the Pigeon event sink for the observability stream.
