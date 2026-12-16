@@ -1,8 +1,10 @@
 package com.bdayadev.oidc
 
 import android.app.Activity
+import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
@@ -57,6 +59,9 @@ class OidcPlugin :
     private var pendingCallback: ((Result<String?>) -> Unit)? = null
     private var expectedRedirect: Uri? = null
     private var redirectHandled = false
+    // Set when the host stops (the browser covers it, or the app went to
+    // the background); read and cleared by [hostWatch] at its next resume.
+    private var hostLeft = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
     // Pigeon event sink for observability events; non-null while Dart listens.
@@ -108,7 +113,36 @@ class OidcPlugin :
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
         this.binding = binding
         this.activity = binding.activity
+        binding.activity.application.unregisterActivityLifecycleCallbacks(hostWatch)
+        binding.activity.application.registerActivityLifecycleCallbacks(hostWatch)
         registerAuthTabLauncher(binding.activity)
+    }
+
+    /**
+     * Ends a pending flow as cancelled when its host comes back to the front
+     * after it was stopped. A Custom Tab closed without a redirect reports
+     * nothing else on a host without an Activity Result launcher (#506). A
+     * redirect or an Auth Tab result arrives before that resume and has
+     * already resolved the flow, so it wins. A host that was only paused
+     * (split screen, a partial Custom Tab) still has its browser open, so its
+     * resume ends nothing.
+     */
+    private val hostWatch = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityStopped(a: Activity) {
+            if (a === activity) hostLeft = true
+        }
+
+        override fun onActivityResumed(a: Activity) {
+            if (a !== activity || !hostLeft) return
+            hostLeft = false
+            finishWithCancel()
+        }
+
+        override fun onActivityCreated(a: Activity, state: Bundle?) = Unit
+        override fun onActivityStarted(a: Activity) = Unit
+        override fun onActivityPaused(a: Activity) = Unit
+        override fun onActivitySaveInstanceState(a: Activity, state: Bundle) = Unit
+        override fun onActivityDestroyed(a: Activity) = Unit
     }
 
     /**
@@ -137,6 +171,7 @@ class OidcPlugin :
     private fun detachActivity() {
         authLauncher?.unregister()
         authLauncher = null
+        activity?.application?.unregisterActivityLifecycleCallbacks(hostWatch)
         binding = null
         activity = null
     }

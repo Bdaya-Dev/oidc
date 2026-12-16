@@ -11,6 +11,7 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
@@ -35,13 +36,15 @@ import kotlin.test.assertTrue
 class OidcPluginRedirectTest {
 
     private lateinit var plugin: OidcPlugin
+    private lateinit var host: ActivityController<Activity>
     private lateinit var activity: Activity
 
     /** A non-ComponentActivity host, which is the Custom Tab path. */
     @Before
     fun setUp() {
         plugin = OidcPlugin()
-        activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        host = Robolectric.buildActivity(Activity::class.java).setup()
+        activity = host.get()
         val binding = mock(ActivityPluginBinding::class.java)
         `when`(binding.activity).thenReturn(activity)
         plugin.onAttachedToActivity(binding)
@@ -211,4 +214,59 @@ class OidcPluginRedirectTest {
             results.single().getOrNull(),
         )
     }
+
+    @Test
+    fun `a Custom Tab closed without a redirect ends the flow once the host is back`() {
+        // The Custom Tab sits above the host in its task. Closing it returns
+        // to the host with neither a redirect nor an Activity Result; the
+        // host's resume is the only sign the browser is gone (#506).
+        val results = startAuthorize()
+
+        host.pause().stop() // the Custom Tab covers the host
+        host.restart().start().resume() // the user closed it
+
+        assertEquals(1, results.size, "the flow must end once its host is back without a redirect")
+        assertEquals("USER_CANCELLED", (results.single().exceptionOrNull() as? FlutterError)?.code)
+    }
+
+    @Test
+    fun `a redirect handled before the host resumes is not cancelled`() {
+        // Consuming the redirect re-launches the host with CLEAR_TOP, which
+        // resumes it; that resume must not turn the success into a cancel.
+        val results = startAuthorize()
+        host.pause().stop()
+
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c")))
+        host.restart().start().resume()
+
+        assertEquals(1, results.size)
+        assertEquals("com.example.app://callback?code=c", results.single().getOrNull())
+    }
+
+    @Test
+    fun `a flow started while the host is stopped ends once the host is back`() {
+        // The app was sent to the background before the flow started (for
+        // example while a request ran), so the host stops first and never
+        // pauses again while the flow is pending.
+        host.pause().stop()
+        val results = startAuthorize()
+
+        host.restart().start().resume()
+
+        assertEquals(1, results.size, "the flow must end once its host is back without a redirect")
+        assertEquals("USER_CANCELLED", (results.single().exceptionOrNull() as? FlutterError)?.code)
+    }
+
+    @Test
+    fun `a host that only pauses keeps its flow`() {
+        // Split screen, or a partial Custom Tab, pauses the host without
+        // covering it; the browser is still open when the host resumes.
+        val results = startAuthorize()
+
+        host.pause()
+        host.resume()
+
+        assertTrue(results.isEmpty(), "the flow must stay pending while its browser is open")
+    }
 }
+
