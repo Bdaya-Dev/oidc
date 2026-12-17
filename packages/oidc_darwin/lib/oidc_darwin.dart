@@ -8,6 +8,17 @@ import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+Stream<OidcNativeBrowserEvent>? _sharedNativeEvents;
+
+/// The native event channel is process-wide and a Flutter [EventChannel] keeps
+/// a single handler (the last listener wins, and any cancel tears it down for
+/// everyone), so every manager shares one broadcast stream.
+Stream<OidcNativeBrowserEvent> _nativeEvents() =>
+    _sharedNativeEvents ??= streamNativeEvents()
+        .map(OidcNativeBrowserEvent.fromMap)
+        .where((e) => e != null)
+        .cast<OidcNativeBrowserEvent>();
+
 /// The iOS + macOS ("darwin") implementation of [OidcPlatform].
 ///
 /// Performs the authorization / end-session browser flow using the system
@@ -52,10 +63,7 @@ class OidcDarwin extends OidcPlatform {
       : options.ios;
 
   @override
-  Stream<OidcNativeBrowserEvent> nativeBrowserEvents() => streamNativeEvents()
-      .map(OidcNativeBrowserEvent.fromMap)
-      .where((e) => e != null)
-      .cast<OidcNativeBrowserEvent>();
+  Stream<OidcNativeBrowserEvent> nativeBrowserEvents() => _nativeEvents();
 
   /// Whether to use an ephemeral `ASWebAuthenticationSession` (no shared
   /// cookies/cache), derived from the active platform's external-user-agent
