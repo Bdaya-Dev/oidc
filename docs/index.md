@@ -1,24 +1,39 @@
 [![openid certification](https://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/developers/certified-openid-connect-implementations/)
 
-This is a federated plugin split into the following main packages:
+`oidc` is an OpenID Connect and OAuth 2.0 client for Dart and Flutter. It is a federated plugin: you depend on `oidc`, and it pulls in the implementation for each platform.
 
-- [oidc](oidc-getting-started.md): Ready to use flutter plugin that conforms to the OIDC spec. ([pub.dev](https://pub.dev/packages/oidc))
-- [oidc_core](oidc_core.md): Pure dart package that contains models and helpers for implementing the OIDC spec. ([pub.dev](https://pub.dev/packages/oidc_core))
-- [oidc_web_core](oidc_web_core.md): Pure dart package based on [package:web](https://pub.dev/packages/web) which allows. ([pub.dev](https://pub.dev/packages/oidc_web_core))
-- [oidc_default_store](oidc_default_store.md): An implementation of `OidcStore` that uses [flutter_secure_storage](https://pub.dev/packages/flutter_secure_storage) and [shared_preferences](https://pub.dev/packages/shared_preferences). ([pub.dev](https://pub.dev/packages/oidc_default_store))
-- [oidc_loopback_listener](oidc_loopback_listener.md): A pure dart package that creates a simple http server. ([pub.dev](https://pub.dev/packages/oidc_loopback_listener))
-- [oidc_cli](oidc_cli.md): A provider-agnostic CLI for authenticating against an OIDC provider (useful for local dev and scripting).
+If you are building a Flutter app, start with [Getting started](oidc-getting-started.md).
 
-And the following internal packages:
+## Which package do I need?
 
-- [oidc_platform_interface](https://pub.dev/packages/oidc_platform_interface): common interface that needs to be implemented in a platform.
+| You are building | Depend on |
+| --- | --- |
+| A Flutter app (Android, iOS, macOS, Windows, Linux, web) | `oidc` and a store, usually `oidc_default_store` |
+| A Dart web app without Flutter | `oidc_web_core` and `oidc_core` |
+| A Dart server or command-line app | `oidc_core`, plus `oidc_loopback_listener` if you need to receive a redirect |
+| A one-off sign-in from a terminal | `oidc_cli` |
 
-- [oidc_android](https://pub.dev/packages/oidc_android): Android implementation — first-party **Chrome Custom Tabs** (no third-party SDK).
-- [oidc_darwin](https://pub.dev/packages/oidc_darwin): iOS + macOS implementation — first-party **ASWebAuthenticationSession** (no third-party SDK; iOS 13+ / macOS 10.15+). Merges and supersedes the former `oidc_ios` and `oidc_macos`.
+## Packages you use directly
 
-- [oidc_web](https://pub.dev/packages/oidc_web): Web implementation.
+- [oidc](oidc-getting-started.md): the Flutter plugin, with `OidcUserManager` for login, logout, token refresh and session restore. ([pub.dev](https://pub.dev/packages/oidc))
+- [oidc_core](oidc_core.md): pure Dart models, endpoint helpers and `OidcUserManagerBase`. ([pub.dev](https://pub.dev/packages/oidc_core))
+- [oidc_web_core](oidc_web_core.md): a Flutter-free alternative to `oidc` for Dart web apps, built on [package:web](https://pub.dev/packages/web). ([pub.dev](https://pub.dev/packages/oidc_web_core))
+- [oidc_default_store](oidc_default_store.md): an `OidcStore` that uses [flutter_secure_storage](https://pub.dev/packages/flutter_secure_storage) and [shared_preferences](https://pub.dev/packages/shared_preferences). ([pub.dev](https://pub.dev/packages/oidc_default_store))
+- [oidc_loopback_listener](oidc_loopback_listener.md): a small HTTP server on the loopback address that receives an authorization response. ([pub.dev](https://pub.dev/packages/oidc_loopback_listener))
+- [oidc_cli](oidc_cli.md): a provider-agnostic CLI for signing in to an OIDC provider, useful for local development and scripting. ([pub.dev](https://pub.dev/packages/oidc_cli))
 
-- [oidc_windows](https://pub.dev/packages/oidc_windows): windows implementation.
-- [oidc_linux](https://pub.dev/packages/oidc_linux): Linux implementation.
+## Platform implementation packages
 
-- [oidc_desktop](https://pub.dev/packages/oidc_desktop): base package for desktop implementation, used by windows and linux, this relies on `oidc_loopback_listener` to host a server on a random port, and receive redirect responses via the server.
+`oidc` already depends on these, so you don't add them to your `pubspec.yaml`.
+
+- [oidc_platform_interface](https://pub.dev/packages/oidc_platform_interface): the interface each platform implements.
+- [oidc_android](https://pub.dev/packages/oidc_android): Android, using Chrome Custom Tabs.
+- [oidc_darwin](https://pub.dev/packages/oidc_darwin): iOS 13+ and macOS 10.15+, using `ASWebAuthenticationSession`. It replaces the former `oidc_ios` and `oidc_macos`.
+- [oidc_web](https://pub.dev/packages/oidc_web): the web implementation.
+- [oidc_desktop](https://pub.dev/packages/oidc_desktop): the shared base for Windows and Linux. It uses `oidc_loopback_listener` to receive the redirect on a local port.
+- [oidc_windows](https://pub.dev/packages/oidc_windows): Windows.
+- [oidc_linux](https://pub.dev/packages/oidc_linux): Linux.
+
+## Forked packages
+
+`oidc_core` uses `jose_plus` to validate tokens, and `jose_plus` builds on `crypto_keys_plus` and `x509_plus`. They are maintained forks of [jose](https://pub.dev/packages/jose), [crypto_keys](https://pub.dev/packages/crypto_keys) and [x509](https://pub.dev/packages/x509).
