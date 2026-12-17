@@ -275,7 +275,7 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     r.request("B")
     r.clock.advance(2100)
     XCTAssertNotNil(r.log.index("reply:A:cancelled"))
-    XCTAssertEqual(r.events.warnings("presentationNotObserved"), 1)
+    XCTAssertEqual(r.events.warnings("deferredCancelExpired"), 1)
     r.clock.advance(400)
     XCTAssertNotNil(r.factory.last("B"))
   }
@@ -339,46 +339,6 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 0)
   }
 
-  func testS11WatchdogRetryThenSuccess() {
-    let r = Rig()
-    r.request("A")
-    r.clock.advance(2100)
-    XCTAssertEqual(r.events.warnings("presentationNotObserved"), 1)
-    XCTAssertEqual(r.factory.handles[0].cancelCount, 1)
-    r.clock.advance(400)
-    XCTAssertEqual(r.factory.handles.count, 2, "retry started after settle")
-    r.probe.presented = [Sheet()]
-    r.clock.advance(100)
-    r.factory.handles[1].complete(Rig.redirect)
-    r.probe.presented = []
-    r.clock.advance(300)
-    XCTAssertEqual(r.replies["A"], 1)
-    XCTAssertNotNil(r.log.index("reply:A:ok:app://cb?code=1"))
-    // stale completion of attempt 1 is ignored (S13)
-    r.factory.handles[0].complete(Rig.redirect)
-    XCTAssertEqual(r.replies["A"], 1)
-  }
-
-  func testS11bTwoMissesStartFailed() {
-    let r = Rig()
-    r.request("A")
-    r.clock.advance(2100 + 400 + 2100 + 400)
-    XCTAssertEqual(r.factory.handles.count, 2)
-    XCTAssertNotNil(r.log.index("reply:A:startFailed"))
-    XCTAssertEqual(r.replies["A"], 1)
-  }
-
-  func testS11cSightingDisablesWatchdog() {
-    let r = Rig()
-    r.request("A")
-    r.clock.advance(100)
-    r.probe.presented = [Sheet()]
-    r.clock.advance(5000)
-    XCTAssertEqual(r.events.warnings("presentationNotObserved"), 0)
-    XCTAssertEqual(r.factory.last("A")!.cancelCount, 0)
-    XCTAssertEqual(r.events.warnings("sheetSeen"), 1)
-  }
-
   func testS12StartReturnsFalse() {
     let r = Rig()
     r.factory.startResults = [false]
@@ -388,21 +348,56 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertEqual(r.factory.handles.count, 2)
   }
 
-  // Review 504 B1: the default (non-ephemeral) session first shows the system
-  // consent alert, which the probe cannot see. The watchdog must never cancel it.
-  func testB1NonEphemeralNeverWatchdogged() {
+  // Review 504 B1: a session whose sheet is slow to appear (or invisible to the
+  // probe, like the standard session's consent alert) is never cancelled,
+  // restarted or failed. The user may take as long as they like.
+  func testSlowSheetNeverCancelsOrFailsTheFlow() {
+    for ephemeral in [true, false] {
+      let r = Rig()
+      r.request("A", ephemeral: ephemeral)
+      r.clock.advance(30_000)
+      XCTAssertEqual(r.factory.handles.count, 1, "never restarted")
+      XCTAssertEqual(r.factory.last("A")!.cancelCount, 0)
+      XCTAssertEqual(r.replies["A"] ?? 0, 0)
+      r.probe.presented = [Sheet()]  // the sheet finally shows, the login completes
+      r.clock.advance(100)
+      r.factory.last("A")!.complete(Rig.redirect)
+      r.probe.presented = []
+      r.clock.advance(500)
+      XCTAssertEqual(r.replies["A"], 1)
+      XCTAssertNotNil(r.log.index("reply:A:ok:app://cb?code=1"))
+      XCTAssertNil(r.log.index("reply:A:startFailed"))
+    }
+  }
+
+  // Review 504 B2: flowTimeoutSeconds is armed once per flow and always fires,
+  // including while the sheet has not been seen and after the old 2 s deadline.
+  func testFlowTimeoutFiresOnceForEphemeralFlowWithoutSheet() {
     let r = Rig()
-    r.request("A", ephemeral: false)
-    r.clock.advance(30_000)  // the user reads the consent alert for a long time
-    XCTAssertEqual(r.events.warnings("presentationNotObserved"), 0)
-    XCTAssertEqual(r.factory.handles.count, 1)
+    r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 3)])
+    r.clock.advance(2900)
     XCTAssertEqual(r.factory.last("A")!.cancelCount, 0)
-    XCTAssertEqual(r.replies["A"] ?? 0, 0)
-    // the user finally continues and the login completes
-    r.factory.last("A")!.complete(Rig.redirect)
+    r.clock.advance(200)
+    XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 1)
+    XCTAssertEqual(r.factory.handles.count, 1)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
     r.clock.advance(500)
+    XCTAssertNotNil(r.log.index("reply:A:cancelled"))
     XCTAssertEqual(r.replies["A"], 1)
-    XCTAssertNotNil(r.log.index("reply:A:ok:app://cb?code=1"))
+    r.clock.advance(10_000)
+    XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 1)
+  }
+
+  // The timeout is the bound: it ends the flow even when a deferred cancel is
+  // still waiting for a sheet that has not shown.
+  func testFlowTimeoutOverridesDeferredCancel() {
+    let r = Rig()
+    r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 1)])
+    r.request("B")  // supersede: A's cancel is deferred until its sheet is seen
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 0)
+    r.clock.advance(1100)
+    XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 1)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
   }
 
   func testB1NonEphemeralSupersedeCancelsAtOnce() {
@@ -431,6 +426,32 @@ final class OidcFlowCoordinatorTests: XCTestCase {
       r.request("B")
       XCTAssertEqual(r.factory.handles.count, 2, "queue not blocked")
     }
+  }
+
+  // Pins the `guard active === a` in begin()'s start()==false path. On macOS the
+  // completion inside start() settles synchronously, A's reply starts B, and B
+  // is already the active flow when A's begin() resumes. Without the guard,
+  // begin() would clear B's active flow and timer and emit a bogus "failed".
+  func testStartFalseAfterSyncCompletionDoesNotClobberFlowStartedByReply() {
+    let r = Rig()
+    r.probe.isActive = false
+    r.factory.startResults = [false]
+    var first = true
+    r.factory.onStart = { h in
+      guard first else { return }
+      first = false
+      h.complete(.failure(NSError(domain: "WebAuthenticationSession", code: 3)))
+    }
+    r.request("A") {
+      r.request("B", opts: ["flowTimeoutSeconds": NSNumber(value: 1)])
+    }
+    XCTAssertEqual(r.replies["A"], 1)
+    XCTAssertEqual(r.events.events.filter { $0.type == "failed" }.count, 0)
+    XCTAssertEqual(r.factory.handles.count, 2)
+    r.clock.advance(1100)  // B's flow timer must still be armed
+    XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 1)
+    XCTAssertEqual(r.factory.last("B")!.cancelCount, 1)
+    XCTAssertEqual(r.replies["B"], 1)
   }
 
   func testB2CallOnceGuardOnReply() {

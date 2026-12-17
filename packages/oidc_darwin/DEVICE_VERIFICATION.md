@@ -48,6 +48,12 @@ simulator run (iOS 26.5) is described in the PR.
       sheet to go (`waitingForDismissal`), then presents.
 - [ ] Logout while an app modal is open (multi-scene iPad if available): the
       Future still completes (at most about 2 s late, `settleCapReached`).
+- [ ] Slow sheet: with `preferEphemeral` true and then false, start a login and wait
+      well over 2 s before interacting (consent alert, slow network). The flow is
+      never cancelled, restarted or failed by the plugin; it completes when you
+      finish, and `flowTimeoutSeconds` is the only bound.
+- [ ] Standard session: tap Cancel/supersede the flow right after tapping Continue on
+      the consent alert (about 50 ms window). No orphan sheet stays on screen.
 - [ ] `sheetSeen` warning reports `SFAuthenticationViewController` each round
       (proves the presentation probe sees the sheet).
 - [ ] macOS behaves as before (no added latency, no new warnings).

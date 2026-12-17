@@ -3,7 +3,9 @@
 // loopback stub that 302-redirects immediately to the custom scheme, so the
 // ASWebAuthenticationSession completion handler fires while the previous
 // SFAuthenticationViewController is still appearing/dismissing.
-// FAIL (TimeoutException on the second call) = bug present.
+// FAIL (a call that never completes, reported as "hung") = bug present.
+// Every flow runs once with a standard session (preferEphemeral=false, the
+// configuration #503 was reported with) and once with an ephemeral one.
 // ignore_for_file: avoid_print
 import 'dart:async';
 import 'dart:io';
@@ -73,7 +75,18 @@ void _logEvent(Map<Object?, Object?> e) {
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('end-session then authorize chain completes (#503)', (t) async {
+  for (final ephemeral in [false, true]) {
+    _chainTests(ephemeral: ephemeral);
+  }
+  _consentAlertTest();
+}
+
+void _chainTests({required bool ephemeral}) {
+  final kind = ephemeral ? 'ephemeral' : 'standard';
+
+  testWidgets('$kind: end-session then authorize chain completes (#503)', (
+    t,
+  ) async {
     final server = await _stub();
     final base = 'http://127.0.0.1:${server.port}';
     final api = OidcAppleHostApi();
@@ -97,14 +110,14 @@ void main() {
                           '$base/end?state=s$i',
                           '$_scheme:/logout',
                           _scheme,
-                          true,
+                          ephemeral,
                           {},
                         )
                       : api.authorizeApple(
                           '$base/auth?state=s$i',
                           '$_scheme:/cb',
                           _scheme,
-                          true,
+                          ephemeral,
                           {},
                         ))
                   .timeout(const Duration(seconds: _waitSeconds));
@@ -125,9 +138,8 @@ void main() {
 
   // Two OidcUserManager instances share the one plugin, so these callers are
   // just independent callers of the same OidcAppleHostApi.
-  testWidgets('two managers: concurrent and chained flows all complete (#503)', (
-    t,
-  ) async {
+  testWidgets('$kind: two managers, concurrent and chained flows all complete '
+      '(#503)', (t) async {
     final stub = await _stub();
     final base = 'http://127.0.0.1:${stub.port}';
     final api = OidcAppleHostApi();
@@ -138,14 +150,14 @@ void main() {
       '$base/auth?state=$tag$i',
       '$_scheme:/cb',
       _scheme,
-      true,
+      ephemeral,
       {},
     );
     Future<String?> end(String tag, int i) => api.endSessionApple(
       '$base/end?state=$tag$i',
       '$_scheme:/logout',
       _scheme,
-      true,
+      ephemeral,
       {},
     );
     void check(String what, List<String> outcomes, {int okAtLeast = 1}) {
@@ -190,7 +202,9 @@ void main() {
     await stub.close(force: true);
     expect(failures, isEmpty, reason: failures.join('; '));
   }, timeout: const Timeout(Duration(minutes: 10)));
+}
 
+void _consentAlertTest() {
   // Review of #504: the DEFAULT session (preferEphemeral=false) first shows the
   // system consent alert, which no app-side probe can see. Nothing may cancel it
   // for a user who takes longer than 2 s to tap Continue. Nobody taps here, so

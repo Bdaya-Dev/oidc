@@ -26,10 +26,10 @@ import Foundation
 /// a Pigeon event channel for observability events.
 public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
   private let eventStreamHandler = OidcEventStreamHandler()
-  // The coordinator owns every flow (active, settling, queued). It is the
-  // process-wide serialization point (#503): any number of OidcUserManager
-  // instances share this plugin, and the system sheet is a process-wide
-  // singleton, so nothing is keyed by manager.
+  // The coordinator owns every flow (active, settling, queued) for this Flutter
+  // engine (#503). Each engine registers its own plugin instance, so there is
+  // one coordinator per engine, not per process. Every OidcUserManager in the
+  // engine shares it, and nothing is keyed by manager.
   private lazy var coordinator = OidcFlowCoordinator(
     factory: OidcSessionFactory(),
     probe: OidcPlatformProbe(),
@@ -48,6 +48,9 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
     // Observability event channel.
     StreamNativeEventsStreamHandler.register(
       with: messenger, streamHandler: instance.eventStreamHandler)
+    // Flutter only calls detachFromEngine(for:) on instances the plugin
+    // published, and keeps the published instance alive for the engine's life.
+    registrar.publish(instance)
   }
 
   public func detachFromEngine(for registrar: FlutterPluginRegistrar) {
