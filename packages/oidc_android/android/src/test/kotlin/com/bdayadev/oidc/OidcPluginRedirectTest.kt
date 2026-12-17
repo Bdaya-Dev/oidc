@@ -244,6 +244,26 @@ class OidcPluginRedirectTest {
     }
 
     @Test
+    fun `a flow started before the dismissal relaunch lands is not cancelled`() {
+        // Flow A's redirect re-launches the host, but Dart can start flow B
+        // before that relaunch resumes the host. The resume is ours, not a
+        // closed tab, so it must not cancel B, and B's redirect must land.
+        val first = startAuthorize()
+        host.pause().stop() // A's tab covers the host
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=a")))
+        assertEquals("com.example.app://callback?code=a", first.single().getOrNull())
+
+        val second = startAuthorize() // before the relaunch resumes the host
+        host.restart().start().resume() // the relaunch lands
+
+        assertTrue(second.isEmpty(), "flow B must survive the dismissal resume")
+        assertTrue(
+            OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b")),
+        )
+        assertEquals("com.example.app://callback?code=b", second.single().getOrNull())
+    }
+
+    @Test
     fun `a flow started while the host is stopped ends once the host is back`() {
         // The app was sent to the background before the flow started (for
         // example while a request ran), so the host stops first and never

@@ -394,6 +394,9 @@ class OidcPlugin :
             ),
         )
         finishPending(Result.success(data.toString()))
+        // The CLEAR_TOP relaunch below resumes the host; that resume is ours,
+        // not a closed tab, so it must not cancel a flow started before it lands.
+        hostLeft = false
         dismissBrowser()
         return true
     }
