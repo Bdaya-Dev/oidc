@@ -1,22 +1,30 @@
+# jose_plus
 
-[![Build Status](https://travis-ci.org/Bdaya-Dev/jose.svg?branch=master)](https://travis-ci.org/Bdaya-Dev/jose) 
+A Dart library for JSON Object Signing and Encryption (JOSE): JSON Web Signature (JWS), JSON Web Encryption (JWE), JSON Web Key (JWK) and JSON Web Token (JWT).
 
-[![Ceasefire Now](https://badge.techforpalestine.org/default)](https://techforpalestine.org/learn-more)
+`jose_plus` is a maintained fork of [`jose`](https://pub.dev/packages/jose) by Rik Bellens, kept in the [Bdaya-Dev/oidc](https://github.com/Bdaya-Dev/oidc/tree/main/packages/jose_plus) monorepo because [`oidc`](https://pub.dev/packages/oidc) depends on it. The original BSD license and copyright notice are kept in [LICENSE](LICENSE). Thank you to the original author for the library this builds on.
 
-[:heart: sponsor](https://github.com/sponsors/rbellens)
+If you are building an app that signs users in with OpenID Connect, depend on `oidc` instead. It uses this package for you.
 
+## Install
 
+```sh
+dart pub add jose_plus
+```
 
-Javascript Object Signing and Encryption (JOSE) library
+Then import it:
 
-Supports JSON Web Signature (JWS), JSON Web Encryption (JWE), 
-JSON Web Key (JWK) and JSON Web Token (JWT).
+```dart
+import 'package:jose_plus/jose.dart';
+```
+
+`package:jose_plus/jose_plus.dart` exports the same API.
 
 ## Supported JSON Web Algorithms
 
 This package supports a lot of the algorithms defined in the standards.
 
-### Siging algorithms for JWS
+### Signing algorithms for JWS
 
 * *HS256* HMAC using SHA-256
 * *HS384* HMAC using SHA-384
@@ -40,7 +48,7 @@ This package supports a lot of the algorithms defined in the standards.
 * *A256KW* AES Key Wrap with default initial value using 256-bit key
 * *dir* Direct use of a shared symmetric key as the CEK
 
-### Encryption Algorithms for JWE
+### Content encryption algorithms for JWE
 
 * *A128CBC-HS256* AES_128_CBC_HMAC_SHA_256 authenticated encryption algorithm
 * *A192CBC-HS384* AES_192_CBC_HMAC_SHA_384 authenticated encryption algorithm
@@ -49,290 +57,91 @@ This package supports a lot of the algorithms defined in the standards.
 * *A192GCM* AES GCM using 192-bit key
 * *A256GCM* AES GCM using 256-bit key
 
- 
-
 ## Usage
 
-### Decode and verify a JWS
+The snippets below are trimmed from [example/jose_example.dart](example/jose_example.dart), which has runnable versions of each.
+
+### Verify a JWS
 
 ```dart
-main() async {
-    var encoded = "eyJhbGciOiJFUzUxMiJ9."
-      "UGF5bG9hZA."
-      "AdwMgeerwtHoh-l192l60hp9wAHZFVJbLfD_UxMi70cwnZOYaRI1bKPWROc-mZZq"
-      "wqT2SI-KGDKB34XO0aw_7XdtAG8GaSwFKdCAPZgoXD2YBJZCPEX3xKpRwcdOO8Kp"
-      "EHwJjyqOgzDO7iKvU8vcnwNrmxYbSW9ERBXukOXolLzeO_Jn";
-    
-    // create a JsonWebSignature from the encoded string
-    var jws = JsonWebSignature.fromCompactSerialization(encoded);
-    
-    // extract the payload
-    var payload = jws.unverifiedPayload;
-    
-    print("content of jws: ${payload.stringContent}");
-    print("protected parameters: ${payload.protectedHeader.toJson()}");
-    
-    // create a JsonWebKey for verifying the signature
-    var jwk = new JsonWebKey.fromJson({
-        "kty": "EC",
-        "crv": "P-521",
-        "x": "AekpBQ8ST8a8VcfVOTNl353vSrDCLLJXmPk06wTjxrrjcBpXp5EOnYG_"
-            "NjFZ6OvLFV1jSfS9tsz4qUxcWceqwQGk",
-        "y": "ADSmRA43Z1DSNx_RvcLI87cdL07l6jQyyBXMoxVg_l2Th-x3S1WDhjDl"
-            "y79ajL4Kkd0AZMaZmh9ubmf63e3kyMj2",
-        "d": "AY5pb7A0UFiB3RELSD64fTLOSV_jazdF7fLYyuTw8lOfRhWg6Y6rUrPA"
-            "xerEzgdRhajnu0ferB0d53vM9mE15j2C"
-    });
-    var keyStore = new JsonWebKeyStore()..addKey(jwk);
-    
-    // verify the signature
-    var verified = await jws.verify(keyStore);
-    print("signature verified: $verified");
-}
+final jws = JsonWebSignature.fromCompactSerialization(encoded);
 
+// The payload is readable before you verify it. Don't trust it yet.
+print(jws.unverifiedPayload.stringContent);
+
+final keyStore = JsonWebKeyStore()..addKey(JsonWebKey.fromJson(publicJwk));
+final verified = await jws.verify(keyStore);
 ```
-
 
 ### Create a JWS
 
 ```dart
-main() async {
-  // create a builder
-  var builder = new JsonWebSignatureBuilder();
+final builder = JsonWebSignatureBuilder()
+  ..stringContent = 'It is me'
+  ..setProtectedHeader('createdAt', DateTime.now().toIso8601String())
+  ..addRecipient(JsonWebKey.fromJson(signingJwk), algorithm: 'HS256');
 
-  // set the content
-  builder.stringContent = "It is me";
-
-  // set some protected header
-  builder.setProtectedHeader("createdAt", new DateTime.now().toIso8601String());
-
-  // add a key to sign, you can add multiple keys for different recipients
-  builder.addRecipient(
-      new JsonWebKey.fromJson({
-        "kty": "oct",
-        "k":
-            "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
-      }),
-      algorithm: "HS256");
-
-  // build the jws
-  var jws = builder.build();
-
-  // output the compact serialization
-  print("jws compact serialization: ${jws.toCompactSerialization()}");
-
-  // output the json serialization
-  print("jws json serialization: ${jws.toJson()}");
-}
+final jws = builder.build();
+print(jws.toCompactSerialization());
 ```
 
-### Decode and decrypt a JWE
+### Decrypt a JWE
 
 ```dart
-main() async {
-  var encoded = "eyJhbGciOiJSU0ExXzUiLCJlbmMiOiJBMTI4Q0JDLUhTMjU2In0."
-      "UGhIOguC7IuEvf_NPVaXsGMoLOmwvc1GyqlIKOK1nN94nHPoltGRhWhw7Zx0-kFm"
-      "1NJn8LE9XShH59_i8J0PH5ZZyNfGy2xGdULU7sHNF6Gp2vPLgNZ__deLKxGHZ7Pc"
-      "HALUzoOegEI-8E66jX2E4zyJKx-YxzZIItRzC5hlRirb6Y5Cl_p-ko3YvkkysZIF"
-      "NPccxRU7qve1WYPxqbb2Yw8kZqa2rMWI5ng8OtvzlV7elprCbuPhcCdZ6XDP0_F8"
-      "rkXds2vE4X-ncOIM8hAYHHi29NX0mcKiRaD0-D-ljQTP-cFPgwCp6X-nZZd9OHBv"
-      "-B3oWh2TbqmScqXMR4gp_A."
-      "AxY8DCtDaGlsbGljb3RoZQ."
-      "KDlTtXchhZTGufMYmOYGS4HffxPSUrfmqCHXaI9wOGY."
-      "9hH0vgRfYgPnAHOd8stkvw";
+final jwe = JsonWebEncryption.fromCompactSerialization(encoded);
+final keyStore = JsonWebKeyStore()..addKey(JsonWebKey.fromJson(privateJwk));
 
-  // create a JsonWebEncryption from the encoded string
-  var jwe = JsonWebEncryption.fromCompactSerialization(encoded);
-
-  // create a JsonWebKey for decrypting the signature
-  var jwk = new JsonWebKey.fromJson(
-    {
-      "kty": "RSA",
-      "n": "sXchDaQebHnPiGvyDOAT4saGEUetSyo9MKLOoWFsueri23bOdgWp4Dy1Wl"
-          "UzewbgBHod5pcM9H95GQRV3JDXboIRROSBigeC5yjU1hGzHHyXss8UDpre"
-          "cbAYxknTcQkhslANGRUZmdTOQ5qTRsLAt6BTYuyvVRdhS8exSZEy_c4gs_"
-          "7svlJJQ4H9_NxsiIoLwAEk7-Q3UXERGYw_75IDrGA84-lA_-Ct4eTlXHBI"
-          "Y2EaV7t7LjJaynVJCpkv4LKjTTAumiGUIuQhrNhZLuF_RJLqHpM2kgWFLU"
-          "7-VTdL1VbC2tejvcI2BlMkEpk1BzBZI0KQB0GaDWFLN-aEAw3vRw",
-      "e": "AQAB",
-      "d": "VFCWOqXr8nvZNyaaJLXdnNPXZKRaWCjkU5Q2egQQpTBMwhprMzWzpR8Sxq"
-          "1OPThh_J6MUD8Z35wky9b8eEO0pwNS8xlh1lOFRRBoNqDIKVOku0aZb-ry"
-          "nq8cxjDTLZQ6Fz7jSjR1Klop-YKaUHc9GsEofQqYruPhzSA-QgajZGPbE_"
-          "0ZaVDJHfyd7UUBUKunFMScbflYAAOYJqVIVwaYR5zWEEceUjNnTNo_CVSj"
-          "-VvXLO5VZfCUAVLgW4dpf1SrtZjSt34YLsRarSb127reG_DUwg9Ch-Kyvj"
-          "T1SkHgUWRVGcyly7uvVGRSDwsXypdrNinPA4jlhoNdizK2zF2CWQ",
-      "p": "9gY2w6I6S6L0juEKsbeDAwpd9WMfgqFoeA9vEyEUuk4kLwBKcoe1x4HG68"
-          "ik918hdDSE9vDQSccA3xXHOAFOPJ8R9EeIAbTi1VwBYnbTp87X-xcPWlEP"
-          "krdoUKW60tgs1aNd_Nnc9LEVVPMS390zbFxt8TN_biaBgelNgbC95sM",
-      "q": "uKlCKvKv_ZJMVcdIs5vVSU_6cPtYI1ljWytExV_skstvRSNi9r66jdd9-y"
-          "BhVfuG4shsp2j7rGnIio901RBeHo6TPKWVVykPu1iYhQXw1jIABfw-MVsN"
-          "-3bQ76WLdt2SDxsHs7q7zPyUyHXmps7ycZ5c72wGkUwNOjYelmkiNS0",
-      "dp": "w0kZbV63cVRvVX6yk3C8cMxo2qCM4Y8nsq1lmMSYhG4EcL6FWbX5h9yuv"
-          "ngs4iLEFk6eALoUS4vIWEwcL4txw9LsWH_zKI-hwoReoP77cOdSL4AVcra"
-          "Hawlkpyd2TWjE5evgbhWtOxnZee3cXJBkAi64Ik6jZxbvk-RR3pEhnCs",
-      "dq": "o_8V14SezckO6CNLKs_btPdFiO9_kC1DsuUTd2LAfIIVeMZ7jn1Gus_Ff"
-          "7B7IVx3p5KuBGOVF8L-qifLb6nQnLysgHDh132NDioZkhH7mI7hPG-PYE_"
-          "odApKdnqECHWw0J-F0JWnUd6D2B_1TvF9mXA2Qx-iGYn8OVV1Bsmp6qU",
-      "qi": "eNho5yRBEBxhGBtQRww9QirZsB66TrfFReG_CcteI1aCneT0ELGhYlRlC"
-          "tUkTRclIfuEPmNsNDPbLoLqqCVznFbvdB7x-Tl-m0l_eFTj2KiqwGqE9PZ"
-          "B9nNTwMVvH3VRRSLWACvPnSiwP8N5Usy-WRXS-V7TbpxIhvepTfE0NNo"
-    },
-  );
-  var keyStore = new JsonWebKeyStore()..addKey(jwk);
-
-  // decrypt the payload
-  var payload = await jwe.getPayload(keyStore);
-  print("decrypted content: ${payload.stringContent}");
-}
+final payload = await jwe.getPayload(keyStore);
+print(payload.stringContent);
 ```
 
 ### Create a JWE
 
 ```dart
-main() async {
-  // create a builder
-  var builder = new JsonWebEncryptionBuilder();
+final builder = JsonWebEncryptionBuilder()
+  ..stringContent = 'This is my biggest secret'
+  ..encryptionAlgorithm = 'A128CBC-HS256'
+  ..addRecipient(JsonWebKey.fromJson(rsaJwk), algorithm: 'RSA1_5');
 
-  // set the content
-  builder.stringContent = "This is my bigest secret";
-
-  // set some protected header
-  builder.setProtectedHeader("createdAt", new DateTime.now().toIso8601String());
-
-  // add a key to encrypt the Content Encryption Key
-  var jwk = new JsonWebKey.fromJson(
-    {
-      "kty": "RSA",
-      "n": "sXchDaQebHnPiGvyDOAT4saGEUetSyo9MKLOoWFsueri23bOdgWp4Dy1Wl"
-          "UzewbgBHod5pcM9H95GQRV3JDXboIRROSBigeC5yjU1hGzHHyXss8UDpre"
-          "cbAYxknTcQkhslANGRUZmdTOQ5qTRsLAt6BTYuyvVRdhS8exSZEy_c4gs_"
-          "7svlJJQ4H9_NxsiIoLwAEk7-Q3UXERGYw_75IDrGA84-lA_-Ct4eTlXHBI"
-          "Y2EaV7t7LjJaynVJCpkv4LKjTTAumiGUIuQhrNhZLuF_RJLqHpM2kgWFLU"
-          "7-VTdL1VbC2tejvcI2BlMkEpk1BzBZI0KQB0GaDWFLN-aEAw3vRw",
-      "e": "AQAB",
-      "d": "VFCWOqXr8nvZNyaaJLXdnNPXZKRaWCjkU5Q2egQQpTBMwhprMzWzpR8Sxq"
-          "1OPThh_J6MUD8Z35wky9b8eEO0pwNS8xlh1lOFRRBoNqDIKVOku0aZb-ry"
-          "nq8cxjDTLZQ6Fz7jSjR1Klop-YKaUHc9GsEofQqYruPhzSA-QgajZGPbE_"
-          "0ZaVDJHfyd7UUBUKunFMScbflYAAOYJqVIVwaYR5zWEEceUjNnTNo_CVSj"
-          "-VvXLO5VZfCUAVLgW4dpf1SrtZjSt34YLsRarSb127reG_DUwg9Ch-Kyvj"
-          "T1SkHgUWRVGcyly7uvVGRSDwsXypdrNinPA4jlhoNdizK2zF2CWQ",
-      "p": "9gY2w6I6S6L0juEKsbeDAwpd9WMfgqFoeA9vEyEUuk4kLwBKcoe1x4HG68"
-          "ik918hdDSE9vDQSccA3xXHOAFOPJ8R9EeIAbTi1VwBYnbTp87X-xcPWlEP"
-          "krdoUKW60tgs1aNd_Nnc9LEVVPMS390zbFxt8TN_biaBgelNgbC95sM",
-      "q": "uKlCKvKv_ZJMVcdIs5vVSU_6cPtYI1ljWytExV_skstvRSNi9r66jdd9-y"
-          "BhVfuG4shsp2j7rGnIio901RBeHo6TPKWVVykPu1iYhQXw1jIABfw-MVsN"
-          "-3bQ76WLdt2SDxsHs7q7zPyUyHXmps7ycZ5c72wGkUwNOjYelmkiNS0",
-      "dp": "w0kZbV63cVRvVX6yk3C8cMxo2qCM4Y8nsq1lmMSYhG4EcL6FWbX5h9yuv"
-          "ngs4iLEFk6eALoUS4vIWEwcL4txw9LsWH_zKI-hwoReoP77cOdSL4AVcra"
-          "Hawlkpyd2TWjE5evgbhWtOxnZee3cXJBkAi64Ik6jZxbvk-RR3pEhnCs",
-      "dq": "o_8V14SezckO6CNLKs_btPdFiO9_kC1DsuUTd2LAfIIVeMZ7jn1Gus_Ff"
-          "7B7IVx3p5KuBGOVF8L-qifLb6nQnLysgHDh132NDioZkhH7mI7hPG-PYE_"
-          "odApKdnqECHWw0J-F0JWnUd6D2B_1TvF9mXA2Qx-iGYn8OVV1Bsmp6qU",
-      "qi": "eNho5yRBEBxhGBtQRww9QirZsB66TrfFReG_CcteI1aCneT0ELGhYlRlC"
-          "tUkTRclIfuEPmNsNDPbLoLqqCVznFbvdB7x-Tl-m0l_eFTj2KiqwGqE9PZ"
-          "B9nNTwMVvH3VRRSLWACvPnSiwP8N5Usy-WRXS-V7TbpxIhvepTfE0NNo"
-    },
-  );
-  builder.addRecipient(jwk, algorithm: "RSA1_5");
-
-  // set the content encryption algorithm to use
-  builder.encryptionAlgorithm = "A128CBC-HS256";
-
-  // build the jws
-  var jwe = builder.build();
-
-  // output the compact serialization
-  print("jwe compact serialization: ${jwe.toCompactSerialization()}");
-
-  // output the json serialization
-  print("jwe json serialization: ${jwe.toJson()}");
-}
+final jwe = builder.build();
+print(jwe.toCompactSerialization());
 ```
 
-
-### Decode and verify and validate a JWT
+### Verify and validate a JWT
 
 ```dart
-main() async {
-  var encoded = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9."
-      "eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFt"
-      "cGxlLmNvbS9pc19yb290Ijp0cnVlfQ."
-      "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+// Verifies a JWT inside a JWS or JWE. Fails if the signature or key doesn't match.
+final jwt = await JsonWebToken.decodeAndVerify(encoded, keyStore);
 
-  // decode the jwt, note: this constructor can only be used for JWT inside JWS
-  // structures
-  var jwt = new JsonWebToken.unverified(encoded);
-
-  // output the claims
-  print("claims: ${jwt.claims}");
-
-  // create key store to verify the signature
-  var keyStore = new JsonWebKeyStore()
-    ..addKey(new JsonWebKey.fromJson({
-      "kty": "oct",
-      "k":
-          "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
-    }));
-
-  var verified = await jwt.verify(keyStore);
-  print("verified: $verified");
-
-  // alternatively, create and verify the JsonWebToken together, this is also
-  // applicable for JWT inside JWE
-  jwt = await JsonWebToken.decodeAndVerify(encoded, keyStore);
-
-  // validate the claims
-  var violations = jwt.claims.validate(issuer: Uri.parse("alice"));
-  print("violations: $violations");
-}
+// Checks exp, iss and so on. An empty result means the claims are valid.
+final violations = jwt.claims.validate(issuer: Uri.parse('alice'));
 ```
 
+`JsonWebToken.unverified(encoded)` decodes a JWT inside a JWS without checking the signature.
 
 ### Create a JWT
 
 ```dart
+final expiry = DateTime.now().add(const Duration(hours: 4));
+final claims = JsonWebTokenClaims.fromJson({
+  'exp': expiry.millisecondsSinceEpoch ~/ 1000,
+  'iss': 'alice',
+});
 
-main() async {
-  var claims = new JsonWebTokenClaims.fromJson({
-    "exp": new Duration(hours: 4).inSeconds,
-    "iss": "alice",
-  });
+final builder = JsonWebSignatureBuilder()
+  ..jsonContent = claims.toJson()
+  ..addRecipient(JsonWebKey.fromJson(signingJwk), algorithm: 'HS256');
 
-  // create a builder, decoding the JWT in a JWS, so using a
-  // JsonWebSignatureBuilder
-  var builder = new JsonWebSignatureBuilder();
-
-  // set the content
-  builder.jsonContent = claims.toJson();
-
-  // add a key to sign, can only add one for JWT
-  builder.addRecipient(
-      new JsonWebKey.fromJson({
-        "kty": "oct",
-        "k":
-            "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
-      }),
-      algorithm: "HS256");
-
-  // build the jws
-  var jws = builder.build();
-
-  // output the compact serialization
-  print("jwt compact serialization: ${jws.toCompactSerialization()}");
-}
+print(builder.build().toCompactSerialization());
 ```
 
+A JWT can only have one signing recipient.
 
-## Features and bugs
+## Related packages
 
-Please file feature requests and bugs at the [issue tracker][tracker].
+- [`crypto_keys_plus`](https://pub.dev/packages/crypto_keys_plus) provides the key and algorithm primitives.
+- [`x509_plus`](https://pub.dev/packages/x509_plus) parses X.509 certificates for `x5c` keys.
 
-[tracker]: https://github.com/Bdaya-Dev/jose/issues
+## Issues
 
-
-## Sponsor
-
-Creating and maintaining this package takes a lot of time. If you like the result, please consider to [:heart: sponsor](https://github.com/sponsors/rbellens). 
-With your support, I will be able to further improve and support this project.
-Also, check out my other dart packages at [pub.dev](https://pub.dev/packages?q=publisher%3Aappsup.be).
-
+File bugs and feature requests on the [oidc issue tracker](https://github.com/Bdaya-Dev/oidc/issues). If a bug is in the original package too, say so and we will consider sending a fix upstream.
