@@ -42,6 +42,10 @@ Apart from the discovery document, both constructors take the same parameters. `
 
 An optional string that names this manager. Leave it out when your app has one manager. If you run more than one, give each a unique, stable `id`; see [Multiple managers](oidc-multiple-managers.md).
 
+##### Constructing multiple user managers
+
+This section moved to [Multiple managers](oidc-multiple-managers.md).
+
 #### clientCredentials
 
 An `OidcClientAuthentication` describes [how the client authenticates with the identity provider](https://openid.net/specs/openid-connect-core-1_0.html#ClientAuthentication), which has the following constructors:
@@ -104,7 +108,9 @@ you can use [![package:jose_plus][jose_plus_image]][jose_plus_link] to help you.
         clientId: 'my_client_id',
       ),
       httpClient: mtlsClient,
-      store: OidcDefaultStore(),
+      store: OidcDefaultStore(
+        secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
+      ),
       settings: OidcUserManagerSettings(
         redirectUri: redirectUri,
         // Use the provider's `mtls_endpoint_aliases` when it publishes them.
@@ -124,7 +130,7 @@ you can use [![package:jose_plus][jose_plus_image]][jose_plus_link] to help you.
 An instance of `OidcStore`. Three stores are available, depending on your use case:
 
 1. `OidcMemoryStore` from [package:oidc_core](oidc_core.md). It keeps the auth state in memory, which suits CLI apps and tests.
-2. `OidcDefaultStore` from [package:oidc_default_store](oidc_default_store.md). It persists the auth state on disk, or in `localStorage` on web, and encrypts the data where it can.
+2. `OidcDefaultStore` from [package:oidc_default_store](oidc_default_store.md). It persists the auth state on disk, or in `localStorage` on web, and encrypts tokens only when you pass a `FlutterSecureStorage` instance; otherwise they are stored unencrypted.
 3. `OidcWebStore` from [package:oidc_web_core](oidc_web_core.md). It persists the auth state in `localStorage` or `sessionStorage` on web.
 
 #### settings
@@ -158,33 +164,32 @@ Settings that control the behavior of the instance.
         `OidcClientAuthentication`. The manager registers it as the HS256
         verification key during `init()`. Without a `clientSecret`, an
         HS256-signed id_token cannot be verified and login will fail-closed.
-- `Uri redirectUri`: the redirect uri that was configured with the provider.
-- `Uri? postLogoutRedirectUri`: the post logout redirect uri that was configured with the provider.
-- `Uri? frontChannelLogoutUri`: the uri of the front channel logout flow. this Uri MUST be registered with the OP first. the OP will call this Uri when it wants to logout the user.
-- `Future<String?> Function(OidcToken token) getIdToken`: pass this function to control how an idToken is fetched from a token response. This can be used to trick the user manager into using a JWT `access_token` as an `id_token` for example. 
-- `frontChannelRequestListeningOptions`: the options to use when listening for front channel logout requests.
+- `Uri redirectUri`: the redirect URI you registered with the provider.
+- `Uri? postLogoutRedirectUri`: the post-logout redirect URI you registered with the provider.
+- `Uri? frontChannelLogoutUri`: the URI the provider calls to sign the user out (front-channel logout). Register it with the provider first. Front-channel logout works on web only.
+- `Future<String?> Function(OidcToken token) getIdToken`: pass this function to control how the ID token is read from a token response. For example, you can make the manager treat a JWT `access_token` as the `id_token`.
+- `frontChannelRequestListeningOptions`: the options for listening to front-channel logout requests.
     ```dart
     frontChannelRequestListeningOptions: OidcFrontChannelRequestListeningOptions(
-        //currently only supports web.
+        // Only web is supported.
         web: OidcFrontChannelRequestListeningOptions_Web(
             broadcastChannel: 'oidc_flutter_web/request'
         )
     )
     ```
-> Note that this channel needs to be the same as the one in your [redirect.html](oidc-getting-started.md#web) page.
+> The channel name must match the one in your [redirect.html](oidc-getting-started.md#web) page.
 
 
-- `Duration expiryTolerance`: also known as clock skew, it's a small duration that lengthens the token expiry time, to account for communication delays; default is 1 minute.
+- `Duration expiryTolerance`: also known as clock skew. It lengthens the token expiry time slightly to account for communication delays. The default is 1 minute.
 
 - `Duration? Function(OidcToken token)? refreshBefore`: a function that controls how you want the automatic refresh_token handling to work.
-    you receive a token, and you decide for it how early the token gets refreshed.
-    for example:
+    It receives a token and returns how early to refresh it. For example:
     - if `Duration.zero` is returned, the token gets refreshed once it's expired.
     - if `null` is returned, automatic refresh is disabled.
 
-    by default, this is a function that returns `Duration(minutes: 1)` for every token, which means that all tokens are refreshed 1 minute before they expire.
+    By default it returns `Duration(minutes: 1)` for every token, so tokens are refreshed 1 minute before they expire.
 
-- `Duration? Function(OidcTokenResponse tokenResponse)? getExpiresIn`: a function that overrides a token's expires_in value, it's not recommended to change this, since it's only used for testing.
+- `Duration? Function(OidcTokenResponse tokenResponse)? getExpiresIn`: a function that overrides a token's `expires_in` value. It exists for testing; leave it alone otherwise.
 
 - `OidcSessionManagementSettings sessionManagementSettings`: contains settings for the session management spec:
     - `bool enabled`: (default false) whether to enable checking the session.
@@ -334,7 +339,7 @@ this is used for validating the JWT signature.
 
 ### Initialization
 
-After constructing the manager with the proper settings, you MUST call the `manager.init()` function, which will do the following:
+After constructing the manager with the proper settings, you need to call `manager.init()`. It does the following:
 
 1. If `init()` has already run (the `hasInit` flag), it returns immediately.
 2. It initializes the store you passed (`OidcStore.init()`).
@@ -353,22 +358,22 @@ If you provided the [settings](#settings) earlier, there are no required paramet
 These parameters are also available:
 
 - `originalUri`: mainly used for `samePage` navigation on web; this is the Uri the user will navigate to after they are redirected to the `redirect.html` page
-- `extraStateData`: arbitrary data that you want to persist in the state parameter, note that this MUST be json serializable.
+- `extraStateData`: arbitrary data that you want to persist in the state parameter, it must be JSON serializable.
 - `idTokenHintOverride`: pass an `id_token_hint`.
 - `includeIdTokenHintFromCurrentUser`: if true, will include the current `id_token` as the `idTokenHint` parameter.
 > Note that this is ignored if `idTokenHintOverride` is assigned.
-- if you pass `options` here and at the [settings](#settings), they WILL NOT get merged, and the options from the login request takes precedence. 
+- if you pass `options` here and at the [settings](#settings), they aren't merged, and the options from the login request take precedence. 
 - `extraParameters`: extra parameters that will get passed to the auth server as part of the request.
-    These ARE merged with `settings.extraAuthenticationParameters`.
+    These are merged with `settings.extraAuthenticationParameters`.
 
-- `extraTokenParameters`: extra parameters that will get passed to the auth server when making the token request. These ARE merged with `settings.extraTokenParameters`.
-- `extraTokenHeaders`: extra parameters that will get passed to the auth server when making the token request. These ARE merged with `settings.extraTokenHeaders`.
+- `extraTokenParameters`: extra parameters that will get passed to the auth server when making the token request. These are merged with `settings.extraTokenParameters`.
+- `extraTokenHeaders`: extra parameters that will get passed to the auth server when making the token request. These are merged with `settings.extraTokenHeaders`.
 
 #### loginImplicitFlow
 
-Same parameters as `loginAuthorizationCodeFlow`, but you MUST specify the `responseType`.
+Same parameters as `loginAuthorizationCodeFlow`, but you must specify the `responseType`.
 
-possible values are in `OidcConstants_AuthorizationEndpoint_ResponseType`:
+Possible values are in `OidcConstants_AuthorizationEndpoint_ResponseType`:
 
 - `idToken`
 - `token`
@@ -614,7 +619,7 @@ static Future<OidcEndSessionResponse?> getPlatformEndSessionResponse({
 /// [listenTo] parameter determines which path should be listened for to receive
 /// the request.
 ///
-/// on Windows, Linux and macOS this starts a server on the same port.
+/// Web only. On other platforms this returns an empty stream.
 static Stream<OidcFrontChannelLogoutIncomingRequest> listenToFrontChannelLogoutRequests({
     required Uri listenTo,
     OidcFrontChannelRequestListeningOptions options = const OidcFrontChannelRequestListeningOptions(),

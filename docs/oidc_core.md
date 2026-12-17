@@ -288,6 +288,14 @@ Manages token events.
 
 Load a token, then watch its `expiring` and `expired` streams.
 
+## Issuer discovery with WebFinger
+
+`OidcEndpoints.getIssuerViaWebFinger('joe@example.com')` finds the issuer for an identifier such as an email address or account URI ([OpenID Connect Discovery §2](https://openid.net/specs/openid-connect-discovery-1_0.html#IssuerDiscovery)). It normalizes the identifier first (`OidcUtils.normalizeWebFingerIdentifier`), only talks over HTTPS, and filters the `links` by `rel` on the client.
+
+- Resolve the identifier to an issuer first, then pass that issuer to `OidcUserManager`. The manager doesn't run WebFinger for you.
+- Treat the result as a hint. The manager checks that the discovery document's `issuer` matches it.
+- Internationalized host names aren't supported. Convert them to their punycode A-label ([RFC 5891](https://www.rfc-editor.org/rfc/rfc5891)) before calling, or normalization throws.
+
 ## OidcEndpoints
 
 Static methods for implementing parts of the OIDC spec yourself. These are the most common:
