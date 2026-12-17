@@ -26,6 +26,12 @@ class OidcWebCore {
   /// monitor's iframe stays individually identifiable in devtools.
   static int _nextSessionMonitorIframeId = 0;
 
+  /// Suffix source for per-flow popup window names and silent-renew iframe
+  /// ids. Several managers (one per identity provider) can run flows at once;
+  /// a shared name/id would make the second flow renavigate the first one's
+  /// popup, or delete its iframe.
+  static int _nextFlowId = 0;
+
   /// Version of the structured redirect wire protocol understood by this
   /// consumer and emitted by the bundled `redirect.html` template.
   ///
@@ -146,10 +152,6 @@ class OidcWebCore {
     required String iframeId,
     bool appendToDocument = true,
   }) {
-    final prev = window.document.getElementById(iframeId);
-    if (prev != null) {
-      prev.remove();
-    }
     final res = (window.document.createElement('iframe') as HTMLIFrameElement)
       ..id = iframeId
       ..width = '0'
@@ -333,15 +335,20 @@ class OidcWebCore {
           return res;
 
         case OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame:
-          const iframeId = 'oidc-redirect-iframe';
-          final iframe = _createHiddenIframe(iframeId: iframeId);
+          final iframe = _createHiddenIframe(
+            iframeId: 'oidc-redirect-iframe-${_nextFlowId++}',
+          );
           iframe.src = uri.toString();
           final emptyUri = Uri();
-          final res = await c.future.timeout(
-            options.hiddenIframeTimeout,
-            onTimeout: () => emptyUri,
-          );
-          iframe.remove();
+          final Uri res;
+          try {
+            res = await c.future.timeout(
+              options.hiddenIframeTimeout,
+              onTimeout: () => emptyUri,
+            );
+          } finally {
+            iframe.remove();
+          }
           if (res == emptyUri) {
             return null;
           }
@@ -361,7 +368,7 @@ class OidcWebCore {
       ),
       OidcPlatformSpecificOptions_Web_NavigationMode.popup => window.open(
         '',
-        'oidc_auth_popup',
+        'oidc_auth_popup_${_nextFlowId++}',
         _calculatePopupOptions(options),
       ),
       _ => null,

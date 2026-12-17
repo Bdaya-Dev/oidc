@@ -115,12 +115,6 @@ void main() {
     test(
       'returns null when the hidden iframe times out with no response',
       () async {
-        // Pre-seed a stale element under the redirect-iframe id so
-        // `_createHiddenIframe` takes its "remove the previous one" branch.
-        web.document.body!.append(
-          web.document.createElement('iframe')..id = 'oidc-redirect-iframe',
-        );
-
         final options = OidcPlatformSpecificOptions_Web(
           navigationMode:
               OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame,
@@ -135,8 +129,75 @@ void main() {
           const {},
         );
         expect(resp, isNull);
+        expect(_redirectIframes(), isEmpty);
       },
     );
+
+    test('removes its iframe once the flow resolves', () async {
+      const channelName = 'flows-hidden-iframe-cleanup';
+      final options = OidcPlatformSpecificOptions_Web(
+        navigationMode:
+            OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame,
+        broadcastChannel: channelName,
+      );
+      final future = core.getAuthorizationResponse(
+        _authMetadata(),
+        _authRequest(state: 'st-cleanup', prompt: const ['none']),
+        options,
+        const {},
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(_redirectIframes(), hasLength(1));
+
+      final channel = web.BroadcastChannel(channelName);
+      // ignore: unnecessary_lambdas
+      addTearDown(() => channel.close());
+      channel.postMessage(
+        'https://app.example.com/cb?state=st-cleanup&code=c'.toJS,
+      );
+      await future.timeout(const Duration(seconds: 8));
+      expect(_redirectIframes(), isEmpty);
+    });
+
+    test('concurrent hiddenIFrame flows from different managers (distinct '
+        'state, shared broadcast channel) each resolve to their own '
+        "response and do not delete each other's iframe", () async {
+      const channelName = 'flows-hidden-concurrent';
+      final options = OidcPlatformSpecificOptions_Web(
+        navigationMode:
+            OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame,
+        broadcastChannel: channelName,
+        hiddenIframeTimeout: const Duration(seconds: 5),
+      );
+      final a = core.getAuthorizationResponse(
+        _authMetadata(),
+        _authRequest(state: 'st-a', prompt: const ['none']),
+        options,
+        const {},
+      );
+      final b = core.getAuthorizationResponse(
+        _authMetadata(),
+        _authRequest(state: 'st-b', prompt: const ['none']),
+        options,
+        const {},
+      );
+      await Future<void>.delayed(Duration.zero);
+      final ids = _redirectIframes().map((e) => e.id).toSet();
+      expect(ids, hasLength(2));
+
+      final channel = web.BroadcastChannel(channelName);
+      // ignore: unnecessary_lambdas
+      addTearDown(() => channel.close());
+      channel
+        ..postMessage('https://app.example.com/cb?state=st-b&code=code-b'.toJS)
+        ..postMessage('https://app.example.com/cb?state=st-a&code=code-a'.toJS);
+
+      final respA = await a.timeout(const Duration(seconds: 8));
+      final respB = await b.timeout(const Duration(seconds: 8));
+      expect(respA?.code, 'code-a');
+      expect(respB?.code, 'code-b');
+      expect(_redirectIframes(), isEmpty);
+    });
 
     test('throws when hiddenIFrame is used without a "none" prompt', () async {
       final options = OidcPlatformSpecificOptions_Web(
@@ -206,6 +267,31 @@ void main() {
           win.close();
         }
       }
+    });
+
+    test('each prepared popup gets a distinct window name, so a second '
+        "manager's popup never renavigates the first one's window", () {
+      const options = OidcPlatformSpecificOptions_Web(
+        navigationMode: OidcPlatformSpecificOptions_Web_NavigationMode.popup,
+      );
+      final first = core.prepareForRedirectFlow(options);
+      final second = core.prepareForRedirectFlow(options);
+      final windows = [
+        for (final prep in [first, second])
+          if (prep['web_window'] case final web.Window w) w,
+      ];
+      addTearDown(() {
+        for (final w in windows) {
+          if (!w.closed) w.close();
+        }
+      });
+      if (windows.length < 2) {
+        markTestSkipped('window.open returned null (no user gesture).');
+        return;
+      }
+      expect(windows[0], isNot(same(windows[1])));
+      expect(windows[0].name, isNot(windows[1].name));
+      expect(windows[0].name, startsWith('oidc_auth_popup_'));
     });
 
     test('full popup/newPage flow via a prepared window (skips when the '
@@ -785,6 +871,17 @@ void main() {
       },
     );
   });
+}
+
+/// All hidden silent-renew iframes currently in the DOM (unique id per flow,
+/// so matched by prefix).
+List<web.Element> _redirectIframes() {
+  final nodeList = web.document.querySelectorAll(
+    'iframe[id^="oidc-redirect-iframe"]',
+  );
+  return [
+    for (var i = 0; i < nodeList.length; i++) nodeList.item(i)! as web.Element,
+  ];
 }
 
 /// All hidden `check_session_iframe`s currently owned by some
