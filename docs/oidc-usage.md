@@ -36,24 +36,11 @@ you have two ways to construct it, depending on the availability of the [Discove
     );
     ```
 
-aside from the discovery document, both constructors share the same parameters:
+Apart from the discovery document, both constructors take the same parameters. `clientCredentials`, `store` and `settings` are required; `httpClient`, `keyStore` and `id` are optional.
 
-#### Constructing multiple user managers
+#### id
 
-If you want to support multiple identity providers, you can construct multiple `OidcUserManager` instances, each with its own discovery document and `id`.
-
-```dart
-final googleManager = OidcUserManager.lazy(
-    id: 'google',
-    discoveryDocumentUri: Uri.parse('https://accounts.google.com/.well-known/openid-configuration'),
-    //...other parameters.
-);
-final microsoftManager = OidcUserManager.lazy(
-    id: 'microsoft',
-    discoveryDocumentUri: Uri.parse('https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration'),
-    //...other parameters.
-);
-```
+An optional string that names this manager. Leave it out when your app has one manager. If you run more than one, give each a unique, stable `id`; see [Multiple managers](oidc-multiple-managers.md).
 
 #### clientCredentials
 
@@ -184,7 +171,7 @@ settings to control the behavior of the instance.
         )
     )
     ```
-> Note that this channel needs to be the same as the one in your [redirect.html](oidc-getting-started.md/#web) page.
+> Note that this channel needs to be the same as the one in your [redirect.html](oidc-getting-started.md#web) page.
 
 
 - `Duration expiryTolerance`: also known as clock skew, it's a small duration that lengthens the token expiry time, to account for communication delays; default is 1 minute.
@@ -203,53 +190,44 @@ settings to control the behavior of the instance.
     - `bool enabled`: (default false) whether to enable checking the session.
     - `Duration interval`: (default 5 seconds) how often to check the current user session.
     - `bool stopIfErrorReceived`: (default true) whether to stop checking the current user session if the OP sends an `error` message.
-    - `Duration endSessionConfirmationTimeout`: (default 10 seconds) how long the one-off post-logout `check_session_iframe` probe waits for the OP's answer before reporting `timedOut` (see [Confirming logout at the OP](#confirming-logout-at-the-op-session-management)). It never delays logout itself.
+    - `Duration endSessionConfirmationTimeout`: (default 10 seconds) how long the one-off post-logout `check_session_iframe` probe waits for the OP's answer before reporting `timedOut` (see [Confirming logout](oidc-session-management.md#confirming-logout-at-the-provider)). It never delays logout itself.
 
-- `OidcPlatformSpecificOptions? options`: platform specific options to control auth requests:
-    - `bool allowInsecureConnections`: Whether to allow non-HTTPS endpoints; for `android` 🤖 platform only.
-    - `OidcAppAuthExternalUserAgent externalUserAgent`: Selects the strategy for opening external browser in ios📱and macos 💻:
-        - `asWebAuthenticationSession` (default)
-            Uses the [ASWebAuthenticationSession](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession) APIs where possible.
-            
-            This is the default for macOS and iOS 12 and above. On iOS 11, it will
-            use [SFAuthenticationSession](https://developer.apple.com/documentation/safariservices/sfauthenticationsession)
-            instead.
-            
-            Behind the scenes, the plugin makes use of the default external user-agent
-            provided by the AppAuth iOS SDK. This will use the best user-agent
-            available on the device. Specifically, on iOS it will use [OIDExternalUserAgentIOS](https://openid.github.io/AppAuth-iOS/docs/latest/interface_o_i_d_external_user_agent_i_o_s.html)
-            and on macOS it will use [OIDExternalUserAgentMac](https://openid.github.io/AppAuth-iOS/docs/latest/interface_o_i_d_external_user_agent_mac.html).
-            
-            Using this follows the best practices on using the appropriate native APIs
-            based on the OS version.
-        - `ephemeralAsWebAuthenticationSession`: 
-            Indicates a preference in using an ephemeral sessions by using the [ASWebAuthenticationSession](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession) APIs where possible.
-            This is only applicable to macOS and iOS 12 and above. On these platforms, the session will not share browser data with user's normal browser session and does not keep the cache.
+- `OidcPlatformSpecificOptions? options`: options that control how the auth request is launched. `OidcPlatformSpecificOptions` has one field per platform (`android`, `ios`, `macos`, `web`, `windows`, `linux`), and each has working defaults, so set only the ones you want to change. Passing `options` to a `login*` or `logout` call overrides the value here; the two aren't merged.
 
-            Like `asWebAuthenticationSession`, it fallback to use [SFAuthenticationSession](https://developer.apple.com/documentation/safariservices/sfauthenticationsession)
-            on iOS 11 where there's no support for ephemeral sessions.
-        - `sfSafariViewController`: 
-            Uses the [SFSafariViewController](https://developer.apple.com/documentation/safariservices/sfsafariviewcontroller) APIs. This does not share browser data with the user's normal browser session but keeps the cache.
+    ```dart
+    options: const OidcPlatformSpecificOptions(
+      android: OidcNativeOptionsAndroid(ephemeralBrowsing: true),
+      ios: OidcNativeOptionsApple(prefersEphemeralWebBrowserSession: true),
+    ),
+    ```
 
-            This is only applicable to iOS. On macOS, it will use the same behavior as         `asWebAuthenticationSession`.
-            One reason for using this is when applications trigger an end session request but wants to avoid the prompt that would have appeared when the [ASWebAuthenticationSession](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession) APIs are used. 
-
-            In this case, there's concern that the system-generated prompt would confuse the user as they are trying to sign out but the prompt states that it's taking the user through a sign-in flow.
-
-            Note that as this does not follow the best practices on using the appropriate native APIs based on the OS version, developers should use this at their own discretion.
-        
-    - Native options: these are options that apply to desktop 🖥️ platforms (linux $$+ windows) that use [loopback interface redirection](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3), to customize how the server responds to redirect responses:
-        - `String? successfulPageResponse`: What to return if a URI is matched
-        - `String? methodMismatchResponse`: What to return if a method other than `GET` is requested.
-        - `String? notFoundResponse`: What to return if a different path is used.
-    - Web 🌐 options:
-        - `OidcPlatformSpecificOptions_Web_NavigationMode navigationMode`: how the auth request is launched; possible values are:
-            - `samePage`: NOT RECOMMENDED; since you have to reload your app and lose current ui state.
-            - `newPage`: RECOMMENDED, navigates in a new tab.
-            - `popup`: NOT RECOMMENDED; since some browsers block popups.
-> you can also pass `popupWidth` and `popupHeight` to control the popup window dimensions.
-        - `String broadcastChannel`: The broadcast channel to use when receiving messages from the browser; defaults to: `oidc_flutter_web/redirect`
-> Note: This MUST be the same as the one in your  [redirect.html](oidc-getting-started.md/#web) page.
+    - **Android**, `OidcNativeOptionsAndroid`:
+        - `useAuthTab`: `OidcAuthTabMode.auto` (default) uses the Auth Tab API when the browser supports it (Chrome 137 or newer) and a Custom Tab otherwise. `force` always uses Auth Tab and fails when it's unavailable. `never` always uses a Custom Tab.
+        - `ephemeralBrowsing` (default `false`): ask for a private session that doesn't share cookies. Ignored when the browser doesn't support it.
+        - `flowTimeoutSeconds` (default `null`, no timeout): cancel the flow if no redirect arrives in time. Mainly useful for CI and unattended runs.
+        - Appearance of the Custom Tab: `colorSchemes`, `shareState`, `showTitle`, `urlBarHidingEnabled`, `closeButtonPosition`, `partialCustomTabs` (a bottom-sheet tab), and `rawIntentExtras` for serializable extras the plugin forwards to the intent.
+        - `allowInsecureConnections` has no effect on the default Custom Tabs transport, because the browser decides what TLS to accept.
+        - `preferredBrowserPackages` and `warmup` are declared but not wired up yet; setting them does nothing today.
+    - **iOS and macOS**, `OidcNativeOptionsApple` (set on `ios` and `macos` separately):
+        - `prefersEphemeralWebBrowserSession` (default `false`): use a private `ASWebAuthenticationSession` that doesn't share cookies with Safari.
+        - `callbackMode`: `OidcAppleCallbackMode.auto` (default) picks a custom-scheme or HTTPS callback from your `redirect_uri`. `customScheme` and `https` force one; `https` needs an Associated Domains entitlement and iOS 17.4 or macOS 14.4.
+        - `additionalHeaderFields`: extra headers for the first authorization request (iOS 17.4 and macOS 14.4 or newer; ignored before that).
+        - `flowTimeoutSeconds`: same as on Android. Useful on simulators, where the redirect may never arrive.
+        - `navigationMode` (macOS only; iOS ignores it): `OidcAppleNavigationMode.asWebAuthenticationSession` (default) or `loopbackSystemBrowser`, which opens the default browser and catches a `http://127.0.0.1:{port}` redirect the way Windows and Linux do. With `loopbackSystemBrowser`, `successfulPageResponse`, `methodMismatchResponse` and `notFoundResponse` work as described below.
+        - `rawSessionOptions` is declared but not read yet.
+    - **Windows and Linux**, `OidcPlatformSpecificOptions_Native` (these platforms use a [loopback redirect](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3); see [Getting started](oidc-getting-started.md#windows-and-linux)):
+        - `String? successfulPageResponse`: the HTML the browser shows once the redirect is received.
+        - `String? methodMismatchResponse`: what to return for a request that isn't `GET`.
+        - `String? notFoundResponse`: what to return for a request to a different path.
+        - `int? flowTimeoutSeconds`: stop waiting for the redirect after this many seconds. Without it, the flow waits until the redirect arrives.
+    - **Web**, `OidcPlatformSpecificOptions_Web`:
+        - `navigationMode`:
+            - `newPage` (default, recommended): opens a new tab.
+            - `popup`: opens a popup window. Not recommended, because some browsers block popups. `popupWidth` and `popupHeight` set its size.
+            - `samePage`: navigates the current tab. Not recommended: your app reloads and loses its UI state.
+            - `hiddenIFrame`: loads the request in a hidden iframe. For silent `prompt=none` renewal only; `hiddenIframeTimeout` (default 10 seconds) bounds the wait.
+        - `String broadcastChannel`: the channel the app listens on for the redirect page's message; defaults to `oidc_flutter_web/redirect`. It must match the channel in your [redirect.html](oidc-getting-started.md#web).
+        - `int? flowTimeoutSeconds`: for `popup` and `newPage`, fail with an `OidcException` after this many seconds if no redirect comes back.
 
 ##### Hooks
 
@@ -404,7 +382,7 @@ and any combination of them.
 #### loginPassword
 
 you only need to provide the `username` and the `password`.
-you can also pass `scopeOverride` to override the scopes from `settings.scopes`.
+you can also pass `scopeOverride` to override the scopes from `settings.scope`.
 
 ### Logout
 
@@ -432,21 +410,9 @@ This can be done by calling `logout` with the following optional parameters:
 - `options`: platform-specific navigation options, which are the same as `settings.options`.
 - `extraParameters`: extra parameters to pass to the logout request.
 
-### Session Management
+### Session management
 
-[OpenID Connect Session Management 1.0](https://openid.net/specs/openid-connect-session-1_0.html) lets the RP poll whether the user's session at the OP is still alive, by embedding `check_session_iframe` in a frame it controls and reading back the OP's `postMessage` answer ("unchanged" / "changed" / "error"). `package:oidc` implements this **on web only** — this is a deliberate, permanent scoping decision, not a gap awaiting a native implementation:
-
-!!! Note
-    On native platforms (Android, iOS, macOS, Linux, Windows), [RFC 8252 §8.12](https://datatracker.ietf.org/doc/html/rfc8252#section-8.12) requires login to run in an **external** user-agent (the system browser), never an embedded WebView — so the app has no browser surface of its own to host `check_session_iframe` in. And even an app-controlled WebView created purely to poll the session would not work around this: [OpenID Connect Session Management 1.0 §3.2](https://openid.net/specs/openid-connect-session-1_0.html#RPiframe) computes the answer from the OP session **cookie** held by whichever user-agent is loading the iframe, and that cookie lives in the EXTERNAL browser the §8.12 login happened in — a separate, freshly-created WebView carries no such cookie and could only ever report "changed".
-
-    Detect a session that ended at the OP on native platforms through other signals instead:
-
-    - `OidcTokenRefreshFailedEvent` on `manager.events()` — a terminal automatic token-refresh failure (e.g. `invalid_grant`) surfaces the next time the token is refreshed.
-    - `OidcUserInfoFailedEvent` on `manager.events()` — a `401` from the userinfo endpoint surfaces the next time it's called.
-    - Front-Channel Logout / Back-Channel Logout, if your OP can push the logout to the app directly.
-    - [OpenID Connect Native SSO for Mobile Apps](https://openid.net/specs/openid-connect-native-sso-1_0.html), if several apps from the same vendor need to share a signed-out state.
-
-    None of these are instant the way `check_session_iframe` polling is on web — they surface on the *next* token use, not the moment the OP session actually ends.
+On web, the manager can poll the provider's `check_session_iframe` ([OpenID Connect Session Management 1.0](https://openid.net/specs/openid-connect-session-1_0.html)) and react when the user's session at the provider ends. Turn it on with `sessionManagementSettings.enabled`. It's web-only by design; on Android, iOS, macOS, Windows and Linux you detect an ended session through other signals. [Session management](oidc-session-management.md) covers how it works, why it's web-only, and what to use on native.
 
 ### Listening to currentUser changes
 
@@ -487,32 +453,9 @@ manager.events().listen((event) {
 });
 ```
 
-#### Confirming logout at the OP (Session Management)
+#### Confirming logout at the OP (session management)
 
-When session management is enabled (`sessionManagementSettings.enabled`), the OP advertises a `check_session_iframe`, and the signed-in session has a `session_state`, `logout()` asks the OP's `check_session_iframe` once more about the session it just ended, after the OP's end-session response arrives (including a web `samePage` logout resumed on the reloaded page). The answer is reported as an `OidcEndSessionConfirmationEvent`:
-
-| `outcome` | meaning |
-| --- | --- |
-| `changed` | the expected answer after a successful logout, but not proof of it (see below). |
-| `unchanged` | the OP still considers the session alive, so the OP-side logout did not take, e.g. the End-User declined to log out of the OP ([RP-Initiated Logout 1.0 §2](https://openid.net/specs/openid-connect-rpinitiated-1_0.html#RPLogout) lets the OP ask). This app is still logged out locally. |
-| `error` | the OP iframe answered `error` (or an unknown value), or the probe failed. |
-| `timedOut` | no answer within `sessionManagementSettings.endSessionConfirmationTimeout`. |
-
-Only `unchanged` is a reliable signal. `changed` also shows up when the logout did not happen: when the browser blocks third-party cookies or storage (Safari and Firefox block or partition the OP iframe's cookies by default), cookie-based OPs "might then return changed for every single call" ([Session Management 1.0 §5.1](https://openid.net/specs/openid-connect-session-1_0.html#ThirdPartyContent)), and changes to unrelated sessions can produce false positives ([§3.2](https://openid.net/specs/openid-connect-session-1_0.html#OPiframe)).
-
-The check runs in the background: the user is forgotten and `userChanges()` emits `null` without waiting for it, so the event usually arrives after that. The manager does not act on the outcome (it does not re-authenticate with `prompt=none`, which would sign the user back in); what to do, for example telling the user they are still signed in at the OP, is up to the app. The event is not emitted on platforms without session monitoring (everything except web), or if the manager is disposed or a new session starts before the OP answers.
-
-On web with the `samePage` navigation mode, the end-session response is handled during `init()` on the reloaded page, so the event is emitted there: subscribe to `events()` before calling `init()` to receive it.
-
-```dart
-manager.events().listen((event) {
-  if (event case OidcEndSessionConfirmationEvent(
-    outcome: OidcEndSessionConfirmationOutcome.unchanged,
-  )) {
-    // Logged out of this app, but still signed in at the OP.
-  }
-});
-```
+On web, with session management enabled, `logout()` asks the provider's `check_session_iframe` once whether the session it just ended is really gone, and reports the answer as an `OidcEndSessionConfirmationEvent`. Only an `unchanged` outcome is reliable. See [Confirming logout](oidc-session-management.md#confirming-logout-at-the-provider) for the outcomes and an example.
 
 ### Revoking tokens
 
@@ -656,6 +599,7 @@ static Future<OidcAuthorizeResponse?> getPlatformAuthorizationResponse({
     required OidcProviderMetadata metadata,
     required OidcAuthorizeRequest request,
     OidcPlatformSpecificOptions options = const OidcPlatformSpecificOptions(),
+    Map<String, dynamic> preparationResult = const {},
 });
 
 /// starts the end session flow, and returns the response.
@@ -664,6 +608,7 @@ static Future<OidcAuthorizeResponse?> getPlatformAuthorizationResponse({
 static Future<OidcEndSessionResponse?> getPlatformEndSessionResponse({
     required OidcProviderMetadata metadata,
     required OidcEndSessionRequest request,
+    required Map<String, dynamic> preparationResult,
     OidcPlatformSpecificOptions options = const OidcPlatformSpecificOptions(),
 });
 
@@ -672,7 +617,7 @@ static Future<OidcEndSessionResponse?> getPlatformEndSessionResponse({
 /// [listenTo] parameter determines which path should be listened for to receive
 /// the request.
 ///
-/// on windows/linux/macosx this starts a server on the same prt
+/// on Windows, Linux and macOS this starts a server on the same port.
 static Stream<OidcFrontChannelLogoutIncomingRequest> listenToFrontChannelLogoutRequests({
     required Uri listenTo,
     OidcFrontChannelRequestListeningOptions options = const OidcFrontChannelRequestListeningOptions(),
