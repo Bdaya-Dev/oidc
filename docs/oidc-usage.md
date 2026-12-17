@@ -568,7 +568,7 @@ final userManager = OidcUserManager.lazy(/*...*/);
 await userManager.init();
 await userManager.loginAuthorizationCodeFlow(
     discoveryDocumentOverride: userManager.discoveryDocument.copyWith(
-        authorizationEndpoint: "https://idp.com/register", //change to register url instead of login
+        authorizationEndpoint: Uri.parse('https://idp.com/register'), // the register page instead of login
     )
 );
 ```

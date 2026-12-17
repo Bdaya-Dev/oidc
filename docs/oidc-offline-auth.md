@@ -312,7 +312,7 @@ final manager = OidcUserManager.lazy(
 // - Use network link conditioner tools
 
 // 3. Mocking server failures
-final mockClient = MockClient((request) async {
+final serverErrorClient = MockClient((request) async {
   // Simulate server error
   return http.Response('Server Error', 503);
 });
