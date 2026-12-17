@@ -4,6 +4,17 @@ import 'package:flutter/services.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
+Stream<OidcNativeBrowserEvent>? _sharedNativeEvents;
+
+/// The native event channel is process-wide and a Flutter [EventChannel] keeps
+/// a single handler (the last listener wins, and any cancel tears it down for
+/// everyone), so every manager shares one broadcast stream.
+Stream<OidcNativeBrowserEvent> _nativeEvents() =>
+    _sharedNativeEvents ??= streamNativeEvents()
+        .map(OidcNativeBrowserEvent.fromMap)
+        .where((e) => e != null)
+        .cast<OidcNativeBrowserEvent>();
+
 /// The Android implementation of [OidcPlatform].
 ///
 /// Performs the authorization / end-session browser flow using Android Chrome
@@ -28,10 +39,7 @@ class OidcAndroid extends OidcPlatform {
   final OidcAndroidHostApi _hostApi;
 
   @override
-  Stream<OidcNativeBrowserEvent> nativeBrowserEvents() => streamNativeEvents()
-      .map(OidcNativeBrowserEvent.fromMap)
-      .where((e) => e != null)
-      .cast<OidcNativeBrowserEvent>();
+  Stream<OidcNativeBrowserEvent> nativeBrowserEvents() => _nativeEvents();
 
   @override
   Map<String, dynamic> prepareForRedirectFlow(
