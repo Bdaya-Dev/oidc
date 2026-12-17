@@ -1,10 +1,10 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_darwin/oidc_darwin.dart';
-import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
 const _eventChannelName =
-    'dev.flutter.pigeon.oidc_platform_interface.OidcNativeEventApi.streamNativeEvents';
+    'dev.flutter.pigeon.oidc_platform_interface.OidcNativeEventApi'
+    '.streamNativeEvents';
 
 Future<void> _pump() => Future<void>.delayed(Duration.zero);
 
