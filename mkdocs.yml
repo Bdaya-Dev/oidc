@@ -4,6 +4,8 @@ site_author: 'Bdaya Development'
 docs_dir: docs/
 repo_name: 'bdaya-dev/oidc'
 repo_url: 'https://github.com/bdaya-dev/oidc'
+not_in_nav: |
+    maintainers/*
 nav:
     - 'Introduction': index.md
     - 'package:oidc': 
