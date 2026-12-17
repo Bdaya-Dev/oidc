@@ -26,7 +26,7 @@ final redirectUri = Uri.parse('http://127.0.0.1:${server.port}/callback');
 final responseUri = await responseFuture; // path and query, no host
 ```
 
-`listenForSingleResponse` answers the first request that matches `path`, shows the user a "you can close this tab" page, closes the socket, and returns the request URI. Requests with another path get a 404 and requests with a method other than `GET` or `POST` get a 405, and neither ends the wait. `POST` is accepted for `response_mode=form_post`. When you set `timeout`, a `TimeoutException` is thrown if nothing arrives in time, and the socket is always released.
+`listenForSingleResponse` answers the first request that matches `path`, shows the user a "Please return to the app" page (it redirects to google.com after 10 seconds; override it with `successfulPageResponse`), closes the socket, and returns the request URI. Requests with another path get a 404 and requests with a method other than `GET` or `POST` get a 405, and neither ends the wait. `POST` is accepted for `response_mode=form_post`. When you set `timeout`, a `TimeoutException` is thrown if nothing arrives in time, and the socket is always released.
 
 ## Options
 

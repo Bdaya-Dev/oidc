@@ -44,7 +44,7 @@ Use these instead. None is instant like iframe polling; they fire the next time 
 
 - `OidcTokenRefreshFailedEvent` on `manager.events()`: a terminal automatic-refresh failure such as `invalid_grant`, delivered the next time the token refreshes.
 - `OidcUserInfoFailedEvent` on `manager.events()`: a `401` from the userinfo endpoint, delivered the next time it's called.
-- [Front-channel logout](oidc-usage.md#settings) or back-channel logout, if your provider can push the logout to the app.
+- Back-channel logout, if your provider supports it and you run your own backend that receives it and tells the app. Front-channel logout is web-only in this package: the native implementations don't listen for it.
 - [OpenID Connect Native SSO for Mobile Apps](https://openid.net/specs/openid-connect-native-sso-1_0.html), if several apps from one vendor need to share a signed-out state.
 
 ```dart

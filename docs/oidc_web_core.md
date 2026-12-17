@@ -39,7 +39,7 @@ Register these URLs with your provider.
 
 ## Use the manager
 
-`OidcUserManagerWeb` takes the same arguments as `OidcUserManager` in `package:oidc`, so the [usage guide](oidc-usage.md) applies. See the [example app](https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_web_core/example) for a complete project.
+`OidcUserManagerWeb` takes the same arguments as `OidcUserManager` in `package:oidc`, except `id` (so it supports only one manager per store), so the [usage guide](oidc-usage.md) applies. See the [example app](https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_web_core/example) for a complete project.
 
 1. Create the manager. This one is a public client, so it uses `OidcClientAuthentication.none`. `OidcWebStore` is the web store that doesn't need Flutter (see [OidcWebStore](oidc_web_store.md)).
 

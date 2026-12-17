@@ -53,6 +53,8 @@ In this mode:
 <true/>
 ```
 
+The exact entitlement requirement for binding a `127.0.0.1` listener under the macOS App Sandbox hasn't been re-verified on-device for this release. If you ship a sandboxed build, confirm it against your target macOS version.
+
 ## Migrating from oidc_ios and oidc_macos
 
 This package replaces `oidc_ios` and `oidc_macos`. If you depend on `oidc`, nothing changes. If you depended on either package directly, switch to `oidc_darwin` (or just `oidc`). The `ios` and `macos` fields of `OidcPlatformSpecificOptions` are unchanged.
