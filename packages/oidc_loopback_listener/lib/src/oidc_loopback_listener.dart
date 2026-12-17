@@ -69,10 +69,48 @@ class OidcLoopbackListener {
   /// prevents an unattended flow from hanging forever and leaking the loopback
   /// socket. The bound server is ALWAYS released (success, IO error, and
   /// timeout paths) via the `finally` below.
+  ///
+  /// Flows that request the same non-zero [port] within this isolate are
+  /// queued FIFO: a later flow binds only once the earlier one has released
+  /// its server (completed, timed out, errored, or failed to bind). Without
+  /// this, two managers sharing a fixed redirect port would fail the second
+  /// concurrent bind with a `SocketException`. Port `0` is never queued.
+  ///
+  /// [timeout] only covers the time after this flow has bound, so a queued flow
+  /// is not timed out by another flow's slow login. [serverCompleter]
+  /// completes at bind time, i.e. after any wait in the queue.
   Future<Uri?> listenForSingleResponse({
     Completer<HttpServer>? serverCompleter,
     Duration? timeout,
   }) async {
+    if (port == 0) {
+      return _listen(serverCompleter, timeout);
+    }
+    final previous = _portQueue[port];
+    final release = Completer<void>();
+    final myTurn = release.future;
+    _portQueue[port] = myTurn;
+    try {
+      // `release` only ever completes normally, so an earlier flow's failure
+      // cannot poison this one.
+      await previous;
+      return await _listen(serverCompleter, timeout);
+    } finally {
+      release.complete();
+      if (identical(_portQueue[port], myTurn)) {
+        // Map.remove returns the removed token future; nothing to await.
+        // ignore: unawaited_futures
+        _portQueue.remove(port);
+      }
+    }
+  }
+
+  static final Map<int, Future<void>> _portQueue = {};
+
+  Future<Uri?> _listen(
+    Completer<HttpServer>? serverCompleter,
+    Duration? timeout,
+  ) async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
     if (serverCompleter != null) {
       serverCompleter.complete(server);
