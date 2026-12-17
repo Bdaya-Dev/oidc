@@ -1,5 +1,5 @@
 name: oidc_web_core
-description: dart web package for oidc protocol
+description: Browser OIDC core for Dart web apps, built on package web with no Flutter dependency. Use it directly in non-Flutter web apps, or through oidc.
 version: 1.2.2
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_web_core
 topics: ["oidc", "openidconnect", "oauth", "authentication"]

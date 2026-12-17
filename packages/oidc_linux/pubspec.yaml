@@ -1,5 +1,5 @@
 name: oidc_linux
-description: Linux implementation of the oidc plugin
+description: Linux implementation of the oidc plugin for Flutter desktop apps. Most apps depend on oidc, not this package directly.
 version: 1.0.4
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_linux
 homepage: https://bdaya-dev.github.io/oidc/

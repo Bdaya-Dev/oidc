@@ -1,5 +1,5 @@
 name: oidc_android
-description: Android implementation of the oidc plugin
+description: Android implementation of the oidc plugin, which signs in through Chrome Custom Tabs. Most apps depend on oidc, not this package directly.
 version: 3.0.1
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_android
 homepage: https://bdaya-dev.github.io/oidc/
