@@ -12,7 +12,7 @@ When you're done, continue with the [usage guide](oidc-usage.md).
 flutter pub add oidc oidc_default_store
 ```
 
-`oidc` is the package you code against. `oidc_default_store` persists the session on disk (or in browser storage on web) and encrypts tokens through [![flutter_secure_storage][flutter_secure_storage_image]][flutter_secure_storage_link] where it can. The platform-specific packages (`oidc_android`, `oidc_darwin`, `oidc_desktop`, `oidc_web`) come in automatically; you don't add them yourself.
+`oidc` is the package you code against. `oidc_default_store` persists the session on disk (or in browser storage on web) and encrypts tokens through [![flutter_secure_storage][flutter_secure_storage_image]][flutter_secure_storage_link] when you pass it a `FlutterSecureStorage` instance. Without one, tokens are stored unencrypted. The platform-specific packages (`oidc_android`, `oidc_darwin`, `oidc_desktop`, `oidc_web`) come in automatically; you don't add them yourself.
 
 Sign-in uses the system browser on every platform:
 
@@ -60,7 +60,9 @@ Future<void> main() async {
     clientCredentials: const OidcClientAuthentication.none(
       clientId: 'my_client_id',
     ),
-    store: OidcDefaultStore(),
+    store: OidcDefaultStore(
+      secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
+    ),
     settings: OidcUserManagerSettings(
       redirectUri: redirectUri,
       scope: const ['openid', 'profile', 'email', 'offline_access'],
@@ -79,7 +81,8 @@ Future<void> main() async {
   final user = await manager.loginAuthorizationCodeFlow();
   debugPrint('signed in as ${user?.uid}');
 
-  // Signs out at the provider and forgets the user locally.
+  // Ends the session and forgets the user locally. It also signs out at the
+  // provider when you set a postLogoutRedirectUri.
   await manager.logout();
 }
 ```
@@ -294,9 +297,11 @@ You also need a keyring service: `gnome-keyring` on GNOME, `ksecretsservice` on 
 
 Windows needs no extra setup.
 
-## If secure storage fails
+## If tokens aren't encrypted
 
-If `flutter_secure_storage` can't read or write, the default store falls back to [shared_preferences](https://pub.dev/packages/shared_preferences), which isn't encrypted. Check your platform setup above if you expected encrypted storage.
+The default store only uses `flutter_secure_storage` when you pass `secureStorageInstance`, as the example above does. Without it, tokens go to [shared_preferences](https://pub.dev/packages/shared_preferences), which isn't encrypted, and the store logs a warning once.
+
+If you did pass an instance and `flutter_secure_storage` can't read or write, the store also falls back to `shared_preferences`. Check your platform setup above if you expected encrypted storage.
 
 [package_link]: https://pub.dev/packages/oidc
 [package_image]: https://img.shields.io/badge/package-oidc-0175C2?logo=dart&logoColor=white

@@ -18,7 +18,9 @@ final manager = OidcUserManager.lazy(
   clientCredentials: const OidcClientAuthentication.none(
     clientId: 'your-client-id',
   ),
-  store: OidcDefaultStore(),
+  store: OidcDefaultStore(
+    secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
+  ),
   settings: OidcUserManagerSettings(
     redirectUri: Uri.parse('your-redirect-uri'),
     scope: ['openid', 'profile', 'email', 'offline_access'],

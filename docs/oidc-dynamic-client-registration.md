@@ -15,7 +15,9 @@ final manager = OidcUserManager.lazy(
   ),
   // A seed that stands in until the registration is issued.
   clientCredentials: const OidcClientAuthentication.none(clientId: 'unregistered'),
-  store: OidcDefaultStore(),
+  store: OidcDefaultStore(
+    secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
+  ),
   settings: OidcUserManagerSettings(
     redirectUri: Uri.parse('com.my.app://oauth2redirect'),
     dynamicClientRegistration: OidcDynamicClientRegistrationSettings(

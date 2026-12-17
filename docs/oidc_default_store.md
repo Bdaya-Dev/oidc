@@ -6,13 +6,13 @@
 
 | Namespace | Mobile and desktop | Web |
 | --- | --- | --- |
-| `secureTokens` (access, refresh and ID tokens, PKCE verifier) | [flutter_secure_storage][flutter_secure_storage_link], if you pass a `FlutterSecureStorage` | `shared_preferences` (`localStorage`) |
+| `secureTokens` (access, refresh and ID tokens, PKCE verifier) | [flutter_secure_storage][flutter_secure_storage_link], if you pass a `FlutterSecureStorage` | flutter_secure_storage (WebCrypto-encrypted values in `localStorage`) if you pass a `FlutterSecureStorage`; otherwise `shared_preferences` (`localStorage`) |
 | `session` | `shared_preferences` | `sessionStorage` by default, or `localStorage` |
 | `state` | `shared_preferences` | `localStorage` (required for `samePage` navigation) |
 | everything else | `shared_preferences` | `shared_preferences` (`localStorage`) |
 
 !!! warning "Tokens are encrypted only if you ask for it"
-    Without a `FlutterSecureStorage` instance, `secureTokens` falls back to `shared_preferences`, which is not encrypted at rest. The store logs a warning once when this happens. On web there is no secure storage, so tokens are always in `localStorage`; consider a backend-for-frontend if that is a concern.
+    Without a `FlutterSecureStorage` instance, `secureTokens` falls back to `shared_preferences`, which is not encrypted at rest. The store logs a warning once when this happens. On web, tokens always live in `localStorage`: encrypted by flutter_secure_storage's experimental WebCrypto implementation if you pass an instance, plaintext otherwise. Neither protects against XSS, so consider a backend-for-frontend.
 
 ## Use it
 
