@@ -1,0 +1,3 @@
+# Test-only Swift package for the flow coordinator (#503); not needed by consumers.
+# The coordinator source itself ships from darwin/oidc_darwin/Sources.
+darwin/coordinator_tests/
