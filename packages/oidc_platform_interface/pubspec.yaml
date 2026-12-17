@@ -1,5 +1,5 @@
 name: oidc_platform_interface
-description: A common platform interface for the oidc plugin.
+description: Platform interface for the oidc plugin. Federated implementations such as oidc_android and oidc_darwin build on it. Apps use oidc.
 version: 1.0.4
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_platform_interface
 homepage: https://bdaya-dev.github.io/oidc/
