@@ -98,7 +98,7 @@ Tokens also provide these methods:
 - `calculateExpiresAt`: calculates the exact datetime for the token to expire. This is calculated as `creationTime + expiresIn`.
 - `calculateExpiresInFromNow`: calculates how much time left from now, for the token to expire, you can also override `now` and `creationTime` if you want. This is calculated as `expiresAt - now`.
 - `isAccessTokenAboutToExpire`: determine if the access token is about to expire, with an optional `tolerance` parameter (defaults to 1 minute). you can also override the `now` and `creationTime` parameters.
-- `isAccessTokenExpired`: determine if the access token has expired. This simply calls `isAccessTokenAboutToExpire` with `tolerance: Duration.zero`
+- `isAccessTokenExpired`: determine if the access token has expired. It calls `isAccessTokenAboutToExpire` with `tolerance: Duration.zero`
 - `toJson`: used to serialize the token into json.
 
 
@@ -110,8 +110,8 @@ Create a user with `fromIdToken`, which takes these parameters:
 
 - `OidcToken token`: the source token, this MUST contain `idToken`.
 - `keystore`: the store that contains information about the public json web keys. When provided, signature
-  verification is **always strict** (fail-closed) — an id_token whose signature cannot be verified throws;
-  there is no opt-out. When omitted, the id_token is parsed but left unverified.
+  verification is always strict (fail-closed): an id_token whose signature cannot be verified throws,
+  and there is no opt-out. When omitted, the id_token is parsed but left unverified.
 
     !!! Info "Key rotation"
         A `kid` absent from the currently-loaded JWKS triggers one rate-limited, cache-busting JWKS refetch
@@ -121,7 +121,7 @@ Create a user with `fromIdToken`, which takes these parameters:
     !!! Warning "HS256 id_tokens"
         Some OPs (e.g. Auth0, for confidential clients by default) sign id_tokens with the symmetric `HS256`
         algorithm, keyed by the client secret rather than a JWKS-published key. Verifying these requires an
-        `oct` key derived from the client secret to be present in `keystore` — `OidcUserManagerBase.init()`
+        `oct` key derived from the client secret to be present in `keystore`. `OidcUserManagerBase.init()`
         does this automatically when `clientCredentials` carries a `clientSecret`. Calling `fromIdToken`
         directly (bypassing the manager) must add that key itself.
 - `attributes`: extra attributes to put with the user for customization.

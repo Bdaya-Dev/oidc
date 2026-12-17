@@ -31,8 +31,8 @@ final manager = OidcUserManager.lazy(
 
 Two callbacks help you control when the manager refreshes tokens:
 
-- `refreshBefore` decides how early to refresh **before** a token expires.
-- `offlineRefreshRetryDelay` decides how long to wait **between retry attempts** while offline.
+- `refreshBefore` sets how long before a token expires the manager refreshes it.
+- `offlineRefreshRetryDelay` sets how long the manager waits between retry attempts while offline.
 
 The defaults refresh one minute before expiry and retry with exponential backoff (30 seconds, 1 minute, 2, 4, then 5 minutes). Override them to fit your app:
 
@@ -59,31 +59,15 @@ Shorter retry delays make the app recover sooner when the connection returns. Lo
 
 ### Normal sign-in
 
-When network is available:
-
-1. User authenticates with the identity provider
-2. Tokens (ID token, access token, refresh token) are stored securely
-3. Token metadata and userinfo are cached
-4. Discovery document is cached for offline use
+While the network is available, the user signs in with the provider. The manager stores the tokens (ID token, access token, refresh token), caches the token metadata and userinfo, and caches the discovery document for offline use.
 
 ### Offline mode
 
-When the server is unreachable:
-
-1. The app attempts token refresh
-2. If refresh fails due to network/server errors, offline mode activates
-3. Cached tokens are used even if expired
-4. User remains authenticated with cached data
-5. An `OidcOfflineModeEnteredEvent` is emitted
+When the server is unreachable, the manager tries to refresh the token. If the refresh fails because of a network or server error, offline mode starts: the manager keeps using the cached tokens, even expired ones, and the user stays authenticated with cached data. It emits an `OidcOfflineModeEnteredEvent`.
 
 ### Network recovery
 
-When connectivity is restored:
-
-1. The app automatically attempts to refresh tokens
-2. Tokens are validated with the server
-3. User data is updated
-4. An `OidcOfflineModeExitedEvent` is emitted
+When connectivity returns, the manager refreshes the tokens, validates them with the server and updates the user data. It then emits an `OidcOfflineModeExitedEvent`.
 
 ## Monitor offline mode
 
@@ -122,41 +106,33 @@ if (lastSync != null) {
 
 ### Offline mode reasons
 
-The `OfflineModeReason` enum indicates why offline mode was activated:
+The `OfflineModeReason` enum tells you why offline mode started:
 
-- `networkUnavailable` - Device has no internet connection
-- `serverUnavailable` - Authentication server is down or unreachable
-- `tokenRefreshFailed` - Token refresh failed due to network/server errors
-- `discoveryDocumentUnavailable` - Cannot fetch discovery document
-- `userInfoUnavailable` - UserInfo endpoint is offline
+- `networkUnavailable`: the device has no internet connection.
+- `serverUnavailable`: the authentication server is down or unreachable.
+- `tokenRefreshFailed`: the token refresh failed because of a network or server error.
+- `discoveryDocumentUnavailable`: the discovery document can't be fetched.
+- `userInfoUnavailable`: the UserInfo endpoint is unreachable.
 
 ### Warning types
 
-The `OfflineAuthWarningType` enum provides security warnings:
+The `OfflineAuthWarningType` enum names the security warnings:
 
-- `usingExpiredToken` - App is using an expired token
-- `extendedOfflineDuration` - User has been offline for an extended period
-- `tokenValidationSkipped` - Cannot validate token with server
-- `staleUserInfo` - User information may be outdated
-- `repeatRefreshFailure` - Multiple refresh attempts have failed
+- `usingExpiredToken`: the app is using an expired token.
+- `extendedOfflineDuration`: the user has been offline for a long time.
+- `tokenValidationSkipped`: the token can't be validated with the server.
+- `staleUserInfo`: the user information may be out of date.
+- `repeatRefreshFailure`: several refresh attempts have failed.
 
 ## Error handling
 
 ### Network errors versus authentication errors
 
-The offline auth system distinguishes between different error types:
+The manager treats network problems and authentication problems differently.
 
-**Continue in Offline Mode (keepUser logged in):**
-- Network unavailable (SocketException)
-- Connection timeouts
-- Server errors (5xx HTTP status codes)
-- SSL/TLS errors
+These errors keep the user signed in and start offline mode: no network (`SocketException`), connection timeouts, server errors (5xx), and SSL/TLS errors.
 
-**Force Logout (authenticationErrors):**
-- Invalid credentials (401, 403)
-- Invalid grant or token
-- Access denied
-- Client errors (4xx HTTP status codes)
+These errors sign the user out: invalid credentials (401, 403), an invalid grant or token, access denied, and other client errors (4xx).
 
 ### Example
 
@@ -178,10 +154,10 @@ try {
 
 ### Risks
 
-1. **Expired tokens stay in use.** In offline mode the app keeps tokens that may have expired.
-2. **No server validation.** The provider can't confirm the tokens are still valid, or that the user wasn't signed out or disabled in the meantime.
-3. **Stale data.** User info and permissions can be out of date.
-4. **A larger attack surface.** Keeping tokens past their lifetime gives anyone who gets hold of the device or its storage a longer window to use them.
+1. Expired tokens stay in use. In offline mode the app keeps tokens that may have expired.
+2. Nothing is validated with the server. The provider can't confirm the tokens are still valid, or that the user wasn't signed out or disabled in the meantime.
+3. Data goes stale. User info and permissions can be out of date.
+4. The attack surface grows. Keeping tokens past their lifetime gives anyone who gets hold of the device or its storage a longer window to use them.
 
 ### Best practices
 
@@ -331,52 +307,21 @@ The example app includes offline mode testing:
 
 ### The user is signed out even though offline auth is on
 
-**Causes:**
-- Authentication error (401, 403, invalid_grant) occurred
-- Token was removed due to another error
-- supportOfflineAuth was false when error occurred
-
-**Solution:**
-- Check error logs to identify the error type
-- Ensure supportOfflineAuth is true before errors occur
-- Handle authentication errors separately
+An authentication error (401, 403, `invalid_grant`) probably happened. Another error may also have removed the token, or `supportOfflineAuth` was `false` when the error occurred. Check your logs for the error type, make sure `supportOfflineAuth` is `true` before errors can occur, and handle authentication errors separately.
 
 ### Offline mode never starts
 
-**Causes:**
-- supportOfflineAuth is set to false
-- Error is not network-related (e.g., 401)
-- Discovery document was never cached
-
-**Solution:**
-- Verify supportOfflineAuth setting
-- Ensure user successfully authenticated at least once
-- Check network error types in logs
+Either `supportOfflineAuth` is `false`, the error isn't network related (a 401, for example), or the discovery document was never cached. Check the setting, make sure the user has signed in successfully at least once, and look at the network error types in your logs.
 
 ### Token refresh loops
 
-**Causes:**
-- Refresh token is expired
-- Server repeatedly returns errors
-- Network is unstable
-
-**Solution:**
-- Implement exponential backoff for refresh attempts
-- Check refresh token expiration
-- Monitor network stability
+The refresh token may have expired, the server may keep returning errors, or the network may be unstable. Check when the refresh token expires and how stable the connection is. If you override `offlineRefreshRetryDelay`, use a delay that grows with each failure.
 
 ### Stale user data
 
-**Causes:**
-- Extended offline duration
-- UserInfo not being refreshed
+This happens after a long offline period or when the userinfo isn't being refreshed. Force a new sign-in after an extended offline period, show users that the data may be out of date, and refresh the userinfo when the network returns.
 
-**Solution:**
-- Force re-authentication after extended offline period
-- Update UI to show data staleness
-- Attempt userinfo refresh when network returns
-
-## API Reference
+## API reference
 
 ### Settings
 

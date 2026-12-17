@@ -4,9 +4,9 @@ One `OidcUserManager` handles one signed-in user at one identity provider. If yo
 
 ## When you need more than one
 
-- **Several providers.** The app lets users sign in with Google or Microsoft, or with a company SSO.
-- **Several tenants.** One provider hosts a separate tenant, with its own client, for each customer.
-- **Several accounts at the same provider.** The user is signed in as their work account and their personal account at once.
+- Several providers. The app lets users sign in with Google or Microsoft, or with a company SSO.
+- Several tenants. One provider hosts a separate tenant, with its own client, for each customer.
+- Several accounts at the same provider. The user is signed in as their work account and their personal account at once.
 
 If your app only ever has one user at a time, use one manager and skip this page.
 
@@ -25,14 +25,14 @@ final manager = OidcUserManager.lazy(
 
 The `id` is the manager's name, and the library uses it in two places:
 
-- **In store keys.** Every value the manager saves (tokens, discovery document, state, a dynamic registration) is stored under a key that includes the `id`. With `OidcDefaultStore` the key looks like `<prefix>.<id>.<namespace>.<key>`.
-- **In the OIDC `state`.** The `id` is recorded in the `state` of every sign-in and sign-out request. When a redirect comes back, a manager checks the state's `id` and ignores a state that belongs to another manager.
+- In store keys. Every value the manager saves (tokens, discovery document, state, a dynamic registration) is stored under a key that includes the `id`. With `OidcDefaultStore` the key looks like `<prefix>.<id>.<namespace>.<key>`.
+- In the OIDC `state`. The `id` is recorded in the `state` of every sign-in and sign-out request. When a redirect comes back, a manager checks the state's `id` and ignores a state that belongs to another manager.
 
 That has three consequences:
 
-- **Keep the `id` the same on every launch.** If you change it, the manager looks for its saved session under the new name, doesn't find it, and the user appears signed out. The old data stays in the store, orphaned.
-- **Don't reuse an `id`.** Two managers with the same `id` on one store read and overwrite each other's tokens.
-- **Don't leave out the `id` on more than one.** A manager with no `id` uses the keys without an `id` segment. At most one manager per store can do that safely.
+- Keep the `id` the same on every launch. If you change it, the manager looks for its saved session under the new name, doesn't find it, and the user appears signed out. The old data stays in the store, orphaned.
+- Don't reuse an `id`. Two managers with the same `id` on one store read and overwrite each other's tokens.
+- Don't leave out the `id` on more than one. A manager with no `id` uses the keys without an `id` segment. At most one manager per store can do that safely.
 
 A stable value that describes what the manager is for (`'google'`, `'tenant-acme'`, `'work'`) works well. Don't derive it from something that changes, such as a user's email.
 

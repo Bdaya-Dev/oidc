@@ -12,16 +12,16 @@ final accessToken = await userManager.getAccessToken();
 
 It does three things that reading the token yourself doesn't:
 
-* **It refreshes only when needed.** A token that's still fresh comes back without a network call.
-* **It shares one refresh between concurrent callers.** If ten parallel requests all find a stale token, they wait on a single refresh-token exchange. This matters when the provider rotates refresh tokens: each exchange invalidates the previous refresh token, so a second concurrent exchange would present a dead token, and the provider may then revoke the active one and log the user out (see [RFC 9700 §4.14.2](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14.2)).
-* **It tells you when a login is required.** You get a typed exception, not an OAuth error string to match on.
+* It refreshes only when needed. A token that's still fresh comes back without a network call.
+* It shares one refresh between concurrent callers. If ten parallel requests all find a stale token, they wait on a single refresh-token exchange. This matters when the provider rotates refresh tokens: each exchange invalidates the previous refresh token, so a second concurrent exchange would present a dead token, and the provider may then revoke the active one and log the user out (see [RFC 9700 §4.14.2](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14.2)).
+* It tells you when a login is required. You get a typed exception, not an OAuth error string to match on.
 
 ```dart
 try {
   final accessToken = await userManager.getAccessToken();
   // ... send the request
 } on OidcInteractionRequiredException {
-  // The session cannot be renewed silently — start an interactive login.
+  // The session cannot be renewed silently, so start an interactive login.
   await userManager.loginAuthorizationCodeFlow();
 }
 ```
@@ -76,7 +76,7 @@ Future<void> tryAppendAccessToken(
 
 ### DPoP-protected resources
 
-When you enabled DPoP (`OidcUserManagerSettings.dpop`), your access token is sender-constrained (RFC 9449) and sending it as a plain `Bearer` throws that guarantee away. Mint a proof for each request with `createDPoPProof` and send the pair — `Authorization: DPoP <token>` plus a `DPoP: <proof>` header:
+When you enabled DPoP (`OidcUserManagerSettings.dpop`), your access token is sender-constrained (RFC 9449) and sending it as a plain `Bearer` throws that guarantee away. Mint a proof for each request with `createDPoPProof` and send the pair: `Authorization: DPoP <token>` plus a `DPoP: <proof>` header:
 
 ```dart
 Future<void> tryAppendDPoPAccessToken(
@@ -116,13 +116,13 @@ if (response.statusCode == 401 && nonce != null) {
 }
 ```
 
-`userManager.dpopThumbprint` exposes the RFC 7638 thumbprint of the session proof key — the value the provider binds the token to as `cnf.jkt`.
+`userManager.dpopThumbprint` exposes the RFC 7638 thumbprint of the session proof key, the value the provider binds the token to as `cnf.jkt`.
 
 ## package:dio
 
 Best practice is to create an [interceptor](https://pub.dev/packages/dio#interceptors) that is aware of the current `OidcUserManager`.
 
-### Interceptor Example
+### Interceptor example
 
 ```dart
 import 'package:dio/dio.dart';
@@ -146,7 +146,7 @@ class OidcUserManagerInterceptors extends Interceptor {
 }
 ```
 
-### Usage Example
+### Usage example
 
 ```dart
 dio.interceptors.add(OidcUserManagerInterceptors(userManager: manager));
@@ -156,7 +156,7 @@ dio.interceptors.add(OidcUserManagerInterceptors(userManager: manager));
 
 Best practice is to create your own `Client` that wraps around another `Client`.
 
-### Client Example
+### Client example
 ```dart
 import 'package:http/http.dart';
 import 'package:oidc/oidc.dart';
@@ -179,7 +179,7 @@ class OidcHttpClient extends BaseClient {
 }
 ```
 
-### Usage Example
+### Usage example
 
 ```dart
 final client = OidcHttpClient(

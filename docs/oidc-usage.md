@@ -1,14 +1,14 @@
 # Using the plugin 
 
-all the classes that are exposed by this plugin start with `Oidc*`.
+Every class this plugin exposes starts with `Oidc`.
 
 ## OidcUserManager
 
 ### Construction
 
-`OidcUserManager` is the main class this plugin provides, as the name suggests, it manages the current user session.
+`OidcUserManager` is the main class in this plugin. It manages the current user session.
 
-you have two ways to construct it, depending on the availability of the [Discovery Document](https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderConfig).
+You can construct it two ways, depending on the availability of the [Discovery Document](https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderConfig).
 
 1. If you have the discovery document already:
     ```dart
@@ -44,7 +44,7 @@ An optional string that names this manager. Leave it out when your app has one m
 
 #### clientCredentials
 
-an `OidcClientAuthentication` describes [how the client authenticates with the identity provider](https://openid.net/specs/openid-connect-core-1_0.html#ClientAuthentication), which has the following constructors:
+An `OidcClientAuthentication` describes [how the client authenticates with the identity provider](https://openid.net/specs/openid-connect-core-1_0.html#ClientAuthentication), which has the following constructors:
 
 1. `.none`: good for public clients, only the `clientId` is required.
     ```dart
@@ -85,7 +85,7 @@ you can use [![package:jose_plus][jose_plus_image]][jose_plus_link] to help you.
 
 6. `.tlsClientAuth` / `.selfSignedTlsClientAuth`: mutual-TLS client authentication ([RFC 8705](https://www.rfc-editor.org/rfc/rfc8705)), using a CA-issued (§2.1) or a self-signed (§2.2) client certificate. Only `client_id` goes into the request; the proof is the certificate on the TLS connection.
 
-    The certificate lives in the **transport**, never in `OidcClientAuthentication`. Build a cert-bearing client with `OidcMtls.createHttpClient` and pass it as the manager's [`httpClient`](#httpclient):
+    The certificate lives in the transport, never in `OidcClientAuthentication`. Build a cert-bearing client with `OidcMtls.createHttpClient` and pass it as the manager's [`httpClient`](#httpclient):
 
     ```dart
     final mtlsClient = OidcMtls.createHttpClient(
@@ -113,23 +113,23 @@ you can use [![package:jose_plus][jose_plus_image]][jose_plus_link] to help you.
     );
     ```
 
-    - **Endpoint aliases (RFC 8705 §5).** With `useMtlsEndpointAliases: true`, every request the client makes directly to the provider — token (all grants), UserInfo, revocation, introspection, PAR, device authorization and dynamic client registration — goes to the alias in `mtls_endpoint_aliases` when the provider publishes one, and to the normal endpoint otherwise. The setting is opt-in and never inferred from the auth method. The authorization, end-session and check-session endpoints are visited by the browser, not called by the client, so their aliases are ignored as §5 requires. `jwks_uri` always uses the top-level value: it is a public read that needs no client certificate.
-    - **Certificate-bound access tokens (RFC 8705 §3).** The RP has two jobs here: present the certificate at the token endpoint, and present the same certificate when it uses the token. Because the manager sends UserInfo through the same `httpClient`, that is already covered. Call your resource servers with the same `mtlsClient` as well. Checking the token's `cnf` / `x5t#S256` is the resource server's job, not this library's.
-    - **Dynamic client registration.** A registration response with `token_endpoint_auth_method` set to `tls_client_auth` or `self_signed_tls_client_auth` becomes the matching mTLS credentials. The certificate still comes from `httpClient`.
-    - **Platforms.** VM, Android, iOS, macOS, Windows and Linux are supported through `dart:io`'s `SecurityContext`. If you already have a `SecurityContext`, you can pass `IOClient(HttpClient(context: context))` directly. **Web is not supported:** browsers give `fetch`/XHR no way to present a client certificate. On web, `OidcMtls.isSupported` is `false`, `OidcMtls.createHttpClient` throws an `UnsupportedError`, and `init()` throws an `UnsupportedError` before any network call when the manager is configured with an mTLS method (or a registration hands it one).
+    - Endpoint aliases (RFC 8705 §5). With `useMtlsEndpointAliases: true`, every request the client makes directly to the provider (token for all grants, UserInfo, revocation, introspection, PAR, device authorization and dynamic client registration) goes to the alias in `mtls_endpoint_aliases` when the provider publishes one, and to the normal endpoint otherwise. The setting is opt-in and never inferred from the auth method. The authorization, end-session and check-session endpoints are visited by the browser, not called by the client, so their aliases are ignored as §5 requires. `jwks_uri` always uses the top-level value: it is a public read that needs no client certificate.
+    - Certificate-bound access tokens (RFC 8705 §3). The RP has two jobs here: present the certificate at the token endpoint, and present the same certificate when it uses the token. Because the manager sends UserInfo through the same `httpClient`, that is already covered. Call your resource servers with the same `mtlsClient` as well. Checking the token's `cnf` / `x5t#S256` is the resource server's job, not this library's.
+    - Dynamic client registration. A registration response with `token_endpoint_auth_method` set to `tls_client_auth` or `self_signed_tls_client_auth` becomes the matching mTLS credentials. The certificate still comes from `httpClient`.
+    - Platforms. VM, Android, iOS, macOS, Windows and Linux are supported through `dart:io`'s `SecurityContext`. If you already have a `SecurityContext`, you can pass `IOClient(HttpClient(context: context))` directly. Web is not supported: browsers give `fetch`/XHR no way to present a client certificate. On web, `OidcMtls.isSupported` is `false`, `OidcMtls.createHttpClient` throws an `UnsupportedError`, and `init()` throws an `UnsupportedError` before any network call when the manager is configured with an mTLS method (or a registration hands it one).
 
 
 #### store
 
-an instance of `OidcStore`, we provide 3 types of stores out of the box, depending on your use case:
+An instance of `OidcStore`. Three stores are available, depending on your use case:
 
-1. `OidcMemoryStore` from [package:oidc_core](oidc_core.md); which stores the auth state in memory (good for CLI apps or during testing).
-2. `OidcDefaultStore` from [package:oidc_default_store](oidc_default_store.md); which persists the auth state on disk or `localStorage` on web, And tries to encrypt the data if possible.
-3. `OidcWebStore` from [package:oidc_web_core](oidc_web_core.md); which persists the auth state on `localStorage`/`session_storage` on web.
+1. `OidcMemoryStore` from [package:oidc_core](oidc_core.md). It keeps the auth state in memory, which suits CLI apps and tests.
+2. `OidcDefaultStore` from [package:oidc_default_store](oidc_default_store.md). It persists the auth state on disk, or in `localStorage` on web, and encrypts the data where it can.
+3. `OidcWebStore` from [package:oidc_web_core](oidc_web_core.md). It persists the auth state in `localStorage` or `sessionStorage` on web.
 
 #### settings
 
-settings to control the behavior of the instance.
+Settings that control the behavior of the instance.
 
 - `bool supportOfflineAuth = false`: whether the app should keep expired tokens if it's not able to contact the server.
 
@@ -141,7 +141,7 @@ settings to control the behavior of the instance.
         For detailed information about offline authentication, including security best practices, error handling, and implementation examples, see the [Offline Authentication Guide](oidc-offline-auth.md).
 
 - ID-token (and signed UserInfo / signed discovery `signed_metadata`) signature
-  verification is **always strict** (fail-closed): a token/response whose
+  verification is always strict (fail-closed): a token/response whose
   signature cannot be verified is rejected. There is no opt-out setting.
 
     !!! Info "Key rotation"
@@ -155,7 +155,7 @@ settings to control the behavior of the instance.
         sign id_tokens with `HS256`, a symmetric algorithm keyed by your
         `client_secret` rather than a JWKS-published public key. Verifying
         these requires passing `clientSecret` on your
-        `OidcClientAuthentication` — the manager registers it as the HS256
+        `OidcClientAuthentication`. The manager registers it as the HS256
         verification key during `init()`. Without a `clientSecret`, an
         HS256-signed id_token cannot be verified and login will fail-closed.
 - `Uri redirectUri`: the redirect uri that was configured with the provider.
@@ -201,26 +201,26 @@ settings to control the behavior of the instance.
     ),
     ```
 
-    - **Android**, `OidcNativeOptionsAndroid`:
+    - Android, `OidcNativeOptionsAndroid`:
         - `useAuthTab`: `OidcAuthTabMode.auto` (default) uses the Auth Tab API when the browser supports it (Chrome 137 or newer) and a Custom Tab otherwise. `force` always uses Auth Tab and fails when it's unavailable. `never` always uses a Custom Tab.
         - `ephemeralBrowsing` (default `false`): ask for a private session that doesn't share cookies. Ignored when the browser doesn't support it.
         - `flowTimeoutSeconds` (default `null`, no timeout): cancel the flow if no redirect arrives in time. Mainly useful for CI and unattended runs.
         - Appearance of the Custom Tab: `colorSchemes`, `shareState`, `showTitle`, `urlBarHidingEnabled`, `closeButtonPosition`, `partialCustomTabs` (a bottom-sheet tab), and `rawIntentExtras` for serializable extras the plugin forwards to the intent.
         - `allowInsecureConnections` has no effect on the default Custom Tabs transport, because the browser decides what TLS to accept.
         - `preferredBrowserPackages` and `warmup` are declared but not wired up yet; setting them does nothing today.
-    - **iOS and macOS**, `OidcNativeOptionsApple` (set on `ios` and `macos` separately):
+    - iOS and macOS, `OidcNativeOptionsApple` (set on `ios` and `macos` separately):
         - `prefersEphemeralWebBrowserSession` (default `false`): use a private `ASWebAuthenticationSession` that doesn't share cookies with Safari.
         - `callbackMode`: `OidcAppleCallbackMode.auto` (default) picks a custom-scheme or HTTPS callback from your `redirect_uri`. `customScheme` and `https` force one; `https` needs an Associated Domains entitlement and iOS 17.4 or macOS 14.4.
         - `additionalHeaderFields`: extra headers for the first authorization request (iOS 17.4 and macOS 14.4 or newer; ignored before that).
         - `flowTimeoutSeconds`: same as on Android. Useful on simulators, where the redirect may never arrive.
         - `navigationMode` (macOS only; iOS ignores it): `OidcAppleNavigationMode.asWebAuthenticationSession` (default) or `loopbackSystemBrowser`, which opens the default browser and catches a `http://127.0.0.1:{port}` redirect the way Windows and Linux do. With `loopbackSystemBrowser`, `successfulPageResponse`, `methodMismatchResponse` and `notFoundResponse` work as described below.
         - `rawSessionOptions` is declared but not read yet.
-    - **Windows and Linux**, `OidcPlatformSpecificOptions_Native` (these platforms use a [loopback redirect](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3); see [Getting started](oidc-getting-started.md#windows-and-linux)):
+    - Windows and Linux, `OidcPlatformSpecificOptions_Native` (these platforms use a [loopback redirect](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3); see [Getting started](oidc-getting-started.md#windows-and-linux)):
         - `String? successfulPageResponse`: the HTML the browser shows once the redirect is received.
         - `String? methodMismatchResponse`: what to return for a request that isn't `GET`.
         - `String? notFoundResponse`: what to return for a request to a different path.
         - `int? flowTimeoutSeconds`: stop waiting for the redirect after this many seconds. Without it, the flow waits until the redirect arrives.
-    - **Web**, `OidcPlatformSpecificOptions_Web`:
+    - Web, `OidcPlatformSpecificOptions_Web`:
         - `navigationMode`:
             - `newPage` (default, recommended): opens a new tab.
             - `popup`: opens a popup window. Not recommended, because some browsers block popups. `popupWidth` and `popupHeight` set its size.
@@ -336,21 +336,21 @@ this is used for validating the JWT signature.
 
 After constructing the manager with the proper settings, you MUST call the `manager.init()` function, which will do the following:
 
-1. If the function has already been initialized (checked via the hasInit variable), it simply returns. This is because certain configurations and setups do not need to be repeated.
-2. initialize the passed store (calls `OidcStore.init()`)
-3. ensure that the discovery document has been retrieved (if the lazy constructor was used).
-4. if the discovery document contains a `jwks_uri` adds it the to the keystore.
-5. handle various state management tasks. It loads logout requests and state results (from samePage redirects), also attempts to load cached tokens if there are no state results or logout requests.
-6. If the loaded token has expired and a refresh token exists, it attempts to refresh it, otherwise the token will be removed form the store.
-7. Starts Listening to incoming Front Channel Logout requests.
-8. Starts listening to token expiry events for automatic `refresh_token` circulation.
+1. If `init()` has already run (the `hasInit` flag), it returns immediately.
+2. It initializes the store you passed (`OidcStore.init()`).
+3. It retrieves the discovery document, if you used the lazy constructor.
+4. It adds the discovery document's `jwks_uri`, if there is one, to the keystore.
+5. It loads pending logout requests and state results (from `samePage` redirects). If there are none, it tries to load cached tokens.
+6. If the loaded token has expired, it tries to refresh it when a refresh token exists. Otherwise it removes the token from the store.
+7. It starts listening for incoming front-channel logout requests.
+8. It starts listening for token expiry events, to refresh the token automatically.
 
 ### Login
 
 #### loginAuthorizationCodeFlow
 
 If you provided the [settings](#settings) earlier, there are no required parameters here, so you can just call `manager.loginAuthorizationCodeFlow()`.
-however there are some new parameters:
+These parameters are also available:
 
 - `originalUri`: mainly used for `samePage` navigation on web; this is the Uri the user will navigate to after they are redirected to the `redirect.html` page
 - `extraStateData`: arbitrary data that you want to persist in the state parameter, note that this MUST be json serializable.
@@ -482,7 +482,8 @@ await manager.revokeAccessToken(
 );
 ```
 
-**Parameters:**
+Parameters:
+
 - `discoveryDocumentOverride`: Optional discovery document to use instead of the default
 - `options`: Platform-specific options for the revocation request
 - `forgetUser`: Whether to forget the current user after successful revocation (defaults to `true`)
@@ -506,7 +507,8 @@ await manager.revokeRefreshToken(
 );
 ```
 
-**Parameters:**
+Parameters:
+
 - `discoveryDocumentOverride`: Optional discovery document to use instead of the default
 - `options`: Platform-specific options for the revocation request
 - `forgetUser`: Whether to forget the current user after successful revocation (defaults to `true`)
@@ -515,12 +517,7 @@ await manager.revokeRefreshToken(
 - `extraBodyFields`: Additional fields to include in the revocation request body
 - `headers`: Additional HTTP headers to include in the request
 
-**Behavior:**
-- Both methods return early if no current user exists
-- Both methods return early if the respective token is not available to revoke
-- Both methods return early if the authorization server doesn't provide a revocation endpoint
-- Both methods call `forgetUser()` automatically after successful revocation when `forgetUser` is `true`
-- Both methods use the hooks system to allow customization of the revocation process
+Both methods return early if there's no current user, if the token isn't available to revoke, or if the authorization server doesn't provide a revocation endpoint. After a successful revocation they call `forgetUser()` when `forgetUser` is `true`. Both run through the hooks system, so you can customize the revocation.
 
 !!! Note
     Token revocation is a best-effort operation. Some authorization servers may not support token revocation, in which case these methods will return without error. Always check your authorization server's capabilities before relying on token revocation.

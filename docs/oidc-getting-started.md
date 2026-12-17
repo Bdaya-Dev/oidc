@@ -14,15 +14,15 @@ flutter pub add oidc oidc_default_store
 
 `oidc` is the package you code against. `oidc_default_store` persists the session on disk (or in browser storage on web) and encrypts tokens through [![flutter_secure_storage][flutter_secure_storage_image]][flutter_secure_storage_link] where it can. The platform-specific packages (`oidc_android`, `oidc_darwin`, `oidc_desktop`, `oidc_web`) come in automatically; you don't add them yourself.
 
-Sign-in uses the system browser on every platform, with no third-party auth SDK:
+Sign-in uses the system browser on every platform:
 
 | Platform | How the browser is opened | Minimum version |
 | --- | --- | --- |
-| Android | Auth Tab, falling back to Chrome Custom Tabs | minSdk 23 |
+| Android | Auth Tab, falling back to Custom Tabs | minSdk 23 |
 | iOS | `ASWebAuthenticationSession` | iOS 13 |
 | macOS | `ASWebAuthenticationSession` | macOS 10.15 |
-| Web | A new tab (or popup) that lands on a `redirect.html` page you serve | Any modern browser |
-| Windows, Linux | Default browser, with a loopback HTTP listener catching the redirect | n/a |
+| Web | A tab or popup landing on a `redirect.html` you serve | Modern browsers |
+| Windows, Linux | The default browser, with a loopback listener for the redirect | n/a |
 
 ## A minimal example
 
@@ -67,15 +67,15 @@ Future<void> main() async {
     ),
   );
 
-  // Always call init() once before anything else.
+  // Call init() once, before anything else.
   await manager.init();
 
-  // Fires on sign-in, sign-out, and every automatic token refresh.
+  // Fires on sign-in, sign-out and every token refresh.
   manager.userChanges().listen((user) {
     debugPrint('current user: ${user?.uid}');
   });
 
-  // Opens the browser. Returns null if the user closes it without signing in.
+  // Opens the system browser. Returns null if the user closes it.
   final user = await manager.loginAuthorizationCodeFlow();
   debugPrint('signed in as ${user?.uid}');
 
@@ -261,8 +261,8 @@ redirectUri: Uri.parse('http://127.0.0.1:0/callback'),
 
 The port has two options:
 
-- **Port `0`** picks a free port every time the flow starts, and the real port is written into the `redirect_uri` before the browser opens. This avoids clashes with other software. It requires a provider that lets a loopback redirect use any port, which RFC 8252 §7.3 says it should. With such a provider you register `http://127.0.0.1/callback` and any port matches. If yours doesn't accept that, use a fixed port.
-- **A fixed port**, such as `http://127.0.0.1:44444/callback`, works with providers that match redirect URIs exactly. You register that exact URI. If another program already holds the port, the sign-in can't start, so pick one that's unlikely to be taken.
+- Port `0` picks a free port every time the flow starts, and the real port is written into the `redirect_uri` before the browser opens. This avoids clashes with other software. It requires a provider that lets a loopback redirect use any port, which RFC 8252 §7.3 says it should. With such a provider you register `http://127.0.0.1/callback` and any port matches. If yours doesn't accept that, use a fixed port.
+- A fixed port, such as `http://127.0.0.1:44444/callback`, works with providers that match redirect URIs exactly. You register that exact URI. If another program already holds the port, the sign-in can't start, so pick one that's unlikely to be taken.
 
 The path (`/callback` here) is optional. The server answers only on that path and returns a "not found" page for everything else.
 

@@ -49,7 +49,7 @@ Register `http://localhost:3000` (or the port you pass with `--redirect-port`) a
 | Mechanism | Notes |
 | --- | --- |
 | `--store <path>` | Highest priority. |
-| `OIDC_CLI_STORE` | Used when `--store` isn’t set. |
+| `OIDC_CLI_STORE` | Used when `--store` isn't set. |
 | default | `~/.oidc_cli/store.json` (`%USERPROFILE%\.oidc_cli\store.json` on Windows) |
 
 If neither `HOME` nor `USERPROFILE` is set, the CLI uses `./.oidc_cli/store.json`. Run `oidc store-path` to see the resolved path.
@@ -176,28 +176,28 @@ oidc flutter pub <args...>
 The proxy uses the stored session's token, the same one `oidc token get` prints, and reads `config.issuer`, `config.clientId`, `config.clientSecret`, `config.scopes` and `config.hostedUrl` from the store. To use another session, pass the global `--store <path>`.
 
 ??? note "Explicit token commands"
-    If the proxied args are explicitly `pub token add`, the proxy won’t inject a token.
+    If the proxied args are explicitly `pub token add`, the proxy won't inject a token.
 
 ???+ note "Less common commands"
-    **`discovery`** prints the provider's discovery document.
+    `discovery` prints the provider's discovery document.
 
     ```bash
     oidc discovery [--issuer <issuer> | --well-known <uri>]
     ```
 
-    **`store-path`** prints the resolved store path.
+    `store-path` prints the resolved store path.
 
     ```bash
     oidc store-path
     ```
 
-    **`update`** updates the CLI.
+    `update` updates the CLI.
 
     ```bash
     oidc update
     ```
 
-    **`completion`** generates shell completion.
+    `completion` generates shell completion.
 
     ```bash
     oidc completion --help
@@ -230,10 +230,10 @@ Session data is stored as extra top-level keys named `<namespace>/<key>`. Tokens
 ## Troubleshooting
 
 !!! tip "Common fixes"
-    - Browser didn’t open: copy the printed URL into a browser.
+    - Browser didn't open: copy the printed URL into a browser.
     - Port already in use: pick another with `--redirect-port`.
     - Redirect rejected: make sure `http://localhost:<port>` is registered with your provider.
-    - “No active session”: run `oidc login` first, and check that you use the same store (`--store` or `OIDC_CLI_STORE`).
+    - "No active session": run `oidc login` first, and check that you use the same store (`--store` or `OIDC_CLI_STORE`).
 
 ---
 
