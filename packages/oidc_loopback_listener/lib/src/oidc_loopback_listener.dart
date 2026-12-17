@@ -111,7 +111,17 @@ class OidcLoopbackListener {
     Completer<HttpServer>? serverCompleter,
     Duration? timeout,
   ) async {
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    final HttpServer server;
+    try {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    } catch (e, st) {
+      // Callers await serverCompleter before they ever look at the returned
+      // future, so without this they would wait on a bind that already failed.
+      if (serverCompleter != null && !serverCompleter.isCompleted) {
+        serverCompleter.completeError(e, st);
+      }
+      rethrow;
+    }
     if (serverCompleter != null) {
       serverCompleter.complete(server);
     }

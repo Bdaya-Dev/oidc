@@ -130,6 +130,43 @@ void main() {
       expect(response.state, 'state-1');
     });
 
+    test('getAuthorizationResponse throws an OidcException instead of '
+        'hanging when the fixed loopback port is already in use', () async {
+      final blocker = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(blocker.close);
+      final request = authRequest()
+        ..redirectUri = Uri(
+          scheme: 'http',
+          host: '127.0.0.1',
+          port: blocker.port,
+          path: '/cb',
+        );
+      await expectLater(
+        OidcDarwin()
+            .getAuthorizationResponse(
+              metadata,
+              request,
+              OidcPlatformSpecificOptions(
+                macos: OidcNativeOptionsApple(
+                  navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
+                  launchUrl: (uri) async => true,
+                ),
+              ),
+              const {},
+            )
+            .timeout(const Duration(seconds: 5)),
+        throwsA(
+          isA<OidcException>()
+              .having((e) => e.message, 'message', contains('bind'))
+              .having(
+                (e) => e.internalException,
+                'internalException',
+                isA<SocketException>(),
+              ),
+        ),
+      );
+    });
+
     test('getAuthorizationResponse throws a timeout OidcException when no '
         'redirect arrives within flowTimeoutSeconds', () async {
       await expectLater(
