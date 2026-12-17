@@ -2,48 +2,95 @@
 
 [![package:oidc][package_image]][package_link]
 
-This document shows how to setup `package:oidc` for the first time.
+This page takes a Flutter app from zero to a working sign-in: install the packages, create an `OidcUserManager`, then do the one-time setup for each platform you ship to. The [example project](https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc/example) shows the finished result.
 
-you can check the [example project](https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc/example) for the final result.
+When you're done, continue with the [usage guide](oidc-usage.md).
 
-after following this document, you can check the [Usage Document](oidc-usage.md)
-
-
-## Adding dependencies
+## Install
 
 ```sh
-dart pub add oidc oidc_default_store oidc_core
+flutter pub add oidc oidc_default_store
 ```
 
-every platform you support has its own configuration and set up.
+`oidc` is the package you code against. `oidc_default_store` persists the session on disk (or in browser storage on web) and encrypts tokens through [![flutter_secure_storage][flutter_secure_storage_image]][flutter_secure_storage_link] where it can. The platform-specific packages (`oidc_android`, `oidc_darwin`, `oidc_desktop`, `oidc_web`) come in automatically; you don't add them yourself.
 
-Native browser handling is **first-party on every platform** (no third-party
-auth SDK):
+Sign-in uses the system browser on every platform, with no third-party auth SDK:
 
-- **Android** — **Auth Tab**, falling back to **Chrome Custom Tabs** (requires
-  **minSdk 23+**).
-- **iOS** — **ASWebAuthenticationSession** (requires **iOS 13+**).
-- **macOS** — **ASWebAuthenticationSession** (requires **macOS 10.15+**).
+| Platform | How the browser is opened | Minimum version |
+| --- | --- | --- |
+| Android | Auth Tab, falling back to Chrome Custom Tabs | minSdk 23 |
+| iOS | `ASWebAuthenticationSession` | iOS 13 |
+| macOS | `ASWebAuthenticationSession` | macOS 10.15 |
+| Web | A new tab (or popup) that lands on a `redirect.html` page you serve | Any modern browser |
+| Windows, Linux | Default browser, with a loopback HTTP listener catching the redirect | n/a |
 
-we also rely on [![flutter_secure_storage][flutter_secure_storage_image]][flutter_secure_storage_link] in our `oidc_default_store` implementation, to encrypt the stored access tokens.
+## A minimal example
+
+This creates a manager, signs a user in, and signs them out. The only value that differs per platform is the redirect URI, which the sections below explain.
+
+```dart
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/widgets.dart';
+import 'package:oidc/oidc.dart';
+import 'package:oidc_default_store/oidc_default_store.dart';
+
+/// The redirect URI you registered with your provider, per platform.
+Uri get redirectUri {
+  if (kIsWeb) {
+    // A page you serve; see "Web" below.
+    return Uri.parse('http://localhost:22433/redirect.html');
+  }
+  if (Platform.isWindows || Platform.isLinux) {
+    // Loopback redirect; port 0 means "pick a free port". See "Windows and Linux".
+    return Uri.parse('http://127.0.0.1:0/callback');
+  }
+  // Android, iOS, macOS: a custom scheme you own.
+  return Uri.parse('com.my.app://oauth2redirect');
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  final manager = OidcUserManager.lazy(
+    discoveryDocumentUri: OidcUtils.getOpenIdConfigWellKnownUri(
+      Uri.parse('https://idp.example.com'),
+    ),
+    clientCredentials: const OidcClientAuthentication.none(
+      clientId: 'my_client_id',
+    ),
+    store: OidcDefaultStore(),
+    settings: OidcUserManagerSettings(
+      redirectUri: redirectUri,
+      scope: const ['openid', 'profile', 'email', 'offline_access'],
+    ),
+  );
+
+  // Always call init() once before anything else.
+  await manager.init();
+
+  // Fires on sign-in, sign-out, and every automatic token refresh.
+  manager.userChanges().listen((user) {
+    debugPrint('current user: ${user?.uid}');
+  });
+
+  // Opens the browser. Returns null if the user closes it without signing in.
+  final user = await manager.loginAuthorizationCodeFlow();
+  debugPrint('signed in as ${user?.uid}');
+
+  // Signs out at the provider and forgets the user locally.
+  await manager.logout();
+}
+```
+
+`clientCredentials`, `store` and `settings` are required. `OidcClientAuthentication.none` is for public clients, which is what a mobile, desktop or web app normally is; see [Usage](oidc-usage.md#clientcredentials) for the other methods.
 
 ## Android
 
-### Redirect handling (Auth Tab / Chrome Custom Tabs)
+### Redirect handling
 
-`oidc_android` opens the system browser via Auth Tab (falling back to Chrome
-Custom Tabs) and ships its own transparent redirect receiver
-(`OidcRedirectActivity`), so you only declare the **scheme** of your
-`redirect_uri` with a single manifest placeholder.
-
-Auth Tab returns the redirect through the Activity Result API, which needs both
-Chrome 137+ **and** a host activity that extends `ComponentActivity` — that is
-`FlutterFragmentActivity`, not the default `FlutterActivity`. Anything else —
-another browser, or the default host — degrades to a plain Custom Tab, and the
-redirect is caught by the receiver's intent-filter instead. The placeholder
-below is what wires that receiver up, so it is required for login to work.
-
-go to `android/app/build.gradle`, and add the following under `defaultConfig`:
+`oidc_android` ships its own transparent redirect receiver, so you only declare the scheme of your `redirect_uri` through a manifest placeholder. In `android/app/build.gradle`, under `defaultConfig`:
 
 ```diff
 defaultConfig {
@@ -59,140 +106,92 @@ defaultConfig {
 }
 ```
 
-`minSdkVersion` must be **23 or higher**. `oidc_android` depends on
-`androidx.browser:browser:1.10.0`, which declares `minSdk 23`; a lower value in
-your app fails the manifest merge at build time. If you are upgrading from
-`oidc_android` 1.0.1 or earlier, this is the one change that can break your
-build — its floor was 21.
-replace `com.my.app` with the scheme of your `redirect_uri` (a reverse-DNS
-scheme you own, per [RFC 8252 §7.1](https://datatracker.ietf.org/doc/html/rfc8252#section-7.1));
-your `redirect_uri` then looks like `com.my.app://oauth2redirect`.
+- Set `oidcRedirectScheme` to the scheme of your `redirect_uri`: a reverse-DNS string you own, per [RFC 8252 §7.1](https://datatracker.ietf.org/doc/html/rfc8252#section-7.1). With `com.my.app`, the redirect URI is `com.my.app://oauth2redirect`.
+- If the scheme would contain an underscore, use a dot instead. Schemes can't contain underscores.
+- `minSdkVersion` must be 23 or higher. `oidc_android` depends on `androidx.browser:browser:1.10.0`, which declares `minSdk 23`, and a lower value fails the manifest merge. If you're upgrading from `oidc_android` 1.0.1 or earlier, this is the one change that can break your build, because its floor was 21. It also covers `flutter_secure_storage`, which needs 18 or higher.
+- Don't add an `<intent-filter>`, `launchMode` or `taskAffinity` to `MainActivity`. The plugin delivers the redirect itself.
 
-- You do **not** add any `<intent-filter>`, `launchMode`, or `taskAffinity` to
-  `MainActivity` — the plugin handles redirect delivery.
+Auth Tab returns the redirect through the Activity Result API, which needs Chrome 137 or newer and a host activity that extends `ComponentActivity` (`FlutterFragmentActivity`, not the default `FlutterActivity`). Without both, sign-in falls back to a plain Custom Tab and the plugin's receiver catches the redirect instead. Either way, the placeholder above is what makes login work.
 
-> IMPORTANT NOTE
->
-> if your `applicationId`/scheme contains an underscore (`_`), replace it with a
-> dot (`.`) in the `oidcRedirectScheme` (schemes can't contain underscores).
+An `https://` redirect URI additionally needs a verified [Android App Link](https://developer.android.com/training/app-links/verify-android-applinks) (you host an `assetlinks.json`). Custom schemes need no verification and are simpler for most apps.
 
-> **Upgrading from a flutter_appauth-based setup?** Delete the old
-> `appAuthRedirectScheme` placeholder and any redirect `<intent-filter>` you
-> hand-added to `MainActivity` — `package:oidc` no longer depends on
-> `flutter_appauth` on any platform, so they are no longer used.
+If you're upgrading from a `flutter_appauth`-based setup, delete the old `appAuthRedirectScheme` placeholder and any redirect `<intent-filter>` you added to `MainActivity`. `package:oidc` no longer depends on `flutter_appauth`.
 
-> **HTTPS redirect (App Links)?** A `https://` `redirect_uri` additionally needs
-> a verified [Android App Link](https://developer.android.com/training/app-links/verify-android-applinks)
-> (host an `assetlinks.json`). Custom schemes need no verification and are the
-> simpler choice for most apps.
-
-
-### flutter_secure_storage setup
+### Secure storage: disable backup
 
 [Source](https://pub.dev/packages/flutter_secure_storage#configure-android-version)
 
-1. `flutter_secure_storage` needs `minSdkVersion` >= 18, which the 23 required
-   above already satisfies — no further change if you set it.
-    ```diff
-    defaultConfig {   
-        
-        applicationId "com.my_app"
-    -   minSdkVersion flutter.minSdkVersion
-    +   minSdkVersion 23
-        targetSdkVersion flutter.targetSdkVersion
-        versionCode flutterVersionCode.toInteger()
-        versionName flutterVersionName
-        manifestPlaceholders += [
-            'oidcRedirectScheme': 'com.my.app'
-        ]
-    }
+Android can back up app data, and restoring it on another device leaves you with encrypted tokens that can't be decrypted. Exclude the secure-storage preferences from backup:
+
+1. Create `android/app/src/main/res/xml/backup_rules.xml`:
+
+    ```xml
+    <?xml version="1.0" encoding="utf-8"?>
+    <full-backup-content>
+        <exclude domain="sharedpref" path="FlutterSecureStorage"/>
+    </full-backup-content>
     ```
-2. **Disable backup**: 
-    1. Create the following file in `android\app\src\main\res\xml\backup_rules.xml`
-        ```xml
-        <?xml version="1.0" encoding="utf-8"?>
-        <full-backup-content>
-                <exclude domain="sharedpref" path="FlutterSecureStorage"/>
-        </full-backup-content>
-        ```
 
-    2. Create the following file in `android\app\src\main\res\xml\data_extraction_rules.xml`
-        ```xml
-        <?xml version="1.0" encoding="utf-8"?>
-        <data-extraction-rules>
-            <cloud-backup>
-                <exclude domain="sharedpref" path="FlutterSecureStorage"/>
-            </cloud-backup>
-        </data-extraction-rules>
-        ```
-    3. in `android\app\src\main\AndroidManifest.xml` add the following attributes to `application` tag:
-        ```diff
-        <application
-                android:label="example"
-                android:name="${applicationName}"
-                android:icon="@mipmap/ic_launcher"
-        +   android:fullBackupContent="@xml/backup_rules"
-        +   android:dataExtractionRules="@xml/data_extraction_rules"
-                >
-        ```
+2. Create `android/app/src/main/res/xml/data_extraction_rules.xml`:
 
-### Enable MultiDex
+    ```xml
+    <?xml version="1.0" encoding="utf-8"?>
+    <data-extraction-rules>
+        <cloud-backup>
+            <exclude domain="sharedpref" path="FlutterSecureStorage"/>
+        </cloud-backup>
+    </data-extraction-rules>
+    ```
+
+3. Reference both files from the `application` tag in `android/app/src/main/AndroidManifest.xml`:
+
+    ```diff
+    <application
+        android:label="example"
+        android:name="${applicationName}"
+        android:icon="@mipmap/ic_launcher"
+    +   android:fullBackupContent="@xml/backup_rules"
+    +   android:dataExtractionRules="@xml/data_extraction_rules"
+        >
+    ```
+
+### MultiDex
+
 [Source](https://docs.flutter.dev/deployment/android#enabling-multidex-support)
 
-just do `flutter run` from your terminal (not IDE) once, and it will ask you to enable it (press y).
+If your build complains about the 64K method limit, run `flutter run` once from a terminal (not an IDE). It offers to enable MultiDex; answer `y`.
 
 ## iOS
 
-### Redirect handling (ASWebAuthenticationSession)
+`oidc_darwin` uses the system `ASWebAuthenticationSession`, which registers your redirect scheme at runtime. You don't add `CFBundleURLTypes` or `CFBundleURLSchemes` to `ios/Info.plist`.
 
-`oidc_darwin` (iOS) uses the system `ASWebAuthenticationSession`, which
-registers your `redirect_uri` scheme **at runtime**. You do **not** need a
-`CFBundleURLTypes` / `CFBundleURLSchemes` entry in `ios/Info.plist` for the OIDC
-redirect, and you do not add any third-party SDK.
-
-Requirements:
-
-- **iOS 13.0+** — set the deployment target accordingly in Xcode and in
-  `ios/Podfile` (`platform :ios, '13.0'` or higher).
-- For an `https`/Universal-Link `redirect_uri` (optional, iOS 17.4+), your app
-  must declare an [Associated Domains](https://developer.apple.com/documentation/xcode/supporting-associated-domains)
-  entitlement. Custom schemes need no entitlement and are the simpler choice.
+- Set the deployment target to iOS 13.0 or higher, in Xcode and in `ios/Podfile` (`platform :ios, '13.0'`).
+- Use a custom-scheme redirect such as `com.my.app://oauth2redirect`. An `https` (Universal Link) redirect also works on iOS 17.4 and later, but your app then needs an [Associated Domains](https://developer.apple.com/documentation/xcode/supporting-associated-domains) entitlement.
 
 ## macOS
 
-### Redirect handling (ASWebAuthenticationSession)
+macOS uses `ASWebAuthenticationSession` too, with the same runtime scheme registration and no `Info.plist` entry.
 
-`oidc_darwin` (macOS) uses the system `ASWebAuthenticationSession` (the same
-first-party approach as iOS — no third-party SDK), which registers your
-`redirect_uri` scheme **at runtime**. You do **not** need a `CFBundleURLTypes` /
-`CFBundleURLSchemes` entry in `macos/Info.plist` for the OIDC redirect.
+- Set the deployment target to macOS 10.15 or higher, in Xcode and in `macos/Podfile` (`platform :osx, '10.15'`).
+- Use a custom-scheme redirect such as `com.my.app://oauth2redirect`.
 
-Requirements:
+### Network entitlement
 
-- **macOS 10.15+** — set the deployment target accordingly in Xcode and in
-  `macos/Podfile` (`platform :osx, '10.15'` or higher).
-
-### App Sandbox network entitlement (macOS)
-
-macOS runs under the App Sandbox, which **blocks outbound network by default**.
-The OIDC flow needs network access, so add the network-client entitlement to
-**both** `macos/Runner/DebugProfile.entitlements` **and**
-`macos/Runner/Release.entitlements`:
+macOS apps run in the App Sandbox, which blocks outbound network by default. Add the network-client entitlement to both `macos/Runner/DebugProfile.entitlements` and `macos/Runner/Release.entitlements`:
 
 ```xml
 <key>com.apple.security.network.client</key>
 <true/>
 ```
 
-(For signed/notarized distribution, the
-[Hardened Runtime](https://docs.flutter.dev/platform-integration/macos/building#hardened-runtime)
-is required and is compatible with these entitlements.)
+Signed and notarized builds also need the [Hardened Runtime](https://docs.flutter.dev/platform-integration/macos/building#hardened-runtime), which works with this entitlement.
 
-### flutter_secure_storage setup for macos
+### Secure storage: keychain sharing
 
 [Source](https://pub.dev/packages/flutter_secure_storage#configure-macos-version)
 
-You need to add Keychain Sharing as capability to your macOS runner. To achieve this, please add the following in both your `macos/Runner/DebugProfile.entitlements` and `macos/Runner/Release.entitlements` (you need to change both files).
+Add Keychain Sharing to both entitlements files:
+
 ```xml
 <key>keychain-access-groups</key>
 <array/>
@@ -200,87 +199,84 @@ You need to add Keychain Sharing as capability to your macOS runner. To achieve 
 
 ## Web
 
-for web, you need a separate html page to be delivered with your app, which will handle oidc-related requests.
+On web, the sign-in happens in a separate tab or popup that lands on a page you serve, `redirect.html`. That page hands the response to your app and closes itself.
 
-you can get the page from the example project:
+1. Copy [redirect.html](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc/example/web/redirect.html) from the example project into your app's `web/` folder. The name and location don't matter, but your `redirect_uri` must point at it.
+2. Register the URLs with your provider, then pass them to the manager:
 
-[redirect.html](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc/example/web/redirect.html)
+    ```dart
+    final htmlPageLinkDevelopment = Uri.parse('http://localhost:22433/redirect.html');
+    final htmlPageLinkProduction = Uri.parse('https://mywebsite.com/redirect.html');
 
-it doesn't matter where you put the page and what you call it, but it MUST be delivered from your redirect_uri
+    final htmlPageLink = kDebugMode ? htmlPageLinkDevelopment : htmlPageLinkProduction;
 
-for example, here is a common configuration using this page:
-
-```dart
-final htmlPageLinkDevelopment = Uri.parse('http://localhost:22433/redirect.html');
-final htmlPageLinkProduction = Uri.parse('https://mywebsite.com/redirect.html');
-
-final htmlPageLink = kDebugMode ? htmlPageLinkDevelopment : htmlPageLinkProduction;
-
-final redirectUri = htmlPageLink;
-final postLogoutRedirectUri = htmlPageLink;
-final frontChannelLogoutUri = htmlPageLink.replace(
-    queryParameters: {
+    final redirectUri = htmlPageLink;
+    final postLogoutRedirectUri = htmlPageLink;
+    final frontChannelLogoutUri = htmlPageLink.replace(
+      queryParameters: {
         ...htmlPageLink.queryParameters,
-        'requestType': 'front-channel-logout'
-    }
-);
-```
-Note how `frontChannelLogoutUri` needs `requestType=front-channel-logout` for the page to know the request type.
+        'requestType': 'front-channel-logout',
+      },
+    );
+    ```
 
-you will have to register these urls with the openid provider first, depending on your configuration.
+    The `requestType=front-channel-logout` parameter is how the page tells a logout request from a login redirect.
 
-also the html page is completely customizable, but it's preferred to leave the javascript part as is, since it's well-integrated with the plugin. All user-visible copy lives in a single `messages` object near the top of the script and is safe to translate.
+You can restyle the page. Leave the JavaScript alone, because it's tied to the package. All user-visible text lives in one `messages` object near the top of the script, so translating it is safe. If you run several managers on one page, they can all use this same file; see [Multiple managers](oidc-multiple-managers.md).
 
-#### How the page talks to the app
+### How the page talks to the app
 
 The page and the app exchange messages over a `BroadcastChannel`:
 
-- on load, the page posts the incoming redirect to the app as a small JSON envelope: `{"v":2,"type":"redirect","uri":"<full redirect url>"}`;
-- once the app has processed it (the token exchange finished — or failed), the app posts an acknowledgement back: `{"v":2,"type":"ack","status":"ok"|"error","message":"<short message>"}`.
+- On load, the page posts the redirect to the app as `{"v":2,"type":"redirect","uri":"<full redirect url>"}`.
+- When the app has finished (the token exchange succeeded or failed), it posts back `{"v":2,"type":"ack","status":"ok"|"error","message":"<short message>"}`.
 
-The page only shows a **success** state after an `ok` ack — so it no longer claims "Operation Successful" when the app-side exchange actually failed. It shows an **error** state on an `error` ack, or when the provider returned an error directly in the redirect (`error`/`error_description`/`error_uri`, per [RFC 6749 §4.1.2.1](https://datatracker.ietf.org/doc/html/rfc6749#section-4.1.2.1)). If no ack arrives within ~10s (e.g. an older app version that never acks), or the browser refuses to close a tab the script didn't open (email-link tabs), it falls back to a neutral "you can now close this tab" state.
+The page shows a success state only after an `ok` ack. It shows an error state after an `error` ack, or when the provider put an error in the redirect itself (`error`, `error_description`, `error_uri`; see [RFC 6749 §4.1.2.1](https://datatracker.ietf.org/doc/html/rfc6749#section-4.1.2.1)). If no ack arrives within about 10 seconds, or the browser won't let the script close the tab, the page falls back to a neutral "you can now close this tab" message.
 
-The app still accepts the older bare-URL message, so an outdated copy of the page keeps working after you upgrade the package. The reverse does not hold: this v2 page needs the matching (v2-aware) package version.
+The app still accepts the older bare-URL message, so an outdated page keeps working after you upgrade the package. The reverse isn't true: this v2 page needs a v2-aware package.
 
-#### Upgrading
+### Upgrading
 
-`redirect.html` is copied into your own project, not shipped by the package, so `flutter pub upgrade` never updates it. When you upgrade `oidc`, **re-copy the page** from the example so the app and the page stay on the same wire version.
+`redirect.html` is copied into your project, so `flutter pub upgrade` never updates it. After you upgrade `oidc`, copy the page again from the example so both sides speak the same version.
 
-#### Troubleshooting
+### Troubleshooting
 
-- **The page never loads (blank tab, or your host/proxy's `502`/`504`).** None of the javascript above can run if the `redirect_uri` doesn't actually serve this page. Make sure your host or reverse proxy serves `redirect.html` at the exact `redirect_uri` path in every environment. While that tab is broken the app receives nothing, so the pending login stays unresolved — return to the app to cancel it (or let it time out) and retry once the page is served correctly.
+If the tab stays blank, or your host or proxy shows a `502` or `504`, the `redirect_uri` isn't serving the page, and the app never hears back. Check that your host or reverse proxy serves `redirect.html` at the exact `redirect_uri` path in every environment. Meanwhile, the pending login stays unresolved; return to the app to cancel it, or let it time out, and retry once the page loads.
 
-[Read more](oidc-usage.md)
-
-### flutter_secure_storage setup for web
+### Secure storage on web
 
 [Source](https://pub.dev/packages/flutter_secure_storage#configure-web-version)
 
-Flutter Secure Storage uses an experimental implementation using WebCrypto. Use at your own risk at this time. Feedback welcome to improve it. The intent is that the browser is creating the private key, and as a result, the encrypted strings in local_storage are not portable to other browsers or other machines and will only work on the same domain.
+`flutter_secure_storage` on web is an experimental implementation built on WebCrypto. The browser creates the key, so the encrypted values in `localStorage` only work in the same browser on the same domain. Serve your site with HTTP Strict Transport Security and the usual security headers, or an attacker who can inject JavaScript can read what's stored. See [MDN on Strict-Transport-Security](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Strict-Transport-Security).
 
-**! It is VERY important that you have HTTP Strict Forward Secrecy enabled and the proper headers applied to your responses or you could be subject to a javascript hijack.**
+## Windows and Linux
 
-Please see:
+Desktop sign-in opens the default browser and catches the redirect on a small HTTP server the app starts on the loopback interface ([RFC 8252 §7.3](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3)). There's nothing to configure in the project, but you do have to choose and register the redirect URI.
 
-- https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Strict-Transport-Security
-- https://www.netsparker.com/blog/web-security/http-security-headers/
+Use the literal address `127.0.0.1`, not `localhost`; the listener binds IPv4 loopback only:
 
+```dart
+redirectUri: Uri.parse('http://127.0.0.1:0/callback'),
+```
 
-## Windows
+The port has two options:
 
-Works out of the box.
+- **Port `0`** picks a free port every time the flow starts, and the real port is written into the `redirect_uri` before the browser opens. This avoids clashes with other software. It requires a provider that lets a loopback redirect use any port, which RFC 8252 §7.3 says it should. With such a provider you register `http://127.0.0.1/callback` and any port matches. If yours doesn't accept that, use a fixed port.
+- **A fixed port**, such as `http://127.0.0.1:44444/callback`, works with providers that match redirect URIs exactly. You register that exact URI. If another program already holds the port, the sign-in can't start, so pick one that's unlikely to be taken.
 
-## Linux
+The path (`/callback` here) is optional. The server answers only on that path and returns a "not found" page for everything else.
 
-### flutter_secure_storage setup for linux
+If you set a `postLogoutRedirectUri`, it works the same way and needs registering too. You can change the pages the browser shows after sign-in through `OidcPlatformSpecificOptions_Native`, described in [Usage](oidc-usage.md#settings).
 
-[Source](https://pub.dev/packages/flutter_secure_storage#configure-linux-version)
+On Linux, secure storage needs extra system packages; see below.
 
-also see these issues: [flutter_secure_storage#545](https://github.com/mogol/flutter_secure_storage/issues/545)
+### Secure storage on Linux
 
+[Source](https://pub.dev/packages/flutter_secure_storage#configure-linux-version). See also [flutter_secure_storage#545](https://github.com/mogol/flutter_secure_storage/issues/545).
 
-You need `libsecret-1-dev` and `libjsoncpp-dev` on your machine to build the project, and `libsecret-1-0` and `libjsoncpp1` to run the application (add it as a dependency after packaging your app). If you using snapcraft to build the project use the following:
-```yml
+You need `libsecret-1-dev` and `libjsoncpp-dev` to build, and `libsecret-1-0` and `libjsoncpp1` to run (add them as dependencies when you package the app). With snapcraft:
+
+```yaml
 parts:
   uet-lms:
     source: .
@@ -293,12 +289,14 @@ parts:
       - libsecret-1-0
       - libjsoncpp-dev
 ```
-Apart from `libsecret` you also need a keyring service, for that you need either `gnome-keyring` (for Gnome users) or `ksecretsservice` (for KDE users) or other light provider like [secret-service](https://github.com/yousefvand/secret-service).
 
+You also need a keyring service: `gnome-keyring` on GNOME, `ksecretsservice` on KDE, or a lightweight provider such as [secret-service](https://github.com/yousefvand/secret-service).
 
-## Notes
+Windows needs no extra setup.
 
-- by default, due to its many configuration points, if the plugin fails to read/write using `flutter_secure_storage`, it will fall back to [shared_preferences](https://pub.dev/packages/shared_preferences), which is NOT secure.
+## If secure storage fails
+
+If `flutter_secure_storage` can't read or write, the default store falls back to [shared_preferences](https://pub.dev/packages/shared_preferences), which isn't encrypted. Check your platform setup above if you expected encrypted storage.
 
 [package_link]: https://pub.dev/packages/oidc
 [package_image]: https://img.shields.io/badge/package-oidc-0175C2?logo=dart&logoColor=white
