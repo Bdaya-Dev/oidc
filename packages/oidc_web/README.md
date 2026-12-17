@@ -1,16 +1,15 @@
 # oidc_web
 
-[![openid certification](http://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/developers/certified-openid-connect-implementations/)
+The web implementation of [`oidc`](https://pub.dev/packages/oidc). You normally depend on `oidc`, not on this package. It is endorsed, so Flutter adds it to your web build automatically.
 
-[![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
+It is a thin wrapper over [`oidc_web_core`](https://pub.dev/packages/oidc_web_core), which does the browser work: opening the login page (new tab by default, or same page, popup, or hidden iframe) and receiving the redirect.
 
-The web implementation of `package:oidc`.
+## Setup
 
-## Usage
+Serve a `redirect.html` page from your `redirect_uri`. Copy it from the [example app](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc/example/web/redirect.html) and register its URL with your OpenID Provider. The page passes the redirect back to your app over a `BroadcastChannel`. It is part of your project, so re-copy it when you upgrade `oidc`.
 
-This package is [endorsed][endorsed_link], which means you can simply use `oidc`
-normally. This package will be automatically included in your app when you do.
+Pick the navigation mode through `OidcPlatformSpecificOptions(web: OidcPlatformSpecificOptions_Web(navigationMode: ...))`. The default is `newPage`.
 
-[endorsed_link]: https://flutter.dev/docs/development/packages-and-plugins/developing-packages#endorsed-federated-plugin
-[very_good_analysis_badge]: https://img.shields.io/badge/style-very_good_analysis-B22C89.svg
-[very_good_analysis_link]: https://pub.dev/packages/very_good_analysis
+## Documentation
+
+The [getting started guide](https://bdaya-dev.github.io/oidc/oidc-getting-started/) covers the redirect page, its message format, and troubleshooting.
