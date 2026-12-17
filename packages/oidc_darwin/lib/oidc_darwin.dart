@@ -242,9 +242,22 @@ class OidcDarwin extends OidcPlatform {
       serverCompleter: serverCompleter,
       timeout: timeout,
     );
+    // A failed bind fails this future too, before anyone awaits it. Observe it
+    // here so that is not reported as unhandled; later awaits still see it.
+    unawaited(responseUriFuture.then<void>((_) {}, onError: (_) {}));
     // Wait until the server starts listening and we get a (possibly ephemeral)
     // port.
-    final server = await serverCompleter.future;
+    final HttpServer server;
+    try {
+      server = await serverCompleter.future;
+    } on SocketException catch (e, st) {
+      throw OidcException(
+        'Could not bind the loopback redirect listener on 127.0.0.1:'
+        '${originalRedirectUri.port}; is another app using that port?',
+        internalException: e,
+        internalStackTrace: st,
+      );
+    }
     var redirectUri = originalRedirectUri;
     if (server.port != redirectUri.port) {
       // Replace the port in the redirectUri with the actual bound port.

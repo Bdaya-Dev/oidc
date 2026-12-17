@@ -115,6 +115,53 @@ void main() {
     );
 
     test(
+      'getAuthorizationResponse throws an OidcException instead of hanging '
+      'when the fixed loopback port is already in use',
+      () async {
+        final blocker = await ServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(blocker.close);
+        final oidc = MockDesktopImpl(launchUrl: (uri) async => true);
+        final metadata = OidcProviderMetadata.fromJson({
+          'issuer': 'https://op.example.com',
+          'authorization_endpoint': 'https://op.example.com/authorize',
+        });
+        final request = OidcAuthorizeRequest(
+          responseType: const ['code'],
+          clientId: 'client-1',
+          redirectUri: Uri(
+            scheme: 'http',
+            host: '127.0.0.1',
+            port: blocker.port,
+          ),
+          scope: const ['openid'],
+        );
+
+        await expectLater(
+          oidc
+              .getAuthorizationResponse(
+                metadata,
+                request,
+                const OidcPlatformSpecificOptions(),
+                const {},
+              )
+              .timeout(const Duration(seconds: 5)),
+          throwsA(
+            isA<OidcException>()
+                .having((e) => e.message, 'message', contains('bind'))
+                .having(
+                  (e) => e.internalException,
+                  'internalException',
+                  isA<SocketException>(),
+                ),
+          ),
+        );
+      },
+    );
+
+    test(
       'getAuthorizationResponse completes successfully when the loopback '
       'listener receives a matching GET redirect, and returns the '
       'configured successful page body to the caller',

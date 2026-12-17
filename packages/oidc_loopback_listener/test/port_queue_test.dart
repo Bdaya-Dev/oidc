@@ -143,4 +143,21 @@ void main() {
     expect((await r1)!.queryParameters['code'], 'a');
     expect((await r2)!.queryParameters['code'], 'b');
   });
+
+  test('a failed bind completes serverCompleter with the bind error', () async {
+    final port = await _freePort();
+    final blocker = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
+    addTearDown(blocker.close);
+    final c = Completer<HttpServer>();
+    final r = OidcLoopbackListener(
+      port: port,
+    ).listenForSingleResponse(serverCompleter: c);
+    await Future.wait([
+      expectLater(
+        c.future.timeout(const Duration(seconds: 2)),
+        throwsA(isA<SocketException>()),
+      ),
+      expectLater(r, throwsA(isA<SocketException>())),
+    ]);
+  });
 }

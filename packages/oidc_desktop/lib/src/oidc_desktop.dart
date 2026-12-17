@@ -60,8 +60,21 @@ mixin OidcDesktop on OidcPlatform {
       serverCompleter: serverCompleter,
       timeout: timeout,
     );
+    // A failed bind fails this future too, before anyone awaits it. Observe it
+    // here so that is not reported as unhandled; later awaits still see it.
+    unawaited(responseUriFuture.then<void>((_) {}, onError: (_) {}));
     // wait until the server starts listening and we get a port.
-    final server = await serverCompleter.future;
+    final HttpServer server;
+    try {
+      server = await serverCompleter.future;
+    } on SocketException catch (e, st) {
+      throw OidcException(
+        'Could not bind the loopback redirect listener on 127.0.0.1:'
+        '${originalRedirectUri.port}; is another app using that port?',
+        internalException: e,
+        internalStackTrace: st,
+      );
+    }
     if (server.port != originalRedirectUri.port) {
       //replace the port in the redirectUri with the actual port.
       originalRedirectUri = originalRedirectUri.replace(port: server.port);
