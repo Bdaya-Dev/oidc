@@ -59,6 +59,15 @@ class OidcDefaultStore implements OidcStore {
   ///
   /// [sharedPreferences] is the deprecated synchronous backend; passing it keeps
   /// the legacy behavior end-to-end (no migration, same data location).
+  ///
+  /// When no [secureStorageInstance] is given, the
+  /// [OidcStoreNamespace.secureTokens] namespace is stored UNENCRYPTED, and when
+  /// one is given but fails, this silently falls back to plaintext. Prefer
+  /// [OidcDefaultStore.secure] or [OidcDefaultStore.insecure].
+  @Deprecated(
+    'Use OidcDefaultStore.secure() or OidcDefaultStore.insecure(). '
+    'The default will become secure in 3.0.0.',
+  )
   OidcDefaultStore({
     FlutterSecureStorage? secureStorageInstance,
     @Deprecated(
@@ -68,13 +77,93 @@ class OidcDefaultStore implements OidcStore {
     )
     SharedPreferences? sharedPreferences,
     SharedPreferencesAsync? sharedPreferencesAsync,
-    this.storagePrefix = 'oidc',
-    this.webSessionManagementLocation =
+    String? storagePrefix = 'oidc',
+    OidcDefaultStoreWebSessionManagementLocation webSessionManagementLocation =
         OidcDefaultStoreWebSessionManagementLocation.sessionStorage,
-  }) : secureStorage = secureStorageInstance,
-       // ignore: deprecated_member_use_from_same_package
+  }) : this._(
+         secureStorage: secureStorageInstance,
+         sharedPreferences: sharedPreferences,
+         sharedPreferencesAsync: sharedPreferencesAsync,
+         storagePrefix: storagePrefix,
+         webSessionManagementLocation: webSessionManagementLocation,
+         strictSecure: false,
+       );
+
+  /// Creates a store that keeps the [OidcStoreNamespace.secureTokens] namespace
+  /// (access/refresh/id tokens, PKCE `code_verifier`) in platform secure
+  /// storage, via [createHardenedSecureStorage] unless
+  /// [secureStorageInstance] is supplied.
+  ///
+  /// Differences from the deprecated unnamed constructor:
+  /// - If secure storage throws on read/write/remove, an [OidcException] is
+  ///   thrown. There is NO silent fallback to plaintext. Typical causes: the
+  ///   macOS Keychain Sharing entitlement is missing, or Linux has no
+  ///   `libsecret` / running keyring daemon.
+  /// - One-time migration: when a read finds no value in secure storage but a
+  ///   plaintext (`shared_preferences`) value exists for the same key, the value
+  ///   is written to secure storage and only after that write succeeds is the
+  ///   plaintext copy deleted. If the write fails the plaintext is left intact
+  ///   and an [OidcException] is thrown, so upgrading never logs users out. The
+  ///   key registry (key names only, no secrets) stays in `shared_preferences`
+  ///   and needs no migration. Writes and removals also clear any stale
+  ///   plaintext copy of the key.
+  ///
+  /// On web there is no real secret-storage primitive. Unless you pass
+  /// [secureStorageInstance] explicitly, `.secure()` keeps using browser
+  /// storage on web (as the other constructors do) instead of
+  /// `flutter_secure_storage`'s WebCrypto obfuscation. For a hardened web
+  /// setup use `OidcWebStore` from `package:oidc_web_core`.
+  OidcDefaultStore.secure({
+    FlutterSecureStorage? secureStorageInstance,
+    SharedPreferencesAsync? sharedPreferencesAsync,
+    String? storagePrefix = 'oidc',
+    OidcDefaultStoreWebSessionManagementLocation webSessionManagementLocation =
+        OidcDefaultStoreWebSessionManagementLocation.sessionStorage,
+  }) : this._(
+         secureStorage: secureStorageInstance ?? createHardenedSecureStorage(),
+         explicitSecureStorage: secureStorageInstance != null,
+         sharedPreferencesAsync: sharedPreferencesAsync,
+         storagePrefix: storagePrefix,
+         webSessionManagementLocation: webSessionManagementLocation,
+         strictSecure: true,
+       );
+
+  /// Creates a store that persists the [OidcStoreNamespace.secureTokens]
+  /// namespace UNENCRYPTED in `shared_preferences` (`localStorage` on web).
+  ///
+  /// This is exactly the behavior of the deprecated unnamed constructor without
+  /// a secure storage. Choose it only when you accept plaintext tokens at rest.
+  OidcDefaultStore.insecure({
+    SharedPreferencesAsync? sharedPreferencesAsync,
+    String? storagePrefix = 'oidc',
+    OidcDefaultStoreWebSessionManagementLocation webSessionManagementLocation =
+        OidcDefaultStoreWebSessionManagementLocation.sessionStorage,
+  }) : this._(
+         sharedPreferencesAsync: sharedPreferencesAsync,
+         storagePrefix: storagePrefix,
+         webSessionManagementLocation: webSessionManagementLocation,
+         strictSecure: false,
+       );
+
+  OidcDefaultStore._({
+    required this.storagePrefix,
+    required this.webSessionManagementLocation,
+    required bool strictSecure,
+    this.secureStorage,
+    bool explicitSecureStorage = true,
+    SharedPreferences? sharedPreferences,
+    SharedPreferencesAsync? sharedPreferencesAsync,
+  }) : _strictSecure = strictSecure,
+       _explicitSecureStorage = explicitSecureStorage,
        _legacySharedPreferences = sharedPreferences,
        _injectedSharedPreferencesAsync = sharedPreferencesAsync;
+
+  /// When true ([OidcDefaultStore.secure]), secure storage failures throw and
+  /// plaintext values are migrated into secure storage.
+  final bool _strictSecure;
+
+  /// False when [OidcDefaultStore.secure] created its own hardened storage.
+  final bool _explicitSecureStorage;
 
   /// Recommended hardened [AndroidOptions] for storing OIDC tokens at rest.
   ///
@@ -109,12 +198,13 @@ class OidcDefaultStore implements OidcStore {
   /// ([recommendedAndroidOptions], [recommendedIOSOptions] and
   /// [recommendedMacOsOptions]).
   ///
-  /// Pass the result to [OidcDefaultStore.new]'s `secureStorageInstance` to get
+  /// This is the default of [OidcDefaultStore.secure]. Pass it to the unnamed
+  /// constructor's `secureStorageInstance` to get
   /// the recommended at-rest posture for the
   /// [OidcStoreNamespace.secureTokens] namespace:
   ///
   /// ```dart
-  /// final store = OidcDefaultStore(
+  /// final store = OidcDefaultStore.secure(
   ///   secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
   /// );
   /// ```
@@ -122,7 +212,7 @@ class OidcDefaultStore implements OidcStore {
   /// Android uses [recommendedAndroidOptions] (the package default), so it is not
   /// passed explicitly here.
   ///
-  /// This is opt-in (not the constructor default) to preserve backward
+  /// The deprecated unnamed constructor does not use it by default, to preserve backward
   /// compatibility: callers that pass their own [FlutterSecureStorage], or rely
   /// on the `shared_preferences` fallback, are unaffected.
   static FlutterSecureStorage createHardenedSecureStorage() =>
@@ -217,6 +307,10 @@ class OidcDefaultStore implements OidcStore {
   Future<void> init() async {
     await initMemoizer.runOnce(() async {
       html.initWeb();
+      if (_strictSecure && !_explicitSecureStorage && testIsWeb) {
+        // No real secret store on web; stay on browser storage (see .secure()).
+        secureStorage = null;
+      }
       _backend ??= await _resolveBackend();
     });
   }
@@ -435,6 +529,127 @@ class OidcDefaultStore implements OidcStore {
     }
   }
 
+  OidcException _secureStorageFailure(
+    String operation,
+    Object error,
+    StackTrace stackTrace,
+  ) {
+    return OidcException(
+      'OidcDefaultStore.secure(): secure storage failed to $operation the '
+      'secureTokens namespace, and no plaintext fallback is used. Platform '
+      'requirements: macOS needs the Keychain Sharing entitlement; Linux needs '
+      'libsecret and a running keyring daemon (e.g. gnome-keyring); Android '
+      'needs minSdk 24 and a working Keystore. Fix the platform setup, or use '
+      'OidcDefaultStore.insecure() to accept plaintext tokens at rest.',
+      internalException: error,
+      internalStackTrace: stackTrace,
+    );
+  }
+
+  Future<Map<String, String>> _strictGetMany(
+    FlutterSecureStorage storage,
+    OidcStoreNamespace namespace,
+    Set<String> keys,
+    String? managerId,
+  ) async {
+    final res = <String, String>{};
+    // Sequential on purpose, see flutter_secure_storage issue #381.
+    for (final k in keys) {
+      String? value;
+      try {
+        value = await storage.read(key: _getKey(namespace, k, managerId));
+      } catch (e, st) {
+        throw _secureStorageFailure('read', e, st);
+      }
+      value ??= await _migratePlaintextToSecure(
+        storage,
+        namespace,
+        k,
+        managerId,
+      );
+      if (value != null) {
+        res[k] = value;
+      }
+    }
+    return res;
+  }
+
+  /// Moves one key from plaintext prefs into secure storage. The plaintext copy
+  /// is deleted only after the secure write succeeded.
+  Future<String?> _migratePlaintextToSecure(
+    FlutterSecureStorage storage,
+    OidcStoreNamespace namespace,
+    String key,
+    String? managerId,
+  ) async {
+    final plaintext = (await _defaultGetMany(namespace, {key}, managerId))[key];
+    if (plaintext == null) {
+      return null;
+    }
+    try {
+      await storage.write(
+        key: _getKey(namespace, key, managerId),
+        value: plaintext,
+      );
+    } catch (e, st) {
+      throw _secureStorageFailure('migrate a plaintext value into', e, st);
+    }
+    await _removePlaintextBestEffort(namespace, {key}, managerId);
+    return plaintext;
+  }
+
+  Future<void> _removePlaintextBestEffort(
+    OidcStoreNamespace namespace,
+    Set<String> keys,
+    String? managerId,
+  ) async {
+    try {
+      await _defaultRemoveMany(namespace, keys, managerId);
+    } catch (e) {
+      // coverage:ignore-start
+      _logger.warning(
+        'OidcDefaultStore.secure(): could not delete the plaintext copy of '
+        'migrated secure tokens: $e',
+      );
+      // coverage:ignore-end
+    }
+  }
+
+  Future<void> _strictSetMany(
+    FlutterSecureStorage storage,
+    OidcStoreNamespace namespace,
+    Map<String, String> values,
+    String? managerId,
+  ) async {
+    try {
+      for (final entry in values.entries) {
+        await storage.write(
+          key: _getKey(namespace, entry.key, managerId),
+          value: entry.value,
+        );
+      }
+    } catch (e, st) {
+      throw _secureStorageFailure('write', e, st);
+    }
+    await _removePlaintextBestEffort(namespace, values.keys.toSet(), managerId);
+  }
+
+  Future<void> _strictRemoveMany(
+    FlutterSecureStorage storage,
+    OidcStoreNamespace namespace,
+    Set<String> keys,
+    String? managerId,
+  ) async {
+    try {
+      for (final key in keys) {
+        await storage.delete(key: _getKey(namespace, key, managerId));
+      }
+    } catch (e, st) {
+      throw _secureStorageFailure('remove', e, st);
+    }
+    await _removePlaintextBestEffort(namespace, keys, managerId);
+  }
+
   @override
   Future<Map<String, String>> getMany(
     OidcStoreNamespace namespace, {
@@ -446,6 +661,9 @@ class OidcDefaultStore implements OidcStore {
         // secure storage might not be supported in all platforms,
         // so we fallback to normal storage if that's the case.
         if (secureStorage case final secureStorage?) {
+          if (_strictSecure) {
+            return _strictGetMany(secureStorage, namespace, keys, managerId);
+          }
           // optimally we would make these operations concurrent, but due to this issue we can't.
           // see https://github.com/mogol/flutter_secure_storage/issues/381#issuecomment-1128636818
           try {
@@ -507,6 +725,10 @@ class OidcDefaultStore implements OidcStore {
     switch (namespace) {
       case OidcStoreNamespace.secureTokens:
         if (secureStorage case final secureStorage?) {
+          if (_strictSecure) {
+            await _strictSetMany(secureStorage, namespace, values, managerId);
+            return;
+          }
           try {
             for (final entry in values.entries) {
               await secureStorage.write(
@@ -559,6 +781,10 @@ class OidcDefaultStore implements OidcStore {
     // final mappedKeys = keys.map((e) => _getKey(namespace, e)).toSet();
     switch (namespace) {
       case OidcStoreNamespace.secureTokens:
+        if (_strictSecure && secureStorage != null) {
+          await _strictRemoveMany(secureStorage!, namespace, keys, managerId);
+          return;
+        }
         try {
           if (secureStorage case final secureStorage?) {
             for (final key in keys) {

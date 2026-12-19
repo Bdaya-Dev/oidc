@@ -1,0 +1,334 @@
+// ignore_for_file: lines_longer_than_80_chars, deprecated_member_use_from_same_package
+
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_default_store/oidc_default_store.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+
+/// A [FlutterSecureStorage] backed by a map whose operations can be made to
+/// fail, with an optional hook run just before each write.
+class _FlakySecureStorage extends FlutterSecureStorage {
+  _FlakySecureStorage({
+    this.failRead = false,
+    this.failWrite = false,
+    this.failDelete = false,
+    this.onWrite,
+  });
+
+  final bool failRead;
+  final bool failWrite;
+  final bool failDelete;
+  final Future<void> Function()? onWrite;
+  final Map<String, String> data = {};
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (failRead) throw PlatformException(code: '-34018', message: 'boom');
+    return data[key];
+  }
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    await onWrite?.call();
+    if (failWrite) throw PlatformException(code: '-34018', message: 'boom');
+    data[key] = value!;
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (failDelete) throw PlatformException(code: '-34018', message: 'boom');
+    data.remove(key);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  const tokens = OidcStoreNamespace.secureTokens;
+  late SharedPreferencesAsync prefs;
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.empty();
+    FlutterSecureStorage.setMockInitialValues({});
+    prefs = SharedPreferencesAsync();
+  });
+
+  group('OidcDefaultStore.secure', () {
+    test('defaults to the hardened secure storage', () {
+      expect(OidcDefaultStore.secure().secureStorage, isNotNull);
+    });
+
+    test('uses an injected secure storage', () {
+      final injected = _FlakySecureStorage();
+      expect(
+        OidcDefaultStore.secure(secureStorageInstance: injected).secureStorage,
+        same(injected),
+      );
+    });
+
+    test('stores tokens in secure storage, not in plaintext prefs', () async {
+      final secure = _FlakySecureStorage();
+      final store = OidcDefaultStore.secure(
+        secureStorageInstance: secure,
+        sharedPreferencesAsync: prefs,
+      );
+      await store.init();
+      await store.set(tokens, key: 'access_token', value: 'v');
+      expect(secure.data['oidc.secureTokens.access_token'], 'v');
+      expect(await prefs.getString('oidc.secureTokens.access_token'), isNull);
+      expect(await store.get(tokens, key: 'access_token'), 'v');
+      await store.remove(tokens, key: 'access_token');
+      expect(secure.data, isEmpty);
+    });
+
+    test('migrates every plaintext key, then deletes the plaintext', () async {
+      // Written by the pre-migration (plaintext) store, incl. key registry.
+      final legacy = OidcDefaultStore.insecure(sharedPreferencesAsync: prefs);
+      await legacy.init();
+      await legacy.setMany(
+        tokens,
+        values: {'access_token': 'a', 'refresh_token': 'r'},
+        managerId: 'm1',
+      );
+      await legacy.set(tokens, key: 'id_token', value: 'i');
+
+      final secure = _FlakySecureStorage();
+      final store = OidcDefaultStore.secure(
+        secureStorageInstance: secure,
+        sharedPreferencesAsync: prefs,
+      );
+      await store.init();
+
+      expect(
+        await store.getMany(
+          tokens,
+          keys: {'access_token', 'refresh_token', 'missing'},
+          managerId: 'm1',
+        ),
+        {'access_token': 'a', 'refresh_token': 'r'},
+      );
+      expect(await store.get(tokens, key: 'id_token'), 'i');
+
+      expect(secure.data, {
+        'oidc.m1.secureTokens.access_token': 'a',
+        'oidc.m1.secureTokens.refresh_token': 'r',
+        'oidc.secureTokens.id_token': 'i',
+      });
+      expect(
+        await prefs.getString('oidc.m1.secureTokens.access_token'),
+        isNull,
+      );
+      expect(
+        await prefs.getString('oidc.m1.secureTokens.refresh_token'),
+        isNull,
+      );
+      expect(await prefs.getString('oidc.secureTokens.id_token'), isNull);
+      // The key registry (names only) is preserved so cleanup still works.
+      expect(await store.getAllKeys(tokens, managerId: 'm1'), {
+        'access_token',
+        'refresh_token',
+      });
+      // Idempotent: a second read is served from secure storage.
+      expect(await store.get(tokens, key: 'id_token'), 'i');
+    });
+
+    test(
+      'does not touch plaintext when secure already has the value',
+      () async {
+        await prefs.setString('oidc.secureTokens.k', 'old-plain');
+        final secure = _FlakySecureStorage()
+          ..data['oidc.secureTokens.k'] = 'new';
+        final store = OidcDefaultStore.secure(
+          secureStorageInstance: secure,
+          sharedPreferencesAsync: prefs,
+        );
+        await store.init();
+        expect(await store.get(tokens, key: 'k'), 'new');
+        expect(secure.data['oidc.secureTokens.k'], 'new');
+      },
+    );
+
+    test(
+      'a failed secure write during migration throws, plaintext intact',
+      () async {
+        await prefs.setString('oidc.secureTokens.k', 'plain');
+        final store = OidcDefaultStore.secure(
+          secureStorageInstance: _FlakySecureStorage(failWrite: true),
+          sharedPreferencesAsync: prefs,
+        );
+        await store.init();
+        await expectLater(
+          store.get(tokens, key: 'k'),
+          throwsA(isA<OidcException>()),
+        );
+        expect(await prefs.getString('oidc.secureTokens.k'), 'plain');
+      },
+    );
+
+    test(
+      'plaintext still exists while the secure write is in flight',
+      () async {
+        await prefs.setString('oidc.secureTokens.k', 'plain');
+        String? plaintextDuringWrite;
+        final store = OidcDefaultStore.secure(
+          secureStorageInstance: _FlakySecureStorage(
+            onWrite: () async {
+              plaintextDuringWrite = await prefs.getString(
+                'oidc.secureTokens.k',
+              );
+            },
+          ),
+          sharedPreferencesAsync: prefs,
+        );
+        await store.init();
+        expect(await store.get(tokens, key: 'k'), 'plain');
+        expect(plaintextDuringWrite, 'plain');
+        expect(await prefs.getString('oidc.secureTokens.k'), isNull);
+      },
+    );
+
+    test(
+      'secure read failure throws OidcException naming the platform setup',
+      () async {
+        await prefs.setString('oidc.secureTokens.k', 'plain');
+        final store = OidcDefaultStore.secure(
+          secureStorageInstance: _FlakySecureStorage(failRead: true),
+          sharedPreferencesAsync: prefs,
+        );
+        await store.init();
+        await expectLater(
+          store.get(tokens, key: 'k'),
+          throwsA(
+            isA<OidcException>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('Keychain Sharing'), contains('libsecret')),
+            ),
+          ),
+        );
+      },
+    );
+
+    test('secure write failure throws and writes nothing to prefs', () async {
+      final store = OidcDefaultStore.secure(
+        secureStorageInstance: _FlakySecureStorage(failWrite: true),
+        sharedPreferencesAsync: prefs,
+      );
+      await store.init();
+      await expectLater(
+        store.set(tokens, key: 'k', value: 'secret'),
+        throwsA(isA<OidcException>()),
+      );
+      expect(await prefs.getString('oidc.secureTokens.k'), isNull);
+    });
+
+    test('secure delete failure throws OidcException', () async {
+      final store = OidcDefaultStore.secure(
+        secureStorageInstance: _FlakySecureStorage(failDelete: true),
+        sharedPreferencesAsync: prefs,
+      );
+      await store.init();
+      await expectLater(
+        store.remove(tokens, key: 'k'),
+        throwsA(isA<OidcException>()),
+      );
+    });
+
+    test('other namespaces stay in prefs', () async {
+      final secure = _FlakySecureStorage();
+      final store = OidcDefaultStore.secure(
+        secureStorageInstance: secure,
+        sharedPreferencesAsync: prefs,
+      );
+      await store.init();
+      await store.set(OidcStoreNamespace.state, key: 's', value: 'v');
+      expect(secure.data, isEmpty);
+      expect(await prefs.getString('oidc.state.s'), 'v');
+    });
+
+    test(
+      'on web the default storage is dropped, an injected one is kept',
+      () async {
+        final defaulted = OidcDefaultStore.secure(sharedPreferencesAsync: prefs)
+          ..testIsWeb = true;
+        await defaulted.init();
+        expect(defaulted.secureStorage, isNull);
+
+        final injected = _FlakySecureStorage();
+        final explicit = OidcDefaultStore.secure(
+          secureStorageInstance: injected,
+          sharedPreferencesAsync: prefs,
+        )..testIsWeb = true;
+        await explicit.init();
+        expect(explicit.secureStorage, same(injected));
+      },
+    );
+  });
+
+  group('OidcDefaultStore.insecure', () {
+    test(
+      'keeps secureTokens in plaintext prefs like the old constructor',
+      () async {
+        final store = OidcDefaultStore.insecure(sharedPreferencesAsync: prefs);
+        await store.init();
+        expect(store.secureStorage, isNull);
+        await store.set(tokens, key: 'k', value: 'v');
+        expect(await prefs.getString('oidc.secureTokens.k'), 'v');
+        expect(await store.get(tokens, key: 'k'), 'v');
+        await store.remove(tokens, key: 'k');
+        expect(await prefs.getString('oidc.secureTokens.k'), isNull);
+      },
+    );
+  });
+
+  group('OidcDefaultStore unnamed constructor (deprecated)', () {
+    test('behaves as before: plaintext by default', () async {
+      final store = OidcDefaultStore(sharedPreferencesAsync: prefs);
+      await store.init();
+      expect(store.secureStorage, isNull);
+      await store.set(tokens, key: 'k', value: 'v');
+      expect(await prefs.getString('oidc.secureTokens.k'), 'v');
+    });
+
+    test('still falls back to plaintext when secure storage throws', () async {
+      final store = OidcDefaultStore(
+        secureStorageInstance: _FlakySecureStorage(failWrite: true),
+        sharedPreferencesAsync: prefs,
+      );
+      await store.init();
+      await store.set(tokens, key: 'k', value: 'v');
+      expect(await prefs.getString('oidc.secureTokens.k'), 'v');
+    });
+  });
+}

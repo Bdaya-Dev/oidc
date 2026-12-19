@@ -41,7 +41,7 @@ class _ManagersPageState extends State<ManagersPage> {
         clientCredentials: OidcClientAuthentication.none(
           clientId: _clientIdController.text,
         ),
-        store: OidcDefaultStore(),
+        store: OidcDefaultStore.insecure(),
         httpClient: client,
         settings: OidcUserManagerSettings(
           scope: OidcInternalUtilities.splitSpaceDelimitedString(

@@ -103,7 +103,7 @@ final duendeManager = OidcUserManager.lazy(
   clientCredentials: const OidcClientAuthentication.none(
     clientId: _envOidcClientId,
   ),
-  store: OidcDefaultStore(),
+  store: OidcDefaultStore.insecure(),
   httpClient: client,
   // keyStore: JsonWebKeyStore(),
   settings: OidcUserManagerSettings(
@@ -191,7 +191,7 @@ final duendeManager = OidcUserManager.lazy(
 //     clientId: 'my_web_client',
 //     clientSecret: 'my_web_client_secret',
 //   ),
-//   store: OidcDefaultStore(),
+//   store: OidcDefaultStore.insecure(),
 //   settings: OidcUserManagerSettings(
 //     scope: ['profile', 'email'],
 //     redirectUri: Uri.parse('http://localhost:22433/redirect.html'),

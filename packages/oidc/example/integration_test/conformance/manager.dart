@@ -56,7 +56,7 @@ OidcUserManager conformanceManager(
     clientId: clientId,
     clientSecret: clientSecret,
   ),
-  store: OidcDefaultStore(),
+  store: OidcDefaultStore.insecure(),
   settings: OidcUserManagerSettings(
     redirectUri: redirectUri,
     postLogoutRedirectUri: postLogoutRedirectUri,

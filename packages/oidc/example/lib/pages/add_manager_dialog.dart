@@ -248,7 +248,7 @@ class _AddManagerDialogState extends State<AddManagerDialog> {
         id: _managerIdController.text,
         discoveryDocumentUri: Uri.parse(_discoveryUriController.text),
         clientCredentials: credentials,
-        store: OidcDefaultStore(),
+        store: OidcDefaultStore.insecure(),
         httpClient: app_state.client,
         settings: OidcUserManagerSettings(
           scope: scopes,

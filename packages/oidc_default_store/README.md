@@ -29,6 +29,18 @@ flutter packages get
 
 
 
+## Usage
+
+```dart
+// Tokens in platform secure storage; throws OidcException if it is unavailable.
+final store = OidcDefaultStore.secure();
+
+// Tokens in plaintext shared_preferences (localStorage on web).
+final plain = OidcDefaultStore.insecure();
+```
+
+`OidcDefaultStore()` is deprecated and becomes secure in 3.0.0. `.secure()` migrates existing plaintext tokens into secure storage on first read (the plaintext copy is deleted only after the secure write succeeds). On macOS enable the Keychain Sharing entitlement; on Linux install `libsecret` with a running keyring. On web `.secure()` keeps using browser storage unless you pass `secureStorageInstance`.
+
 ---
 
 ## Running Tests 🧪
