@@ -2,6 +2,8 @@ name: oidc_core
 description: A dart package containing models and helpers for OpenId Connect spec.
 version: 4.0.0
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_core
+issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
+documentation: https://bdaya-dev.github.io/oidc/oidc_core/
 topics: ["oidc", "openidconnect", "oauth", "authentication"]
 homepage: https://bdaya-dev.github.io/oidc/
 resolution: workspace

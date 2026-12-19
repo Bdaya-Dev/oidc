@@ -2,6 +2,8 @@ name: oidc_android
 description: Android implementation of the oidc plugin, which signs in through Auth Tab, falling back to Custom Tabs. Most apps depend on oidc, not this package directly.
 version: 3.0.1
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_android
+issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
+documentation: https://bdaya-dev.github.io/oidc/
 homepage: https://bdaya-dev.github.io/oidc/
 topics: ["oidc", "openidconnect", "oauth", "authentication"]
 resolution: workspace

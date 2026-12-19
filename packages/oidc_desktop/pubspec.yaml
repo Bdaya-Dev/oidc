@@ -2,6 +2,8 @@ name: oidc_desktop
 description: Base Implementation for oidc_* desktop plugins (mainly windows/linux)
 version: 1.1.1
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_desktop
+issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
+documentation: https://bdaya-dev.github.io/oidc/
 homepage: https://bdaya-dev.github.io/oidc/
 topics: ["oidc", "openidconnect", "oauth", "authentication"]
 resolution: workspace

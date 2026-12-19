@@ -2,6 +2,8 @@ name: oidc_web
 description: Web implementation of the oidc plugin for Flutter web apps. Most apps depend on oidc, not this package directly.
 version: 1.0.5
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_web
+issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
+documentation: https://bdaya-dev.github.io/oidc/
 homepage: https://bdaya-dev.github.io/oidc/
 topics: ["oidc", "openidconnect", "oauth", "authentication"]
 
