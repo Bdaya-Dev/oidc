@@ -3,6 +3,34 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-19
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`oidc_android` - `v3.0.2`](#oidc_android---v302)
+ - [`oidc` - `v5.0.3`](#oidc---v503)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `oidc` - `v5.0.3`
+
+---
+
+#### `oidc_android` - `v3.0.2`
+
+ - **FIX**(oidc_android): end a flow whose host resumes without a redirect or result ([#506](https://github.com/Bdaya-Dev/oidc/issues/506)) ([#508](https://github.com/Bdaya-Dev/oidc/issues/508)). ([72ee1f62](https://github.com/Bdaya-Dev/oidc/commit/72ee1f62310381a0477ce9d9785c0e93c1918c0b))
+
+
 ## 2026-10-06
 
 ### Changes
