@@ -1,3 +1,7 @@
+---
+description: "Add OidcUserManager from package:oidc to a Flutter app, then set up Android, iOS, macOS, web, Windows and Linux redirects for sign-in."
+---
+
 # Getting started <!-- omit from toc -->
 
 [![package:oidc][package_image]][package_link]

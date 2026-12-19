@@ -1,3 +1,7 @@
+---
+description: "oidc_core is a pure Dart implementation of the OpenID Connect specification: models, requests and OidcUserManagerBase, with no browser or Flutter dependency."
+---
+
 
 # [![package:oidc_core][package_image]][package_link]
 

@@ -1,3 +1,7 @@
+---
+description: "Detect that a user ended their session at the identity provider with OpenID Connect Session Management in package:oidc (web) and alternatives on native platforms."
+---
+
 # Session management
 
 A user can end their session at the identity provider (the OP) while your app still holds valid-looking tokens: they sign out in another tab, an admin revokes them, or the session expires. [OpenID Connect Session Management 1.0](https://openid.net/specs/openid-connect-session-1_0.html) gives the app a way to notice.

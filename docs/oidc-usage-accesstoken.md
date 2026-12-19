@@ -1,3 +1,7 @@
+---
+description: "Get a valid access token with OidcUserManager.getAccessToken() and attach it to requests made with dio or package:http."
+---
+
 # Using the access token
 
 `package:oidc` gives you an `access_token`. What you send it to, and how, is up to your app. This page shows how to get a fresh token and attach it to requests with `dio` and `package:http`.
