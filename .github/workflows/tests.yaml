@@ -528,8 +528,16 @@ jobs:
           set -e
           for f in test/*_test.dart; do
             echo "::group::$f"
-            dart test "$f" --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
+            rc=0
+            dart test "$f" --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"} || rc=$?
             echo "::endgroup::"
+            # dart test exits 79 when every test in the file is excluded by
+            # tag, which happens for the files tagged slow-web-crypto on PRs.
+            if [ "$rc" -eq 79 ] && [ -n "$WEB_EXCLUDE_TAGS" ]; then
+              echo "$f: every test is tagged $WEB_EXCLUDE_TAGS; skipped on this event"
+            elif [ "$rc" -ne 0 ]; then
+              exit "$rc"
+            fi
           done
       # `--platform chrome` is the only `flutter test` flag that actually
       # runs a browser (see test:oidc_web:chrome in pubspec.yaml); `--wasm`
