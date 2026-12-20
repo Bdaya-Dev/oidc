@@ -4,8 +4,8 @@
 // ignore_for_file: lines_longer_than_80_chars
 
 class Rfc8032Vector {
-  const Rfc8032Vector(this.name, this.secretKey, this.publicKey, this.message,
-      this.signature);
+  const Rfc8032Vector(
+      this.name, this.secretKey, this.publicKey, this.message, this.signature);
   final String name;
   final String secretKey;
   final String publicKey;
