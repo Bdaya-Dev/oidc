@@ -55,13 +55,14 @@ These are the federated implementations behind `oidc`. The `oidc` package alread
 
 ### Forks
 
-Maintained forks of three upstream packages. `oidc_core` uses `jose_plus` to validate tokens, and `jose_plus` builds on the other two.
+Maintained forks of four upstream packages. `oidc_core` uses `jose_plus` to validate tokens, and `jose_plus` builds on the other three.
 
 | Package | Forked from |
 | --- | --- |
 | [jose_plus](packages/jose_plus) | [`jose`](https://pub.dev/packages/jose) |
 | [crypto_keys_plus](packages/crypto_keys_plus) | [`crypto_keys`](https://pub.dev/packages/crypto_keys) |
 | [x509_plus](packages/x509_plus) | [`x509`](https://pub.dev/packages/x509) |
+| [pointycastle_plus](packages/pointycastle_plus) | [`pointycastle`](https://pub.dev/packages/pointycastle) |
 
 ## Contributing and security
 

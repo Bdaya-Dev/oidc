@@ -43,6 +43,8 @@ In `oidc_web`, use `flutter test --platform chrome`. Plain `flutter test` skips 
 
 Some packages have generated code. After you change a model or the Pigeon definition in `oidc_platform_interface`, run `dart run melos run generate`.
 
+The crypto and web packages (`pointycastle_plus`, `crypto_keys_plus`, `x509_plus`, `jose_plus`, `oidc_core`, `oidc_web_core`) also run under `dart2wasm` in Chrome in CI. To check one locally, run `dart test --platform chrome --compiler dart2wasm` in its folder.
+
 Platform integration tests (`integration_test/`) need a device or emulator. CI runs them for Android, iOS, macOS, Linux and Windows.
 
 ## Commits and pull requests

@@ -1,0 +1,32 @@
+name: pointycastle_plus
+# 4.0.1 = pointycastle 4.0.0 (as published on pub.dev) + bcgit/pc-dart#264,
+# the same change upstream proposed as its own 4.0.1. See NOTICE.
+version: 4.0.1
+description: >-
+  Maintained fork of pointycastle (Bouncy Castle's Dart port of cryptographic
+  algorithms and primitives) that is wasm-ready. Used by the oidc packages.
+repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/pointycastle_plus
+issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
+documentation: https://bdaya-dev.github.io/oidc/
+homepage: https://bdaya-dev.github.io/oidc/
+topics:
+ - crypto
+ - rsa
+ - ecc
+ - asn1
+resolution: workspace
+
+environment:
+  # Upstream 4.0.0 declares ^3.2.0; pub workspaces need >=3.5.0.
+  sdk: ">=3.5.0 <4.0.0"
+
+dependencies:
+  collection: ^1.15.0
+  convert: ^3.0.0
+
+dev_dependencies:
+  benchmark_harness: ^2.0.0
+  # Upstream uses lints ^3.0.0; widened to resolve with the rest of the
+  # workspace.
+  lints: ">=4.0.0 <7.0.0"
+  test: ^1.16.0

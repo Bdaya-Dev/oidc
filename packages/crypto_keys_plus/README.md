@@ -1,8 +1,10 @@
 # crypto_keys_plus
 
-A Dart library for signing and verifying data, and for encrypting and decrypting it. It uses `pointycastle` under the hood and exposes a smaller, more convenient API.
+A Dart library for signing and verifying data, and for encrypting and decrypting it. It exposes a smaller, more convenient API than the lower-level primitives it builds on.
 
 `crypto_keys_plus` is a maintained fork of [`crypto_keys`](https://pub.dev/packages/crypto_keys) by Rik Bellens, kept in the [Bdaya-Dev/oidc](https://github.com/Bdaya-Dev/oidc/tree/main/packages/crypto_keys_plus) monorepo because [`jose_plus`](https://pub.dev/packages/jose_plus), and through it [`oidc`](https://pub.dev/packages/oidc), depend on it. The original BSD license and copyright notice are kept in [LICENSE](LICENSE). Thank you to the original author for the library this builds on.
+
+It uses [`pointycastle_plus`](https://pub.dev/packages/pointycastle_plus), a maintained fork of `pointycastle` that is ready for WASM, and exposes a smaller API.
 
 If you are building an app that signs users in with OpenID Connect, depend on `oidc` instead. You don't need this package directly.
 

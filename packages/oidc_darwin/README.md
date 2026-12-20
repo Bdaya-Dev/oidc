@@ -55,6 +55,10 @@ In this mode:
 
 The exact entitlement requirement for binding a `127.0.0.1` listener under the macOS App Sandbox hasn't been re-verified on-device for this release. If you ship a sandboxed build, confirm it against your target macOS version.
 
+## Several flows in a row (iOS)
+
+On iOS the plugin finishes a flow only after its sign-in sheet is gone, and starts the next one once that happens. If two managers start a login at the same moment, the first resolves with `null` (superseded) and the second shows its sheet. A flow whose sheet stays open is never cancelled by the plugin; `flowTimeoutSeconds` is the only bound. This hasn't been checked on iOS 27 hardware yet; see the verification checklist below.
+
 ## Migrating from oidc_ios and oidc_macos
 
 This package replaces `oidc_ios` and `oidc_macos`. If you depend on `oidc`, nothing changes. If you depended on either package directly, switch to `oidc_darwin` (or just `oidc`). The `ios` and `macos` fields of `OidcPlatformSpecificOptions` are unchanged.

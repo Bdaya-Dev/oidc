@@ -1,4 +1,4 @@
-@TestOn('js')
+@TestOn('browser')
 library;
 
 // `oidc_web_core` unconditionally depends on `package:web`

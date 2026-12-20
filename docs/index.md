@@ -40,4 +40,6 @@ If you are building a Flutter app, start with [Getting started](oidc-getting-sta
 
 ## Forked packages
 
-`oidc_core` uses `jose_plus` to validate tokens, and `jose_plus` builds on `crypto_keys_plus` and `x509_plus`. They are maintained forks of [jose](https://pub.dev/packages/jose), [crypto_keys](https://pub.dev/packages/crypto_keys) and [x509](https://pub.dev/packages/x509).
+`oidc_core` uses `jose_plus` to validate tokens, and `jose_plus` builds on `crypto_keys_plus` and `x509_plus`, and `crypto_keys_plus` builds on `pointycastle_plus`. They are maintained forks of [jose](https://pub.dev/packages/jose), [crypto_keys](https://pub.dev/packages/crypto_keys), [x509](https://pub.dev/packages/x509) and [pointycastle](https://pub.dev/packages/pointycastle).
+
+The crypto stack is ready for WebAssembly: CI runs the `pointycastle_plus`, `crypto_keys_plus`, `x509_plus`, `jose_plus`, `oidc_core` and `oidc_web_core` tests under `dart2wasm`. The WASM-ready `crypto_keys_plus` is a breaking release (2.0.0) that is not on pub.dev yet, so a published `oidc` build still pulls in the older, non-WASM crypto until it ships.
