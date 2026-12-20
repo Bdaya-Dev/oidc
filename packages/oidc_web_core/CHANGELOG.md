@@ -1,3 +1,7 @@
+## 1.2.3
+
+ - Update a dependency to the latest release.
+
 ## 1.2.2
 
  - **FIX**(oidc_web_core): compare the session iframe's window by JS identity. ([1dc7598f](https://github.com/Bdaya-Dev/oidc/commit/1dc7598fa5eb74d015d2a0e8dfe7f673711ba41e))
