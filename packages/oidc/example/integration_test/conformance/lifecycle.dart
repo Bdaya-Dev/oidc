@@ -48,6 +48,19 @@ const nativeQueuePlatforms = {'android', 'ios', 'macos'};
 bool platformHasNativeFlowQueue(String platform) =>
     nativeQueuePlatforms.contains(platform);
 
+/// Platforms whose interactive flow waits on a Dart loopback listener
+/// (`oidc_desktop`). They end a running flow with `cancelInteraction()` /
+/// `dispose()` too, but emit no native browser events. macOS uses the native
+/// queue, not the loopback listener, unless configured to.
+const desktopLoopbackPlatforms = {'linux', 'windows'};
+
+/// Whether `cancelInteraction()` / `dispose()` end a running interactive flow
+/// with `null` on [platform]: the native browser queue and the desktop
+/// loopback listener do; the web popup does not.
+bool platformCancelsRunningFlow(String platform) =>
+    platformHasNativeFlowQueue(platform) ||
+    desktopLoopbackPlatforms.contains(platform);
+
 /// Whether [error] is the distinct timeout `flowTimeoutSeconds` must produce:
 /// an [OidcFlowTimeoutException], never a `null` result (which means the user
 /// closed the browser) and never some other exception.

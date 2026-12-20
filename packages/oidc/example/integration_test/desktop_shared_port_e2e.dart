@@ -271,13 +271,34 @@ Future<void> runDesktopSharedPortScenario(
         unawaited(first.then<void>((_) {}, onError: (_) {}));
         await Future<void>.delayed(const Duration(seconds: 1));
         // The retry: this must neither wait for nor be confused by the two
-        // pending flows.
+        // pending flows, and, being the same manager, it supersedes its own
+        // abandoned attempt: that call ends with null at once.
         _expectUser(
           await m.loginAuthorizationCodeFlow().timeout(
             const Duration(seconds: 50),
           ),
           'retry after an abandoned flow',
         );
+        final firstResult = await first.timeout(const Duration(seconds: 5));
+        if (firstResult != null) {
+          throw StateError(
+            'the abandoned attempt should end with null once the same '
+            'manager retries, got $firstResult',
+          );
+        }
+        // The other manager's flow is a different owner: the retry left it
+        // alone, and only its own cancelInteraction() ends it.
+        var staleDone = false;
+        unawaited(stale.then<void>((_) => staleDone = true, onError: (_) {}));
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        if (staleDone) {
+          throw StateError('the retry cancelled another manager flow');
+        }
+        await other.cancelInteraction();
+        final staleResult = await stale.timeout(const Duration(seconds: 5));
+        if (staleResult != null) {
+          throw StateError('cancelInteraction should end the flow with null');
+        }
         await _expectVerdict(dio, retry.instanceId);
     }
   } finally {

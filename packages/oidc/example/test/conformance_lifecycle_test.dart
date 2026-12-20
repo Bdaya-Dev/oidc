@@ -55,6 +55,16 @@ void main() {
     expect(getPlatformName(), isNotEmpty);
   });
 
+  test('native queue and desktop loopback platforms cancel a running flow', () {
+    for (final p in ['android', 'ios', 'macos', 'linux', 'windows']) {
+      expect(platformCancelsRunningFlow(p), isTrue, reason: p);
+    }
+    // The web popup cannot be ended from Dart.
+    expect(platformCancelsRunningFlow('Web'), isFalse);
+    // Desktop loopback has no native browser queue (no native events).
+    expect(platformHasNativeFlowQueue('linux'), isFalse);
+  });
+
   test('only OidcFlowTimeoutException counts as the distinct timeout', () {
     expect(isDistinctFlowTimeout(const OidcFlowTimeoutException()), isTrue);
     expect(isDistinctFlowTimeout(null), isFalse, reason: 'null = cancel');

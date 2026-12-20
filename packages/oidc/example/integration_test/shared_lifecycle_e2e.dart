@@ -50,6 +50,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     canGenerateSessionState: canGenerateSessionState(redirectUri),
   );
   final nativeQueue = !kIsWeb && platformHasNativeFlowQueue(platform);
+  final cancelsFlow = !kIsWeb && platformCancelsRunningFlow(platform);
   print(
     '[lifecycle] platform=$platform plan=${plan.planName} '
     'module=${plan.moduleName} logsOut=${plan.logsOut} '
@@ -376,11 +377,12 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           ? 'dispose() mid-flow, then another manager signs in'
           : 'cancelInteraction() mid-flow';
       await scenario(name, () async {
-        if (!nativeQueue) {
+        if (!cancelsFlow) {
           return LifecycleOutcome.skipped(
             name,
             'cancelInteraction() ends a running flow only on the native '
-            'browser queue (android, ios, macos)',
+            'browser queue (android, ios, macos) and the desktop loopback '
+            'listener (linux, windows), not the web popup',
           );
         }
         final m = await newManager(
@@ -397,10 +399,16 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
         });
         final login = m.loginAuthorizationCodeFlow();
         var sawOpened = true;
-        try {
-          await opened.future.timeout(const Duration(seconds: 60));
-        } on TimeoutException {
-          sawOpened = false;
+        if (nativeQueue) {
+          try {
+            await opened.future.timeout(const Duration(seconds: 60));
+          } on TimeoutException {
+            sawOpened = false;
+          }
+        } else {
+          // The desktop loopback path emits no browser events. Give the flow
+          // time to bind its listener and launch the browser.
+          await Future<void>.delayed(const Duration(seconds: 5));
         }
         await sub.cancel();
         final stopwatch = Stopwatch()..start();
