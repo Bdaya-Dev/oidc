@@ -7,6 +7,10 @@ analyzer:
     sort_pub_dependencies: ignore
     deprecated_member_use_from_same_package: ignore
     document_ignores: ignore
+    # The deprecated members (implicit-flow fields on OidcAuthorizeResponse,
+    # loginImplicitFlow, reAuthorizeUser) are public API kept for one more
+    # major; removing them here would be a breaking change.
+    remove_deprecations_in_breaking_versions: ignore
 
     # invalid_dependency: ignore
 
