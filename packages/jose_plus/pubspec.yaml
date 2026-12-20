@@ -1,6 +1,6 @@
 name: jose_plus
 description: Javascript Object Signing and Encryption (JOSE) library supporting JWE, JWS, JWK and JWT
-version: 1.0.1
+version: 1.0.2
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/jose_plus
 homepage: https://bdaya-dev.github.io/oidc/
 funding:
@@ -13,7 +13,7 @@ environment:
 dependencies:
   crypto_keys_plus: ^1.0.0
   meta: ^1.1.6
-  x509_plus: ^1.0.0
+  x509_plus: ^1.0.1
   http: ">=0.13.0 <2.0.0"
   http_parser: ^4.0.0
   asn1lib: ^1.0.0
