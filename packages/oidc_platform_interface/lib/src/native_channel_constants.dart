@@ -65,9 +65,9 @@ abstract final class OidcNativeMethods {
 ///
 /// Kept in sync with `OidcPlugin.kt` / `OidcPlugin.swift`.
 abstract final class OidcNativeErrorCodes {
-  /// The user dismissed the browser before completing the flow. Treated as a
-  /// benign `null` result (matching the cancellation contract of the other
-  /// platforms).
+  /// The user dismissed the browser before completing the flow, or Dart
+  /// cancelled it (`cancel()`). Treated as a benign `null` result (matching the
+  /// cancellation contract of the other platforms).
   static const String userCancelled = 'USER_CANCELLED';
 
   /// iOS/macOS only: the presentation context was closed/invalid (the iOS +
@@ -75,4 +75,15 @@ abstract final class OidcNativeErrorCodes {
   /// ended.
   static const String presentationContextInvalid =
       'PRESENTATION_CONTEXT_INVALID';
+
+  /// The flow's `flowTimeoutSeconds` expired before a redirect arrived.
+  /// Surfaced as an `OidcFlowTimeoutException`, so a timeout is not mistaken
+  /// for a user cancel.
+  static const String timeout = 'TIMEOUT';
+
+  /// A new native call replaced this one while it was still in flight
+  /// (native "newest wins"). The Dart coordinator never sends a second call
+  /// while one is in flight, so this only happens when something else drives
+  /// the host API. Surfaced as an `OidcInteractionSupersededException`.
+  static const String superseded = 'SUPERSEDED';
 }
