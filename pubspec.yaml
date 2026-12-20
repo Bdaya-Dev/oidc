@@ -339,6 +339,20 @@ melos:
       packageFilters:
         scope:
           - oidc_web
+    test:oidc_default_store:web:chrome:
+      name: oidc_default_store browser suite (Chrome)
+      # `OidcDefaultStore.secure()` on web encrypts through the real WebCrypto
+      # + IndexedDB + localStorage stack, which only exists in a browser, so
+      # test/oidc_default_store_web_secure_browser_test.dart cannot run on the
+      # VM (plain `flutter test` never exercises it). Only that file is run
+      # under `--platform chrome`: the package's other suites use dart:io /
+      # VM-only platform plugins and fail when loaded in a browser. See
+      # test:oidc_web:chrome above for why `--platform chrome` and why this is
+      # Linux-only (it hangs on Windows, flutter/flutter#162798).
+      exec: flutter test --platform chrome test/oidc_default_store_web_secure_browser_test.dart
+      packageFilters:
+        scope:
+          - oidc_default_store
     integration_test:android:
       name: Flutter Android Integration tests
       exec: flutter test integration_test --coverage --coverage-package oidc* --branch-coverage -d android --coverage-path coverage/android-coverage.info --dart-define=CI=true

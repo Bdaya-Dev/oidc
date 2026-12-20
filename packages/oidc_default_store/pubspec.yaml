@@ -25,8 +25,14 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  # Test-only: the REAL Windows/Linux shared_preferences implementations, which
+  # share one shared_preferences.json between the legacy and async APIs.
+  path_provider_linux: ^2.2.0
+  path_provider_windows: ^2.3.0
+  shared_preferences_linux: ^2.4.0
   # Test-only: provides InMemorySharedPreferencesAsync +
   # SharedPreferencesAsyncPlatform so the SharedPreferencesAsync backend can be
   # exercised in-memory on the VM (see the async store tests).
   shared_preferences_platform_interface: ^2.4.0
+  shared_preferences_windows: ^2.4.0
   very_good_analysis: ^10.0.0

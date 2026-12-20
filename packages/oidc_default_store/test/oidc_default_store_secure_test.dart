@@ -336,11 +336,6 @@ void main() {
     test(
       'on web the default storage is dropped, an injected one is kept',
       () async {
-        final defaulted = OidcDefaultStore.secure(sharedPreferencesAsync: prefs)
-          ..testIsWeb = true;
-        await defaulted.init();
-        expect(defaulted.secureStorage, isNull);
-
         final injected = _FlakySecureStorage();
         final explicit = OidcDefaultStore.secure(
           secureStorageInstance: injected,
@@ -350,6 +345,17 @@ void main() {
         expect(explicit.secureStorage, same(injected));
       },
     );
+
+    test('throws on init instead of writing plaintext when there is neither '
+        'secure storage nor a web delegate', () async {
+      // testIsWeb on the VM: the default storage is dropped, but the
+      // encrypted web store factory yields nothing off the web.
+      final store = OidcDefaultStore.secure(sharedPreferencesAsync: prefs)
+        ..testIsWeb = true;
+
+      await expectLater(store.init(), throwsA(isA<OidcException>()));
+      expect(await prefs.getKeys(), isEmpty);
+    });
   });
 
   group('OidcDefaultStore.insecure', () {

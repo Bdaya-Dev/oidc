@@ -353,6 +353,13 @@ class OidcDefaultStore implements OidcStore {
         );
         await _webSecureTokens?.init();
       }
+      if (_strictSecure && secureStorage == null && _webSecureTokens == null) {
+        throw const OidcException(
+          'OidcDefaultStore.secure(): neither a FlutterSecureStorage nor an '
+          'encrypted web store is available, so secure tokens cannot be '
+          'stored without writing them in plaintext.',
+        );
+      }
       _backend ??= await _resolveBackend();
     });
   }
@@ -390,9 +397,12 @@ class OidcDefaultStore implements OidcStore {
   /// legacy API is backed by `SharedPreferences` while [SharedPreferencesAsync]
   /// defaults to DataStore Preferences, so data written before this package
   /// adopted the async API would otherwise appear lost after an upgrade. (On
-  /// iOS/macOS/web/Windows/Linux both APIs share one store, so this is a no-op
-  /// copy.) See the `shared_preferences` README section "SharedPreferences vs
-  /// SharedPreferencesAsync vs SharedPreferencesWithCache" and issue #301.
+  /// iOS/macOS/Windows/Linux both APIs read the same underlying store, but the
+  /// legacy API prefixes every key with `flutter.`, so the unprefixed async keys
+  /// are still new entries and the copy still runs; the `flutter.` originals
+  /// stay behind.) See the `shared_preferences` README section
+  /// "SharedPreferences vs SharedPreferencesAsync vs SharedPreferencesWithCache"
+  /// and issue #301.
   ///
   /// Only keys under [storagePrefix] are migrated (never the whole app store),
   /// the copy runs once (guarded by a marker written into [async]), and existing
@@ -658,13 +668,38 @@ class OidcDefaultStore implements OidcStore {
     if (testIsWeb) {
       return;
     }
-    // On Android the legacy SharedPreferences API lives in a different file
-    // than SharedPreferencesAsync, and the one-time migration copies but never
-    // removes, so installs from before the async API keep a plaintext copy.
+    // Installs from before the async API (#301) may still hold a plaintext
+    // copy under the legacy `flutter.` key prefix, and the one-time migration
+    // copies but never removes. With the deprecated injected `SharedPreferences`
+    // the removal above already went through the legacy API.
+    if (_prefs is _OidcLegacyPrefsBackend) {
+      return;
+    }
     try {
-      final legacy = await SharedPreferences.getInstance();
-      for (final key in keys) {
-        await legacy.remove(_getKey(namespace, key, managerId));
+      switch (defaultTargetPlatform) {
+        case TargetPlatform.windows:
+        case TargetPlatform.linux:
+          // The legacy and async APIs share ONE shared_preferences.json here,
+          // each with its own write-back cache loaded once. A legacy remove
+          // would write its stale snapshot back and erase everything written
+          // through the async API since init (app keys, the migration marker,
+          // OIDC state). So delete the `flutter.`-prefixed entry through the
+          // async instance and never touch the legacy one.
+          for (final key in keys) {
+            await _prefs.remove(
+              'flutter.${_getKey(namespace, key, managerId)}',
+            );
+          }
+        case TargetPlatform.android:
+        case TargetPlatform.iOS:
+        case TargetPlatform.macOS:
+        case TargetPlatform.fuchsia:
+          // Separate native stores (or an atomic per-key native remove), so the
+          // legacy per-key remove cannot clobber async data.
+          final legacy = await SharedPreferences.getInstance();
+          for (final key in keys) {
+            await legacy.remove(_getKey(namespace, key, managerId));
+          }
       }
     } catch (e) {
       // coverage:ignore-start

@@ -158,9 +158,11 @@ void main() {
     });
 
     test('never writes plaintext when encryption is unavailable', () async {
+      // Before init: OidcWebStore resolves its encryption mode when it is
+      // initialised, so flipping this afterwards would not be seen.
+      OidcWebCrypto.debugForceUnavailable = true;
       final store = secureStore();
       await store.init();
-      OidcWebCrypto.debugForceUnavailable = true;
 
       await expectLater(
         store.set(tokens, key: 'access_token', value: secret),

@@ -482,6 +482,11 @@ jobs:
       - name: "[Verify step] Test oidc_web [Chrome]"
         timeout-minutes: 10
         run: melos run test:oidc_web:chrome
+      - name: "[Verify step] Test oidc_default_store web secure storage [Chrome]"
+        # The real WebCrypto/IndexedDB path of OidcDefaultStore.secure() only
+        # exists in a browser; the VM suite cannot cover it.
+        timeout-minutes: 10
+        run: melos run test:oidc_default_store:web:chrome
 
   # Flutter-package unit tests + the example's own unit tests (the latter is
   # test signal only, not part of CI's coverage upload -- unchanged from the
