@@ -20,7 +20,7 @@ The provider sends the user back to a small HTML page that you serve from your o
 
 Use the copy in this package's example: [redirect.html](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_web_core/example/web/redirect.html).
 
-In a pure Dart app there is no `kDebugMode`. The simplest option is to build the URL from the page the app is served from, so the same code works in development and production. If you serve the app from a subpath, resolve a relative path instead, for example `Uri.base.resolve('redirect.html')`:
+In a pure Dart app there is no `kDebugMode`. The simplest option is to build the URL from the page the app is served from, so the same code works in development and production. If you serve the app from a subpath, put the subpath in the path, for example `Uri.base.resolve('/app/redirect.html')`. Don't use a relative path such as `'redirect.html'`: `Uri.base` is the current page, so on a deep route like `/app/settings/profile` it resolves to `/app/settings/redirect.html`.
 
 ```dart
 final htmlPageLink = Uri.base.resolve('/redirect.html');
