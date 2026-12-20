@@ -31,7 +31,7 @@ If you are building a Flutter app, start with [Getting started](oidc-getting-sta
 `oidc` already depends on these, so you don't add them to your `pubspec.yaml`.
 
 - [oidc_platform_interface](https://pub.dev/packages/oidc_platform_interface): the interface each platform implements.
-- [oidc_android](https://pub.dev/packages/oidc_android): Android, using Chrome Custom Tabs.
+- [oidc_android](https://pub.dev/packages/oidc_android): Android, using Auth Tab with a Custom Tabs fallback.
 - [oidc_darwin](https://pub.dev/packages/oidc_darwin): iOS 13+ and macOS 10.15+, using `ASWebAuthenticationSession`. It replaces the former `oidc_ios` and `oidc_macos`.
 - [oidc_web](https://pub.dev/packages/oidc_web): the web implementation.
 - [oidc_desktop](https://pub.dev/packages/oidc_desktop): the shared base for Windows and Linux. It uses `oidc_loopback_listener` to receive the redirect on a local port.

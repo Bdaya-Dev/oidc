@@ -4,7 +4,7 @@
 [![License: MIT][license_badge]][license_link]
 [![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
 
-The `OidcStore` that [`package:oidc`](https://pub.dev/packages/oidc) uses to persist sessions in a Flutter app. It keeps tokens in [flutter_secure_storage](https://pub.dev/packages/flutter_secure_storage) and everything else in [shared_preferences](https://pub.dev/packages/shared_preferences) (`localStorage` and `sessionStorage` on web).
+The `OidcStore` that [`package:oidc`](https://pub.dev/packages/oidc) uses to persist sessions in a Flutter app. It keeps its data in [shared_preferences](https://pub.dev/packages/shared_preferences) (`localStorage` and `sessionStorage` on web), and keeps tokens in [flutter_secure_storage](https://pub.dev/packages/flutter_secure_storage) when you pass it a `FlutterSecureStorage` instance.
 
 ## Install
 

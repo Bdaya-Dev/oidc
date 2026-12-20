@@ -46,7 +46,7 @@ These are the federated implementations behind `oidc`. The `oidc` package alread
 | Package | Platform |
 | --- | --- |
 | [oidc_platform_interface](packages/oidc_platform_interface) | The interface every implementation fulfills. |
-| [oidc_android](packages/oidc_android) | Android, using Chrome Custom Tabs. |
+| [oidc_android](packages/oidc_android) | Android, using Auth Tab with a Custom Tabs fallback. |
 | [oidc_darwin](packages/oidc_darwin) | iOS and macOS, using `ASWebAuthenticationSession`. |
 | [oidc_web](packages/oidc_web) | Web, using redirect, popup and iframe flows. |
 | [oidc_desktop](packages/oidc_desktop) | Shared base for the Windows and Linux implementations. |

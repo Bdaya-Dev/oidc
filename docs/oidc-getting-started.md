@@ -22,7 +22,7 @@ Sign-in uses the system browser on every platform:
 
 | Platform | How the browser is opened | Minimum version |
 | --- | --- | --- |
-| Android | Auth Tab, falling back to Custom Tabs | minSdk 23 |
+| Android | Auth Tab, falling back to Custom Tabs | minSdk 24 |
 | iOS | `ASWebAuthenticationSession` | iOS 13 |
 | macOS | `ASWebAuthenticationSession` | macOS 10.15 |
 | Web | A tab or popup landing on a `redirect.html` you serve | Modern browsers |
@@ -102,8 +102,7 @@ Future<void> main() async {
 ```diff
 defaultConfig {
     applicationId "com.my.app"
--   minSdkVersion flutter.minSdkVersion
-+   minSdkVersion 23
+    minSdkVersion flutter.minSdkVersion
     targetSdkVersion flutter.targetSdkVersion
     versionCode flutterVersionCode.toInteger()
     versionName flutterVersionName
@@ -115,7 +114,7 @@ defaultConfig {
 
 - Set `oidcRedirectScheme` to the scheme of your `redirect_uri`: a reverse-DNS string you own, per [RFC 8252 §7.1](https://datatracker.ietf.org/doc/html/rfc8252#section-7.1). With `com.my.app`, the redirect URI is `com.my.app://oauth2redirect`.
 - If the scheme would contain an underscore, use a dot instead. Schemes can't contain underscores.
-- `minSdkVersion` must be 23 or higher. `oidc_android` depends on `androidx.browser:browser:1.10.0`, which declares `minSdk 23`, and a lower value fails the manifest merge. If you're upgrading from `oidc_android` 1.0.1 or earlier, this is the one change that can break your build, because its floor was 21. It also covers `flutter_secure_storage`, which needs 18 or higher.
+- Keep `minSdkVersion` at `flutter.minSdkVersion`, which is 24 on the Flutter versions this package supports. `oidc_android` needs 23 or higher (it depends on `androidx.browser:browser:1.10.0`), and `flutter_secure_storage` 11, which `oidc_default_store` uses, needs 24. If you're upgrading from `oidc_android` 1.0.1 or earlier, whose floor was 21, check that you haven't pinned a lower value.
 - Don't add an `<intent-filter>`, `launchMode` or `taskAffinity` to `MainActivity`. The plugin delivers the redirect itself.
 
 Auth Tab returns the redirect through the Activity Result API, which needs Chrome 137 or newer and a host activity that extends `ComponentActivity` (`FlutterFragmentActivity`, not the default `FlutterActivity`). Without both, sign-in falls back to a plain Custom Tab and the plugin's receiver catches the redirect instead. Either way, the placeholder above is what makes login work.

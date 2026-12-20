@@ -21,7 +21,6 @@ description: "OidcDefaultStore is the OidcStore for Flutter apps: secure storage
 ## Use it
 
 ```dart
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
 
 final store = OidcDefaultStore(
@@ -29,7 +28,7 @@ final store = OidcDefaultStore(
 );
 ```
 
-`createHardenedSecureStorage()` returns a `FlutterSecureStorage` with the recommended iOS and macOS keychain options (`first_unlock_this_device`: available after a reboot, never synced to iCloud). Use `const FlutterSecureStorage()` if you want the plugin defaults.
+`createHardenedSecureStorage()` returns a `FlutterSecureStorage` with the recommended iOS and macOS keychain options (`first_unlock_this_device`: available after a reboot, never synced to iCloud). Use `const FlutterSecureStorage()` (import `package:flutter_secure_storage/flutter_secure_storage.dart`) if you want the plugin defaults.
 
 Constructor options:
 

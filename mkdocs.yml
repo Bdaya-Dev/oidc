@@ -38,8 +38,8 @@ plugins:
   - search
   - llmstxt:
       markdown_description: >-
-        `package:oidc` is a certified OpenID Connect and OAuth 2.0 client for
-        Dart and Flutter. Create one `OidcUserManager` per identity provider,
+        `package:oidc` is an OpenID Connect and OAuth 2.0 client for Dart and
+        Flutter. Create one `OidcUserManager` per identity provider,
         give it an `OidcStore` such as `OidcDefaultStore`, and call
         `loginAuthorizationCodeFlow()`. These pages are the guides for each
         package.

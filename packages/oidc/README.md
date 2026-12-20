@@ -8,7 +8,7 @@
 [![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
 [![License: MIT][license_badge]][license_link]
 
-An [OpenID Connect relying party][spec_link] for Flutter: sign users in with the system browser, keep their session, and refresh tokens for you. It is an [OpenID Certified](https://openid.net/certification/) Relying Party.
+An [OpenID Connect relying party][spec_link] for Flutter: sign users in with the system browser, keep their session, and refresh tokens for you. Version 0.12.0 is [OpenID certified](https://openid.net/developers/certified-openid-connect-implementations/) for the Basic RP and Config RP profiles; later versions are tested against the conformance suite.
 
 ## Install
 
@@ -70,7 +70,7 @@ The redirect URI is the one value that changes per platform, and each platform n
 
 | Platform | Sign-in opens | Minimum |
 | --- | --- | --- |
-| Android | Auth Tab, falling back to Custom Tabs | minSdk 23 |
+| Android | Auth Tab, falling back to Custom Tabs | minSdk 24 |
 | iOS | `ASWebAuthenticationSession` | iOS 13 |
 | macOS | `ASWebAuthenticationSession` | macOS 10.15 |
 | Web | A tab or popup landing on a `redirect.html` you serve | Modern browsers |
@@ -80,7 +80,7 @@ The redirect URI is the one value that changes per platform, and each platform n
 
 - Authorization code flow with PKCE, plus hybrid and implicit flows, the resource owner password grant, and the device authorization grant.
 - Automatic refresh token rotation.
-- RP-initiated and front-channel logout.
+- RP-initiated logout, and front-channel logout (web only).
 - Discovery, including RFC 8414 metadata and WebFinger through `OidcEndpoints.getIssuerViaWebFinger`.
 - [Offline authentication](https://bdaya-dev.github.io/oidc/oidc-offline-auth/) for apps that must work without a network.
 - Pluggable storage and HTTP client.
@@ -95,7 +95,7 @@ It is also tested against [other conformance profiles](https://github.com/Bdaya-
 - [OpenID Connect Core 1.0][oidc_core_spec_link]
 - [OpenID Connect Discovery][discovery_spec_link]
 - [RP-Initiated Logout][rp_logout_link]
-- [Front-Channel Logout][frontchannel_logout_link]
+- [Front-Channel Logout][frontchannel_logout_link] (web only)
 - [Authorization code grant][auth_code_link] with [PKCE][pkce_link]
 - [Resource Owner Password Credentials Grant](https://www.rfc-editor.org/rfc/rfc6749#section-1.3.3)
 - [Refresh tokens](https://oauth.net/2/grant-types/refresh-token/)

@@ -33,7 +33,7 @@ settings: OidcUserManagerSettings(
 
 Monitoring starts for a signed-in user only when all three hold: it's enabled, the discovery document has a `check_session_iframe`, and the user's token response carried a `session_state`. Otherwise the manager logs a message and doesn't monitor.
 
-When the provider answers `changed`, the manager stops polling and runs a `prompt=none` re-authorization. If the provider still has a session, the user is renewed without interaction. If it answers with an error, the manager forgets the user, so `userChanges()` emits `null`.
+When the provider answers `changed`, the manager stops polling and runs a `prompt=none` re-authorization. If the provider still has a session, the user is renewed without interaction. If it answers with an error, the manager forgets the user (unless `supportOfflineAuth` is on), so `userChanges()` emits `null`.
 
 ## Why it's web-only
 

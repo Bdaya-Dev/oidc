@@ -20,14 +20,10 @@ The provider sends the user back to a small HTML page that you serve from your o
 
 Use the copy in this package's example: [redirect.html](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_web_core/example/web/redirect.html).
 
-In a pure Dart app there is no `kDebugMode`. To switch redirect URLs between development and production, use a compile-time constant:
+In a pure Dart app there is no `kDebugMode`. The simplest option is to build the URL from the page the app is served from, so the same code works in development and production:
 
 ```dart
-const isProduction = bool.fromEnvironment('dart.vm.product');
-
-final htmlPageLink = isProduction
-    ? Uri.parse('https://mywebsite.com/redirect.html')
-    : Uri.parse('http://127.0.0.1:22433/redirect.html');
+final htmlPageLink = Uri.base.resolve('/redirect.html');
 
 final redirectUri = htmlPageLink;
 final postLogoutRedirectUri = htmlPageLink;
@@ -39,11 +35,11 @@ final frontChannelLogoutUri = htmlPageLink.replace(
 );
 ```
 
-Register these URLs with your provider.
+Register both the development and the production URLs with your provider.
 
 ## Use the manager
 
-`OidcUserManagerWeb` takes the same arguments as `OidcUserManager` in `package:oidc`, except `id` (so it supports only one manager per store), so the [usage guide](oidc-usage.md) applies. See the [example app](https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_web_core/example) for a complete project.
+`OidcUserManagerWeb` takes the same arguments as `OidcUserManager` in `package:oidc`, except `id`, so it supports one manager per store. Otherwise the [usage guide](oidc-usage.md) applies. See the [example app](https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_web_core/example) for a complete project.
 
 1. Create the manager. This one is a public client, so it uses `OidcClientAuthentication.none`. `OidcWebStore` is the web store that doesn't need Flutter (see [OidcWebStore](oidc_web_store.md)).
 

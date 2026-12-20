@@ -80,7 +80,7 @@ An `OidcClientAuthentication` describes [how the client authenticates with the i
         clientAssertion: 'PHNhbWxwOl ... ZT',
     )
     ```
-5. `.privateKeyJwt`: similar to `clientSecretJwt`, but you first have to create an Asymmetric key pair, and sign the JWT using the public key.
+5. `.privateKeyJwt`: similar to `clientSecretJwt`, but you first have to create an Asymmetric key pair, and sign the JWT using the private key.
     ```dart
     OidcClientAuthentication.privateKeyJwt(
         clientId: 'my_client_id',
@@ -88,8 +88,7 @@ An `OidcClientAuthentication` describes [how the client authenticates with the i
     )
     ```
 
-how you create/obtain the jwt is outside the scope of this package.
-you can use [![package:jose_plus][jose_plus_image]][jose_plus_link] to help you.
+How you create the JWT is up to you; [![package:jose_plus][jose_plus_image]][jose_plus_link] can help.
 
 6. `.tlsClientAuth` / `.selfSignedTlsClientAuth`: mutual-TLS client authentication ([RFC 8705](https://www.rfc-editor.org/rfc/rfc8705)), using a CA-issued (§2.1) or a self-signed (§2.2) client certificate. Only `client_id` goes into the request; the proof is the certificate on the TLS connection.
 
@@ -226,7 +225,7 @@ Settings that control the behavior of the instance.
         - `rawSessionOptions` is declared but not read yet.
     - Windows and Linux, `OidcPlatformSpecificOptions_Native` (these platforms use a [loopback redirect](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3); see [Getting started](oidc-getting-started.md#windows-and-linux)):
         - `String? successfulPageResponse`: the HTML the browser shows once the redirect is received.
-        - `String? methodMismatchResponse`: what to return for a request that isn't `GET`.
+        - `String? methodMismatchResponse`: what to return for a request that isn't `GET` or `POST`.
         - `String? notFoundResponse`: what to return for a request to a different path.
         - `int? flowTimeoutSeconds`: stop waiting for the redirect after this many seconds. Without it, the flow waits until the redirect arrives.
     - Web, `OidcPlatformSpecificOptions_Web`:
@@ -390,8 +389,7 @@ and any combination of them.
 
 #### loginPassword
 
-you only need to provide the `username` and the `password`.
-you can also pass `scopeOverride` to override the scopes from `settings.scope`.
+Pass the `username` and `password`. You can also pass `scopeOverride` to override `settings.scope`.
 
 ### Logout
 
@@ -399,13 +397,13 @@ The word "Logout" can have different behaviors depending on the context:
 
 #### Forgetting the user
 
-- this is as simple as calling `forgetUser()` which will clear the cache, and unassign the `currentUser`.
-- this DOES NOT inform the identity provider that the user has logged out, nor revoke the token.
+- Call `forgetUser()`. It clears the cache and unsets `currentUser`.
+- It doesn't tell the identity provider that the user logged out, and it doesn't revoke the token.
 
 !!! Note
-    A user that logs in after being forgotten, might not get prompted to enter their username/password again, keeping them in an infinite loop unable to change their credentials.
+    A user who signs in again after being forgotten might not be asked for their username and password, so they can't switch accounts.
 
-    To counter this, you need to specify the `prompt` parameter when logging in (e.g. `prompt: ["login"]`), or logout from the Identity provider.
+    To avoid that, pass `prompt` when logging in (for example `prompt: ['login']`), or log out at the identity provider.
 
 #### Logging out from the identity provider.
 
@@ -414,7 +412,7 @@ This can be done by calling `logout` with the following optional parameters:
 - `logoutHint`: can be the email/username or any documented value.
 - `postLogoutRedirectUriOverride`: if assigned, overrides the value passed in `settings.postLogoutRedirectUri`.
 - `originalUri`: mainly used for `samePage` navigation on web; this is the Uri the user will navigate to after they are redirected to the `redirect.html` page.
-- `extraStateData`: arbitrary data that you want to persist in the state parameter, note that this MUST be json serializable.
+- `extraStateData`: arbitrary data to persist in the state parameter. It must be JSON serializable.
 - `uiLocalesOverride`: overrides the value passed in `settings.uiLocales`.
 - `options`: platform-specific navigation options, which are the same as `settings.options`.
 - `extraParameters`: extra parameters to pass to the logout request.
@@ -449,7 +447,7 @@ If `init()` fails, `userChangesAfterInit()` emits the error and closes. If the m
 
 Events are an advanced form of user changes, since they occur in more places than the `currentUser` stream, and help the developer hook into every flow.
 
-for example you might want to make an API call before logging out the user, then you would do:
+For example, to make an API call before the user is logged out:
 
 ```dart
 manager.events().listen((event) {
