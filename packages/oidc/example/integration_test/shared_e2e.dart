@@ -394,8 +394,10 @@ String describeNativeBrowserEvent(OidcNativeBrowserEvent event) =>
       OidcBrowserOpeningEvent() => 'opening',
       OidcBrowserOpenedEvent() => 'opened',
       OidcBrowserRedirectReceivedEvent() => 'redirectReceived',
-      // On darwin/android this is also what flowTimeoutSeconds produces.
       OidcBrowserFlowCancelledEvent() => 'cancelled',
+      // flowTimeoutSeconds expiry on darwin/android arrives as a failed event
+      // whose raw code is TIMEOUT (and the login throws
+      // OidcFlowTimeoutException).
       final OidcBrowserFlowFailedEvent e =>
         'failed(${e.error.kind.name}: ${e.error.message})',
       OidcBrowserNativeWarningEvent() => 'warning',
@@ -980,7 +982,7 @@ Future<void> runOidcConformanceTest(
       // The native browser layer's own events (oidc_android / oidc_darwin; empty
       // elsewhere), timed from the login start: they show whether the browser
       // opened promptly, and whether the flow ended in a redirect or in
-      // flowTimeoutSeconds' cancel.
+      // flowTimeoutSeconds' timeout.
       //
       // Subscribed for the whole module rather than per attempt: the native
       // event channel and the method reply that completes the login are

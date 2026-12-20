@@ -25,6 +25,9 @@ class _M extends OidcUserManagerBase {
   final endSessionPreparations = <Map<String, dynamic>>[];
   final cancelledOwners = <String>[];
 
+  /// When set, the end-session flow throws this (e.g. a platform timeout).
+  Exception? endSessionError;
+
   @override
   bool get isWeb => false;
 
@@ -47,6 +50,7 @@ class _M extends OidcUserManagerBase {
     Map<String, dynamic> preparationResult,
   ) async {
     endSessionPreparations.add(preparationResult);
+    if (endSessionError case final error?) throw error;
     return null;
   }
 
@@ -152,6 +156,30 @@ void main() {
         m.endSessionPreparations.single,
       );
       expect(ctx?.ownerId, 'manager-b');
+    });
+
+    test('A2: a timed-out end-session is not reported as a logout: it '
+        'throws and keeps the user', () async {
+      final m = _M(id: 'manager-b', settings: _settings());
+      await m.init();
+      addTearDown(m.dispose);
+      // logout() is a no-op without a user, so seed one.
+      // ignore: invalid_use_of_protected_member
+      m.userSubject.add(
+        await OidcUser.fromIdToken(
+          token: OidcToken(
+            creationTime: DateTime.now().toUtc(),
+            idToken: _unsignedIdToken,
+            accessToken: 'at',
+            tokenType: 'Bearer',
+          ),
+        ),
+      );
+
+      m.endSessionError = const OidcFlowTimeoutException();
+
+      await expectLater(m.logout(), throwsA(isA<OidcFlowTimeoutException>()));
+      expect(m.currentUser, isNotNull, reason: 'the IdP session may live on');
     });
 
     test(
