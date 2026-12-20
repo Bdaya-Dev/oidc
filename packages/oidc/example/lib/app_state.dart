@@ -13,6 +13,7 @@ import 'package:http/testing.dart' as http;
 import 'package:logging/logging.dart';
 import 'package:oidc/oidc.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
+import 'package:oidc_example/example_store.dart';
 import 'package:oidc_example/mock.dart';
 import 'package:oidc_example/web_redirect_uri.dart';
 
@@ -103,7 +104,7 @@ final duendeManager = OidcUserManager.lazy(
   clientCredentials: const OidcClientAuthentication.none(
     clientId: _envOidcClientId,
   ),
-  store: OidcDefaultStore.insecure(),
+  store: createExampleStore(),
   httpClient: client,
   // keyStore: JsonWebKeyStore(),
   settings: OidcUserManagerSettings(
@@ -213,15 +214,16 @@ final duendeManager = OidcUserManager.lazy(
 final initMemoizer = AsyncMemoizer<void>();
 Future<void> initApp() {
   return initMemoizer.runOnce(() async {
-    // The store starts as .insecure() (no keyring needed on headless CI); this
-    // upgrades it to FlutterSecureStorage at runtime. Real apps should use
-    // OidcDefaultStore.secure() instead. On web FlutterSecureStorage only
-    // obfuscates (its key sits in the same localStorage).
-    try {
-      (duendeManager.store as OidcDefaultStore).secureStorage =
-          const FlutterSecureStorage();
-    } catch (e) {
-      exampleLogger.severe('Failed to initialize secure storage', e);
+    // `.secure()` already keeps tokens in platform secure storage. Only where
+    // the example falls back to `.insecure()` (see [exampleUsesInsecureStore])
+    // is FlutterSecureStorage attached at runtime, with its plaintext fallback.
+    if (exampleUsesInsecureStore) {
+      try {
+        (duendeManager.store as OidcDefaultStore).secureStorage =
+            const FlutterSecureStorage();
+      } catch (e) {
+        exampleLogger.severe('Failed to initialize secure storage', e);
+      }
     }
 
     // Follow the active manager's user stream, switching to the new manager's

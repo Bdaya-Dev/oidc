@@ -309,7 +309,8 @@ void main() {
       // (on Android a different file than SharedPreferencesAsync).
       SharedPreferences.setMockInitialValues({'oidc.secureTokens.k': 'plain'});
       final secure = _FlakySecureStorage();
-      final store = OidcDefaultStore.secure(secureStorageInstance: secure);
+      final store = OidcDefaultStore.secure(secureStorageInstance: secure)
+        ..testHostSharesPrefsFile = false; // models Android/iOS/macOS
       await store.init();
       expect(await store.get(tokens, key: 'k'), 'plain');
       expect(secure.data['oidc.secureTokens.k'], 'plain');

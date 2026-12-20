@@ -92,13 +92,12 @@ void _installLinux(String dir) {
 void main() {
   const tokens = OidcStoreNamespace.secureTokens;
 
-  final platforms = <String, (TargetPlatform, void Function(String))>{
-    'Windows': (TargetPlatform.windows, _installWindows),
-    'Linux': (TargetPlatform.linux, _installLinux),
+  final platforms = <String, void Function(String)>{
+    'Windows': _installWindows,
+    'Linux': _installLinux,
   };
 
-  for (final MapEntry(key: name, value: (platform, install))
-      in platforms.entries) {
+  for (final MapEntry(key: name, value: install) in platforms.entries) {
     group('shared shared_preferences.json on $name', () {
       late Directory dir;
       late _MapSecureStorage secure;
@@ -127,17 +126,17 @@ void main() {
         dir = Directory.systemTemp.createTempSync('oidc_shared_file_');
         install(dir.path);
         SharedPreferences.resetStatic();
-        debugDefaultTargetPlatformOverride = platform;
         secure = _MapSecureStorage();
       });
 
       tearDown(() {
-        debugDefaultTargetPlatformOverride = null;
         dir.deleteSync(recursive: true);
       });
 
+      // The knob stands in for the host OS, so these run on any CI host.
       OidcDefaultStore newStore() =>
-          OidcDefaultStore.secure(secureStorageInstance: secure);
+          OidcDefaultStore.secure(secureStorageInstance: secure)
+            ..testHostSharesPrefsFile = true;
 
       test('a secure write keeps async-written data and clears the legacy '
           'plaintext copy', () async {
@@ -201,5 +200,51 @@ void main() {
         expect(d.containsKey('oidc.secureTokens.refresh_token'), isFalse);
       });
     });
+  }
+
+  // debugDefaultTargetPlatformOverride (flutter run `o`, DevTools) changes the
+  // UI platform, not the OS. The branch must follow the real OS, so the
+  // override can never bring the legacy-remove clobber back. Only meaningful
+  // where the host really shares the file.
+  final hostShares = Platform.isWindows || Platform.isLinux;
+  for (final fake in [
+    TargetPlatform.android,
+    TargetPlatform.iOS,
+    TargetPlatform.macOS,
+  ]) {
+    test('a debugDefaultTargetPlatformOverride of $fake does not clobber async '
+        'data', () async {
+      final dir = Directory.systemTemp.createTempSync('oidc_shared_file_');
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        dir.deleteSync(recursive: true);
+      });
+      if (Platform.isWindows) {
+        _installWindows(dir.path);
+      } else {
+        _installLinux(dir.path);
+      }
+      SharedPreferences.resetStatic();
+      debugDefaultTargetPlatformOverride = fake;
+
+      final secure = _MapSecureStorage();
+      final store = OidcDefaultStore.secure(secureStorageInstance: secure);
+      await store.init();
+      await store.set(OidcStoreNamespace.state, key: 's1', value: 'state-1');
+      await SharedPreferencesAsync().setString('app.setting', 'x');
+      await store.set(tokens, key: 'access_token', value: 'v');
+
+      final d =
+          (jsonDecode(
+                    File(
+                      '${dir.path}/shared_preferences.json',
+                    ).readAsStringSync(),
+                  )
+                  as Map)
+              .cast<String, Object?>();
+      expect(d['oidc.state.s1'], 'state-1');
+      expect(d['app.setting'], 'x');
+      expect(d['oidc.__oidc_async_migration_done'], isTrue);
+    }, skip: hostShares ? false : 'needs a Windows or Linux host');
   }
 }

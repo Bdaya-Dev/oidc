@@ -9,6 +9,7 @@ import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'host_os_stub.dart' if (dart.library.io) 'host_os_io.dart' as host_os;
 import 'html_stub.dart' if (dart.library.js_interop) 'html_web.dart' as html;
 import 'web_secure_tokens_stub.dart'
     if (dart.library.js_interop) 'web_secure_tokens_web.dart'
@@ -314,6 +315,12 @@ class OidcDefaultStore implements OidcStore {
   /// checks if the current platform is web.
   @visibleForTesting
   bool testIsWeb = kIsWeb;
+
+  /// Whether the host OS (Windows/Linux) shares one `shared_preferences.json`
+  /// between the legacy and async APIs. Defaults to the real OS; never derived
+  /// from `defaultTargetPlatform`, which debug builds can override.
+  @visibleForTesting
+  bool testHostSharesPrefsFile = host_os.hostSharesPrefsFile;
 
   /// if true, we use the `sessionStorage` on web for the [OidcStoreNamespace.session] namespace.
   final OidcDefaultStoreWebSessionManagementLocation
@@ -670,36 +677,28 @@ class OidcDefaultStore implements OidcStore {
     }
     // Installs from before the async API (#301) may still hold a plaintext
     // copy under the legacy `flutter.` key prefix, and the one-time migration
-    // copies but never removes. With the deprecated injected `SharedPreferences`
-    // the removal above already went through the legacy API.
-    if (_prefs is _OidcLegacyPrefsBackend) {
-      return;
-    }
+    // copies but never removes.
     try {
-      switch (defaultTargetPlatform) {
-        case TargetPlatform.windows:
-        case TargetPlatform.linux:
-          // The legacy and async APIs share ONE shared_preferences.json here,
-          // each with its own write-back cache loaded once. A legacy remove
-          // would write its stale snapshot back and erase everything written
-          // through the async API since init (app keys, the migration marker,
-          // OIDC state). So delete the `flutter.`-prefixed entry through the
-          // async instance and never touch the legacy one.
-          for (final key in keys) {
-            await _prefs.remove(
-              'flutter.${_getKey(namespace, key, managerId)}',
-            );
-          }
-        case TargetPlatform.android:
-        case TargetPlatform.iOS:
-        case TargetPlatform.macOS:
-        case TargetPlatform.fuchsia:
-          // Separate native stores (or an atomic per-key native remove), so the
-          // legacy per-key remove cannot clobber async data.
-          final legacy = await SharedPreferences.getInstance();
-          for (final key in keys) {
-            await legacy.remove(_getKey(namespace, key, managerId));
-          }
+      if (testHostSharesPrefsFile) {
+        // The legacy and async APIs share ONE shared_preferences.json here,
+        // each with its own write-back cache loaded once. A legacy remove
+        // would write its stale snapshot back and erase everything written
+        // through the async API since init (app keys, the migration marker,
+        // OIDC state). So delete the `flutter.`-prefixed entry through the
+        // async instance and never touch the legacy one. (An injected
+        // SharedPreferencesAsync with a custom `fileName` points at a
+        // different file than the legacy copy, so that copy cannot be removed
+        // from there; the caller owns data migration in that case.)
+        for (final key in keys) {
+          await _prefs.remove('flutter.${_getKey(namespace, key, managerId)}');
+        }
+      } else {
+        // Separate native stores (Android) or an atomic per-key native remove
+        // (iOS/macOS), so the legacy remove cannot clobber async data.
+        final legacy = await SharedPreferences.getInstance();
+        for (final key in keys) {
+          await legacy.remove(_getKey(namespace, key, managerId));
+        }
       }
     } catch (e) {
       // coverage:ignore-start

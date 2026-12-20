@@ -1,5 +1,5 @@
 import 'package:oidc/oidc.dart';
-import 'package:oidc_default_store/oidc_default_store.dart';
+import 'package:oidc_example/example_store.dart';
 
 /// iOS's conformance flow timeout. Why it is longer than the other
 /// platforms' 30s is written up at its use in [conformanceManager].
@@ -56,7 +56,7 @@ OidcUserManager conformanceManager(
     clientId: clientId,
     clientSecret: clientSecret,
   ),
-  store: OidcDefaultStore.insecure(),
+  store: createExampleStore(),
   settings: OidcUserManagerSettings(
     redirectUri: redirectUri,
     postLogoutRedirectUri: postLogoutRedirectUri,

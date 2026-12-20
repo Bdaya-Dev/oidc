@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:oidc/oidc.dart';
-import 'package:oidc_default_store/oidc_default_store.dart';
 import 'package:oidc_example/app_state.dart';
+import 'package:oidc_example/example_store.dart';
 
 class ManagersPage extends StatefulWidget {
   const ManagersPage({super.key});
@@ -41,7 +41,7 @@ class _ManagersPageState extends State<ManagersPage> {
         clientCredentials: OidcClientAuthentication.none(
           clientId: _clientIdController.text,
         ),
-        store: OidcDefaultStore.insecure(),
+        store: createExampleStore(),
         httpClient: client,
         settings: OidcUserManagerSettings(
           scope: OidcInternalUtilities.splitSpaceDelimitedString(
