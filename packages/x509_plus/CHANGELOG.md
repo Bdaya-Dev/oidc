@@ -1,3 +1,7 @@
+## 1.0.1
+
+ - **FIX**(ci): repair the three jobs failing on main ([#505](https://github.com/Bdaya-Dev/oidc/issues/505)). ([f924ad0b](https://github.com/Bdaya-Dev/oidc/commit/f924ad0b50d389f276cbd0719c635cc648c4d891))
+
 ## 1.0.0
 
 > Note: This release has breaking changes.

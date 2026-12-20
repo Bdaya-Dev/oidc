@@ -3,6 +3,61 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-20
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`oidc_android` - `v3.0.2`](#oidc_android---v302)
+ - [`x509_plus` - `v1.0.1`](#x509_plus---v101)
+ - [`oidc` - `v5.0.3`](#oidc---v503)
+ - [`jose_plus` - `v1.0.2`](#jose_plus---v102)
+ - [`oidc_core` - `v4.0.1`](#oidc_core---v401)
+ - [`oidc_cli` - `v1.0.5`](#oidc_cli---v105)
+ - [`oidc_default_store` - `v2.0.1`](#oidc_default_store---v201)
+ - [`oidc_desktop` - `v1.1.2`](#oidc_desktop---v112)
+ - [`oidc_darwin` - `v1.1.4`](#oidc_darwin---v114)
+ - [`oidc_linux` - `v1.0.5`](#oidc_linux---v105)
+ - [`oidc_platform_interface` - `v1.0.5`](#oidc_platform_interface---v105)
+ - [`oidc_web` - `v1.0.6`](#oidc_web---v106)
+ - [`oidc_web_core` - `v1.2.3`](#oidc_web_core---v123)
+ - [`oidc_windows` - `v1.0.5`](#oidc_windows---v105)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `oidc` - `v5.0.3`
+ - `jose_plus` - `v1.0.2`
+ - `oidc_core` - `v4.0.1`
+ - `oidc_cli` - `v1.0.5`
+ - `oidc_default_store` - `v2.0.1`
+ - `oidc_desktop` - `v1.1.2`
+ - `oidc_darwin` - `v1.1.4`
+ - `oidc_linux` - `v1.0.5`
+ - `oidc_platform_interface` - `v1.0.5`
+ - `oidc_web` - `v1.0.6`
+ - `oidc_web_core` - `v1.2.3`
+ - `oidc_windows` - `v1.0.5`
+
+---
+
+#### `oidc_android` - `v3.0.2`
+
+ - **FIX**(oidc_android): end a flow whose host resumes without a redirect or result ([#506](https://github.com/Bdaya-Dev/oidc/issues/506)) ([#508](https://github.com/Bdaya-Dev/oidc/issues/508)). ([72ee1f62](https://github.com/Bdaya-Dev/oidc/commit/72ee1f62310381a0477ce9d9785c0e93c1918c0b))
+
+#### `x509_plus` - `v1.0.1`
+
+ - **FIX**(ci): repair the three jobs failing on main ([#505](https://github.com/Bdaya-Dev/oidc/issues/505)). ([f924ad0b](https://github.com/Bdaya-Dev/oidc/commit/f924ad0b50d389f276cbd0719c635cc648c4d891))
+
+
 ## 2026-10-06
 
 ### Changes
