@@ -213,8 +213,16 @@ class OidcPlugin :
             )
             return
         }
-        // Supersede any in-flight request so we never leak a pending result.
-        finishWithCancel()
+        // Safety net: Dart's OidcInteractiveFlowCoordinator never sends a
+        // second call while one is pending. If one arrives anyway (another
+        // engine, a direct host-API caller), the newest wins, and the old call
+        // fails with SUPERSEDED rather than a USER_CANCELLED that would read
+        // as "the user closed the browser".
+        finishWithError(
+            "SUPERSEDED",
+            "A newer native flow replaced this one",
+            "cancelled",
+        )
 
         pendingCallback = callback
         expectedRedirect = redirectUri?.let(Uri::parse)
@@ -636,7 +644,13 @@ class OidcPlugin :
         mainHandler.postDelayed({
             if (pendingCallback != null && flowId == expectedFlowId) {
                 emit("timeout", mapOf("afterSeconds" to seconds))
-                finishWithCancel()
+                // A distinct code, so Dart can tell a timeout from a user
+                // closing the browser (USER_CANCELLED -> null).
+                finishWithError(
+                    "TIMEOUT",
+                    "The flow timed out after $seconds seconds",
+                    event = null,
+                )
             }
         }, seconds * 1000)
     }
@@ -648,14 +662,14 @@ class OidcPlugin :
         cb(result)
     }
 
-    private fun finishWithCancel() {
+    private fun finishWithCancel() =
+        finishWithError("USER_CANCELLED", "The flow was cancelled by the user", "cancelled")
+
+    /** Fails the pending flow with [code], emitting [event] first when set. */
+    private fun finishWithError(code: String, message: String, event: String?) {
         if (pendingCallback == null) return
-        emit("cancelled")
-        finishPending(
-            Result.failure(
-                FlutterError("USER_CANCELLED", "The flow was cancelled by the user", null),
-            ),
-        )
+        if (event != null) emit(event)
+        finishPending(Result.failure(FlutterError(code, message, null)))
     }
 
     companion object {
