@@ -16,7 +16,9 @@ void main() {
         true,
       );
       expect(canRunDesktopSharedPort(platformName: 'linux', token: ''), false);
-      for (final p in ['android', 'ios', 'macos', 'Web']) {
+      // macOS runs them through the opt-in loopbackSystemBrowser mode.
+      expect(canRunDesktopSharedPort(platformName: 'macos', token: 't'), true);
+      for (final p in ['android', 'ios', 'Web']) {
         expect(canRunDesktopSharedPort(platformName: p, token: 't'), false);
       }
     });
