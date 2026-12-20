@@ -1206,11 +1206,38 @@ Future<void> runOidcConformanceTest(
         // on the plan request, which is exactly why this looked wired.
         if (isLogoutConformancePlan(planName)) {
           logger.info('Logout profile: initiating RP-initiated logout...');
+          // On the web a response whose state is missing or foreign is not
+          // this popup's response, so the popup keeps waiting until
+          // flowTimeoutSeconds ends it with the distinct timeout. That is the
+          // correct outcome for those two negative modules; anything else
+          // means the RP accepted, or crashed on, a state it must ignore.
+          final expectsTimeout =
+              kIsWeb && logoutModuleResponseIsIgnoredByState(moduleName);
           try {
             await manager.logout();
+            if (expectsTimeout) {
+              moduleFailures.add(
+                '$moduleName: logout returned although the end-session '
+                'response carried a missing or foreign state; expected an '
+                'OidcFlowTimeoutException',
+              );
+            }
             successfulLogouts++;
             logger.info('Logout completed.');
           } catch (e, stackTrace) {
+            if (expectsTimeout) {
+              if (e is OidcFlowTimeoutException) {
+                print(
+                  '[e2e] $moduleName logout ended with '
+                  'OidcFlowTimeoutException, as expected for a response '
+                  'whose state is missing or foreign',
+                );
+              } else {
+                moduleFailures.add(
+                  '$moduleName: expected OidcFlowTimeoutException, got $e',
+                );
+              }
+            }
             // Some logout modules deliberately break the end-session response;
             // record it rather than failing the whole plan here, matching how the
             // login step treats its own negative modules.

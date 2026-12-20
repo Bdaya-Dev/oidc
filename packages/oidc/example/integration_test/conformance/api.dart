@@ -1132,3 +1132,12 @@ Stream<List<Map<String, dynamic>>> monitorTestLogs({
 
   return controller.stream;
 }
+
+/// Whether [moduleName] is a logout module whose end-session response carries
+/// a missing or foreign `state` (`...-other-state`, `...-no-state`).
+///
+/// A response that is not for the flow that is waiting must be ignored, so the
+/// web popup is not completed by it and ends at `flowTimeoutSeconds` with an
+/// `OidcFlowTimeoutException`. That is the expected outcome for these modules.
+bool logoutModuleResponseIsIgnoredByState(String moduleName) =>
+    moduleName.endsWith('-other-state') || moduleName.endsWith('-no-state');

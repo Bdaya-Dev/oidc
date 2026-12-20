@@ -314,24 +314,37 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     // L4: flowTimeoutSeconds against a flow that never redirects must throw
     // the distinct timeout, not return null like a closed browser.
     await scenario('flowTimeoutSeconds is a distinct error', () async {
-      if (kIsWeb) {
-        // Stopping the suite instance is a DELETE, which a browser blocks
-        // (CORS), so the web cannot build a flow that never redirects. The
-        // popup timeout is covered by the oidc_web_core unit tests.
-        return const LifecycleOutcome.skipped(
-          'flowTimeoutSeconds is a distinct error',
-          'the browser cannot stop a suite instance (CORS); covered by the '
-              'oidc_web_core unit tests',
-        );
-      }
-      final m = await deadManager(
-        'lifecycle-timeout',
-        options: conformanceOptionsWithFlowTimeout(lifecycleTimeoutSeconds),
+      final options = conformanceOptionsWithFlowTimeout(
+        lifecycleTimeoutSeconds,
       );
+      final OidcUserManager m;
+      OidcProviderMetadata? override;
+      if (kIsWeb) {
+        // A browser cannot stop a suite instance (the DELETE is blocked by
+        // CORS), so the popup goes to a page that never redirects instead:
+        // the manager keeps its live discovery document, except for an
+        // authorization_endpoint that points at that page.
+        final live = await readyInstance();
+        m = await newManager(
+          'lifecycle-timeout',
+          live.issuer,
+          options: options,
+        );
+        override = OidcProviderMetadata.fromJson({
+          ...m.discoveryDocument.src,
+          'authorization_endpoint': Uri.base
+              .resolve('never_redirects.html')
+              .toString(),
+        });
+      } else {
+        m = await deadManager('lifecycle-timeout', options: options);
+      }
       Object? error;
       OidcUser? user;
       try {
-        user = await m.loginAuthorizationCodeFlow().timeout(_flowBound);
+        user = await m
+            .loginAuthorizationCodeFlow(discoveryDocumentOverride: override)
+            .timeout(_flowBound);
       } on Object catch (e) {
         error = e;
       }

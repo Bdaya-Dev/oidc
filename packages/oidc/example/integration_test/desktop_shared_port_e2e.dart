@@ -57,13 +57,22 @@ const desktopSharedPortModuleName = 'oidcc-client-test';
 /// configuration.
 ///
 /// [platformName] is `getPlatformName()`'s value. They need the loopback
-/// listener (linux/windows; macOS is opt-in and not run in CI) and a
+/// listener (linux and windows always; macOS through the opt-in
+/// `loopbackSystemBrowser` navigation mode, which these scenarios select) and a
 /// conformance token to create plans with.
 bool canRunDesktopSharedPort({
   required String platformName,
   required String token,
 }) =>
-    token.isNotEmpty && (platformName == 'linux' || platformName == 'windows');
+    token.isNotEmpty &&
+    (platformName == 'linux' ||
+        platformName == 'windows' ||
+        platformName == 'macos');
+
+/// The one fixed loopback redirect URI the scenarios register with the suite
+/// and the managers listen on. macOS needs it spelled out because its default
+/// redirect is a private-use scheme, which the loopback mode cannot use.
+Uri desktopSharedPortRedirectUri() => Uri.parse('http://localhost:22434');
 
 /// Whether this CI shard runs the scenarios. They are shard-independent work,
 /// so exactly one shard owns them: `rest`, or an unsharded run (`all`).
@@ -86,6 +95,12 @@ OidcUserManager desktopSharedPortManager(
     flowTimeoutSeconds: flowTimeoutSeconds,
     launchUrl: launchUrl,
   );
+  // macOS only takes the loopback path in this navigation mode.
+  final apple = OidcNativeOptionsApple(
+    navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
+    flowTimeoutSeconds: flowTimeoutSeconds,
+    launchUrl: launchUrl,
+  );
   return OidcUserManager.lazy(
     discoveryDocumentUri: OidcUtils.getOpenIdConfigWellKnownUri(
       Uri.parse(issuer),
@@ -97,7 +112,11 @@ OidcUserManager desktopSharedPortManager(
     store: OidcMemoryStore(),
     settings: OidcUserManagerSettings(
       redirectUri: redirectUri,
-      options: OidcPlatformSpecificOptions(linux: native, windows: native),
+      options: OidcPlatformSpecificOptions(
+        linux: native,
+        windows: native,
+        macos: apple,
+      ),
       scope: const [OidcConstants_Scopes.openid, OidcConstants_Scopes.profile],
     ),
   );
@@ -149,7 +168,7 @@ Future<void> runDesktopSharedPortScenario(
   DesktopSharedPortScenario scenario,
 ) async {
   final platform = getPlatformName();
-  final redirectUri = getPlatformRedirectUri();
+  final redirectUri = desktopSharedPortRedirectUri();
   if (redirectUri.port == 0) {
     throw StateError(
       'the shared-port scenarios need a FIXED redirect port, got $redirectUri',

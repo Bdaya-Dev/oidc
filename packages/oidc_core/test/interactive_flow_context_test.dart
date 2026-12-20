@@ -243,6 +243,22 @@ void main() {
       expect(e.timeout, const Duration(seconds: 5));
     });
 
+    test(
+      'OidcFlowTimeoutException prints the timeout only when it is known',
+      () {
+        expect(
+          const OidcFlowTimeoutException(
+            timeout: Duration(seconds: 5),
+          ).toString(),
+          contains('(after 0:00:05.000000)'),
+        );
+        expect(
+          const OidcFlowTimeoutException().toString(),
+          isNot(contains('after')),
+        );
+      },
+    );
+
     test('OidcSilentSignInUnavailableException IS an interaction-required '
         'exception, so existing catch blocks start an interactive login', () {
       const e = OidcSilentSignInUnavailableException();

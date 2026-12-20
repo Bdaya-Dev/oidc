@@ -301,5 +301,7 @@ class OidcFlowTimeoutException extends OidcException {
   final Duration? timeout;
 
   @override
-  String toString() => 'OidcFlowTimeoutException: $message (after $timeout)';
+  String toString() =>
+      'OidcFlowTimeoutException: $message'
+      '${timeout == null ? '' : ' (after $timeout)'}';
 }

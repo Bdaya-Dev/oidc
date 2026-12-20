@@ -4,8 +4,12 @@ library;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
 
+import '../integration_test/conformance/api.dart'
+    show logoutModuleResponseIsIgnoredByState;
 import '../integration_test/conformance/lifecycle.dart';
 import '../integration_test/conformance/manager.dart';
+import '../integration_test/desktop_shared_port_e2e.dart'
+    show canRunDesktopSharedPort, desktopSharedPortRedirectUri;
 import '../integration_test/helpers.dart';
 import '../integration_test/shared_e2e.dart' show canGenerateSessionState;
 
@@ -124,5 +128,41 @@ void main() {
     expect(a.interactionOwnerId, 'a');
     expect(b.interactionOwnerId, 'b');
     expect(a.settings.options, isNotNull);
+  });
+
+  test(
+    'only the other-state and no-state logout modules ignore the response',
+    () {
+      expect(
+        logoutModuleResponseIsIgnoredByState(
+          'oidcc-client-test-rp-init-logout-other-state',
+        ),
+        isTrue,
+      );
+      expect(
+        logoutModuleResponseIsIgnoredByState(
+          'oidcc-client-test-rp-init-logout-no-state',
+        ),
+        isTrue,
+      );
+      expect(
+        logoutModuleResponseIsIgnoredByState(
+          'oidcc-client-test-rp-init-logout',
+        ),
+        isFalse,
+      );
+    },
+  );
+
+  test('the shared-port scenarios run on linux, windows and macOS with a '
+      'token, on a fixed port', () {
+    for (final p in ['linux', 'windows', 'macos']) {
+      expect(canRunDesktopSharedPort(platformName: p, token: 't'), isTrue);
+      expect(canRunDesktopSharedPort(platformName: p, token: ''), isFalse);
+    }
+    for (final p in ['android', 'ios', 'Web']) {
+      expect(canRunDesktopSharedPort(platformName: p, token: 't'), isFalse);
+    }
+    expect(desktopSharedPortRedirectUri().port, isNot(0));
   });
 }
