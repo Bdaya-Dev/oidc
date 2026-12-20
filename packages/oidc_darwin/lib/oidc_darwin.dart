@@ -19,6 +19,11 @@ Stream<OidcNativeBrowserEvent> _nativeEvents() =>
         .where((e) => e != null)
         .cast<OidcNativeBrowserEvent>();
 
+/// One `ASWebAuthenticationSession` at a time, process-wide: every
+/// [OidcDarwin] shares one coordinator.
+final OidcInteractiveFlowCoordinator _sharedCoordinator =
+    OidcInteractiveFlowCoordinator();
+
 /// The iOS + macOS ("darwin") implementation of [OidcPlatform].
 ///
 /// Performs the authorization / end-session browser flow using the system
@@ -37,13 +42,25 @@ Stream<OidcNativeBrowserEvent> _nativeEvents() =>
 /// an [RFC 8252 §7.3](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3)
 /// loopback listener (`http://127.0.0.1:{port}`), reusing the same
 /// `oidc_loopback_listener` transport as `oidc_desktop`. iOS ignores the mode.
+///
+/// `ASWebAuthenticationSession` flows run one at a time through an
+/// [OidcInteractiveFlowCoordinator]: a flow of another manager waits for the
+/// running one (or is rejected, or pre-empts it, per
+/// [OidcUserManagerSettings.interactiveFlowMode]), a new flow of the same
+/// manager replaces its previous one, and a `prompt=none` flow fails with
+/// [OidcInteractionInProgressException] instead of waiting. The macOS
+/// loopback flow is not coordinated here.
 class OidcDarwin extends OidcPlatform {
   /// Creates the darwin platform implementation.
   ///
-  /// [hostApi] is injectable for testing; production uses the default
-  /// Pigeon-generated host API bound to the standard binary messenger.
-  OidcDarwin({OidcAppleHostApi? hostApi})
-    : _hostApi = hostApi ?? OidcAppleHostApi();
+  /// [hostApi] and [coordinator] are injectable for testing; production uses
+  /// the default Pigeon-generated host API bound to the standard binary
+  /// messenger, and one coordinator shared by every instance.
+  OidcDarwin({
+    OidcAppleHostApi? hostApi,
+    OidcInteractiveFlowCoordinator? coordinator,
+  }) : _hostApi = hostApi ?? OidcAppleHostApi(),
+       _coordinator = coordinator ?? _sharedCoordinator;
 
   /// Registers this class as the default instance of [OidcPlatform] on both
   /// iOS and macOS.
@@ -54,6 +71,47 @@ class OidcDarwin extends OidcPlatform {
   /// The Pigeon host API that talks to the native iOS/macOS plugin.
   final OidcAppleHostApi _hostApi;
 
+  final OidcInteractiveFlowCoordinator _coordinator;
+
+  @override
+  Future<void> cancelInteraction(String ownerId) =>
+      _coordinator.cancelOwner(ownerId);
+
+  @override
+  Future<void> cancelAllInteractions() async {
+    await _coordinator.cancelAll();
+    // Also end a native flow this isolate does not know about.
+    await _cancelNative();
+  }
+
+  /// The host `cancelApple()`, which ends the active or queued native flow as
+  /// `USER_CANCELLED`. Failures are ignored: nothing is open, or no plugin.
+  Future<void> _cancelNative() async {
+    try {
+      await _hostApi.cancelApple();
+    } on Object {
+      // Nothing to cancel.
+    }
+  }
+
+  /// Runs the native [call] through the coordinator on behalf of the manager
+  /// that sent [preparationResult].
+  Future<String?> _coordinated(
+    Map<String, dynamic> preparationResult,
+    Future<String?> Function() call, {
+    bool isSilent = false,
+  }) {
+    final context = OidcInteractiveFlowContext.of(preparationResult);
+    return _coordinator.run<String>(
+      ownerId: context?.ownerId,
+      mode: context?.mode ?? OidcInteractiveFlowMode.queue,
+      maxWait: context?.maxWait,
+      isSilent: isSilent,
+      start: call,
+      cancelNative: _cancelNative,
+    );
+  }
+
   /// Selects the Apple options for the platform the app is currently running
   /// on. The cross-platform options surface keeps `.ios` and `.macos` separate
   /// (they can differ legitimately), so each platform reads its own field.
@@ -63,7 +121,9 @@ class OidcDarwin extends OidcPlatform {
       : options.ios;
 
   @override
-  Stream<OidcNativeBrowserEvent> nativeBrowserEvents() => _nativeEvents();
+  Stream<OidcNativeBrowserEvent> nativeBrowserEvents() => _nativeEvents().map(
+    (e) => e.withOwner(_coordinator.ownerOfNativeFlow(e.flowId)),
+  );
 
   /// Whether to use an ephemeral `ASWebAuthenticationSession` (no shared
   /// cookies/cache), derived from the active platform's external-user-agent
@@ -125,17 +185,24 @@ class OidcDarwin extends OidcPlatform {
       );
     }
     final url = request.generateUri(authorizationEndpoint);
-    final responseUrl = await _guard(
-      OidcNativeMethods.authorize,
-      () => _hostApi.authorizeApple(
-        url.toString(),
-        request.redirectUri.toString(),
-        request.redirectUri.scheme,
-        preferEphemeral(options),
-        // Serialized ASWebAuthenticationSession options
-        // (additionalHeaderFields, callbackMode, rawSessionOptions); the native
-        // side applies what it supports.
-        _appleOptions(options).toJson(),
+    final isSilent =
+        request.prompt?.contains(OidcConstants_AuthorizeRequest_Prompt.none) ??
+        false;
+    final responseUrl = await _coordinated(
+      preparationResult,
+      isSilent: isSilent,
+      () => _guard(
+        OidcNativeMethods.authorize,
+        () => _hostApi.authorizeApple(
+          url.toString(),
+          request.redirectUri.toString(),
+          request.redirectUri.scheme,
+          preferEphemeral(options),
+          // Serialized ASWebAuthenticationSession options
+          // (additionalHeaderFields, callbackMode, rawSessionOptions); the
+          // native side applies what it supports.
+          _appleOptions(options).toJson(),
+        ),
       ),
     );
     if (responseUrl == null) {
@@ -187,14 +254,17 @@ class OidcDarwin extends OidcPlatform {
       return OidcEndSessionResponse.fromJson(responseUri.queryParameters);
     }
     final url = request.generateUri(endSessionEndpoint);
-    final responseUrl = await _guard(
-      OidcNativeMethods.endSession,
-      () => _hostApi.endSessionApple(
-        url.toString(),
-        postLogout?.toString(),
-        postLogout?.scheme,
-        preferEphemeral(options),
-        _appleOptions(options).toJson(),
+    final responseUrl = await _coordinated(
+      preparationResult,
+      () => _guard(
+        OidcNativeMethods.endSession,
+        () => _hostApi.endSessionApple(
+          url.toString(),
+          postLogout?.toString(),
+          postLogout?.scheme,
+          preferEphemeral(options),
+          _appleOptions(options).toJson(),
+        ),
       ),
     );
     if (responseUrl == null) {
@@ -315,8 +385,10 @@ class OidcDarwin extends OidcPlatform {
 
   /// Invokes a native [OidcAppleHostApi] call and normalizes its failure modes:
   /// a `USER_CANCELLED` error becomes `null` (the shared null-means-cancelled
-  /// contract); on end-session a `PRESENTATION_CONTEXT_INVALID` (the iOS+Azure
-  /// "-3" case) also becomes `null` (the session simply ended); a missing
+  /// contract); `TIMEOUT` becomes an [OidcFlowTimeoutException] and
+  /// `SUPERSEDED` an [OidcInteractionSupersededException]; on end-session a
+  /// `PRESENTATION_CONTEXT_INVALID` (the iOS+Azure "-3" case) also becomes
+  /// `null` (the session simply ended); a missing
   /// native plugin (Pigeon's `channel-error`, or [MissingPluginException])
   /// becomes a clear [OidcException]; any other [PlatformException] is rethrown
   /// wrapped.
@@ -335,6 +407,22 @@ class OidcDarwin extends OidcPlatform {
       // A cancelled flow is benign and maps to `null`.
       if (e.code == OidcNativeErrorCodes.userCancelled) {
         return null;
+      }
+      if (e.code == OidcNativeErrorCodes.timeout) {
+        throw OidcFlowTimeoutException(
+          message: 'Native $method timed out: ${e.message}',
+          internalException: e,
+          internalStackTrace: st,
+        );
+      }
+      if (e.code == OidcNativeErrorCodes.superseded) {
+        throw OidcInteractionSupersededException(
+          message:
+              'Native $method was replaced by another native call: '
+              '${e.message}',
+          internalException: e,
+          internalStackTrace: st,
+        );
       }
       // On end-session, a closed presentation context (the iOS+Azure "-3"
       // case) simply means the session ended; treat it as a successful logout
