@@ -10,8 +10,10 @@
 // instance of a plain happy-path module, so the suite's per-instance verdict
 // says whether that manager's flow really reached the OP. A scenario that
 // needs a flow which never redirects points its manager at an instance that
-// was stopped first: the suite answers its authorization request with an
-// error page ("Illegal test state change"), so the browser stays open.
+// is stopped AFTER the manager read its discovery document (a stopped instance
+// no longer serves discovery): the suite answers the authorization request
+// with an error page ("Illegal test state change"), so the browser stays open
+// and no redirect ever arrives.
 //
 // Shared by both runners, like shared_e2e.dart.
 
@@ -186,12 +188,18 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     outcomes.add(outcome);
   }
 
-  // An instance whose authorization request the suite refuses with an error
-  // page: a flow against it never redirects.
-  Future<String> deadIssuer() async {
+  // A manager whose authorization request the suite refuses with an error
+  // page: a flow against it never redirects. The manager reads discovery
+  // first (init), then its instance is stopped, because a stopped instance
+  // does not serve discovery any more.
+  Future<OidcUserManager> deadManager(
+    String id, {
+    OidcPlatformSpecificOptions? options,
+  }) async {
     final dead = await readyInstance();
+    final manager = await newManager(id, dead.issuer, options: options);
     await cancelTest(dio: dio, instanceId: dead.id);
-    return dead.issuer;
+    return manager;
   }
 
   try {
@@ -306,9 +314,8 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     // L4: flowTimeoutSeconds against a flow that never redirects must throw
     // the distinct timeout, not return null like a closed browser.
     await scenario('flowTimeoutSeconds is a distinct error', () async {
-      final m = await newManager(
+      final m = await deadManager(
         'lifecycle-timeout',
-        await deadIssuer(),
         options: conformanceOptionsWithFlowTimeout(lifecycleTimeoutSeconds),
       );
       Object? error;
@@ -385,9 +392,8 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
             'listener (linux, windows), not the web popup',
           );
         }
-        final m = await newManager(
+        final m = await deadManager(
           viaDispose ? 'lifecycle-dispose' : 'lifecycle-cancel',
-          await deadIssuer(),
           // Long enough that only the cancel can end the flow.
           options: conformanceOptionsWithFlowTimeout(120),
         );

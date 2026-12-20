@@ -601,6 +601,10 @@ class OidcUserManagerSettings {
   /// `null` (the default) waits for as long as it takes: the other flow ends
   /// when its user finishes, closes the browser, or its `flowTimeoutSeconds`
   /// expires. Cancel a waiting flow with `cancelInteraction()`.
+  ///
+  /// The limit only covers the time spent in the queue. Once a flow is
+  /// promoted it no longer applies, so on Android a promoted flow still waits
+  /// for the app to return to the foreground.
   final Duration? interactiveFlowMaxWait;
 
   /// Whether [OidcUserManagerBase.signInSilent] may fall back to a VISIBLE
