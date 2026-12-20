@@ -140,14 +140,12 @@ void main() {
         );
 
         await expectLater(
-          oidc
-              .getAuthorizationResponse(
-                metadata,
-                request,
-                const OidcPlatformSpecificOptions(),
-                const {},
-              )
-              .timeout(const Duration(seconds: 5)),
+          oidc.getAuthorizationResponse(
+            metadata,
+            request,
+            const OidcPlatformSpecificOptions(),
+            const {},
+          ).timeout(const Duration(seconds: 5)),
           throwsA(
             isA<OidcException>()
                 .having((e) => e.message, 'message', contains('bind'))
@@ -611,5 +609,64 @@ void main() {
         },
       );
     });
+  });
+
+  group('loopback routing by state', () {
+    test(
+      'the flow state reaches the listener: a redirect with another state is '
+      'answered with the expired page and does not complete the flow',
+      () async {
+        final bodies = <String>[];
+        Future<String> hit(Uri redirect, Map<String, String> q) async {
+          final client = HttpClient();
+          try {
+            final req = await client.getUrl(
+              redirect.replace(queryParameters: q),
+            );
+            return await (await req.close()).transform(utf8.decoder).join();
+          } finally {
+            client.close(force: true);
+          }
+        }
+
+        final oidc = MockDesktopImpl(
+          successfulPageResponse: '<html>done</html>',
+          launchUrl: (uri) async {
+            final redirect = Uri.parse(uri.queryParameters['redirect_uri']!);
+            expect(uri.queryParameters['state'], 'desk-state');
+            bodies
+              ..add(await hit(redirect, {'code': 'evil', 'state': 'other'}))
+              ..add(
+                  await hit(redirect, {'code': 'good', 'state': 'desk-state'}));
+            return true;
+          },
+        );
+        final response = await oidc.getAuthorizationResponse(
+          OidcProviderMetadata.fromJson({
+            'issuer': 'https://op.example.com',
+            'authorization_endpoint': 'https://op.example.com/authorize',
+          }),
+          OidcAuthorizeRequest(
+            responseType: const ['code'],
+            clientId: 'client-1',
+            redirectUri: Uri(
+              scheme: 'http',
+              host: '127.0.0.1',
+              port: 0,
+              path: '/callback',
+            ),
+            scope: const ['openid'],
+            state: 'desk-state',
+          ),
+          const OidcPlatformSpecificOptions(),
+          const {},
+        );
+
+        expect(bodies[0], contains('expired'));
+        expect(bodies[1], '<html>done</html>');
+        expect(response!.code, 'good');
+        expect(response.state, 'desk-state');
+      },
+    );
   });
 }

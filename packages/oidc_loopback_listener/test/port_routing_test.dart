@@ -173,6 +173,41 @@ void main() {
       expect((await a)!.queryParameters['code'], 'fa');
     });
 
+    test('a stateless response with a capturing flow present is relayed '
+        'once, then goes to the oldest waiter', () async {
+      final port = await _freePort();
+      // Oldest flow does not capture; a newer one does.
+      final a = await _start(port, state: 'A');
+      final b = await _start(port, state: 'B', captureFragment: true);
+      // First hop has no state (it may be hiding in the fragment): relay page,
+      // nobody completes.
+      final relay = await http.get(_uri(port, ''));
+      expect(relay.body, contains(kOidcFragmentRelayMarker));
+      var aDone = false;
+      unawaited(a.then((_) => aDone = true));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(aDone, isFalse);
+      // Second hop, still stateless: the oldest waiter takes it, marker
+      // stripped, and the other flow is untouched.
+      await http.get(_uri(port, 'code=end&$kOidcFragmentRelayMarker=1'));
+      final r = (await a)!;
+      expect(r.queryParameters['code'], 'end');
+      expect(r.queryParameters.containsKey(kOidcFragmentRelayMarker), isFalse);
+      await http.get(_uri(port, 'state=B&code=b&$kOidcFragmentRelayMarker=1'));
+      expect((await b)!.queryParameters['code'], 'b');
+    });
+
+    test('a stateless response is not relayed when no flow captures', () async {
+      final port = await _freePort();
+      final a = await _start(port, state: 'A');
+      final b = await _start(port, state: 'B');
+      final resp = await http.get(_uri(port, 'code=plain'));
+      expect(resp.body, isNot(contains(kOidcFragmentRelayMarker)));
+      expect((await a)!.queryParameters['code'], 'plain');
+      await http.get(_uri(port, 'state=B&code=b'));
+      await b;
+    });
+
     test('a timed-out flow leaves the other flow running', () async {
       final port = await _freePort();
       final a = await _start(
