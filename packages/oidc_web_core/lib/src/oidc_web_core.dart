@@ -312,10 +312,14 @@ class OidcWebCore {
                       // string, which is how 0/75 conformance modules failed
                       // for a whole investigation without naming a cause.
                       final windowState = describeAuthWindow(preparedWindow);
-                      throw OidcException(
-                        'The authentication flow timed out after '
-                        '$flowTimeout seconds without a redirect. '
-                        '$windowState.',
+                      // OidcFlowTimeoutException (an OidcException), so a
+                      // timeout reads the same on every platform.
+                      throw OidcFlowTimeoutException(
+                        message:
+                            'The authentication flow timed out after '
+                            '$flowTimeout seconds without a redirect. '
+                            '$windowState.',
+                        timeout: Duration(seconds: flowTimeout),
                         extra: {
                           'reason': 'flow_timeout',
                           'auth_window': windowState,

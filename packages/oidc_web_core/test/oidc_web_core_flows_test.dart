@@ -416,11 +416,9 @@ void main() {
       await expectLater(
         future,
         throwsA(
-          isA<OidcException>().having(
-            (e) => e.extra['reason'],
-            'extra.reason',
-            'flow_timeout',
-          ),
+          isA<OidcFlowTimeoutException>()
+              .having((e) => e.extra['reason'], 'extra.reason', 'flow_timeout')
+              .having((e) => e.code, 'code', 'flow_timeout'),
         ),
       );
       // The flow must also clean up after itself on the timeout path, not
