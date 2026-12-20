@@ -781,6 +781,15 @@ jobs:
       # correct) fixes this: only the `basic` shard gets write access on
       # main; `implicit`/`hybrid`/`rest` are forced read-only there too, so
       # exactly one shard ever saves.
+      # The ubuntu-latest image now defaults to JDK 25, which Gradle 8.14
+      # cannot run ("Error resolving plugin flutter-plugin-loader > 25.0.5.1").
+      # JDK 21 is the one Flutter bundles with Android Studio and is supported
+      # by Gradle 8.14 and AGP 8.11.
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
       - name: Gradle cache
         uses: gradle/actions/setup-gradle@v6
         with:
@@ -1320,7 +1329,10 @@ jobs:
       fail-fast: false
       matrix:
         working-directory: ["packages/oidc/example"]
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04, which the Playwright release that
+    # patrol_cli installs rejects ("does not support chromium on
+    # ubuntu26.04-x64"). The AppArmor step below already assumes 24.04.
+    runs-on: ubuntu-24.04
     # Root cause of past web-job flakiness (see #337): the OIDC redirect URI
     # was hardcoded to localhost:22433 while this job never pinned --web-port,
     # so Flutter's web server bound to a random port. The IdP's redirect could
