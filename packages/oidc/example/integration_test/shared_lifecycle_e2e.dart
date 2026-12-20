@@ -314,6 +314,16 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     // L4: flowTimeoutSeconds against a flow that never redirects must throw
     // the distinct timeout, not return null like a closed browser.
     await scenario('flowTimeoutSeconds is a distinct error', () async {
+      if (kIsWeb) {
+        // Stopping the suite instance is a DELETE, which a browser blocks
+        // (CORS), so the web cannot build a flow that never redirects. The
+        // popup timeout is covered by the oidc_web_core unit tests.
+        return const LifecycleOutcome.skipped(
+          'flowTimeoutSeconds is a distinct error',
+          'the browser cannot stop a suite instance (CORS); covered by the '
+              'oidc_web_core unit tests',
+        );
+      }
       final m = await deadManager(
         'lifecycle-timeout',
         options: conformanceOptionsWithFlowTimeout(lifecycleTimeoutSeconds),
@@ -442,6 +452,10 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           final nextUser = await n.loginAuthorizationCodeFlow().timeout(
             _flowBound,
           );
+          // The logout module only finishes once it saw the end-session call.
+          if (plan.logsOut && nextUser != null) {
+            await n.logout().timeout(_flowBound);
+          }
           final v = await verdictOf(next.id);
           if (nextUser == null) problems.add('the next manager got no user');
           if (!accepted(v)) problems.add('the next instance verdict $v');
