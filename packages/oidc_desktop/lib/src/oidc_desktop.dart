@@ -117,8 +117,7 @@ mixin OidcDesktop on OidcPlatform {
         st,
       );
       throw OidcFlowTimeoutException(
-        message:
-            'The $logRequestDesc flow timed out after $ts seconds without '
+        message: 'The $logRequestDesc flow timed out after $ts seconds without '
             'receiving a redirect on the loopback listener.',
         timeout: timeout,
         internalException: e,

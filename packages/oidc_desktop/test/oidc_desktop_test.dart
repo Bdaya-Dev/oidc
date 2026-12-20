@@ -177,7 +177,7 @@ void main() {
             redirectUri.replace(
               queryParameters: {
                 'code': code,
-                'state': launchedUri.queryParameters['state']!,
+                'state': launchedUri.queryParameters['state'],
               },
             ),
           );
@@ -188,11 +188,11 @@ void main() {
       }
 
       MockDesktopImpl recording(List<Uri> launched) => MockDesktopImpl(
-        launchUrl: (uri) async {
-          launched.add(uri);
-          return true;
-        },
-      );
+            launchUrl: (uri) async {
+              launched.add(uri);
+              return true;
+            },
+          );
 
       test(
         'a retry from the same manager replaces its abandoned flow',
@@ -232,7 +232,8 @@ void main() {
         expect((await b)!.code, 'code-b');
       });
 
-      test('cancelAllInteractions ends every flow and frees the port', () async {
+      test('cancelAllInteractions ends every flow and frees the port',
+          () async {
         final port = await freePort();
         final launched = <Uri>[];
         final oidc = recording(launched);

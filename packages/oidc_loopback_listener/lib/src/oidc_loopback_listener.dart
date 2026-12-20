@@ -131,7 +131,9 @@ class OidcLoopbackListener {
     } finally {
       _live.remove(flow);
       flow.cancelTimer();
-      shared.remove(flow);
+      // Wait for the socket to be released when this was the last flow, so
+      // the port is free again by the time the caller sees the result.
+      await shared.remove(flow);
     }
   }
 
@@ -248,7 +250,7 @@ class _SharedServer {
     flows.add(flow);
   }
 
-  void remove(_Flow flow) {
+  Future<void> remove(_Flow flow) {
     flow.settle(null);
     flows.remove(flow);
     if (flows.isEmpty) {
@@ -265,7 +267,9 @@ class _SharedServer {
           }
         }),
       );
+      return closed;
     }
+    return Future<void>.value();
   }
 
   void _settleAll() {

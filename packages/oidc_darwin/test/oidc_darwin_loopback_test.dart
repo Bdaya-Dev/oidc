@@ -256,7 +256,7 @@ void main() {
             redirectUri.replace(
               queryParameters: {
                 'code': code,
-                'state': launchedUri.queryParameters['state']!,
+                'state': launchedUri.queryParameters['state'],
               },
             ),
           );

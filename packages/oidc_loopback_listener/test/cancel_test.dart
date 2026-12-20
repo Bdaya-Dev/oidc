@@ -29,11 +29,7 @@ Future<bool> _isListening(int port) async {
   }
 }
 
-Future<Future<Uri?>> _start(
-  int port, {
-  String? state,
-  String? ownerId,
-}) async {
+Future<Future<Uri?>> _start(int port, {String? state, String? ownerId}) async {
   final c = Completer<HttpServer>();
   final f = OidcLoopbackListener(
     port: port,
@@ -47,7 +43,7 @@ Future<Future<Uri?>> _start(
 
 void main() {
   group('cancelOwner', () {
-    test('completes only that owner\'s flow with null', () async {
+    test("completes only that owner's flow with null", () async {
       final port = await _freePort();
       final a = await _start(port, state: 'A', ownerId: 'm1');
       final b = await _start(port, state: 'B', ownerId: 'm2');
