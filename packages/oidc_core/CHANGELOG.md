@@ -1,3 +1,7 @@
+## 4.0.1
+
+ - **FIX**(oidc_core): stop deprecating the implicit and hybrid response fields. ([740c260f](https://github.com/Bdaya-Dev/oidc/commit/740c260f53a92487339d51566cd42740e49bb76f))
+
 ## 4.0.0
 
 > Note: This release has breaking changes.

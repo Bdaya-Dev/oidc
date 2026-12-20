@@ -21,9 +21,9 @@ dependencies:
   logging: ^1.2.0
   oidc:
     path: ../
-  oidc_core: ^4.0.0
-  oidc_default_store: ^2.0.0
-  oidc_platform_interface: ^1.0.4
+  oidc_core: ^4.0.1
+  oidc_default_store: ^3.0.0
+  oidc_platform_interface: ^1.0.5
 dev_dependencies:
   archive: ^4.0.7
   # integration_test + flutter_test back the macOS e2e job only

@@ -1,3 +1,7 @@
+## 1.0.2
+
+ - **DOCS**(jose_plus): add a sign, verify and decode example for pub.dev. ([67766262](https://github.com/Bdaya-Dev/oidc/commit/67766262f6e33e279f1de90c9837b14ebd99b824))
+
 ## 1.0.1
 
  - **FIX**(jose_plus): pass apu/apv to the ECDH-ES Concat KDF in build(). ([aa20db62](https://github.com/Bdaya-Dev/oidc/commit/aa20db62140e7a43cf60224f2a163515aa101314))
