@@ -1,6 +1,6 @@
 // See file LICENSE for more information.
 
-import 'package:pointycastle/pointycastle.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
 import 'package:test/test.dart';
 
 void testAsymmetricBlockCipher(String algorithmName) {

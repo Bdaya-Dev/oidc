@@ -2,7 +2,7 @@
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/pointycastle.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
 
 import '../benchmark/stream_cipher_benchmark.dart';
 

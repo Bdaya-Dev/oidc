@@ -1,6 +1,6 @@
 // See file LICENSE for more information.
 
-import 'package:pointycastle/src/platform_check/platform_check.dart';
+import 'package:pointycastle_plus/src/platform_check/platform_check.dart';
 import 'package:test/test.dart';
 import 'test/runners/registry.dart';
 

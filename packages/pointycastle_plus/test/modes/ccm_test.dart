@@ -2,9 +2,9 @@
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/block/aes.dart';
-import 'package:pointycastle/block/modes/ccm.dart';
-import 'package:pointycastle/pointycastle.dart';
+import 'package:pointycastle_plus/block/aes.dart';
+import 'package:pointycastle_plus/block/modes/ccm.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
 import 'package:test/test.dart';
 
 import '../test/src/helpers.dart';

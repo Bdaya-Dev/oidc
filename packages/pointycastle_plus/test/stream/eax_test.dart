@@ -2,11 +2,11 @@
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/block/aes.dart';
-import 'package:pointycastle/src/platform_check/platform_check.dart';
-import 'package:pointycastle/src/utils.dart';
-import 'package:pointycastle/stream/eax.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/block/aes.dart';
+import 'package:pointycastle_plus/src/platform_check/platform_check.dart';
+import 'package:pointycastle_plus/src/utils.dart';
+import 'package:pointycastle_plus/stream/eax.dart';
 import 'package:test/test.dart';
 
 import '../test/src/helpers.dart';

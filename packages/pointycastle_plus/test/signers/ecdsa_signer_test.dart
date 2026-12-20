@@ -1,7 +1,7 @@
 // See file LICENSE for more information.
 
-import 'package:pointycastle/pointycastle.dart';
-import 'package:pointycastle/signers/ecdsa_signer.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
+import 'package:pointycastle_plus/signers/ecdsa_signer.dart';
 
 import '../test/runners/signer.dart';
 import '../test/src/null_secure_random.dart';

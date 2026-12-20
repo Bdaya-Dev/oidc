@@ -2,10 +2,10 @@
 
 library impl.block_cipher.modes.sic;
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/adapters/stream_cipher_as_block_cipher.dart';
-import 'package:pointycastle/stream/sic.dart';
-import 'package:pointycastle/src/registry/registry.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/adapters/stream_cipher_as_block_cipher.dart';
+import 'package:pointycastle_plus/stream/sic.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
 
 /// See [SICStreamCipher].
 class SICBlockCipher extends StreamCipherAsBlockCipher {

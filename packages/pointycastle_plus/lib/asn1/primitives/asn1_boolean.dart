@@ -1,9 +1,9 @@
 import 'dart:typed_data';
 
-import 'package:pointycastle/asn1/asn1_encoding_rule.dart';
-import 'package:pointycastle/asn1/asn1_object.dart';
-import 'package:pointycastle/asn1/asn1_tags.dart';
-import 'package:pointycastle/asn1/unsupported_asn1_encoding_rule_exception.dart';
+import 'package:pointycastle_plus/asn1/asn1_encoding_rule.dart';
+import 'package:pointycastle_plus/asn1/asn1_object.dart';
+import 'package:pointycastle_plus/asn1/asn1_tags.dart';
+import 'package:pointycastle_plus/asn1/unsupported_asn1_encoding_rule_exception.dart';
 
 ///
 /// An ASN1 Boolean object

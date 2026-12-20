@@ -1,6 +1,6 @@
 // See file LICENSE for more information.
 
-import 'package:pointycastle/pointycastle.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
 
 import '../test/runners/padding.dart';
 import '../test/src/helpers.dart';

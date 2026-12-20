@@ -4,10 +4,10 @@ library impl.padding.pkcs7;
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/src/impl/base_padding.dart';
-import 'package:pointycastle/src/registry/registry.dart';
-import 'package:pointycastle/src/ufixnum.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/src/impl/base_padding.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
+import 'package:pointycastle_plus/src/ufixnum.dart';
 
 /// A [Padding] that adds PKCS7/PKCS5 padding to a block.
 class PKCS7Padding extends BasePadding {

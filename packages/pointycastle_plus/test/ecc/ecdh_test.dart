@@ -1,7 +1,7 @@
 import 'dart:typed_data';
 
-import 'package:pointycastle/pointycastle.dart';
-import 'package:pointycastle/src/utils.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
+import 'package:pointycastle_plus/src/utils.dart';
 import 'package:test/test.dart';
 
 class ECDHTestvector {

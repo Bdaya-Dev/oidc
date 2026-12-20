@@ -4,10 +4,10 @@ library impl.digest.sha224;
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/src/impl/md4_family_digest.dart';
-import 'package:pointycastle/src/registry/registry.dart';
-import 'package:pointycastle/src/ufixnum.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/src/impl/md4_family_digest.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
+import 'package:pointycastle_plus/src/ufixnum.dart';
 
 /// Implementation of SHA-224 digest.
 class SHA224Digest extends MD4FamilyDigest implements Digest {

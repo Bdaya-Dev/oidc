@@ -2,8 +2,8 @@
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/digests/blake2b.dart';
-import 'package:pointycastle/pointycastle.dart';
+import 'package:pointycastle_plus/digests/blake2b.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
 import 'package:test/test.dart';
 
 import '../test/runners/digest.dart';

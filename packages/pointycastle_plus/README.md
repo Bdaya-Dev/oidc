@@ -1,3 +1,24 @@
+# pointycastle_plus
+
+A maintained fork of [Pointy Castle](https://github.com/bcgit/pc-dart)
+(`package:pointycastle`), the Dart port of the
+[Bouncy Castle](https://www.bouncycastle.org) cryptography library. All of the
+cryptography in this package is Bouncy Castle's and the Pointy Castle
+contributors' work (see [CONTRIBUTORS](CONTRIBUTORS) and [LICENSE](LICENSE)).
+
+It is maintained in the [Bdaya-Dev/oidc](https://github.com/Bdaya-Dev/oidc)
+monorepo because the oidc packages depend on it (through `crypto_keys_plus`),
+and upstream has no active maintainer to release fixes. Version 4.0.1 is
+pointycastle 4.0.0 plus one upstream pull request,
+[bcgit/pc-dart#264](https://github.com/bcgit/pc-dart/pull/264), which makes the
+package wasm-ready. [NOTICE](NOTICE) lists every change made in the fork.
+
+To switch from pointycastle, replace `package:pointycastle/` with
+`package:pointycastle_plus/` in your imports. The API is the same.
+
+The rest of this README is upstream's, with the import paths renamed.
+
+---
 
 Pointy Castle
 =============
@@ -214,7 +235,7 @@ The "pointycastle.dart" file exports:
 But it does not export any of the algorithm implementation classes.
 
 ``` dart
-import "package:pointycastle/pointycastle.dart";
+import "package:pointycastle_plus/pointycastle.dart";
 ```
 
 With this import, **none** of the implementation classes can be
@@ -240,7 +261,7 @@ The "export.dart" file exports:
 That is, everything!
 
 ``` dart
-import "package:pointycastle/export.dart";
+import "package:pointycastle_plus/export.dart";
 ```
 
 With this import, **all** of the implementation classes can be
@@ -266,7 +287,7 @@ It does not include the implementations of the interfaces, nor any
 algorithm implementation class.
 
 ``` dart
-import "package:pointycastle/api.dart";
+import "package:pointycastle_plus/api.dart";
 // additional imports will be needed
 ```
 
@@ -277,15 +298,15 @@ The program can also use the registry.
 For example, the following only works because of the additional imports:
 
 ``` dart
-// In addition to "package:pointycastle/api.dart":
-import "package:pointycastle/digests/sha256.dart";
-import "package:pointycastle/digests/md5.dart"
-import 'package:pointycastle/paddings/pkcs7.dart';
+// In addition to "package:pointycastle_plus/api.dart":
+import "package:pointycastle_plus/digests/sha256.dart";
+import "package:pointycastle_plus/digests/md5.dart"
+import 'package:pointycastle_plus/paddings/pkcs7.dart';
 
 final sha256 = Digest("SHA-256");
 final md5 = MD5Digest();
 final p = Padding("PKCS7");
-// final s = FortunaRandom(); // not available without 'package:pointycastle/random/fortuna_random.dart'
+// final s = FortunaRandom(); // not available without 'package:pointycastle_plus/random/fortuna_random.dart'
 ```
 
 ## Tutorials

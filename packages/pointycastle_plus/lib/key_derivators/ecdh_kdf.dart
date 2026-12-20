@@ -1,9 +1,9 @@
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:pointycastle/export.dart';
-import 'package:pointycastle/src/impl/base_key_derivator.dart';
-import 'package:pointycastle/src/utils.dart';
+import 'package:pointycastle_plus/export.dart';
+import 'package:pointycastle_plus/src/impl/base_key_derivator.dart';
+import 'package:pointycastle_plus/src/utils.dart';
 
 import '../src/registry/registry.dart';
 

@@ -1,7 +1,7 @@
 import 'dart:typed_data';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/src/registry/registry.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
 
 class PKCS5S1ParameterGenerator implements PBEParametersGenerator {
   static final FactoryConfig factoryConfig = DynamicFactoryConfig.suffix(

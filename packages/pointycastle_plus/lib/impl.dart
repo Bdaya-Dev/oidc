@@ -7,7 +7,7 @@ library impl;
 // cipher implementations
 
 // asymmetric
-export 'package:pointycastle/asymmetric/api.dart';
-export 'package:pointycastle/ecc/api.dart';
-export 'package:pointycastle/key_derivators/api.dart';
-export 'package:pointycastle/key_generators/api.dart';
+export 'package:pointycastle_plus/asymmetric/api.dart';
+export 'package:pointycastle_plus/ecc/api.dart';
+export 'package:pointycastle_plus/key_derivators/api.dart';
+export 'package:pointycastle_plus/key_generators/api.dart';

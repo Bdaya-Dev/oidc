@@ -1,12 +1,12 @@
 import 'dart:typed_data';
 
 import 'package:convert/convert.dart';
-import 'package:pointycastle/pointycastle.dart';
-import 'package:pointycastle/srp/srp6_client.dart';
-import 'package:pointycastle/srp/srp6_server.dart';
-import 'package:pointycastle/srp/srp6_standard_groups.dart';
-import 'package:pointycastle/srp/srp6_util.dart';
-import 'package:pointycastle/srp/srp6_verifier_generator.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
+import 'package:pointycastle_plus/srp/srp6_client.dart';
+import 'package:pointycastle_plus/srp/srp6_server.dart';
+import 'package:pointycastle_plus/srp/srp6_standard_groups.dart';
+import 'package:pointycastle_plus/srp/srp6_util.dart';
+import 'package:pointycastle_plus/srp/srp6_verifier_generator.dart';
 import 'package:test/test.dart';
 
 void main() {

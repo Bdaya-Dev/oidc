@@ -4,10 +4,10 @@ library impl.digest.ripemd320;
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/src/impl/md4_family_digest.dart';
-import 'package:pointycastle/src/registry/registry.dart';
-import 'package:pointycastle/src/ufixnum.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/src/impl/md4_family_digest.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
+import 'package:pointycastle_plus/src/ufixnum.dart';
 
 /// Implementation of RIPEMD-320 digest.
 class RIPEMD320Digest extends MD4FamilyDigest implements Digest {

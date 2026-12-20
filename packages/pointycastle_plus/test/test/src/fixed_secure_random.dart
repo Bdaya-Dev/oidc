@@ -2,9 +2,9 @@
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/src/impl/secure_random_base.dart';
-import 'package:pointycastle/src/registry/registry.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/src/impl/secure_random_base.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
 
 /// An implementation of [SecureRandom] that return fixed values.
 ///

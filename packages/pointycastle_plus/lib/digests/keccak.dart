@@ -4,9 +4,9 @@ library impl.digest.keccak;
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/src/impl/keccak_engine.dart';
-import 'package:pointycastle/src/registry/registry.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/src/impl/keccak_engine.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
 
 /// Implementation of Keccak digest.
 class KeccakDigest extends KeccakEngine {

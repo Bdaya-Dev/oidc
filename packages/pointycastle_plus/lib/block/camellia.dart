@@ -6,9 +6,9 @@ import 'dart:typed_data';
 
 import 'dart:core';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/src/impl/base_block_cipher.dart';
-import 'package:pointycastle/src/registry/registry.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/src/impl/base_block_cipher.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
 
 /// Camellia - based on RFC 3713.
 /// Author Nguyen Van Nguyen <nguyennv1981@gmail.com>

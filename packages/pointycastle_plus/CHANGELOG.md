@@ -1,5 +1,12 @@
 # Changelog
 
+## Version 4.0.1 (pointycastle_plus)
+
+* First release of the `pointycastle_plus` fork, based on pointycastle 4.0.0.
+* Migrate away from using `dart.library.js` in conditional import (upstream
+  PR bcgit/pc-dart#264). The package is now wasm-ready.
+* Rename the package to `pointycastle_plus`. See NOTICE.
+
 ## Version 4.0.0 (2025-02-12)
 
 * Add support for utf-16 in ans1_bmp_string.dart

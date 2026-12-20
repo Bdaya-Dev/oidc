@@ -4,8 +4,8 @@ library api.key_derivators;
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/ecc/api.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/ecc/api.dart';
 
 /// [CipherParameters] used by PBKDF2.
 class Pbkdf2Parameters extends CipherParameters {

@@ -1,7 +1,7 @@
 import 'dart:typed_data';
 
-import 'package:pointycastle/asn1/primitives/asn1_object_identifier.dart';
-import 'package:pointycastle/asn1/unsupported_object_identifier_exception.dart';
+import 'package:pointycastle_plus/asn1/primitives/asn1_object_identifier.dart';
+import 'package:pointycastle_plus/asn1/unsupported_object_identifier_exception.dart';
 import 'package:test/test.dart';
 
 void main() {

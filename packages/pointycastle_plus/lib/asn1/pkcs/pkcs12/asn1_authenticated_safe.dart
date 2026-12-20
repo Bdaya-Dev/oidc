@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:pointycastle/asn1.dart';
+import 'package:pointycastle_plus/asn1.dart';
 
 ///
 /// Taken from [RFC 7292](https://www.rfc-editor.org/rfc/rfc7292#page-10).

@@ -4,7 +4,7 @@ library impl.mac.poly1305;
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/src/platform_check/platform_check.dart';
+import 'package:pointycastle_plus/src/platform_check/platform_check.dart';
 
 import '../api.dart';
 import '../src/impl/base_mac.dart';

@@ -1,6 +1,6 @@
 // See file LICENSE for more information.
 
-import 'package:pointycastle/src/utils.dart';
+import 'package:pointycastle_plus/src/utils.dart';
 import 'package:test/test.dart';
 
 void main() {

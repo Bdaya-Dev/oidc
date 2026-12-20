@@ -4,10 +4,10 @@ library impl.mac.cbc_block_cipher_mac;
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/src/registry/registry.dart';
-import 'package:pointycastle/src/impl/base_mac.dart';
-import 'package:pointycastle/block/modes/cbc.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
+import 'package:pointycastle_plus/src/impl/base_mac.dart';
+import 'package:pointycastle_plus/block/modes/cbc.dart';
 
 /// standard CBC Block Cipher MAC - if no padding is specified the default of
 /// pad of zeroes is used.

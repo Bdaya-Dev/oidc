@@ -1,8 +1,8 @@
 import 'dart:math' show min;
 import 'dart:typed_data';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/src/utils.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/src/utils.dart';
 
 abstract class BaseAEADBlockCipher implements AEADBlockCipher {
   final BlockCipher _underlyingCipher;

@@ -4,10 +4,10 @@ library test.modes.gcm_test;
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/block/aes.dart';
-import 'package:pointycastle/block/modes/gcm.dart';
-import 'package:pointycastle/digests/sha256.dart';
-import 'package:pointycastle/pointycastle.dart';
+import 'package:pointycastle_plus/block/aes.dart';
+import 'package:pointycastle_plus/block/modes/gcm.dart';
+import 'package:pointycastle_plus/digests/sha256.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
 import 'package:test/test.dart';
 
 import '../test/src/helpers.dart';

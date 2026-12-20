@@ -10,6 +10,7 @@ environment:
 workspace:
   - packages/crypto_keys_plus
   - packages/x509_plus
+  - packages/pointycastle_plus
   - packages/jose_plus
   - packages/oidc
   - packages/oidc/example

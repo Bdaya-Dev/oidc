@@ -1,7 +1,7 @@
 import 'dart:typed_data';
 
-import 'package:pointycastle/asn1.dart';
-import 'package:pointycastle/pointycastle.dart';
+import 'package:pointycastle_plus/asn1.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
 
 ///
 ///```

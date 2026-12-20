@@ -16,7 +16,7 @@ library;
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:pointycastle/pointycastle.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
 
 Uint8List md5Digest(Uint8List dataToDigest) {
   var d = Digest('MD5');

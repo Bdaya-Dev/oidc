@@ -12,7 +12,7 @@ library;
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:pointycastle/pointycastle.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
 
 Uint8List hmacSha256(Uint8List hmacKey, Uint8List data) {
   final hmac = Mac('SHA-256/HMAC')..init(KeyParameter(hmacKey));

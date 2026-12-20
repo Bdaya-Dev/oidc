@@ -1,7 +1,7 @@
 // See file LICENSE for more information.
 
-import 'package:pointycastle/pointycastle.dart';
-import 'package:pointycastle/src/registry/registry.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
 
 import '../test/runners/asymmetric_block_cipher.dart';
 import '../test/src/null_asymmetric_block_cipher.dart';

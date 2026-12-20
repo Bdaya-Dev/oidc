@@ -1,7 +1,7 @@
-import 'package:pointycastle/export.dart';
-import 'package:pointycastle/key_derivators/concat_kdf.dart';
-import 'package:pointycastle/key_derivators/ecdh_kdf.dart';
-import 'package:pointycastle/src/registry/registry.dart';
+import 'package:pointycastle_plus/export.dart';
+import 'package:pointycastle_plus/key_derivators/concat_kdf.dart';
+import 'package:pointycastle_plus/key_derivators/ecdh_kdf.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
 
 void registerFactories(FactoryRegistry registry) {
   _registerAsymmetricCiphers(registry);

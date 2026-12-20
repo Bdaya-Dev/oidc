@@ -2,10 +2,10 @@
 
 library impl.key_generator.ec_key_generator;
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/ecc/api.dart';
-import 'package:pointycastle/key_generators/api.dart';
-import 'package:pointycastle/src/registry/registry.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/ecc/api.dart';
+import 'package:pointycastle_plus/key_generators/api.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
 
 /// Abstract [CipherParameters] to init an ECC key generator.
 class ECKeyGenerator implements KeyGenerator {

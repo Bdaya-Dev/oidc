@@ -4,14 +4,14 @@ library impl.asymmetric_block_cipher.oeap;
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/digests/sha1.dart';
-import 'package:pointycastle/digests/sha256.dart';
-import 'package:pointycastle/digests/sha512.dart';
-import 'package:pointycastle/random/fortuna_random.dart';
-import 'package:pointycastle/src/impl/base_asymmetric_block_cipher.dart';
-import 'package:pointycastle/src/platform_check/platform_check.dart';
-import 'package:pointycastle/src/registry/registry.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/digests/sha1.dart';
+import 'package:pointycastle_plus/digests/sha256.dart';
+import 'package:pointycastle_plus/digests/sha512.dart';
+import 'package:pointycastle_plus/random/fortuna_random.dart';
+import 'package:pointycastle_plus/src/impl/base_asymmetric_block_cipher.dart';
+import 'package:pointycastle_plus/src/platform_check/platform_check.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
 
 typedef DigestFactory = Digest Function();
 

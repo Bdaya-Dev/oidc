@@ -1,7 +1,7 @@
 // See file LICENSE for more information.
 
 import 'package:test/test.dart';
-import 'package:pointycastle/pointycastle.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
 
 import '../src/helpers.dart';
 

@@ -2,7 +2,7 @@
 
 import 'dart:typed_data' show Uint8List;
 
-import 'package:pointycastle/pointycastle.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
 
 import '../test/runners/padding.dart';
 import '../test/src/helpers.dart';

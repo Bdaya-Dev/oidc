@@ -1,11 +1,11 @@
 import 'dart:typed_data';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/digests/blake2b.dart';
-import 'package:pointycastle/src/impl/base_key_derivator.dart';
-import 'package:pointycastle/src/platform_check/platform_check.dart';
-import 'package:pointycastle/src/registry/registry.dart';
-import 'package:pointycastle/src/utils.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/digests/blake2b.dart';
+import 'package:pointycastle_plus/src/impl/base_key_derivator.dart';
+import 'package:pointycastle_plus/src/platform_check/platform_check.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
+import 'package:pointycastle_plus/src/utils.dart';
 
 import 'api.dart';
 

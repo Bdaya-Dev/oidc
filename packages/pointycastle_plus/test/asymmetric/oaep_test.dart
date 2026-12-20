@@ -2,10 +2,10 @@
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/export.dart';
-import 'package:pointycastle/src/impl/secure_random_base.dart';
-import 'package:pointycastle/src/registry/registry.dart';
-import 'package:pointycastle/src/utils.dart';
+import 'package:pointycastle_plus/export.dart';
+import 'package:pointycastle_plus/src/impl/secure_random_base.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
+import 'package:pointycastle_plus/src/utils.dart';
 import 'package:test/test.dart';
 
 import '../test/src/helpers.dart';

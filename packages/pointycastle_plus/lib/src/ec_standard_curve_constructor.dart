@@ -1,8 +1,8 @@
 // See file LICENSE for more information.
 
-import 'package:pointycastle/ecc/ecc_base.dart';
-import 'package:pointycastle/ecc/ecc_fp.dart' as fp;
-import 'package:pointycastle/src/utils.dart' as utils;
+import 'package:pointycastle_plus/ecc/ecc_base.dart';
+import 'package:pointycastle_plus/ecc/ecc_fp.dart' as fp;
+import 'package:pointycastle_plus/src/utils.dart' as utils;
 
 ECDomainParametersImpl constructFpStandardCurve(
     String name, Function constructor,

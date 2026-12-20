@@ -12,11 +12,11 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 // For using the registry:
-//import 'package:pointycastle/pointycastle.dart';
+//import 'package:pointycastle_plus/pointycastle.dart';
 
 // When not using the registry:
-import 'package:pointycastle/export.dart';
-import 'package:pointycastle/src/platform_check/platform_check.dart';
+import 'package:pointycastle_plus/export.dart';
+import 'package:pointycastle_plus/src/platform_check/platform_check.dart';
 
 //================================================================
 // Test data

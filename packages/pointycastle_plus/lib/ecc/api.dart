@@ -4,8 +4,8 @@ library api.ecc;
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/src/registry/registry.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
 
 export 'ecdh.dart';
 

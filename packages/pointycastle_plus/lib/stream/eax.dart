@@ -6,12 +6,12 @@ import 'dart:core';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/macs/cmac.dart';
-import 'package:pointycastle/src/impl/base_aead_cipher.dart';
-import 'package:pointycastle/src/registry/registry.dart';
-import 'package:pointycastle/src/utils.dart';
-import 'package:pointycastle/stream/ctr.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/macs/cmac.dart';
+import 'package:pointycastle_plus/src/impl/base_aead_cipher.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
+import 'package:pointycastle_plus/src/utils.dart';
+import 'package:pointycastle_plus/stream/ctr.dart';
 
 /// EAX mode based on CTR and CMAC/OMAC1.
 ///

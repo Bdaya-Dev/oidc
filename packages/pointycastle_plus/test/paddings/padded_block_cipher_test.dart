@@ -1,7 +1,7 @@
 // See file LICENSE for more information.
 
-import 'package:pointycastle/export.dart';
-import 'package:pointycastle/src/registry/registry.dart';
+import 'package:pointycastle_plus/export.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
 import 'package:test/test.dart';
 
 import '../test/src/helpers.dart';

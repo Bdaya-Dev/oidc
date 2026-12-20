@@ -2,10 +2,10 @@
 
 library impl.ec_domain_parameters.brainpoolp160t1;
 
-import 'package:pointycastle/ecc/api.dart';
-import 'package:pointycastle/ecc/ecc_base.dart';
-import 'package:pointycastle/src/ec_standard_curve_constructor.dart';
-import 'package:pointycastle/src/registry/registry.dart';
+import 'package:pointycastle_plus/ecc/api.dart';
+import 'package:pointycastle_plus/ecc/ecc_base.dart';
+import 'package:pointycastle_plus/src/ec_standard_curve_constructor.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
 
 // ignore: camel_case_types
 class ECCurve_brainpoolp160t1 extends ECDomainParametersImpl {

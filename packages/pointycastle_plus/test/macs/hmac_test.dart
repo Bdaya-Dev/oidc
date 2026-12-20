@@ -2,8 +2,8 @@
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/export.dart';
-import 'package:pointycastle/pointycastle.dart';
+import 'package:pointycastle_plus/export.dart';
+import 'package:pointycastle_plus/pointycastle.dart';
 
 import '../test/runners/mac.dart';
 import '../test/src/helpers.dart';

@@ -1,8 +1,8 @@
 import 'dart:typed_data';
 
-import 'package:pointycastle/asn1/asn1_parser.dart';
-import 'package:pointycastle/asn1/asn1_encoding_rule.dart';
-import 'package:pointycastle/asn1/asn1_utils.dart';
+import 'package:pointycastle_plus/asn1/asn1_parser.dart';
+import 'package:pointycastle_plus/asn1/asn1_encoding_rule.dart';
+import 'package:pointycastle_plus/asn1/asn1_utils.dart';
 
 ///
 /// Base model for all ASN1Objects

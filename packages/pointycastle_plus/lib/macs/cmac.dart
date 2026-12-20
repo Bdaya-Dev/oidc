@@ -4,11 +4,11 @@ library impl.mac.cmac;
 
 import 'dart:typed_data';
 
-import 'package:pointycastle/api.dart';
-import 'package:pointycastle/src/registry/registry.dart';
-import 'package:pointycastle/src/impl/base_mac.dart';
-import 'package:pointycastle/paddings/iso7816d4.dart';
-import 'package:pointycastle/block/modes/cbc.dart';
+import 'package:pointycastle_plus/api.dart';
+import 'package:pointycastle_plus/src/registry/registry.dart';
+import 'package:pointycastle_plus/src/impl/base_mac.dart';
+import 'package:pointycastle_plus/paddings/iso7816d4.dart';
+import 'package:pointycastle_plus/block/modes/cbc.dart';
 
 /// CMAC - as specified at www.nuee.nagoya-u.ac.jp/labs/tiwata/omac/omac.html
 /// <p>
