@@ -3,6 +3,78 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-20
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - [`crypto_keys_plus` - `v2.0.0`](#crypto_keys_plus---v200)
+ - [`oidc` - `v6.0.0`](#oidc---v600)
+ - [`oidc_default_store` - `v3.0.0`](#oidc_default_store---v300)
+ - [`oidc_web_core` - `v2.0.0`](#oidc_web_core---v200)
+
+Packages with other changes:
+
+ - [`oidc_android` - `v3.0.2`](#oidc_android---v302)
+ - [`oidc_darwin` - `v1.1.4`](#oidc_darwin---v114)
+ - [`x509_plus` - `v1.0.1`](#x509_plus---v101)
+ - [`jose_plus` - `v1.0.2`](#jose_plus---v102)
+ - [`oidc_web` - `v1.0.6`](#oidc_web---v106)
+ - [`oidc_core` - `v4.0.1`](#oidc_core---v401)
+ - [`oidc_cli` - `v1.0.5`](#oidc_cli---v105)
+ - [`oidc_desktop` - `v1.1.2`](#oidc_desktop---v112)
+ - [`oidc_linux` - `v1.0.5`](#oidc_linux---v105)
+ - [`oidc_platform_interface` - `v1.0.5`](#oidc_platform_interface---v105)
+ - [`oidc_windows` - `v1.0.5`](#oidc_windows---v105)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `jose_plus` - `v1.0.2`
+ - `oidc_web` - `v1.0.6`
+ - `oidc_core` - `v4.0.1`
+ - `oidc_cli` - `v1.0.5`
+ - `oidc_desktop` - `v1.1.2`
+ - `oidc_linux` - `v1.0.5`
+ - `oidc_platform_interface` - `v1.0.5`
+ - `oidc_windows` - `v1.0.5`
+
+---
+
+#### `crypto_keys_plus` - `v2.0.0`
+
+ - **BREAKING** **FEAT**(crypto_keys_plus): make the oidc packages WASM-ready ([#516](https://github.com/Bdaya-Dev/oidc/issues/516)). ([dc0ef808](https://github.com/Bdaya-Dev/oidc/commit/dc0ef8088842b8672ea2595bd44d8c553fea8d9b))
+
+#### `oidc` - `v6.0.0`
+
+ - **FIX**(oidc_darwin): iOS: resolve a flow only after its sheet is dismissed, and start the next only once it is gone ([#503](https://github.com/Bdaya-Dev/oidc/issues/503)) ([#504](https://github.com/Bdaya-Dev/oidc/issues/504)). ([52033987](https://github.com/Bdaya-Dev/oidc/commit/52033987c6499e198cbf5cf156f0e04dfb6bd3d0))
+ - **BREAKING** **FEAT**(crypto_keys_plus): make the oidc packages WASM-ready ([#516](https://github.com/Bdaya-Dev/oidc/issues/516)). ([dc0ef808](https://github.com/Bdaya-Dev/oidc/commit/dc0ef8088842b8672ea2595bd44d8c553fea8d9b))
+
+#### `oidc_default_store` - `v3.0.0`
+
+ - **BREAKING** **FEAT**(crypto_keys_plus): make the oidc packages WASM-ready ([#516](https://github.com/Bdaya-Dev/oidc/issues/516)). ([dc0ef808](https://github.com/Bdaya-Dev/oidc/commit/dc0ef8088842b8672ea2595bd44d8c553fea8d9b))
+
+#### `oidc_web_core` - `v2.0.0`
+
+ - **BREAKING** **FEAT**(crypto_keys_plus): make the oidc packages WASM-ready ([#516](https://github.com/Bdaya-Dev/oidc/issues/516)). ([dc0ef808](https://github.com/Bdaya-Dev/oidc/commit/dc0ef8088842b8672ea2595bd44d8c553fea8d9b))
+
+#### `oidc_android` - `v3.0.2`
+
+ - **FIX**(oidc_android): end a flow whose host resumes without a redirect or result ([#506](https://github.com/Bdaya-Dev/oidc/issues/506)) ([#508](https://github.com/Bdaya-Dev/oidc/issues/508)). ([72ee1f62](https://github.com/Bdaya-Dev/oidc/commit/72ee1f62310381a0477ce9d9785c0e93c1918c0b))
+
+#### `oidc_darwin` - `v1.1.4`
+
+ - **FIX**(oidc_darwin): iOS: resolve a flow only after its sheet is dismissed, and start the next only once it is gone ([#503](https://github.com/Bdaya-Dev/oidc/issues/503)) ([#504](https://github.com/Bdaya-Dev/oidc/issues/504)). ([52033987](https://github.com/Bdaya-Dev/oidc/commit/52033987c6499e198cbf5cf156f0e04dfb6bd3d0))
+
+#### `x509_plus` - `v1.0.1`
+
+ - **FIX**(ci): repair the three jobs failing on main ([#505](https://github.com/Bdaya-Dev/oidc/issues/505)). ([f924ad0b](https://github.com/Bdaya-Dev/oidc/commit/f924ad0b50d389f276cbd0719c635cc648c4d891))
+
+
 ## 2026-10-06
 
 ### Changes
