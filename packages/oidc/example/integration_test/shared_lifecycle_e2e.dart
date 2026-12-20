@@ -1,0 +1,463 @@
+// ignore_for_file: avoid_print
+//
+// Multi-manager lifecycle scenarios against the hosted OpenID conformance
+// suite (e2e-gap-audit section (c)): several managers at once, overlapping
+// logins and logouts, flowTimeoutSeconds, signInSilent on native, and
+// cancelInteraction()/dispose() while a flow is open.
+//
+// The conformance plans certify one RP doing one flow at a time. Every
+// scenario here instead runs one or more managers, each against its OWN
+// instance of a plain happy-path module, so the suite's per-instance verdict
+// says whether that manager's flow really reached the OP. A scenario that
+// needs a flow which never redirects points its manager at an instance that
+// was stopped first: the suite answers its authorization request with an
+// error page ("Illegal test state change"), so the browser stays open.
+//
+// Shared by both runners, like shared_e2e.dart.
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:oidc/oidc.dart';
+import 'package:oidc_example/app_state.dart' as app_state;
+
+import 'conformance/api.dart';
+import 'conformance/lifecycle.dart';
+import 'conformance/manager.dart';
+import 'helpers.dart';
+import 'shared_e2e.dart';
+
+const _clientId = 'my_client';
+const _clientSecret = 'my_client_secret';
+
+/// Upper bound for one interactive flow that is expected to complete (the
+/// iOS CI simulator alone can take ~50 s to start its browser).
+const _flowBound = Duration(seconds: 150);
+
+/// How long a flow that should end at once (cancelled, disposed) may take.
+const _promptBound = Duration(seconds: 20);
+
+/// The short flowTimeoutSeconds the timeout scenario uses.
+const lifecycleTimeoutSeconds = 8;
+
+Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
+  await launchApp();
+  final dio = createConformanceDio();
+  final platform = getPlatformName();
+  final redirectUri = getPlatformRedirectUri();
+  final plan = lifecyclePlanFor(
+    canGenerateSessionState: canGenerateSessionState(redirectUri),
+  );
+  final nativeQueue = !kIsWeb && platformHasNativeFlowQueue(platform);
+  print(
+    '[lifecycle] platform=$platform plan=${plan.planName} '
+    'module=${plan.moduleName} logsOut=${plan.logsOut} '
+    'nativeQueue=$nativeQueue',
+  );
+
+  final (path, body) = prepareTestPlanRequest(
+    clientId: _clientId,
+    clientSecret: _clientSecret,
+    planName: plan.planName,
+    description: 'package:oidc lifecycle (${plan.planName}) on $platform',
+    redirectUri: redirectUri.toString(),
+    requestType: 'plain_http_request',
+    clientRegistration: 'static_client',
+    applicationType: applicationTypeForPlatform(platform),
+    extraVariant: {
+      if (plan.clientAuthType != null) 'client_auth_type': plan.clientAuthType!,
+    },
+    postLogoutRedirectUri: redirectUri.toString(),
+    frontChannelLogoutUri: getPlatformFrontChannelLogoutUri().toString(),
+  );
+  final planResponse = await dio.post<Map<String, dynamic>>(path, data: body);
+  final planId = planResponse.data!['id'] as String;
+  final moduleEntry = (planResponse.data!['modules'] as List<dynamic>? ?? [])
+      .whereType<Map<String, dynamic>>()
+      .where((m) => m['testModule'] == plan.moduleName)
+      .firstOrNull;
+  if (moduleEntry == null) {
+    fail(
+      '${plan.planName} has no ${plan.moduleName} module; it has '
+      '${planResponse.data!['modules']}',
+    );
+  }
+  final variant =
+      moduleEntry['variant'] as Map<String, dynamic>? ?? <String, dynamic>{};
+
+  Future<({String id, String issuer})> readyInstance() async {
+    final instance = await createTestModuleInstance(
+      dio: dio,
+      planId: planId,
+      moduleName: plan.moduleName,
+      clientAuthType:
+          variant['client_auth_type'] as String? ?? 'client_secret_basic',
+      responseType: variant['response_type'] as String? ?? 'code',
+      responseMode: variant['response_mode'] as String? ?? 'default',
+      variantFromPlan: moduleVariantComesFromPlan(plan.planName),
+      extraVariant: moduleVariantFor(plan.planName),
+    );
+    final id = instance['id'] as String;
+    await for (final logs in monitorTestLogs(
+      dio: dio,
+      instanceId: id,
+    ).timeout(const Duration(minutes: 2))) {
+      if (logs.any((l) => l['msg'] == 'Setup Done')) break;
+    }
+    return (id: id, issuer: instance['url'] as String);
+  }
+
+  final managers = <OidcUserManager>[];
+  final disposed = <OidcUserManager>{};
+  Future<OidcUserManager> newManager(
+    String id,
+    String issuer, {
+    OidcPlatformSpecificOptions? options,
+  }) async {
+    final manager = conformanceManager(
+      issuer,
+      id: id,
+      clientId: _clientId,
+      clientSecret: _clientSecret,
+      redirectUri: redirectUri,
+      postLogoutRedirectUri: redirectUri,
+      frontChannelLogoutUri: Uri(path: 'redirect.html'),
+      options: options,
+    );
+    managers.add(manager);
+    app_state.managersRx.update((all) => all..add(manager));
+    await manager.init();
+    return manager;
+  }
+
+  Future<void> disposeManager(OidcUserManager manager) async {
+    if (!disposed.add(manager)) return;
+    app_state.managersRx.update((all) => all..remove(manager));
+    await manager.dispose();
+  }
+
+  /// The native flow ids each manager's own events() delivered.
+  final flowIdsOf = <OidcUserManager, Set<String>>{};
+  final eventSubs = <StreamSubscription<OidcEvent>>[];
+  void watchNativeEvents(OidcUserManager manager) {
+    final ids = flowIdsOf[manager] = <String>{};
+    eventSubs.add(
+      manager.events().listen((e) {
+        if (e is OidcNativeBrowserEvent && e.flowId != null) {
+          ids.add(e.flowId!);
+        }
+      }),
+    );
+  }
+
+  String eventsDetail(OidcUserManager x, OidcUserManager y) =>
+      'native events not per manager: ${x.id}=${flowIdsOf[x]} '
+      '${y.id}=${flowIdsOf[y]}';
+
+  Future<String> verdictOf(String instanceId) async {
+    final v = await pollConformanceModuleVerdict(
+      dio: dio,
+      instanceId: instanceId,
+    );
+    return '${v['status']}/${v['result']}';
+  }
+
+  bool accepted(String verdict) {
+    final [status, result] = verdict.split('/');
+    return isTerminalConformanceStatus(status) &&
+        isAcceptableConformanceResult(result);
+  }
+
+  final outcomes = <LifecycleOutcome>[];
+  Future<void> scenario(
+    String name,
+    Future<LifecycleOutcome> Function() body,
+  ) async {
+    print('[lifecycle] $name ...');
+    LifecycleOutcome outcome;
+    try {
+      outcome = await body();
+    } on Object catch (e, st) {
+      outcome = LifecycleOutcome.failed(name, 'threw $e\n$st');
+    }
+    print('[lifecycle] $outcome');
+    outcomes.add(outcome);
+  }
+
+  // An instance whose authorization request the suite refuses with an error
+  // page: a flow against it never redirects.
+  Future<String> deadIssuer() async {
+    final dead = await readyInstance();
+    await cancelTest(dio: dio, instanceId: dead.id);
+    return dead.issuer;
+  }
+
+  try {
+    // L1: two managers, one after the other. The first manager is not the
+    // newest one, which is exactly what the conformance plans never test.
+    await scenario('two managers back to back', () async {
+      final ia = await readyInstance();
+      final ib = await readyInstance();
+      final a = await newManager('lifecycle-a', ia.issuer);
+      final b = await newManager('lifecycle-b', ib.issuer);
+      watchNativeEvents(a);
+      watchNativeEvents(b);
+      final userA = await a.loginAuthorizationCodeFlow().timeout(_flowBound);
+      if (plan.logsOut) await a.logout().timeout(_flowBound);
+      final userB = await b.loginAuthorizationCodeFlow().timeout(_flowBound);
+      if (plan.logsOut) await b.logout().timeout(_flowBound);
+      final va = await verdictOf(ia.id);
+      final vb = await verdictOf(ib.id);
+      final problems = [
+        if (userA == null) 'manager a got no user',
+        if (userB == null) 'manager b got no user',
+        if (!accepted(va)) 'instance a verdict $va',
+        if (!accepted(vb)) 'instance b verdict $vb',
+        if (plan.logsOut && a.currentUser != null) 'a still signed in',
+        if (plan.logsOut && b.currentUser != null) 'b still signed in',
+        if (nativeQueue &&
+            !nativeEventsStayedPerManager(flowIdsOf[a]!, flowIdsOf[b]!))
+          eventsDetail(a, b),
+      ];
+      return problems.isEmpty
+          ? LifecycleOutcome.passed('two managers back to back', 'a=$va b=$vb')
+          : LifecycleOutcome.failed(
+              'two managers back to back',
+              problems.join('; '),
+            );
+    });
+
+    // L2: two managers at once. On native the second waits for the first in
+    // the queue; neither is cancelled.
+    await scenario('two managers concurrently', () async {
+      final ic = await readyInstance();
+      final id = await readyInstance();
+      final c = await newManager('lifecycle-c', ic.issuer);
+      final d = await newManager('lifecycle-d', id.issuer);
+      watchNativeEvents(c);
+      watchNativeEvents(d);
+      final users = await Future.wait([
+        c.loginAuthorizationCodeFlow(),
+        d.loginAuthorizationCodeFlow(),
+      ]).timeout(_flowBound * 2);
+      if (plan.logsOut) {
+        await Future.wait([c.logout(), d.logout()]).timeout(_flowBound * 2);
+      }
+      final vc = await verdictOf(ic.id);
+      final vd = await verdictOf(id.id);
+      final problems = [
+        if (users[0] == null) 'manager c got no user (cancelled?)',
+        if (users[1] == null) 'manager d got no user (cancelled?)',
+        if (!accepted(vc)) 'instance c verdict $vc',
+        if (!accepted(vd)) 'instance d verdict $vd',
+        if (nativeQueue &&
+            !nativeEventsStayedPerManager(flowIdsOf[c]!, flowIdsOf[d]!))
+          eventsDetail(c, d),
+      ];
+      return problems.isEmpty
+          ? LifecycleOutcome.passed('two managers concurrently', 'c=$vc d=$vd')
+          : LifecycleOutcome.failed(
+              'two managers concurrently',
+              problems.join('; '),
+            );
+    });
+
+    // L3: Future.wait logout of three managers; the OP must see every
+    // end-session (each instance only passes once it received one).
+    await scenario('Future.wait logout of three managers', () async {
+      if (!plan.logsOut) {
+        return const LifecycleOutcome.skipped(
+          'Future.wait logout of three managers',
+          'the logout plan cannot run with a host-less redirect URI; the '
+              'native queue is covered by the oidc_android/oidc_darwin unit '
+              'tests (3-manager logout)',
+        );
+      }
+      final instances = [for (var i = 0; i < 3; i++) await readyInstance()];
+      final ms = [
+        for (var i = 0; i < 3; i++)
+          await newManager('lifecycle-logout-$i', instances[i].issuer),
+      ];
+      for (final m in ms) {
+        await m.loginAuthorizationCodeFlow().timeout(_flowBound);
+      }
+      await Future.wait(ms.map((m) => m.logout())).timeout(_flowBound * 3);
+      final verdicts = [for (final i in instances) await verdictOf(i.id)];
+      final problems = [
+        for (var i = 0; i < 3; i++) ...[
+          if (!accepted(verdicts[i]))
+            'instance $i verdict ${verdicts[i]} (no end-session seen?)',
+          if (ms[i].currentUser != null) 'manager $i still signed in',
+        ],
+      ];
+      return problems.isEmpty
+          ? LifecycleOutcome.passed(
+              'Future.wait logout of three managers',
+              verdicts.join(', '),
+            )
+          : LifecycleOutcome.failed(
+              'Future.wait logout of three managers',
+              problems.join('; '),
+            );
+    });
+
+    // L4: flowTimeoutSeconds against a flow that never redirects must throw
+    // the distinct timeout, not return null like a closed browser.
+    await scenario('flowTimeoutSeconds is a distinct error', () async {
+      final m = await newManager(
+        'lifecycle-timeout',
+        await deadIssuer(),
+        options: conformanceOptionsWithFlowTimeout(lifecycleTimeoutSeconds),
+      );
+      Object? error;
+      OidcUser? user;
+      try {
+        user = await m.loginAuthorizationCodeFlow().timeout(_flowBound);
+      } on Object catch (e) {
+        error = e;
+      }
+      await disposeManager(m);
+      return isDistinctFlowTimeout(error)
+          ? LifecycleOutcome.passed(
+              'flowTimeoutSeconds is a distinct error',
+              '$error',
+            )
+          : LifecycleOutcome.failed(
+              'flowTimeoutSeconds is a distinct error',
+              'expected OidcFlowTimeoutException, got '
+                  '${error ?? 'result $user'}',
+            );
+    });
+
+    // L5: signInSilent with no refresh token opens no browser on native and
+    // desktop: it throws, and the OP sees zero authorization requests.
+    await scenario('signInSilent without a refresh token', () async {
+      if (!silentSignInMustOpenNoBrowser(isWeb: kIsWeb)) {
+        return const LifecycleOutcome.skipped(
+          'signInSilent without a refresh token',
+          'the web renews with a hidden iframe instead',
+        );
+      }
+      final instance = await readyInstance();
+      final m = await newManager('lifecycle-silent', instance.issuer);
+      Object? error;
+      try {
+        await m.signInSilent().timeout(_promptBound);
+      } on Object catch (e) {
+        error = e;
+      }
+      final log = await fetchTestLogs(dio: dio, instanceId: instance.id);
+      final sawAuthorize = suiteLogShowsAuthorizationRequest(log);
+      await cancelTest(dio: dio, instanceId: instance.id);
+      await disposeManager(m);
+      final problems = [
+        if (error is! OidcSilentSignInUnavailableException)
+          'expected OidcSilentSignInUnavailableException, got $error',
+        if (sawAuthorize) 'the OP received an authorization request',
+        if (log.isEmpty) 'the suite log could not be read',
+      ];
+      return problems.isEmpty
+          ? const LifecycleOutcome.passed(
+              'signInSilent without a refresh token',
+              'threw OidcSilentSignInUnavailableException, 0 authorize '
+                  'requests',
+            )
+          : LifecycleOutcome.failed(
+              'signInSilent without a refresh token',
+              problems.join('; '),
+            );
+    });
+
+    // L6/L7: cancelInteraction() and dispose() while a flow is open end it
+    // with null at once, and the next manager's flow still works.
+    for (final viaDispose in [false, true]) {
+      final name = viaDispose
+          ? 'dispose() mid-flow, then another manager signs in'
+          : 'cancelInteraction() mid-flow';
+      await scenario(name, () async {
+        if (!nativeQueue) {
+          return LifecycleOutcome.skipped(
+            name,
+            'cancelInteraction() ends a running flow only on the native '
+            'browser queue (android, ios, macos)',
+          );
+        }
+        final m = await newManager(
+          viaDispose ? 'lifecycle-dispose' : 'lifecycle-cancel',
+          await deadIssuer(),
+          // Long enough that only the cancel can end the flow.
+          options: conformanceOptionsWithFlowTimeout(120),
+        );
+        final opened = Completer<void>();
+        final sub = m.events().listen((e) {
+          if (e is OidcBrowserOpenedEvent && !opened.isCompleted) {
+            opened.complete();
+          }
+        });
+        final login = m.loginAuthorizationCodeFlow();
+        var sawOpened = true;
+        try {
+          await opened.future.timeout(const Duration(seconds: 60));
+        } on TimeoutException {
+          sawOpened = false;
+        }
+        await sub.cancel();
+        final stopwatch = Stopwatch()..start();
+        if (viaDispose) {
+          await disposeManager(m);
+        } else {
+          await m.cancelInteraction();
+        }
+        Object? error;
+        OidcUser? user;
+        try {
+          user = await login.timeout(_promptBound);
+        } on Object catch (e) {
+          error = e;
+        }
+        stopwatch.stop();
+        if (!viaDispose) await disposeManager(m);
+        final problems = [
+          if (error != null) 'the flow threw $error instead of returning null',
+          if (user != null) 'the flow still logged in',
+        ];
+        if (viaDispose && problems.isEmpty) {
+          final next = await readyInstance();
+          final n = await newManager('lifecycle-after-dispose', next.issuer);
+          final nextUser = await n.loginAuthorizationCodeFlow().timeout(
+            _flowBound,
+          );
+          final v = await verdictOf(next.id);
+          if (nextUser == null) problems.add('the next manager got no user');
+          if (!accepted(v)) problems.add('the next instance verdict $v');
+        }
+        return problems.isEmpty
+            ? LifecycleOutcome.passed(
+                name,
+                'ended after ${stopwatch.elapsedMilliseconds}ms'
+                '${sawOpened ? '' : ' (no opened event seen within 60s)'}',
+              )
+            : LifecycleOutcome.failed(name, problems.join('; '));
+      });
+    }
+  } finally {
+    for (final sub in eventSubs) {
+      await sub.cancel();
+    }
+    for (final m in managers) {
+      await disposeManager(m);
+    }
+  }
+
+  print('[lifecycle] summary on $platform:');
+  for (final o in outcomes) {
+    print('[lifecycle]   $o');
+  }
+  final failures = outcomes.where((o) => !o.passed).toList();
+  expect(
+    failures,
+    isEmpty,
+    reason: 'lifecycle scenarios failed on $platform:\n${failures.join('\n')}',
+  );
+}
