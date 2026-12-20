@@ -10,6 +10,7 @@ environment:
 workspace:
   - packages/crypto_keys_plus
   - packages/x509_plus
+  - packages/pointycastle_plus
   - packages/jose_plus
   - packages/oidc
   - packages/oidc/example
@@ -276,6 +277,10 @@ melos:
         flutter: false
         ignore:
           - oidc_cli
+          # pointycastle_plus is a vendored fork; upstream supports only the
+          # VM, Chrome and node (some suites need dart:io or run out of memory
+          # in Firefox). The VM is covered by test:vm, Chrome by unit_wasm.
+          - pointycastle_plus
           # jose_plus is browser-tested per-file directly in the workflow (see
           # .github/workflows/tests.yaml), NOT here. Root-caused 2026-07-12
           # (#372): jose_plus's multi-suite Firefox `dart test` completes ALL

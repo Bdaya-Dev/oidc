@@ -1,4 +1,4 @@
-@TestOn('js')
+@TestOn('browser')
 library;
 
 // `OidcAuthorizeResponse.accessToken` / `idToken` / `tokenType` are deprecated

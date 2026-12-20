@@ -10,3 +10,6 @@ ignore:
   - "**/*.g.dart"
   - "**/example/**"
   - "packages/oidc_cli/lib/src/version.dart"
+  # Vendored fork of pointycastle 4.0.0; its upstream test suite runs in CI
+  # but its coverage is not a measure of this repo's own code.
+  - "packages/pointycastle_plus/**"
