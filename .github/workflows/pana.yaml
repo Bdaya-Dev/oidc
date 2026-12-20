@@ -19,6 +19,12 @@ on:
         required: false
         type: string
         default: "."
+      # Space-separated pana tags the package must have, e.g.
+      # "is:wasm-ready". Empty (the default) skips the check.
+      required_tags:
+        required: false
+        type: string
+        default: ""
 
 jobs:
   build:
@@ -106,3 +112,31 @@ jobs:
           echo "Score: $PANA_SCORE"
           IFS='/'; read -a SCORE_ARR <<< "$PANA_SCORE"; SCORE=SCORE_ARR[0];
           if (( $SCORE < ${{inputs.min_score}} )); then echo "The minimum score of ${{inputs.min_score}} was not met!"; exit 1; fi
+
+      # pana resolves the package's dependencies from pub.dev, not from this
+      # workspace, so the tags describe the package as pub.dev would score
+      # it against the currently published versions of its dependencies.
+      - name: 🏷️ Verify required Pana tags
+        if: ${{ inputs.required_tags != '' }}
+        env:
+          REQUIRED_TAGS: ${{ inputs.required_tags }}
+        run: |
+          set -euo pipefail
+          pana --json --no-warning . > "$RUNNER_TEMP/pana.json"
+          name=$(jq -r '.packageName' "$RUNNER_TEMP/pana.json")
+          tags=$(jq -r '(.tags // [])[]' "$RUNNER_TEMP/pana.json")
+          echo "pana tags for $name: $(echo $tags)"
+          missing=0
+          for tag in $REQUIRED_TAGS; do
+            if ! grep -qxF -- "$tag" <<<"$tags"; then
+              echo "::error::$name is missing the required pana tag $tag"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            # The platform section names the first import chain that broke
+            # the runtime (for wasm: one reaching dart:html, dart:js, ... or
+            # a legacy dart.library.* condition).
+            jq -r '.report.sections[] | select(.id == "platform") | .summary' "$RUNNER_TEMP/pana.json"
+          fi
+          exit "$missing"

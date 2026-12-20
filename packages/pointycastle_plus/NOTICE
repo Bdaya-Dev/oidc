@@ -1,0 +1,49 @@
+pointycastle_plus
+=================
+
+This package is a fork of Pointy Castle (package:pointycastle), the Dart
+port of the Bouncy Castle cryptography library.
+
+  Original work: Copyright (c) 2000 - 2019 The Legion of the Bouncy Castle Inc.
+                 (https://www.bouncycastle.org) and the Pointy Castle
+                 contributors listed in CONTRIBUTORS.
+  Upstream:      https://github.com/bcgit/pc-dart
+  License:       MIT, see LICENSE (unchanged from upstream). Third-party
+                 notices that ship with upstream are kept in licenses/.
+
+Base: pointycastle 4.0.0 exactly as published on pub.dev
+(https://pub.dev/api/archives/pointycastle-4.0.0.tar.gz,
+sha256 92aa3841d083cc4b0f4709b5c74fd6409a3e6ba833ffc7dc6a8fee096366acf5).
+
+Changes made in this fork:
+
+1. lib/src/platform_check/platform_check.dart: the conditional import
+   tests `dart.library.js_interop` instead of the legacy `dart.library.js`.
+   This is upstream pull request https://github.com/bcgit/pc-dart/pull/264
+   ("Avoid using legacy dart.library.js condition"), unmerged upstream.
+   It makes the package (and everything that depends on it) wasm-ready
+   and selects the web entropy source under dart2wasm.
+2. The package is renamed to pointycastle_plus, so every
+   `package:pointycastle/` import in lib/, test/, benchmark/, tutorials/
+   and README.md now reads `package:pointycastle_plus/`.
+3. pubspec.yaml: name, version (4.0.1), description, repository and
+   homepage point at the Bdaya-Dev/oidc monorepo; the SDK lower bound is
+   3.5.0 and the lints dev dependency is widened so the package can be a
+   member of that pub workspace.
+4. NOTICE (this file), a fork section at the top of README.md and a
+   4.0.1 entry in CHANGELOG.md.
+5. `dart format` (whitespace only) on three test files the current
+   formatter disagreed with: test/block/blowfish_test.dart,
+   test/block/camellia_test.dart and test/block/twofish_test.dart, so the
+   workspace-wide format check passes.
+6. test/platform/platform_web_test.dart: the full-width-integer
+   expectations depend on the compiler. Upstream assumed dart2js (53-bit
+   integers); under dart2wasm integers are 64-bit, so fullWidthInteger is
+   true there. The test also checks that the web platform (not the generic
+   fallback) is selected, which is what change 1 fixes under dart2wasm.
+
+No cryptographic code was changed.
+
+CI note: upstream tests only the VM, Chrome and node (some suites need dart:io
+or run out of memory in Firefox), so the workspace-wide Firefox sweep
+(test:web:single) ignores this package. Chrome (dart2wasm) and the VM cover it.

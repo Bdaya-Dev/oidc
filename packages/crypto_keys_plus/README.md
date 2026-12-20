@@ -4,8 +4,8 @@
 
 A library for doing cryptographic signing/verifying and encrypting/decrypting.
 
-It uses `pointycastle` under the hood, but exposes a more convenient 
-api.
+It uses `pointycastle_plus` (a maintained, wasm-ready fork of `pointycastle`)
+under the hood, but exposes a more convenient api.
 
 
 

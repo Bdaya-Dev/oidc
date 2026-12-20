@@ -1,4 +1,4 @@
-@TestOn('js')
+@TestOn('browser')
 library;
 
 import 'dart:convert';
