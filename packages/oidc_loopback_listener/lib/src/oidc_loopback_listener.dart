@@ -109,6 +109,7 @@ class OidcLoopbackListener {
         : _servers.putIfAbsent(port, () => _SharedServer(port));
     final flow = _Flow(this);
     shared.add(flow);
+    _live.add(flow);
     try {
       final HttpServer server;
       try {
@@ -128,11 +129,43 @@ class OidcLoopbackListener {
       flow.startTimer(timeout);
       return await flow.result.future;
     } finally {
+      _live.remove(flow);
       flow.cancelTimer();
       shared.remove(flow);
     }
   }
 
+  /// Cancels every pending flow started with [ownerId] in this isolate.
+  ///
+  /// Each cancelled [listenForSingleResponse] completes with `null`, and a
+  /// shared server closes once its last flow is gone. Returns how many flows
+  /// were cancelled.
+  static int cancelOwner(String ownerId) {
+    var cancelled = 0;
+    for (final flow in [..._live]) {
+      if (flow.config.ownerId == ownerId && !flow.settled) {
+        flow.settle(null);
+        cancelled++;
+      }
+    }
+    return cancelled;
+  }
+
+  /// Cancels every pending flow in this isolate, whoever started it.
+  ///
+  /// Returns how many flows were cancelled.
+  static int cancelAll() {
+    var cancelled = 0;
+    for (final flow in [..._live]) {
+      if (!flow.settled) {
+        flow.settle(null);
+        cancelled++;
+      }
+    }
+    return cancelled;
+  }
+
+  static final Set<_Flow> _live = {};
   static final Map<int, _SharedServer> _servers = {};
   static final Map<int, Future<void>> _closing = {};
 }

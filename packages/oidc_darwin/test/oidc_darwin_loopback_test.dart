@@ -1,5 +1,6 @@
 // ignore_for_file: prefer_const_constructors
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -185,13 +186,122 @@ void main() {
           const {},
         ),
         throwsA(
-          isA<OidcException>().having(
-            (e) => e.message,
-            'message',
-            contains('timed out'),
-          ),
+          isA<OidcFlowTimeoutException>()
+              .having((e) => e.message, 'message', contains('timed out'))
+              .having((e) => e.timeout, 'timeout', const Duration(seconds: 1)),
         ),
       );
+    });
+
+    group('interactive flow ownership', () {
+      Future<int> freePort() async {
+        final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final p = s.port;
+        await s.close();
+        return p;
+      }
+
+      OidcAuthorizeRequest fixedPortRequest(int port, String state) =>
+          OidcAuthorizeRequest(
+            clientId: 'client-1',
+            redirectUri: Uri(
+              scheme: 'http',
+              host: '127.0.0.1',
+              port: port,
+              path: '/cb',
+            ),
+            responseType: const [
+              OidcConstants_AuthorizationEndpoint_ResponseType.code,
+            ],
+            scope: const ['openid'],
+            state: state,
+          );
+
+      Future<Future<OidcAuthorizeResponse?>> startPending(
+        OidcDarwin darwin,
+        int port,
+        String state,
+        String owner,
+        List<Uri> launched,
+      ) async {
+        final f = darwin.getAuthorizationResponse(
+          metadata,
+          fixedPortRequest(port, state),
+          OidcPlatformSpecificOptions(
+            macos: OidcNativeOptionsApple(
+              navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
+              launchUrl: (uri) async {
+                launched.add(uri);
+                return true;
+              },
+            ),
+          ),
+          OidcInteractiveFlowContext(ownerId: owner).attachTo(const {}),
+        );
+        unawaited(f.then<void>((_) {}, onError: (_) {}));
+        final want = launched.length + 1;
+        while (launched.length < want) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        return f;
+      }
+
+      Future<void> redirect(Uri launchedUri, String code) async {
+        final redirectUri = Uri.parse(
+          launchedUri.queryParameters['redirect_uri']!,
+        );
+        final client = HttpClient();
+        try {
+          final req = await client.getUrl(
+            redirectUri.replace(
+              queryParameters: {
+                'code': code,
+                'state': launchedUri.queryParameters['state']!,
+              },
+            ),
+          );
+          await (await req.close()).drain<void>();
+        } finally {
+          client.close(force: true);
+        }
+      }
+
+      test(
+        'a retry from the same manager replaces its abandoned flow',
+        () async {
+          final port = await freePort();
+          final launched = <Uri>[];
+          final darwin = OidcDarwin();
+          final first = await startPending(darwin, port, 's1', 'm1', launched);
+          final second = await startPending(darwin, port, 's2', 'm1', launched);
+          expect(await first, isNull);
+          await redirect(launched.last, 'code-2');
+          expect((await second)!.code, 'code-2');
+        },
+      );
+
+      test('cancelInteraction ends only that owner loopback flow', () async {
+        final port = await freePort();
+        final launched = <Uri>[];
+        final darwin = OidcDarwin();
+        final a = await startPending(darwin, port, 's1', 'm1', launched);
+        final b = await startPending(darwin, port, 's2', 'm2', launched);
+        await darwin.cancelInteraction('m1');
+        expect(await a, isNull);
+        await redirect(launched[1], 'code-b');
+        expect((await b)!.code, 'code-b');
+      });
+
+      test('cancelAllInteractions ends every loopback flow', () async {
+        final port = await freePort();
+        final launched = <Uri>[];
+        final darwin = OidcDarwin();
+        final a = await startPending(darwin, port, 's1', 'm1', launched);
+        final b = await startPending(darwin, port, 's2', 'm2', launched);
+        await darwin.cancelAllInteractions();
+        expect(await a, isNull);
+        expect(await b, isNull);
+      });
     });
 
     test(

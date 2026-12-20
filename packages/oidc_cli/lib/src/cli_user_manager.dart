@@ -95,8 +95,9 @@ class CliUserManager extends OidcUserManagerBase {
           'The $logRequestDesc flow timed out after $ts seconds without '
           'receiving a redirect on the loopback listener.';
       cliLogger.warn(message);
-      throw OidcException(
-        message,
+      throw OidcFlowTimeoutException(
+        message: message,
+        timeout: timeout,
         internalException: e,
         internalStackTrace: st,
       );

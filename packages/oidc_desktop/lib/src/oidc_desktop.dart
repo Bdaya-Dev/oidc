@@ -40,6 +40,7 @@ mixin OidcDesktop on OidcPlatform {
     required Map<String, dynamic> requestParameters,
     required String logRequestDesc,
     required Completer<Uri> actualRedirectUriCompleter,
+    String? ownerId,
   }) async {
     final platformOpts = getNativeOptions(options);
     final listener = OidcLoopbackListener(
@@ -53,6 +54,8 @@ mixin OidcDesktop on OidcPlatform {
       captureFragment: responseArrivesInFragment(requestParameters),
       // Route redirects sharing a fixed port by the flow's own `state`.
       state: requestParameters['state']?.toString(),
+      // A retry from the same manager replaces its own abandoned flow.
+      ownerId: ownerId,
     );
     final serverCompleter = Completer<HttpServer>();
     final ts = platformOpts.flowTimeoutSeconds;
@@ -113,9 +116,11 @@ mixin OidcDesktop on OidcPlatform {
         e,
         st,
       );
-      throw OidcException(
-        'The $logRequestDesc flow timed out after $ts seconds without '
-        'receiving a redirect on the loopback listener.',
+      throw OidcFlowTimeoutException(
+        message:
+            'The $logRequestDesc flow timed out after $ts seconds without '
+            'receiving a redirect on the loopback listener.',
+        timeout: timeout,
         internalException: e,
         internalStackTrace: st,
       );
@@ -129,6 +134,16 @@ mixin OidcDesktop on OidcPlatform {
       //try bringing the window to front, swallow errors if it fails.
     }
     return responseUri;
+  }
+
+  @override
+  Future<void> cancelInteraction(String ownerId) async {
+    OidcLoopbackListener.cancelOwner(ownerId);
+  }
+
+  @override
+  Future<void> cancelAllInteractions() async {
+    OidcLoopbackListener.cancelAll();
   }
 
   /// launches the auth url.
@@ -181,6 +196,7 @@ mixin OidcDesktop on OidcPlatform {
       options: options,
       requestParameters: request.toMap(),
       actualRedirectUriCompleter: redirectUriCompleter,
+      ownerId: OidcInteractiveFlowContext.of(preparationResult)?.ownerId,
     );
 
     if (responseUri == null) {
@@ -223,6 +239,7 @@ mixin OidcDesktop on OidcPlatform {
       options: options,
       requestParameters: request.toMap(),
       actualRedirectUriCompleter: redirectUriCompleter,
+      ownerId: OidcInteractiveFlowContext.of(preparationResult)?.ownerId,
     );
 
     if (responseUri == null) {

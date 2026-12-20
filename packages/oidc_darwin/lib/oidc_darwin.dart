@@ -74,11 +74,14 @@ class OidcDarwin extends OidcPlatform {
   final OidcInteractiveFlowCoordinator _coordinator;
 
   @override
-  Future<void> cancelInteraction(String ownerId) =>
-      _coordinator.cancelOwner(ownerId);
+  Future<void> cancelInteraction(String ownerId) async {
+    OidcLoopbackListener.cancelOwner(ownerId);
+    await _coordinator.cancelOwner(ownerId);
+  }
 
   @override
   Future<void> cancelAllInteractions() async {
+    OidcLoopbackListener.cancelAll();
     await _coordinator.cancelAll();
     // Also end a native flow this isolate does not know about.
     await _cancelNative();
@@ -172,6 +175,7 @@ class OidcDarwin extends OidcPlatform {
         requestParameters: request.toMap(),
         logRequestDesc: 'authorization',
         actualRedirectUriCompleter: redirectUriCompleter,
+        ownerId: OidcInteractiveFlowContext.of(preparationResult)?.ownerId,
       );
       if (responseUri == null) {
         return null;
@@ -247,6 +251,7 @@ class OidcDarwin extends OidcPlatform {
         requestParameters: request.toMap(),
         logRequestDesc: 'end session',
         actualRedirectUriCompleter: redirectUriCompleter,
+        ownerId: OidcInteractiveFlowContext.of(preparationResult)?.ownerId,
       );
       if (responseUri == null) {
         return null;
@@ -296,6 +301,7 @@ class OidcDarwin extends OidcPlatform {
     required Map<String, dynamic> requestParameters,
     required String logRequestDesc,
     required Completer<Uri> actualRedirectUriCompleter,
+    String? ownerId,
   }) async {
     final listener = OidcLoopbackListener(
       path: originalRedirectUri.path,
@@ -305,6 +311,8 @@ class OidcDarwin extends OidcPlatform {
       notFoundResponse: appleOptions.notFoundResponse,
       // Route redirects sharing a fixed port by the flow's own `state`.
       state: requestParameters['state']?.toString(),
+      // A retry from the same manager replaces its own abandoned flow.
+      ownerId: ownerId,
     );
     final serverCompleter = Completer<HttpServer>();
     final ts = appleOptions.flowTimeoutSeconds;
@@ -357,9 +365,11 @@ class OidcDarwin extends OidcPlatform {
     try {
       responseUri = await responseUriFuture;
     } on TimeoutException catch (e, st) {
-      throw OidcException(
-        'The $logRequestDesc flow timed out after $ts seconds without '
-        'receiving a redirect on the loopback listener.',
+      throw OidcFlowTimeoutException(
+        message:
+            'The $logRequestDesc flow timed out after $ts seconds without '
+            'receiving a redirect on the loopback listener.',
+        timeout: timeout,
         internalException: e,
         internalStackTrace: st,
       );
