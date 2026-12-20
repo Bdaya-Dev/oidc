@@ -9,7 +9,7 @@ import 'package:crypto_keys_plus/crypto_keys.dart';
 // DefaultSecureRandom is intentionally not part of the public `show` list on
 // the `crypto_keys.dart` export, so it must be reached via its `src/` path.
 import 'package:crypto_keys_plus/src/algorithms.dart' show DefaultSecureRandom;
-import 'package:pointycastle/export.dart' as pc;
+import 'package:pointycastle_plus/export.dart' as pc;
 import 'package:test/test.dart';
 
 /// An `EcKey` that is deliberately neither an `EcPrivateKey` nor an

@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:pointycastle/export.dart';
+import 'package:pointycastle_plus/export.dart';
 
 class ParametersWithIVAndAad<UnderlyingParameters extends CipherParameters>
     extends ParametersWithIV<UnderlyingParameters> {

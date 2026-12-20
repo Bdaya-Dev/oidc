@@ -11,7 +11,9 @@ environment:
   sdk: ">=3.5.0 <4.0.0"
 
 dependencies:
-  pointycastle: ^4.0.0
+  # Maintained, wasm-ready fork of pointycastle 4.0.0 that lives in this
+  # workspace (packages/pointycastle_plus). Same API, renamed imports.
+  pointycastle_plus: ^4.0.1
   collection: ^1.14.13
   # Ed25519 (EdDSA). Pure Dart TweetNaCl port with no dependencies; works on
   # the VM, dart2js and dart2wasm (it replaced ed25519_edwards, whose
