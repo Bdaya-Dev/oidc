@@ -1,5 +1,10 @@
 // ignore_for_file: lines_longer_than_80_chars
 
+// VM only: the suite swaps in InMemorySharedPreferencesAsync, while on web the
+// store writes non-secure namespaces to localStorage instead.
+@TestOn('vm')
+library;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';

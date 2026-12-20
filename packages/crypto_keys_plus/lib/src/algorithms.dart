@@ -3,8 +3,8 @@ library crypto_keys.algorithms;
 import 'dart:math' show Random;
 import 'dart:typed_data';
 
-import 'package:pointycastle/export.dart' as pc; // TODO
-import 'package:pointycastle/pointycastle.dart';
+import 'package:pointycastle_plus/export.dart' as pc; // TODO
+import 'package:pointycastle_plus/pointycastle.dart';
 
 import 'pointycastle_ext.dart' as pce;
 

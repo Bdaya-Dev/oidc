@@ -5,7 +5,7 @@
 import 'dart:typed_data';
 
 import 'package:crypto_keys_plus/src/pointycastle_ext.dart';
-import 'package:pointycastle/export.dart' as pc;
+import 'package:pointycastle_plus/export.dart' as pc;
 import 'package:test/test.dart';
 
 /// A minimal concrete [BlockCipherWithAuthenticationTag] that does NOT

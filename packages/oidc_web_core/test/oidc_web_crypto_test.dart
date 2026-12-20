@@ -1,4 +1,4 @@
-@TestOn('js')
+@TestOn('browser')
 library;
 
 import 'package:oidc_web_core/src/oidc_web_crypto.dart';
