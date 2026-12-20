@@ -1250,8 +1250,17 @@ abstract class OidcUserManagerBase {
     );
   }
 
+  /// Starts an implicit flow login (OIDC Core §3.2).
   ///
-  @Deprecated('Implicit flow is deprecated due to security reasons.')
+  /// A [responseType] of just `id_token` is fine. Response types that contain
+  /// `token` (`token`, `id_token token`) return the access token in the
+  /// front channel; RFC 9700 §2.1.2 says clients SHOULD NOT do that unless
+  /// access token injection is prevented, and OAuth 2.1 omits
+  /// `response_type=token` entirely. A warning is logged when `token` is
+  /// requested.
+  ///
+  /// Prefer [loginAuthorizationCodeFlow] with PKCE where the provider supports
+  /// it.
   Future<OidcUser?> loginImplicitFlow({
     required List<String> responseType,
     OidcProviderMetadata? discoveryDocumentOverride,
@@ -1271,6 +1280,15 @@ abstract class OidcUserManagerBase {
     OidcPlatformSpecificOptions? options,
   }) async {
     ensureInit();
+    if (responseType.contains(
+      OidcConstants_AuthorizationEndpoint_ResponseType.token,
+    )) {
+      logger.warning(
+        'loginImplicitFlow requested response type "${responseType.join(' ')}" '
+        'which returns an access token in the front channel. RFC 9700 §2.1.2 '
+        'discourages this; prefer loginAuthorizationCodeFlow with PKCE.',
+      );
+    }
     final doc = discoveryDocumentOverride ?? discoveryDocument;
     final platformOptions = getPlatformOptions(options);
     final prep = prepareForRedirectFlow(platformOptions);

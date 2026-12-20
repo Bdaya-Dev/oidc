@@ -220,7 +220,6 @@ void main() {
         }),
       );
 
-      // ignore: deprecated_member_use_from_same_package
       final user = await manager.loginImplicitFlow(
         responseType: const ['id_token', 'token'],
       );
