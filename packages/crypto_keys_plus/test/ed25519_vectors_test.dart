@@ -173,6 +173,16 @@ void main() {
       expect(_verify(pk, msg, [...r, ..._toLe(_l, 32)]), isFalse);
     });
 
+    test('rejects S = L when the equation would otherwise hold', () {
+      // Identity key A and R = identity: [L]B = O = R + [k]A, so only the
+      // S < L range check can reject this signature.
+      final identity = Uint8List(32)..[0] = 1;
+      final m = utf8.encode('anything');
+      // Control: S = 0 verifies for the identity key.
+      expect(_verify(identity, m, [...identity, ...Uint8List(32)]), isTrue);
+      expect(_verify(identity, m, [...identity, ..._toLe(_l, 32)]), isFalse);
+    });
+
     test('rejects S = 2^256 - 1', () {
       expect(_verify(pk, msg, [...r, ...List.filled(32, 0xff)]), isFalse);
     });

@@ -43,3 +43,7 @@ Changes made in this fork:
    fallback) is selected, which is what change 1 fixes under dart2wasm.
 
 No cryptographic code was changed.
+
+CI note: upstream tests only the VM, Chrome and node (some suites need dart:io
+or run out of memory in Firefox), so the workspace-wide Firefox sweep
+(test:web:single) ignores this package. Chrome (dart2wasm) and the VM cover it.
