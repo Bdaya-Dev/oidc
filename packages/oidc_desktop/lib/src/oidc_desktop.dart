@@ -51,6 +51,8 @@ mixin OidcDesktop on OidcPlatform {
       // Only pay for the fragment relay when the response actually arrives in
       // one. A code flow answers on the first request as it always has.
       captureFragment: responseArrivesInFragment(requestParameters),
+      // Route redirects sharing a fixed port by the flow's own `state`.
+      state: requestParameters['state']?.toString(),
     );
     final serverCompleter = Completer<HttpServer>();
     final ts = platformOpts.flowTimeoutSeconds;

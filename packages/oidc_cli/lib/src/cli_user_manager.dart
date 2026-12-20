@@ -55,6 +55,7 @@ class CliUserManager extends OidcUserManagerBase {
     final listener = OidcLoopbackListener(
       path: originalRedirectUri.path,
       port: originalRedirectUri.port,
+      state: requestParameters['state']?.toString(),
     );
     final serverCompleter = Completer<HttpServer>();
     // Mirror `oidc_desktop.startListenerAndGetUri`: an opt-in, per-OS flow

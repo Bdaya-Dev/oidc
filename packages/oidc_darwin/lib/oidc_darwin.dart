@@ -303,6 +303,8 @@ class OidcDarwin extends OidcPlatform {
       successfulPageResponse: appleOptions.successfulPageResponse,
       methodMismatchResponse: appleOptions.methodMismatchResponse,
       notFoundResponse: appleOptions.notFoundResponse,
+      // Route redirects sharing a fixed port by the flow's own `state`.
+      state: requestParameters['state']?.toString(),
     );
     final serverCompleter = Completer<HttpServer>();
     final ts = appleOptions.flowTimeoutSeconds;

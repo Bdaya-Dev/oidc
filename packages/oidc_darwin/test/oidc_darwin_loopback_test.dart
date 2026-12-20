@@ -368,4 +368,59 @@ void main() {
       },
     );
   });
+
+  group('loopback routing by state', () {
+    setUp(() {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    });
+    tearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    test(
+      'the flow state reaches the listener: a redirect with another state '
+      'is answered with the expired page and does not complete the flow',
+      () async {
+        final bodies = <String>[];
+        Future<String> hit(Uri redirect, Map<String, String> q) async {
+          final client = HttpClient();
+          try {
+            final req = await client.getUrl(
+              redirect.replace(queryParameters: q),
+            );
+            return await (await req.close()).transform(utf8.decoder).join();
+          } finally {
+            client.close(force: true);
+          }
+        }
+
+        final response = await OidcDarwin().getAuthorizationResponse(
+          metadata,
+          authRequest(),
+          OidcPlatformSpecificOptions(
+            macos: OidcNativeOptionsApple(
+              navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
+              successfulPageResponse: '<html>done</html>',
+              launchUrl: (uri) async {
+                final redirect = Uri.parse(
+                  uri.queryParameters['redirect_uri']!,
+                );
+                bodies
+                  ..add(await hit(redirect, {'code': 'evil', 'state': 'other'}))
+                  ..add(
+                    await hit(redirect, {'code': 'good', 'state': 'state-1'}),
+                  );
+                return true;
+              },
+            ),
+          ),
+          const {},
+        );
+
+        expect(bodies[0], contains('expired'));
+        expect(bodies[1], '<html>done</html>');
+        expect(response!.code, 'good');
+      },
+    );
+  });
 }

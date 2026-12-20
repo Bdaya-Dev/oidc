@@ -1,0 +1,339 @@
+// ignore_for_file: avoid_print
+//
+// Desktop (linux/windows) loopback scenarios against the OpenID conformance
+// suite: several managers sharing ONE fixed loopback redirect port.
+//
+// Kept apart from shared_e2e.dart on purpose: that file drives whole plans one
+// module at a time, while these scenarios need two suite module instances live
+// at once and a hand-driven "browser". Nothing here is used by the plan
+// runner, and nothing in the plan runner is changed for it.
+//
+// The "browser" is this harness, not a system browser: the launcher GETs the
+// authorization URL against the suite (which answers 302 -> redirect_uri) and
+// then GETs that redirect on the loopback listener. That keeps the timing
+// under the test's control (concurrent, delayed, or never delivered), which a
+// real browser cannot offer, while the OP, the listener and the manager are
+// all the real ones.
+
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:logging/logging.dart';
+import 'package:oidc/oidc.dart';
+
+import 'conformance/api.dart';
+import 'helpers.dart';
+import 'shared_e2e.dart' show applicationTypeForPlatform, oidcConformanceToken;
+
+final Logger _log = Logger('oidc.conformance.desktop_shared_port');
+
+/// The scenarios, one `patrolTest` each.
+enum DesktopSharedPortScenario {
+  /// Two managers on the same fixed port, signing in one after the other.
+  backToBack('two managers sharing one loopback port sign in back-to-back'),
+
+  /// Two managers on the same fixed port, with both flows pending at once.
+  concurrent('two managers sharing one loopback port sign in concurrently'),
+
+  /// A flow that never got its redirect must not stop the next sign-in.
+  retryAfterAbandoned(
+    'a retry on the same loopback port succeeds after an abandoned flow',
+  );
+
+  const DesktopSharedPortScenario(this.title);
+
+  /// The test title.
+  final String title;
+}
+
+/// The plan every scenario creates: the certified basic profile.
+const desktopSharedPortPlanName = 'oidcc-client-basic-certification-test-plan';
+
+/// The module each scenario instantiates: the plain happy path, which waits
+/// for one authorization request and finishes after the userinfo call.
+const desktopSharedPortModuleName = 'oidcc-client-test';
+
+/// Whether the scenarios can run on the current platform with this build's
+/// configuration.
+///
+/// [platformName] is `getPlatformName()`'s value. They need the loopback
+/// listener (linux/windows; macOS is opt-in and not run in CI) and a
+/// conformance token to create plans with.
+bool canRunDesktopSharedPort({
+  required String platformName,
+  required String token,
+}) =>
+    token.isNotEmpty && (platformName == 'linux' || platformName == 'windows');
+
+/// Whether this CI shard runs the scenarios. They are shard-independent work,
+/// so exactly one shard owns them: `rest`, or an unsharded run (`all`).
+bool desktopSharedPortRunsInShard(String requestedShard) {
+  final tags = requestedShard.split(',').map((s) => s.trim()).toSet();
+  return tags.contains('all') || tags.contains('rest');
+}
+
+/// Builds a manager for [issuer] on the shared fixed loopback port.
+///
+/// A memory store keeps the managers from sharing persisted state, so each one
+/// behaves as an independent app instance would.
+OidcUserManager desktopSharedPortManager(
+  String issuer, {
+  required Uri redirectUri,
+  required Future<bool> Function(Uri url) launchUrl,
+  int flowTimeoutSeconds = 60,
+}) {
+  final native = OidcPlatformSpecificOptions_Native(
+    flowTimeoutSeconds: flowTimeoutSeconds,
+    launchUrl: launchUrl,
+  );
+  return OidcUserManager.lazy(
+    discoveryDocumentUri: OidcUtils.getOpenIdConfigWellKnownUri(
+      Uri.parse(issuer),
+    ),
+    clientCredentials: const OidcClientAuthentication.clientSecretBasic(
+      clientId: 'my_client',
+      clientSecret: 'my_client_secret',
+    ),
+    store: OidcMemoryStore(),
+    settings: OidcUserManagerSettings(
+      redirectUri: redirectUri,
+      options: OidcPlatformSpecificOptions(linux: native, windows: native),
+      scope: const [OidcConstants_Scopes.openid, OidcConstants_Scopes.profile],
+    ),
+  );
+}
+
+/// A "browser" for the loopback flow: returns at once like a launched browser,
+/// then in the background follows the authorization request to the redirect
+/// and delivers it to the loopback listener after [delay].
+Future<bool> Function(Uri url) browserLauncher(
+  Dio http, {
+  Duration delay = Duration.zero,
+}) => (url) async {
+  unawaited(() async {
+    try {
+      final authz = await http.getUri<void>(
+        url,
+        options: Options(followRedirects: false, validateStatus: (_) => true),
+      );
+      final location = authz.headers.value('location');
+      if (location == null) {
+        _log.severe(
+          'authorization request got ${authz.statusCode}, no redirect',
+        );
+        return;
+      }
+      await Future<void>.delayed(delay);
+      // Straight to the loopback listener, as a browser would.
+      await Dio().getUri<void>(
+        url.resolve(location),
+        options: Options(followRedirects: false, validateStatus: (_) => true),
+      );
+    } on Object catch (e, st) {
+      _log.severe('browser stand-in failed', e, st);
+    }
+  }());
+  return true;
+};
+
+/// A launcher that opens nothing: the user closed the browser tab.
+Future<bool> abandonedBrowser(Uri url) async => true;
+
+typedef _Prepared = ({String instanceId, String issuer});
+
+/// Runs [scenario] against the live suite.
+///
+/// Creates its own plan and deletes it afterwards, so a failing scenario
+/// cannot leave later ones attached to a half-used plan.
+Future<void> runDesktopSharedPortScenario(
+  DesktopSharedPortScenario scenario,
+) async {
+  final platform = getPlatformName();
+  final redirectUri = getPlatformRedirectUri();
+  if (redirectUri.port == 0) {
+    throw StateError(
+      'the shared-port scenarios need a FIXED redirect port, got $redirectUri',
+    );
+  }
+  final dio = Dio(
+    BaseOptions(
+      baseUrl: 'https://www.certification.openid.net/',
+      headers: {
+        'Authorization': 'Bearer $oidcConformanceToken',
+        'Accept': 'application/json',
+      },
+    ),
+  );
+  final browser = Dio();
+
+  final (path, body) = prepareTestPlanRequest(
+    clientId: 'my_client',
+    clientSecret: 'my_client_secret',
+    planName: desktopSharedPortPlanName,
+    description: 'package:oidc shared loopback port ($scenario) on $platform',
+    redirectUri: redirectUri.toString(),
+    requestType: 'plain_http_request',
+    clientRegistration: 'static_client',
+    applicationType: applicationTypeForPlatform(platform),
+    postLogoutRedirectUri: redirectUri.toString(),
+  );
+  final plan = (await dio.post<Map<String, dynamic>>(path, data: body)).data!;
+  final planId = plan['id'] as String;
+  final managers = <OidcUserManager>[];
+  final instanceIds = <String>[];
+  try {
+    final module = (plan['modules'] as List<dynamic>)
+        .whereType<Map<String, dynamic>>()
+        .firstWhere((m) => m['testModule'] == desktopSharedPortModuleName);
+    final variant = module['variant'] as Map<String, dynamic>? ?? const {};
+
+    Future<_Prepared> prepare() async {
+      final instance = await createTestModuleInstance(
+        dio: dio,
+        planId: planId,
+        moduleName: desktopSharedPortModuleName,
+        clientAuthType:
+            variant['client_auth_type'] as String? ?? 'client_secret_basic',
+        responseType: variant['response_type'] as String? ?? 'code',
+        responseMode: variant['response_mode'] as String? ?? 'default',
+        variantFromPlan: moduleVariantComesFromPlan(desktopSharedPortPlanName),
+      );
+      final id = instance['id'] as String;
+      instanceIds.add(id);
+      await _waitForSetup(dio, id);
+      return (instanceId: id, issuer: instance['url'] as String);
+    }
+
+    Future<OidcUserManager> managerFor(
+      _Prepared p,
+      Future<bool> Function(Uri) launcher, {
+      int flowTimeoutSeconds = 60,
+    }) async {
+      final m = desktopSharedPortManager(
+        p.issuer,
+        redirectUri: redirectUri,
+        launchUrl: launcher,
+        flowTimeoutSeconds: flowTimeoutSeconds,
+      );
+      managers.add(m);
+      await m.init();
+      return m;
+    }
+
+    switch (scenario) {
+      case DesktopSharedPortScenario.backToBack:
+        final a = await prepare();
+        final b = await prepare();
+        final ma = await managerFor(a, browserLauncher(browser));
+        final mb = await managerFor(b, browserLauncher(browser));
+        _expectUser(await ma.loginAuthorizationCodeFlow(), 'first manager');
+        _expectUser(await mb.loginAuthorizationCodeFlow(), 'second manager');
+        await _expectVerdict(dio, a.instanceId);
+        await _expectVerdict(dio, b.instanceId);
+
+      case DesktopSharedPortScenario.concurrent:
+        final a = await prepare();
+        final b = await prepare();
+        // Opposite delays so the redirects arrive in the reverse of the order
+        // the flows started: first-come-first-served routing would hand each
+        // manager the other's response.
+        final ma = await managerFor(
+          a,
+          browserLauncher(browser, delay: const Duration(seconds: 2)),
+        );
+        final mb = await managerFor(b, browserLauncher(browser));
+        final results = await Future.wait([
+          ma.loginAuthorizationCodeFlow(),
+          mb.loginAuthorizationCodeFlow(),
+        ]);
+        _expectUser(results[0], 'first (slower) manager');
+        _expectUser(results[1], 'second (faster) manager');
+        await _expectVerdict(dio, a.instanceId);
+        await _expectVerdict(dio, b.instanceId);
+
+      case DesktopSharedPortScenario.retryAfterAbandoned:
+        final abandoned = await prepare();
+        final retry = await prepare();
+        // Same manager, same port: first attempt's browser never delivers a
+        // redirect and there is no timeout, so the flow stays pending.
+        var attempt = 0;
+        final live = browserLauncher(browser);
+        final m = await managerFor(
+          retry,
+          (url) => ++attempt == 1 ? abandonedBrowser(url) : live(url),
+        );
+        // A second manager with its own abandoned flow on the same port.
+        final other = await managerFor(abandoned, abandonedBrowser);
+        final stale = other.loginAuthorizationCodeFlow();
+        // Observe so a later timeout is not reported as unhandled.
+        unawaited(stale.then<void>((_) {}, onError: (_) {}));
+        final first = m.loginAuthorizationCodeFlow();
+        unawaited(first.then<void>((_) {}, onError: (_) {}));
+        await Future<void>.delayed(const Duration(seconds: 1));
+        // The retry: this must neither wait for nor be confused by the two
+        // pending flows.
+        _expectUser(
+          await m.loginAuthorizationCodeFlow().timeout(
+            const Duration(seconds: 50),
+          ),
+          'retry after an abandoned flow',
+        );
+        await _expectVerdict(dio, retry.instanceId);
+    }
+  } finally {
+    for (final m in managers) {
+      try {
+        await m.dispose();
+      } on Object catch (e) {
+        _log.warning('dispose failed: $e');
+      }
+    }
+    for (final id in instanceIds) {
+      try {
+        await cancelTest(dio: dio, instanceId: id);
+      } on Object catch (_) {}
+    }
+    try {
+      await deletePlan(dio: dio, planId: planId);
+    } on Object catch (e) {
+      _log.warning('could not delete plan $planId: $e');
+    }
+  }
+}
+
+void _expectUser(OidcUser? user, String who) {
+  if (user == null) {
+    throw StateError('$who did not get a user back from the loopback flow');
+  }
+  print('[e2e-shared-port] $who signed in');
+}
+
+Future<void> _expectVerdict(Dio dio, String instanceId) async {
+  final verdict = await pollConformanceModuleVerdict(
+    dio: dio,
+    instanceId: instanceId,
+  );
+  final status = verdict['status'] as String?;
+  final result = verdict['result'] as String?;
+  print('[e2e-shared-port] $instanceId status=$status result=$result');
+  if (!isTerminalConformanceStatus(status) ||
+      !isAcceptableConformanceResult(result)) {
+    throw StateError(
+      'suite verdict for $instanceId was status=$status result=$result',
+    );
+  }
+}
+
+Future<void> _waitForSetup(Dio dio, String instanceId) async {
+  await for (final logs
+      in monitorTestLogs(dio: dio, instanceId: instanceId).timeout(
+        const Duration(minutes: 2),
+        onTimeout: (sink) => sink.addError(
+          TimeoutException('$instanceId: no "Setup Done" within 2 minutes'),
+        ),
+      )) {
+    if (logs.any((l) => l['msg'] == 'Setup Done')) {
+      return;
+    }
+  }
+}
