@@ -7,7 +7,7 @@ Future<void> main() async {
     'kty': 'oct',
     'k':
         'AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUu'
-        'TwjAzZr1Z9CAow',
+            'TwjAzZr1Z9CAow',
   });
 
   // Sign: build a JWS and serialize it in the compact form.
@@ -30,7 +30,7 @@ Future<void> main() async {
     'sub': 'user-1',
     'exp':
         DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch ~/
-        1000,
+            1000,
   });
   final jwtBuilder = JsonWebSignatureBuilder()
     ..jsonContent = claims.toJson()

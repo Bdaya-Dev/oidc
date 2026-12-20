@@ -48,17 +48,17 @@ class CliUserManager extends OidcUserManagerBase {
     );
     // wait until the server starts listening and we get a port.
     final server = await serverCompleter.future;
-    if (server.port != originalRedirectUri.port) {
-      //replace the port in the redirectUri with the actual port.
-      originalRedirectUri = originalRedirectUri.replace(port: server.port);
-    }
-    actualRedirectUriCompleter.complete(originalRedirectUri);
+    //replace the port in the redirectUri with the actual port.
+    final actualRedirectUri = server.port != originalRedirectUri.port
+        ? originalRedirectUri.replace(port: server.port)
+        : originalRedirectUri;
+    actualRedirectUriCompleter.complete(actualRedirectUri);
     final uri = endpoint.replace(
       queryParameters: {
         ...endpoint.queryParameters,
         ...OidcInternalUtilities.serializeQueryParameters(requestParameters),
         // override the redirect uri.
-        redirectUriKey: originalRedirectUri.toString(),
+        redirectUriKey: actualRedirectUri.toString(),
       },
     );
 

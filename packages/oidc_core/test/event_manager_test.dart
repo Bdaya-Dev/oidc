@@ -68,10 +68,9 @@ void main() {
           () async {
             // Covered by the behavioral test below; this test is intentionally
             // lightweight to avoid flakiness from shared logger ordering.
-            final localManager = OidcTokenEventsManager(
+            OidcTokenEventsManager(
               getExpiringNotificationTime: null,
-            );
-            localManager.load(token);
+            ).load(token);
           },
         );
 
@@ -80,8 +79,7 @@ void main() {
             (async) {
               final localManager = OidcTokenEventsManager(
                 getExpiringNotificationTime: null,
-              );
-              localManager.load(token);
+              )..load(token);
 
               expect(localManager.expired, emits(token));
               async.elapse(const Duration(hours: 1));
