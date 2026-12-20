@@ -1,0 +1,118 @@
+@TestOn('vm')
+library;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:oidc/oidc.dart';
+
+import '../integration_test/conformance/lifecycle.dart';
+import '../integration_test/conformance/manager.dart';
+import '../integration_test/helpers.dart';
+import '../integration_test/shared_e2e.dart' show canGenerateSessionState;
+
+void main() {
+  group('lifecyclePlanFor', () {
+    test('logs out with the RP-initiated logout plan where the suite can '
+        'generate a session state', () {
+      final plan = lifecyclePlanFor(canGenerateSessionState: true);
+      expect(plan.planName, 'oidcc-client-rp-initiated-logout-rp-basic');
+      expect(plan.moduleName, 'oidcc-client-test-rp-init-logout');
+      expect(plan.clientAuthType, 'client_secret_basic');
+      expect(plan.logsOut, isTrue);
+    });
+
+    test('falls back to Basic logins for a host-less (private-use scheme) '
+        'redirect URI', () {
+      final native = Uri.parse('com.bdayadev.oidc.example:/oauth2redirect');
+      expect(canGenerateSessionState(native), isFalse);
+      final plan = lifecyclePlanFor(
+        canGenerateSessionState: canGenerateSessionState(native),
+      );
+      expect(plan.planName, 'oidcc-client-basic-certification-test-plan');
+      expect(plan.moduleName, 'oidcc-client-test');
+      expect(plan.logsOut, isFalse);
+    });
+
+    test('desktop loopback redirects can log out', () {
+      expect(
+        canGenerateSessionState(Uri.parse('http://localhost:22434')),
+        isTrue,
+      );
+    });
+  });
+
+  test('only android, ios and macos have the native flow queue', () {
+    for (final p in ['android', 'ios', 'macos']) {
+      expect(platformHasNativeFlowQueue(p), isTrue, reason: p);
+    }
+    for (final p in ['linux', 'windows', 'Web']) {
+      expect(platformHasNativeFlowQueue(p), isFalse, reason: p);
+    }
+    expect(
+      nativeQueuePlatforms.containsAll(['android', 'ios', 'macos']),
+      isTrue,
+    );
+    // The names must be the ones getPlatformName() returns.
+    expect(getPlatformName(), isNotEmpty);
+  });
+
+  test('only OidcFlowTimeoutException counts as the distinct timeout', () {
+    expect(isDistinctFlowTimeout(const OidcFlowTimeoutException()), isTrue);
+    expect(isDistinctFlowTimeout(null), isFalse, reason: 'null = cancel');
+    expect(
+      isDistinctFlowTimeout(
+        const OidcException('The flow timed out after 8 seconds'),
+      ),
+      isFalse,
+      reason: 'a plain OidcException is not distinct',
+    );
+  });
+
+  test('signInSilent must open no browser except on web', () {
+    expect(silentSignInMustOpenNoBrowser(isWeb: false), isTrue);
+    expect(silentSignInMustOpenNoBrowser(isWeb: true), isFalse);
+  });
+
+  test('native events stayed per manager only when both saw some and none '
+      'overlap', () {
+    expect(nativeEventsStayedPerManager({'1'}, {'2'}), isTrue);
+    expect(nativeEventsStayedPerManager({'1', '2'}, {'2'}), isFalse);
+    expect(nativeEventsStayedPerManager({}, {'2'}), isFalse);
+  });
+
+  test('outcomes print as PASS/FAIL/SKIP and skipped ones do not fail', () {
+    expect(const LifecycleOutcome.passed('a').toString(), 'PASS a');
+    expect(const LifecycleOutcome.failed('b', 'x').toString(), 'FAIL b: x');
+    const skipped = LifecycleOutcome.skipped('c', 'y');
+    expect(skipped.toString(), 'SKIP c: y');
+    expect(skipped.passed, isTrue);
+  });
+
+  test('conformanceOptionsWithFlowTimeout sets every platform timeout and '
+      'keeps the ephemeral Apple sessions', () {
+    final o = conformanceOptionsWithFlowTimeout(8);
+    expect(o.android.flowTimeoutSeconds, 8);
+    expect(o.ios.flowTimeoutSeconds, 8);
+    expect(o.macos.flowTimeoutSeconds, 8);
+    expect(o.linux.flowTimeoutSeconds, 8);
+    expect(o.windows.flowTimeoutSeconds, 8);
+    expect(o.web.flowTimeoutSeconds, 8);
+    expect(o.ios.prefersEphemeralWebBrowserSession, isTrue);
+    expect(o.macos.prefersEphemeralWebBrowserSession, isTrue);
+  });
+
+  test('conformanceManager takes an id, so several managers are distinct '
+      'owners', () {
+    OidcUserManager make(String id) => conformanceManager(
+      'https://www.certification.openid.net/test/x/',
+      id: id,
+      clientId: 'c',
+      clientSecret: 's',
+      redirectUri: Uri.parse('com.bdayadev.oidc.example:/oauth2redirect'),
+    );
+    final a = make('a');
+    final b = make('b');
+    expect(a.interactionOwnerId, 'a');
+    expect(b.interactionOwnerId, 'b');
+    expect(a.settings.options, isNotNull);
+  });
+}

@@ -50,7 +50,9 @@ final user = await userManager.signInSilent();
 
 It tries the refresh-token grant first when one is available, and shares the same in-flight exchange as `getAccessToken()`. It throws `OidcInteractionRequiredException` when the provider answers `login_required` / `interaction_required` / `consent_required` / `account_selection_required`.
 
-The `prompt=none` half is **web-only**: on native platforms it degrades to the refresh-token path, and even on web the hidden iframe depends on the provider session cookie being readable in a third-party context, which Safari's ITP blocks and Chrome restricts. Prefer a refresh token where your provider can issue one.
+The `prompt=none` half is **web-only**. Android, iOS, macOS and desktop have no hidden equivalent: the request would open a Custom Tab, an authentication sheet or a browser window. There, `signInSilent()` is refresh-token renewal only. With no refresh token it opens nothing and throws `OidcSilentSignInUnavailableException`, a subclass of `OidcInteractionRequiredException`, so an existing `on OidcInteractionRequiredException` handler still starts an interactive login. Check for the subclass if you need to tell "this platform can't renew silently" apart from a real `login_required` from the provider. To send the visible `prompt=none` request anyway (for example to pick up an existing desktop browser session on first launch), set `allowVisiblePromptNoneOnNative: true` in `OidcUserManagerSettings`. That request never waits for another sign-in in progress: it throws `OidcInteractionInProgressException` instead.
+
+Even on web, the hidden iframe depends on the provider session cookie being readable in a third-party context, which Safari's ITP blocks and Chrome restricts. Prefer a refresh token where your provider can issue one.
 
 ## Sending the token
 

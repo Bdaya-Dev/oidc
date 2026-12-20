@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
@@ -15,6 +16,13 @@ Stream<OidcNativeBrowserEvent> _nativeEvents() =>
         .where((e) => e != null)
         .cast<OidcNativeBrowserEvent>();
 
+/// One Custom Tab / Auth Tab at a time, process-wide: the native plugin has a
+/// single pending flow, so every [OidcAndroid] shares one coordinator.
+final OidcInteractiveFlowCoordinator _sharedCoordinator =
+    OidcInteractiveFlowCoordinator(
+      beforeQueuedStart: OidcAndroid.waitUntilResumed,
+    );
+
 /// The Android implementation of [OidcPlatform].
 ///
 /// Performs the authorization / end-session browser flow using Android Chrome
@@ -22,13 +30,24 @@ Stream<OidcNativeBrowserEvent> _nativeEvents() =>
 /// (URL building, PKCE, `state`, `nonce`, and response parsing) stays in
 /// pure-Dart `oidc_core`; the native side only opens a URL and returns the
 /// redirect URI.
+///
+/// Flows run one at a time through an [OidcInteractiveFlowCoordinator]: a
+/// flow of another manager waits for the running one (or is rejected, or
+/// pre-empts it, per [OidcUserManagerSettings.interactiveFlowMode]), a new
+/// flow of the same manager replaces its previous one, and a `prompt=none`
+/// flow fails with [OidcInteractionInProgressException] instead of waiting.
+/// A flow that waited starts only once the app is back in the foreground.
 class OidcAndroid extends OidcPlatform {
   /// Creates the Android platform implementation.
   ///
-  /// [hostApi] is injectable for testing; production uses the default
-  /// Pigeon-generated host API bound to the standard binary messenger.
-  OidcAndroid({OidcAndroidHostApi? hostApi})
-    : _hostApi = hostApi ?? OidcAndroidHostApi();
+  /// [hostApi] and [coordinator] are injectable for testing; production uses
+  /// the default Pigeon-generated host API bound to the standard binary
+  /// messenger, and one coordinator shared by every instance.
+  OidcAndroid({
+    OidcAndroidHostApi? hostApi,
+    OidcInteractiveFlowCoordinator? coordinator,
+  }) : _hostApi = hostApi ?? OidcAndroidHostApi(),
+       _coordinator = coordinator ?? _sharedCoordinator;
 
   /// Registers this class as the default instance of [OidcPlatform].
   static void registerWith() {
@@ -38,8 +57,82 @@ class OidcAndroid extends OidcPlatform {
   /// The Pigeon host API that talks to the native Android plugin.
   final OidcAndroidHostApi _hostApi;
 
+  final OidcInteractiveFlowCoordinator _coordinator;
+
+  /// Completes once the app is in the [AppLifecycleState.resumed] state (at
+  /// once when it already is, or when there is no lifecycle to observe).
+  ///
+  /// A queued flow waits for this before it opens its browser. When the
+  /// previous flow's redirect arrives, the host activity is still being
+  /// brought back to the front; its resume would otherwise land after the
+  /// next flow started and could be taken for a closed browser.
+  @visibleForTesting
+  static Future<void> waitUntilResumed() async {
+    final WidgetsBinding binding;
+    try {
+      binding = WidgetsBinding.instance;
+    } on Object {
+      return;
+    }
+    final state = binding.lifecycleState;
+    if (state == null || state == AppLifecycleState.resumed) return;
+    final resumed = Completer<void>();
+    final listener = AppLifecycleListener(
+      binding: binding,
+      onResume: () {
+        if (!resumed.isCompleted) resumed.complete();
+      },
+    );
+    try {
+      await resumed.future;
+    } finally {
+      listener.dispose();
+    }
+  }
+
   @override
-  Stream<OidcNativeBrowserEvent> nativeBrowserEvents() => _nativeEvents();
+  Stream<OidcNativeBrowserEvent> nativeBrowserEvents() => _nativeEvents().map(
+    (e) => e.withOwner(_coordinator.ownerOfNativeFlow(e.flowId)),
+  );
+
+  @override
+  Future<void> cancelInteraction(String ownerId) =>
+      _coordinator.cancelOwner(ownerId);
+
+  @override
+  Future<void> cancelAllInteractions() async {
+    await _coordinator.cancelAll();
+    // Also end a native flow this isolate does not know about.
+    await _cancelNative();
+  }
+
+  /// The host `cancel()`, which ends the pending native flow as
+  /// `USER_CANCELLED`. Failures are ignored: nothing is open, or no plugin.
+  Future<void> _cancelNative() async {
+    try {
+      await _hostApi.cancel();
+    } on Object {
+      // Nothing to cancel.
+    }
+  }
+
+  /// Runs [call] through the coordinator on behalf of the manager that sent
+  /// [preparationResult].
+  Future<String?> _coordinated(
+    Map<String, dynamic> preparationResult,
+    Future<String?> Function() call, {
+    bool isSilent = false,
+  }) {
+    final context = OidcInteractiveFlowContext.of(preparationResult);
+    return _coordinator.run<String>(
+      ownerId: context?.ownerId,
+      mode: context?.mode ?? OidcInteractiveFlowMode.queue,
+      maxWait: context?.maxWait,
+      isSilent: isSilent,
+      start: call,
+      cancelNative: _cancelNative,
+    );
+  }
 
   @override
   Map<String, dynamic> prepareForRedirectFlow(
@@ -60,25 +153,32 @@ class OidcAndroid extends OidcPlatform {
       );
     }
     final url = request.generateUri(authorizationEndpoint);
-    final responseUrl = await _guard(
-      OidcNativeMethods.authorize,
-      () => _hostApi.authorize(
-        url.toString(),
-        request.redirectUri.toString(),
-        request.redirectUri.scheme,
-        // Serialized Custom Tabs options. PATH-DEPENDENT: the Custom Tabs path
-        // applies all of them, but the Auth Tab path -- the DEFAULT on a
-        // ComponentActivity host such as FlutterFragmentActivity -- supports
-        // only ephemeralBrowsing and flowTimeoutSeconds. AuthTabIntent.Builder
-        // has no equivalent for title visibility, URL-bar hiding, share state,
-        // close-button position, colour schemes, partial heights or raw
-        // extras; those are reported as `optionIgnoredOnAuthTab` events rather
-        // than dropped in silence.
-        //
-        // `native_option_wiring_test.dart` checks only that an option is
-        // REFERENCED in OidcPlugin.kt, not which launch path reaches it, so it
-        // cannot catch this.
-        options.android.toJson(),
+    final isSilent =
+        request.prompt?.contains(OidcConstants_AuthorizeRequest_Prompt.none) ??
+        false;
+    final responseUrl = await _coordinated(
+      preparationResult,
+      isSilent: isSilent,
+      () => _guard(
+        OidcNativeMethods.authorize,
+        () => _hostApi.authorize(
+          url.toString(),
+          request.redirectUri.toString(),
+          request.redirectUri.scheme,
+          // Serialized Custom Tabs options. PATH-DEPENDENT: the Custom Tabs path
+          // applies all of them, but the Auth Tab path -- the DEFAULT on a
+          // ComponentActivity host such as FlutterFragmentActivity -- supports
+          // only ephemeralBrowsing and flowTimeoutSeconds. AuthTabIntent.Builder
+          // has no equivalent for title visibility, URL-bar hiding, share state,
+          // close-button position, colour schemes, partial heights or raw
+          // extras; those are reported as `optionIgnoredOnAuthTab` events rather
+          // than dropped in silence.
+          //
+          // `native_option_wiring_test.dart` checks only that an option is
+          // REFERENCED in OidcPlugin.kt, not which launch path reaches it, so it
+          // cannot catch this.
+          options.android.toJson(),
+        ),
       ),
     );
     if (responseUrl == null) {
@@ -108,13 +208,16 @@ class OidcAndroid extends OidcPlatform {
     }
     final url = request.generateUri(endSessionEndpoint);
     final postLogout = request.postLogoutRedirectUri;
-    final responseUrl = await _guard(
-      OidcNativeMethods.endSession,
-      () => _hostApi.endSession(
-        url.toString(),
-        postLogout?.toString(),
-        postLogout?.scheme,
-        options.android.toJson(),
+    final responseUrl = await _coordinated(
+      preparationResult,
+      () => _guard(
+        OidcNativeMethods.endSession,
+        () => _hostApi.endSession(
+          url.toString(),
+          postLogout?.toString(),
+          postLogout?.scheme,
+          options.android.toJson(),
+        ),
       ),
     );
     if (responseUrl == null) {
@@ -127,7 +230,9 @@ class OidcAndroid extends OidcPlatform {
 
   /// Invokes a native [OidcAndroidHostApi] call and normalizes its failure
   /// modes: a `USER_CANCELLED` error becomes `null` (the null-means-cancelled
-  /// contract shared by all platforms), a missing native plugin (Pigeon's
+  /// contract shared by all platforms), `TIMEOUT` becomes an
+  /// [OidcFlowTimeoutException], `SUPERSEDED` an
+  /// [OidcInteractionSupersededException], a missing native plugin (Pigeon's
   /// `channel-error`, or a [MissingPluginException]) becomes a clear
   /// [OidcException], and any other [PlatformException] is rethrown wrapped.
   Future<String?> _guard(String method, Future<String?> Function() call) async {
@@ -144,6 +249,22 @@ class OidcAndroid extends OidcPlatform {
       // A cancelled flow is benign and maps to `null`.
       if (e.code == OidcNativeErrorCodes.userCancelled) {
         return null;
+      }
+      if (e.code == OidcNativeErrorCodes.timeout) {
+        throw OidcFlowTimeoutException(
+          message: 'Native $method timed out: ${e.message}',
+          internalException: e,
+          internalStackTrace: st,
+        );
+      }
+      if (e.code == OidcNativeErrorCodes.superseded) {
+        throw OidcInteractionSupersededException(
+          message:
+              'Native $method was replaced by another native call: '
+              '${e.message}',
+          internalException: e,
+          internalStackTrace: st,
+        );
       }
       // Pigeon surfaces an unregistered host API as a `channel-error`.
       if (e.code == 'channel-error') {

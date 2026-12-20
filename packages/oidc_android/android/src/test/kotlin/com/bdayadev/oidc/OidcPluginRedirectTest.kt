@@ -3,6 +3,7 @@ package com.bdayadev.oidc
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Looper
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import org.junit.Before
 import org.junit.Test
@@ -14,6 +15,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.Duration
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -153,18 +155,51 @@ class OidcPluginRedirectTest {
     }
 
     @Test
-    fun `starting a new flow supersedes the previous one`() {
+    fun `a second native call ends the first with SUPERSEDED, not USER_CANCELLED`() {
+        // Dart never sends a second call while one is pending (its
+        // OidcInteractiveFlowCoordinator queues flows). This is the safety net
+        // for anything else: the old call must be resolved, not leaked, and
+        // with a code Dart does not mistake for the user closing the browser.
         val first = startAuthorize()
         val second = startAuthorize()
 
         assertEquals(1, first.size, "the superseded flow must be resolved, not leaked")
-        assertTrue(first.single().isFailure)
+        assertEquals("SUPERSEDED", (first.single().exceptionOrNull() as? FlutterError)?.code)
         assertTrue(second.isEmpty())
 
         assertTrue(
             OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=code-2")),
         )
         assertEquals("com.example.app://callback?code=code-2", second.single().getOrNull())
+    }
+
+    @Test
+    fun `flowTimeoutSeconds expiry ends the flow with TIMEOUT, not USER_CANCELLED`() {
+        val results = mutableListOf<Result<String?>>()
+        plugin.authorize(
+            "https://op.example.com/authorize?client_id=c&state=s",
+            "com.example.app://callback",
+            "com.example.app",
+            mapOf("flowTimeoutSeconds" to 2),
+        ) { results.add(it) }
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1900))
+        assertTrue(results.isEmpty(), "not yet")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+
+        assertEquals(1, results.size)
+        assertEquals("TIMEOUT", (results.single().exceptionOrNull() as? FlutterError)?.code)
+        assertFalse(
+            OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=late")),
+            "a timed-out flow no longer consumes its redirect",
+        )
+    }
+
+    @Test
+    fun `cancel still ends the flow with USER_CANCELLED`() {
+        val results = startAuthorize()
+        plugin.cancel()
+        assertEquals("USER_CANCELLED", (results.single().exceptionOrNull() as? FlutterError)?.code)
     }
 
     @Test

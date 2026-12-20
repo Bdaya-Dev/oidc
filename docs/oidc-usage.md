@@ -55,6 +55,12 @@ final microsoftManager = OidcUserManager.lazy(
 );
 ```
 
+Give each manager a distinct `id`: it identifies the manager's browser flows. Android, iOS and macOS (`ASWebAuthenticationSession`) show one sign-in browser at a time, so when two managers start a login or logout together, the second one waits until the first has finished, then opens its own browser. Neither is cancelled, so `Future.wait([a.logout(), b.logout()])` ends both sessions at the provider. A manager that starts a new flow while its own previous flow is still open replaces it, and the old call returns `null`. Each manager's `events()` only receives the native browser events of its own flows.
+
+`OidcUserManagerSettings.interactiveFlowMode` changes what happens when another manager's flow holds the browser: `queue` (the default) waits, `reject` throws `OidcInteractionInProgressException` at once, and `supersede` ends the other flow (that call throws `OidcInteractionSupersededException`) and takes over. `interactiveFlowMaxWait` limits how long `queue` waits. `userManager.cancelInteraction()` ends the manager's running or waiting flow with a `null` result, and `dispose()` does the same.
+
+The example app's **Multiple managers** page (drawer → Multiple managers) lets you try all of this: add managers with a given mode, a 10 second flow timeout or the visible prompt=none opt-in, start their logins or logouts together, cancel or dispose one mid-flow, and see each manager's own native browser events and the typed error each flow ended with.
+
 #### clientCredentials
 
 an `OidcClientAuthentication` describes [how the client authenticates with the identity provider](https://openid.net/specs/openid-connect-core-1_0.html#ClientAuthentication), which has the following constructors:

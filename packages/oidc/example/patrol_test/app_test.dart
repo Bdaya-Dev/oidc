@@ -48,6 +48,7 @@ import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:patrol_plus/patrol.dart';
 
 import '../integration_test/shared_e2e.dart';
+import '../integration_test/shared_lifecycle_e2e.dart';
 
 Future<void> _launch(PatrolIntegrationTester $) async {
   // Mirror the part of example main() the OIDC flow relies on, without
@@ -138,6 +139,14 @@ void main() {
   } else {
     _registerPlan('basic', 'OIDC Conformance: Basic RP', ($) async {
       await runOidcConformanceTest(() => _launch($));
+    });
+
+    // Not a certification plan: several managers at once against the same
+    // suite (queue, concurrent logins/logouts, flowTimeoutSeconds, native
+    // signInSilent, cancelInteraction()/dispose() mid-flow). See
+    // shared_lifecycle_e2e.dart. In the 'basic' shard, which is the shortest.
+    _registerPlan('basic', 'OIDC Lifecycle: multiple managers', ($) async {
+      await runLifecycleConformanceTest(() => _launch($));
     });
 
     // Config RP exercises the OP configuration the README lists as implemented

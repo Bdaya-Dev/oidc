@@ -6,6 +6,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:oidc/oidc.dart';
 
 /// Variant dimensions a plan's modules require to be stated outright.
 ///
@@ -884,6 +885,44 @@ bool suiteLogShowsAuthorizationRequest(List<Map<String, dynamic>> suiteLog) =>
               msg.startsWith(_authorizationEndpointBlock));
     });
 
+/// The client-side outcome CONFORMANCE_FORCE_STALL_MODULE fakes: the browser
+/// was never opened.
+class ConformanceForcedStall implements Exception {
+  ///
+  const ConformanceForcedStall(this.moduleName);
+
+  /// The module whose first attempt was stalled on purpose.
+  final String moduleName;
+
+  @override
+  String toString() =>
+      'forced stall (CONFORMANCE_FORCE_STALL_MODULE=$moduleName): the browser '
+      'was never opened';
+}
+
+/// Whether [error], what the client's login threw (`null` when it returned
+/// without throwing), is what a stalled browser leaves behind: nothing at all,
+/// or the flow's own `flowTimeoutSeconds` expiring
+/// ([OidcFlowTimeoutException]). Anything else is a real client error that a
+/// rerun must not hide. See [shouldRerunModuleOnFreshInstance].
+bool isBrowserStallClientError(Object? error) =>
+    error == null ||
+    error is OidcFlowTimeoutException ||
+    error is ConformanceForcedStall;
+
+/// A GitHub Actions `::warning` workflow command announcing a module rerun,
+/// so it shows up as an annotation on the run instead of a line nobody reads.
+String conformanceRerunAnnotation({
+  required String moduleName,
+  required String platform,
+  required String note,
+}) {
+  String escape(String v) =>
+      v.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+  return '::warning title=conformance-rerun ($platform)::'
+      '${escape('$moduleName: $note')}';
+}
+
 /// The most times a module is run on a fresh instance after its browser never
 /// reached the suite. See [shouldRerunModuleOnFreshInstance].
 const maxModuleReruns = 1;
@@ -913,7 +952,12 @@ const maxModuleReruns = 1;
 ///     refused is not mistaken for one that never came. Every negative
 ///     module's request arrives, so negative modules are never rerun;
 ///   * this is not already a rerun ([attempt] counts from 1;
-///     [maxModuleReruns] caps it).
+///     [maxModuleReruns] caps it);
+///   * the client raised no error other than the stall's own signature
+///     ([isBrowserStallClientError]). A client that THREW for any other reason
+///     (e.g. `START_FAILED`, a library bug) never reached the suite because of
+///     that error, and a rerun would hide it: that is how PR #504's 2 s
+///     watchdog passed CI (e2e-gap-audit defect 7).
 /// An empty log means it could not be read, which proves nothing, so it does
 /// not qualify either.
 bool shouldRerunModuleOnFreshInstance({
@@ -921,8 +965,10 @@ bool shouldRerunModuleOnFreshInstance({
   required int attempt,
   required String? suiteStatus,
   required List<Map<String, dynamic>> suiteLog,
+  required Object? clientError,
 }) =>
     !loggedIn &&
+    isBrowserStallClientError(clientError) &&
     attempt <= maxModuleReruns &&
     suiteStatus == 'WAITING' &&
     suiteLog.isNotEmpty &&
