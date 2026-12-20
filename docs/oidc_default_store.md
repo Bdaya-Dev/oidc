@@ -1,3 +1,7 @@
+---
+description: "OidcDefaultStore is the OidcStore for Flutter apps: secure storage for tokens, shared_preferences and web storage for the rest."
+---
+
 # [![package:oidc_default_store][package_image]][package_link]
 
 `OidcDefaultStore` is the `OidcStore` to use in Flutter apps. It works on every platform `package:oidc` supports.

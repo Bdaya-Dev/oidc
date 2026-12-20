@@ -1,3 +1,7 @@
+---
+description: "OidcMemoryStore is an in-memory OidcStore from oidc_core for tests and CLI apps that don't need to persist the session."
+---
+
 # OidcMemoryStore
 
 Part of [![package:oidc_core][package_image]][package_link].

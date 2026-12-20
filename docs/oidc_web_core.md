@@ -1,3 +1,7 @@
+---
+description: "oidc_web_core adds OpenID Connect to Dart web apps that don't use Flutter, built on package:web and compatible with WebAssembly."
+---
+
 # [![package:oidc_web_core][package_image]][package_link]
 
 `oidc_web_core` is OpenID Connect for Dart web apps that don't use Flutter, such as [ngdart](https://pub.dev/packages/ngdart) apps. It has no Flutter dependency and uses [package:web](https://dart.dev/interop/js-interop/package-web) for browser APIs, so it also compiles to WebAssembly. Learn more about Dart on the web at [dart.dev/web](https://dart.dev/web).

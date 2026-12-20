@@ -1,3 +1,7 @@
+---
+description: "oidc_loopback_listener starts a local HTTP server on 127.0.0.1 to receive the OAuth redirect in CLI and desktop apps (RFC 8252)."
+---
+
 # [![package:oidc_loopback_listener][package_image]][package_link]
 
 A pure Dart package that starts a small HTTP server on `127.0.0.1` and waits for one authorization response. CLI apps and desktop Flutter apps use it as the redirect target, because they have no web page to receive the redirect (see [RFC 8252 section 7.3](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3)).

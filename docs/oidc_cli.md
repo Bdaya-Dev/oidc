@@ -1,3 +1,7 @@
+---
+description: "oidc_cli is a command-line tool that signs in to any OpenID Connect provider with the authorization code flow and prints a fresh access token."
+---
+
 
 # [![package:oidc_cli][package_image]][package_link]
 

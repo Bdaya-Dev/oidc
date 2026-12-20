@@ -1,3 +1,7 @@
+---
+description: "OidcWebStore is an OidcStore for Dart web apps without Flutter, backed by localStorage and sessionStorage."
+---
+
 # OidcWebStore
 
 Part of [![package:oidc_web_core][package_image]][package_link].

@@ -2,6 +2,8 @@ name: oidc
 description: A comprehensive OpenIdConnect plugin that works on all platforms (android, ios, windows, linux, web, macos)
 version: 5.0.2
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc
+issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
+documentation: https://bdaya-dev.github.io/oidc/oidc-getting-started/
 topics: ["oidc", "openidconnect", "oauth", "authentication"]
 homepage: https://bdaya-dev.github.io/oidc/
 resolution: workspace

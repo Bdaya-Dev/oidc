@@ -1,9 +1,11 @@
 site_name: Oidc Docs
-site_description: 'Docs for package:oidc in dart'
+site_description: 'OpenID Connect and OAuth 2.0 client for Dart and Flutter: package:oidc guides and API notes for Android, iOS, macOS, web, Windows and Linux.'
+site_url: https://bdaya-dev.github.io/oidc/
 site_author: 'Bdaya Development'
 docs_dir: docs/
 repo_name: 'bdaya-dev/oidc'
 repo_url: 'https://github.com/bdaya-dev/oidc'
+edit_uri: edit/main/docs/
 not_in_nav: |
     maintainers/*
 nav:
@@ -32,6 +34,35 @@ nav:
       - 'oidc_desktop': https://pub.dev/packages/oidc_desktop
       - 'oidc_windows': https://pub.dev/packages/oidc_windows
       - 'oidc_linux': https://pub.dev/packages/oidc_linux
+plugins:
+  - search
+  - llmstxt:
+      markdown_description: >-
+        `package:oidc` is a certified OpenID Connect and OAuth 2.0 client for
+        Dart and Flutter. Create one `OidcUserManager` per identity provider,
+        give it an `OidcStore` such as `OidcDefaultStore`, and call
+        `loginAuthorizationCodeFlow()`. These pages are the guides for each
+        package.
+      full_output: llms-full.txt
+      sections:
+        Flutter guides:
+          - index.md: Which package to use
+          - oidc-getting-started.md: Install, minimal example, per-platform setup
+          - oidc-usage.md: OidcUserManager reference
+          - oidc-usage-accesstoken.md: Using the access token with dio or http
+          - oidc-offline-auth.md: Offline authentication
+          - oidc-multiple-managers.md: Several providers or tenants in one app
+          - oidc-dynamic-client-registration.md: RFC 7591 and 7592
+          - oidc-session-management.md: Detecting a session ended at the provider
+        Other packages:
+          - oidc_core.md: Pure Dart core
+          - oidc_web_core.md: Dart web apps without Flutter
+          - oidc_cli.md: Command-line sign-in tool
+          - oidc_loopback_listener.md: Loopback redirect listener
+        Stores:
+          - oidc_default_store.md: OidcDefaultStore for Flutter
+          - oidc_memory_store.md: OidcMemoryStore
+          - oidc_web_store.md: OidcWebStore for Dart web
 theme:
   palette: 
     # Palette toggle for dark mode

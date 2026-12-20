@@ -1,3 +1,7 @@
+---
+description: "Run more than one OidcUserManager in a Flutter app for several identity providers or tenants, with stable ids, separate stores and distinct redirect URIs."
+---
+
 # Multiple managers
 
 One `OidcUserManager` handles one signed-in user at one identity provider. If your app needs more than one session, create more than one manager. This page covers when to do that and the rules that keep the managers from interfering with each other.

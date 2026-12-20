@@ -1,3 +1,7 @@
+---
+description: "Reference for package:oidc: construct OidcUserManager, log in, log out, listen to user changes, and configure OidcUserManagerSettings per platform."
+---
+
 # Using the plugin 
 
 Every class this plugin exposes starts with `Oidc`.

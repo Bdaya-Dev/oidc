@@ -1,3 +1,7 @@
+---
+description: "Keep users signed in without network access using package:oidc offline authentication, and the security trade-offs of doing so."
+---
+
 # Offline authentication
 
 ## Overview

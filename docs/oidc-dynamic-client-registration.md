@@ -1,3 +1,7 @@
+---
+description: "Register an OAuth client at startup with OpenID Connect Dynamic Client Registration (RFC 7591 and 7592) using package:oidc."
+---
+
 # Dynamic client registration
 
 With dynamic client registration, the app asks the provider to create its OAuth client at startup instead of you creating it by hand in the provider's admin console. `package:oidc` implements [OpenID Connect Dynamic Client Registration 1.0](https://openid.net/specs/openid-connect-registration-1_0.html) and [RFC 7591](https://www.rfc-editor.org/rfc/rfc7591), plus the management calls of [RFC 7592](https://www.rfc-editor.org/rfc/rfc7592).
