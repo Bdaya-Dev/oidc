@@ -23,8 +23,14 @@ changelog="$root/packages/$pkg/CHANGELOG.md"
 if ! notes=$("$root/tool/extract_changelog_section.sh" "$changelog" "$version"); then
   notes="See the [CHANGELOG](https://github.com/Bdaya-Dev/oidc/blob/$tag/packages/$pkg/CHANGELOG.md) for details."
 fi
+# Same shape as bluefireteam/melos-action's create-release: notes, a rule, then the pub.dev link.
+notes="$notes
 
-args=(--verify-tag --title "$tag")
+---
+Published to pub.dev: https://pub.dev/packages/$pkg/versions/$version"
+title="$pkg v$version"
+
+args=(--verify-tag --title "$title")
 prerelease=no
 latest=no
 case "${version%%+*}" in *-*) args+=(--prerelease); prerelease=yes ;; esac
@@ -33,7 +39,7 @@ if [ "$tag" = oidc-v"$version" ]; then args+=(--latest); latest=yes; else args+=
 
 if [ "$dry_run" = 1 ]; then
   echo "TAG: $tag"
-  echo "TITLE: $tag"
+  echo "TITLE: $title"
   echo "PRERELEASE: $prerelease"
   echo "LATEST: $latest"
   echo "NOTES (first ${DRY_RUN_NOTE_LINES:-6} lines):"

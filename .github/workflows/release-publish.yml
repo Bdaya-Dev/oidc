@@ -34,3 +34,12 @@ jobs:
           publish: true
           # Creates the GitHub Release (notes from CHANGELOG.md) only after the publish step succeeds.
           create-release: true
+      # melos-action's release becomes "Latest" by default; keep the badge on the main package.
+      - name: Point "Latest" at the newest oidc release
+        if: success()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag=$(gh release list --limit 100 --json tagName,isDraft,isPrerelease,createdAt --jq '[.[] | select(.tagName|startswith("oidc-v")) | select(.isDraft|not) | select(.isPrerelease|not)] | sort_by(.createdAt) | last | .tagName')
+          if [ -n "$tag" ] && [ "$tag" != "null" ]; then gh release edit "$tag" --latest; fi
