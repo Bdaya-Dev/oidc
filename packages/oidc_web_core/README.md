@@ -4,7 +4,7 @@
 [![License: MIT][license_badge]][license_link]
 [![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
 
-OpenID Connect for Dart web apps that don't use Flutter. It depends only on [`package:web`](https://pub.dev/packages/web), so it works with WebAssembly builds and with frameworks like [ngdart](https://pub.dev/packages/ngdart).
+OpenID Connect for Dart web apps that don't use Flutter. It has no Flutter dependency and uses [`package:web`](https://pub.dev/packages/web) for browser APIs, so it works with frameworks like [ngdart](https://pub.dev/packages/ngdart). WebAssembly builds need `crypto_keys_plus` 2.0.0 or later.
 
 If you are building a Flutter app, use [`oidc`](https://pub.dev/packages/oidc) instead. It builds on this package for web.
 

@@ -1,10 +1,10 @@
 ---
-description: "oidc_web_core adds OpenID Connect to Dart web apps that don't use Flutter, built on package:web and compatible with WebAssembly."
+description: "oidc_web_core adds OpenID Connect to Dart web apps that don't use Flutter, built on package:web."
 ---
 
 # [![package:oidc_web_core][package_image]][package_link]
 
-`oidc_web_core` is OpenID Connect for Dart web apps that don't use Flutter, such as [ngdart](https://pub.dev/packages/ngdart) apps. It has no Flutter dependency and uses [package:web](https://dart.dev/interop/js-interop/package-web) for browser APIs, so it can compile to WebAssembly. That also needs the WASM-ready `crypto_keys_plus` (2.0.0, not yet published). CI already runs this package's tests under `dart2wasm`. Learn more about Dart on the web at [dart.dev/web](https://dart.dev/web).
+`oidc_web_core` is OpenID Connect for Dart web apps that don't use Flutter, such as [ngdart](https://pub.dev/packages/ngdart) apps. It has no Flutter dependency and uses [package:web](https://dart.dev/interop/js-interop/package-web) for browser APIs, so it can compile to WebAssembly. WebAssembly builds need `crypto_keys_plus` 2.0.0 or later; CI runs this package's tests under `dart2wasm`. Learn more about Dart on the web at [dart.dev/web](https://dart.dev/web).
 
 If you are building a Flutter app, use [package:oidc](oidc-getting-started.md) instead.
 
@@ -20,7 +20,7 @@ The provider sends the user back to a small HTML page that you serve from your o
 
 Use the copy in this package's example: [redirect.html](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_web_core/example/web/redirect.html).
 
-In a pure Dart app there is no `kDebugMode`. The simplest option is to build the URL from the page the app is served from, so the same code works in development and production:
+In a pure Dart app there is no `kDebugMode`. The simplest option is to build the URL from the page the app is served from, so the same code works in development and production. If you serve the app from a subpath, resolve a relative path instead, for example `Uri.base.resolve('redirect.html')`:
 
 ```dart
 final htmlPageLink = Uri.base.resolve('/redirect.html');

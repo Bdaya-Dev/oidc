@@ -18,6 +18,7 @@
     "packages/jose_plus",
     "packages/crypto_keys_plus",
     "packages/x509_plus",
+    "packages/pointycastle_plus",
     "site",
     "e2e",
     "\\.github",

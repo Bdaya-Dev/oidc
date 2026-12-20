@@ -7,7 +7,7 @@ description: >-
   algorithms and primitives) that is wasm-ready. Used by the oidc packages.
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/pointycastle_plus
 issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
-documentation: https://bdaya-dev.github.io/oidc/
+documentation: https://github.com/Bdaya-Dev/oidc/blob/main/packages/pointycastle_plus/README.md
 homepage: https://bdaya-dev.github.io/oidc/
 topics:
  - crypto

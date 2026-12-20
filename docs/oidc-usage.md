@@ -374,7 +374,7 @@ These parameters are also available:
 
 #### loginImplicitFlow
 
-Same parameters as `loginAuthorizationCodeFlow`, but you must specify the `responseType`.
+Takes the same parameters as `loginAuthorizationCodeFlow`, except `extraTokenParameters` and `extraTokenHeaders` (there is no token request), and you must specify the `responseType`.
 
 Possible values are in `OidcConstants_AuthorizationEndpoint_ResponseType`:
 
@@ -385,7 +385,7 @@ Possible values are in `OidcConstants_AuthorizationEndpoint_ResponseType`:
 and any combination of them.
 
 !!! Warning
-    A `responseType` of just `idToken` is valid OpenID Connect ([Core §3.2](https://openid.net/specs/openid-connect-core-1_0.html#ImplicitFlowAuth)) and nothing discourages it. Response types that put an access token in the front channel (`token`, or `idToken` with `token`) are a different matter. [RFC 9700 §2.1.2](https://datatracker.ietf.org/doc/html/rfc9700#section-2.1.2) says clients SHOULD NOT use them unless access token injection is prevented, and OAuth 2.1 drops `response_type=token`. The manager logs a warning when you request `token`. Where your provider supports it, prefer `loginAuthorizationCodeFlow`, which uses PKCE and doesn't need a `client_secret`.
+    A `responseType` of just `idToken` is valid OpenID Connect ([Core §3.2](https://openid.net/specs/openid-connect-core-1_0.html#ImplicitFlowAuth)) and nothing discourages it. Response types that put an access token in the front channel (`token`, or `idToken` with `token`) are a different matter. [RFC 9700 §2.1.2](https://datatracker.ietf.org/doc/html/rfc9700#section-2.1.2) says clients SHOULD NOT use them unless access token injection is prevented and the token leakage vectors are mitigated, and OAuth 2.1 drops `response_type=token`. The manager logs a warning when you request `token`. Where your provider supports it, prefer `loginAuthorizationCodeFlow`, which uses PKCE and doesn't need a `client_secret`.
 
 #### loginPassword
 

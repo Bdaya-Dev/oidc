@@ -57,7 +57,7 @@ The exact entitlement requirement for binding a `127.0.0.1` listener under the m
 
 ## Several flows in a row (iOS)
 
-On iOS the plugin finishes a flow only after its sign-in sheet is gone, and starts the next one once that happens. If two managers start a login at the same moment, the first resolves with `null` (superseded) and the second shows its sheet. A flow whose sheet stays open is never cancelled by the plugin; `flowTimeoutSeconds` is the only bound. This hasn't been checked on iOS 27 hardware yet; see the verification checklist below.
+On iOS the plugin finishes a flow only after its sign-in sheet is gone, and starts the next one once that happens. It waits at most about 2 seconds for the sheet to go, so a flow can finish that much late. If two managers start a login at the same moment, the first resolves with `null` (superseded) and the second shows its sheet. Apart from that, the plugin never cancels a flow because its sheet is slow; `flowTimeoutSeconds` is the only bound. This hasn't been checked on iOS 27 hardware yet; see the verification checklist below.
 
 ## Migrating from oidc_ios and oidc_macos
 

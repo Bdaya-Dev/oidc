@@ -61,7 +61,7 @@ await acme.loginAuthorizationCodeFlow();
 await globex.loginAuthorizationCodeFlow();
 ```
 
-The restriction covers interactive browser flows. On desktop and web, each flow uses its own listener or tab, but sign-in is still easiest to reason about when you run one at a time.
+The restriction covers interactive browser flows. On desktop, each flow uses its own listener. On web, the default `newPage` mode opens a new tab per flow, but popup mode reuses one named window, so concurrent popup flows collide. Either way, sign-in is easiest to reason about when you run one at a time.
 
 ### Web: one `redirect.html` is enough
 

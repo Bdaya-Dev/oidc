@@ -3,7 +3,7 @@ description: A library for doing cryptographic signing/verifying and encrypting/
 version: 1.0.0
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/crypto_keys_plus
 issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
-documentation: https://bdaya-dev.github.io/oidc/
+documentation: https://github.com/Bdaya-Dev/oidc/blob/main/packages/crypto_keys_plus/README.md
 topics: ["cryptography", "jose", "jwk", "keys"]
 homepage: https://bdaya-dev.github.io/oidc/
 funding:
