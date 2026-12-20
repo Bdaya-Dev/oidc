@@ -3,6 +3,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -265,6 +266,61 @@ void main() {
       );
     });
 
+    test('native keeps the hardened storage after init', () async {
+      final store = OidcDefaultStore.secure(sharedPreferencesAsync: prefs)
+        ..testIsWeb = false;
+      await store.init();
+      expect(store.secureStorage, isNotNull);
+      // Goes through the mocked FlutterSecureStorage platform channel, so a
+      // plaintext fallback would show up in prefs.
+      await store.set(tokens, key: 'k', value: 'v');
+      expect(await prefs.getString('oidc.secureTokens.k'), isNull);
+      expect(await store.get(tokens, key: 'k'), 'v');
+    });
+
+    test('a write clears a stale plaintext copy', () async {
+      await prefs.setString('oidc.secureTokens.k', 'stale');
+      final secure = _FlakySecureStorage();
+      final store = OidcDefaultStore.secure(
+        secureStorageInstance: secure,
+        sharedPreferencesAsync: prefs,
+      );
+      await store.init();
+      await store.set(tokens, key: 'k', value: 'new');
+      expect(await prefs.getString('oidc.secureTokens.k'), isNull);
+      expect(secure.data['oidc.secureTokens.k'], 'new');
+    });
+
+    test('a removal clears the plaintext copy as well', () async {
+      await prefs.setString('oidc.secureTokens.k', 'stale');
+      final secure = _FlakySecureStorage()..data['oidc.secureTokens.k'] = 'v';
+      final store = OidcDefaultStore.secure(
+        secureStorageInstance: secure,
+        sharedPreferencesAsync: prefs,
+      );
+      await store.init();
+      await store.remove(tokens, key: 'k');
+      expect(await prefs.getString('oidc.secureTokens.k'), isNull);
+      expect(secure.data, isEmpty);
+    });
+
+    test('migration also deletes the legacy SharedPreferences copy', () async {
+      // An install from before the async API: tokens only in the legacy store
+      // (on Android a different file than SharedPreferencesAsync).
+      SharedPreferences.setMockInitialValues({'oidc.secureTokens.k': 'plain'});
+      final secure = _FlakySecureStorage();
+      final store = OidcDefaultStore.secure(secureStorageInstance: secure);
+      await store.init();
+      expect(await store.get(tokens, key: 'k'), 'plain');
+      expect(secure.data['oidc.secureTokens.k'], 'plain');
+      final legacy = await SharedPreferences.getInstance();
+      expect(legacy.getString('oidc.secureTokens.k'), isNull);
+      expect(
+        await SharedPreferencesAsync().getString('oidc.secureTokens.k'),
+        isNull,
+      );
+    });
+
     test('other namespaces stay in prefs', () async {
       final secure = _FlakySecureStorage();
       final store = OidcDefaultStore.secure(
@@ -310,6 +366,39 @@ void main() {
         expect(await prefs.getString('oidc.secureTokens.k'), isNull);
       },
     );
+  });
+
+  group('plaintext notice', () {
+    Future<List<LogRecord>> recordsFor(OidcDefaultStore store) async {
+      Logger.root.level = Level.ALL;
+      final records = <LogRecord>[];
+      final sub = Logger('Oidc.DefaultStore').onRecord.listen(records.add);
+      await store.init();
+      await store.set(tokens, key: 'k', value: 'v');
+      await sub.cancel();
+      return records;
+    }
+
+    test('.insecure() logs one info note, no warning', () async {
+      final records = await recordsFor(
+        OidcDefaultStore.insecure(sharedPreferencesAsync: prefs),
+      );
+      expect(records.where((r) => r.level >= Level.WARNING), isEmpty);
+      expect(
+        records.where((r) => r.level == Level.INFO).single.message,
+        contains('as requested'),
+      );
+    });
+
+    test('the unnamed constructor warns and points to .secure()', () async {
+      final records = await recordsFor(
+        OidcDefaultStore(sharedPreferencesAsync: prefs),
+      );
+      expect(
+        records.where((r) => r.level == Level.WARNING).single.message,
+        contains('OidcDefaultStore.secure()'),
+      );
+    });
   });
 
   group('OidcDefaultStore unnamed constructor (deprecated)', () {

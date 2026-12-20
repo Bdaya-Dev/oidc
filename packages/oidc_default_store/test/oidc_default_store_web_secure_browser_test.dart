@@ -1,0 +1,205 @@
+@TestOn('browser')
+library;
+
+// ignore_for_file: lines_longer_than_80_chars, implementation_imports
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_default_store/oidc_default_store.dart';
+import 'package:oidc_web_core/src/oidc_web_crypto.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+import 'package:web/web.dart' as web;
+
+/// In-memory [FlutterSecureStorage] used to prove an injected one wins on web.
+class _MapSecureStorage extends FlutterSecureStorage {
+  final Map<String, String> data = {};
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async => data[key];
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async => data[key] = value!;
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async => data.remove(key);
+}
+
+void main() {
+  const tokens = OidcStoreNamespace.secureTokens;
+  const rawKey = 'oidc.secureTokens.access_token';
+  const secret = 'super-secret-token-value';
+  late SharedPreferencesAsync prefs;
+
+  OidcDefaultStore secureStore({FlutterSecureStorage? injected}) =>
+      OidcDefaultStore.secure(
+        secureStorageInstance: injected,
+        sharedPreferencesAsync: prefs,
+      );
+
+  setUp(() {
+    web.window.localStorage.clear();
+    web.window.sessionStorage.clear();
+    OidcWebCrypto.debugReset();
+    OidcWebCrypto.debugForceUnavailable = false;
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.empty();
+    SharedPreferences.setMockInitialValues({});
+    prefs = SharedPreferencesAsync();
+  });
+
+  tearDown(() {
+    OidcWebCrypto.debugForceUnavailable = false;
+  });
+
+  group('OidcDefaultStore.secure on web', () {
+    test('encrypts secureTokens in localStorage and reads them back', () async {
+      final store = secureStore();
+      await store.init();
+      expect(store.secureStorage, isNull);
+
+      await store.set(tokens, key: 'access_token', value: secret);
+
+      final raw = web.window.localStorage.getItem(rawKey);
+      expect(raw, startsWith('oidcenc.v1.'));
+      expect(raw, isNot(contains(secret)));
+      expect(await store.get(tokens, key: 'access_token'), secret);
+      expect(await store.getAllKeys(tokens), {'access_token'});
+    });
+
+    test('scopes keys by managerId like the other namespaces', () async {
+      final store = secureStore();
+      await store.init();
+      await store.set(
+        tokens,
+        key: 'access_token',
+        value: secret,
+        managerId: 'm1',
+      );
+
+      expect(
+        web.window.localStorage.getItem('oidc.m1.secureTokens.access_token'),
+        startsWith('oidcenc.v1.'),
+      );
+      expect(
+        await store.get(tokens, key: 'access_token', managerId: 'm1'),
+        secret,
+      );
+      expect(await store.get(tokens, key: 'access_token'), isNull);
+    });
+
+    test('removal deletes the key and unregisters it', () async {
+      final store = secureStore();
+      await store.init();
+      await store.set(tokens, key: 'access_token', value: secret);
+      await store.remove(tokens, key: 'access_token');
+
+      expect(web.window.localStorage.getItem(rawKey), isNull);
+      expect(await store.get(tokens, key: 'access_token'), isNull);
+      expect(await store.getAllKeys(tokens), isEmpty);
+    });
+
+    test('re-encrypts a legacy plaintext value on first read', () async {
+      // Written by .insecure() / the deprecated constructor.
+      web.window.localStorage.setItem(rawKey, secret);
+      web.window.localStorage.setItem(
+        'oidc.keys.secureTokens',
+        '["access_token"]',
+      );
+      final store = secureStore();
+      await store.init();
+
+      expect(await store.get(tokens, key: 'access_token'), secret);
+
+      final raw = web.window.localStorage.getItem(rawKey);
+      expect(raw, startsWith('oidcenc.v1.'));
+      expect(raw, isNot(contains(secret)));
+      // And it still reads back, now from ciphertext.
+      expect(await store.get(tokens, key: 'access_token'), secret);
+    });
+
+    test('a value already encrypted is not re-written on read', () async {
+      final store = secureStore();
+      await store.init();
+      await store.set(tokens, key: 'access_token', value: secret);
+      final before = web.window.localStorage.getItem(rawKey);
+
+      await store.get(tokens, key: 'access_token');
+
+      // A fresh IV per write would change the envelope if it were rewritten.
+      expect(web.window.localStorage.getItem(rawKey), before);
+    });
+
+    test('never writes plaintext when encryption is unavailable', () async {
+      final store = secureStore();
+      await store.init();
+      OidcWebCrypto.debugForceUnavailable = true;
+
+      await expectLater(
+        store.set(tokens, key: 'access_token', value: secret),
+        throwsA(isA<OidcException>()),
+      );
+      expect(web.window.localStorage.getItem(rawKey), isNull);
+    });
+
+    test(
+      'an injected FlutterSecureStorage wins over the encrypted store',
+      () async {
+        final injected = _MapSecureStorage();
+        final store = secureStore(injected: injected);
+        await store.init();
+        expect(store.secureStorage, same(injected));
+
+        await store.set(tokens, key: 'access_token', value: secret);
+
+        expect(injected.data[rawKey], secret);
+        expect(web.window.localStorage.getItem(rawKey), isNull);
+      },
+    );
+
+    test('other namespaces are not encrypted', () async {
+      final store = secureStore();
+      await store.init();
+      await store.set(OidcStoreNamespace.state, key: 's', value: 'plain-state');
+
+      expect(web.window.localStorage.getItem('oidc.state.s'), 'plain-state');
+    });
+  });
+
+  group('OidcDefaultStore.insecure on web', () {
+    test('keeps secureTokens as plaintext in localStorage', () async {
+      final store = OidcDefaultStore.insecure(sharedPreferencesAsync: prefs);
+      await store.init();
+      await store.set(tokens, key: 'access_token', value: secret);
+
+      expect(web.window.localStorage.getItem(rawKey), secret);
+    });
+  });
+}

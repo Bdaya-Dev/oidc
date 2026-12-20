@@ -39,7 +39,9 @@ final store = OidcDefaultStore.secure();
 final plain = OidcDefaultStore.insecure();
 ```
 
-`OidcDefaultStore()` is deprecated and becomes secure in 3.0.0. `.secure()` migrates existing plaintext tokens into secure storage on first read (the plaintext copy is deleted only after the secure write succeeds). On macOS enable the Keychain Sharing entitlement; on Linux install `libsecret` with a running keyring. On web `.secure()` keeps using browser storage unless you pass `secureStorageInstance`.
+`OidcDefaultStore()` is deprecated and becomes secure in 3.0.0. `.secure()` migrates existing plaintext tokens into secure storage on first read (the plaintext copy is deleted only after the secure write succeeds). On macOS enable the Keychain Sharing entitlement; on Linux install `libsecret` with a running keyring. 
+
+On web, `.secure()` encrypts `secureTokens` with AES-GCM (through `OidcWebStore` from `oidc_web_core`, with a non-extractable key held in IndexedDB), migrates existing plaintext values on first read, and throws an `OidcException` instead of writing plaintext (for example on plain `http` outside `localhost`). This protects against disk, profile and backup scraping only. It does not protect against XSS, because script in your origin can ask the browser to decrypt, so prefer a BFF for high-value apps. Passing a `FlutterSecureStorage` on web instead only obfuscates the data: `flutter_secure_storage_web` stores its key in the same `localStorage`.
 
 ---
 

@@ -17,6 +17,7 @@ dependencies:
   flutter_secure_storage: ^11.0.0
   logging: ^1.2.0
   oidc_core: ^4.0.0
+  oidc_web_core: ^1.2.2
   # >=2.3.0 is the first release that ships SharedPreferencesAsync /
   # SharedPreferencesWithCache (the non-legacy APIs, see #301).
   shared_preferences: ^2.3.0

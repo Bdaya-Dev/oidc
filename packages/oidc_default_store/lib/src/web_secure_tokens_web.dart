@@ -1,0 +1,85 @@
+import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_web_core/oidc_web_core.dart';
+import 'package:web/web.dart' as web;
+
+/// Creates the encrypted `secureTokens` delegate used by
+/// `OidcDefaultStore.secure()` on web.
+///
+/// It wraps an [OidcWebStore] with [OidcWebStoreEncryption.required] (AES-GCM,
+/// non-extractable key in IndexedDB, never plaintext) and re-writes legacy
+/// plaintext values encrypted when they are read.
+OidcStore? createWebSecureTokensStore({required String? storagePrefix}) =>
+    _MigratingWebSecureTokensStore(
+      storagePrefix,
+      OidcWebStore(
+        storagePrefix: storagePrefix,
+        encryption: OidcWebStoreEncryption.required,
+      ),
+    );
+
+class _MigratingWebSecureTokensStore implements OidcStore {
+  _MigratingWebSecureTokensStore(this._storagePrefix, this._inner);
+
+  final String? _storagePrefix;
+  final OidcWebStore _inner;
+
+  // Same key scheme as OidcWebStore and OidcDefaultStore, so the raw lookup
+  // hits the entry the encrypted store reads.
+  String _rawKey(String key, String? managerId) => [
+    _storagePrefix,
+    managerId,
+    OidcStoreNamespace.secureTokens.value,
+    key,
+  ].nonNulls.join('.');
+
+  @override
+  Future<void> init() => _inner.init();
+
+  @override
+  Future<Map<String, String>> getMany(
+    OidcStoreNamespace namespace, {
+    required Set<String> keys,
+    String? managerId,
+  }) async {
+    final result = await _inner.getMany(
+      namespace,
+      keys: keys,
+      managerId: managerId,
+    );
+    // OidcWebStore reads legacy plaintext through unchanged; encrypt it now so
+    // `.secure()` leaves nothing in the clear after the first read.
+    final legacy = <String, String>{};
+    for (final entry in result.entries) {
+      final raw = web.window.localStorage.getItem(
+        _rawKey(entry.key, managerId),
+      );
+      if (raw != null && !isOidcWebEncryptedEnvelope(raw)) {
+        legacy[entry.key] = entry.value;
+      }
+    }
+    if (legacy.isNotEmpty) {
+      await _inner.setMany(namespace, values: legacy, managerId: managerId);
+    }
+    return result;
+  }
+
+  @override
+  Future<void> setMany(
+    OidcStoreNamespace namespace, {
+    required Map<String, String> values,
+    String? managerId,
+  }) => _inner.setMany(namespace, values: values, managerId: managerId);
+
+  @override
+  Future<void> removeMany(
+    OidcStoreNamespace namespace, {
+    required Set<String> keys,
+    String? managerId,
+  }) => _inner.removeMany(namespace, keys: keys, managerId: managerId);
+
+  @override
+  Future<Set<String>> getAllKeys(
+    OidcStoreNamespace namespace, {
+    String? managerId,
+  }) => _inner.getAllKeys(namespace, managerId: managerId);
+}

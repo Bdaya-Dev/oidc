@@ -213,7 +213,10 @@ final duendeManager = OidcUserManager.lazy(
 final initMemoizer = AsyncMemoizer<void>();
 Future<void> initApp() {
   return initMemoizer.runOnce(() async {
-    // Set up the secure storage for the default store.
+    // The store starts as .insecure() (no keyring needed on headless CI); this
+    // upgrades it to FlutterSecureStorage at runtime. Real apps should use
+    // OidcDefaultStore.secure() instead. On web FlutterSecureStorage only
+    // obfuscates (its key sits in the same localStorage).
     try {
       (duendeManager.store as OidcDefaultStore).secureStorage =
           const FlutterSecureStorage();

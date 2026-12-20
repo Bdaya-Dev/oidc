@@ -10,6 +10,9 @@ import 'package:oidc_core/oidc_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'html_stub.dart' if (dart.library.js_interop) 'html_web.dart' as html;
+import 'web_secure_tokens_stub.dart'
+    if (dart.library.js_interop) 'web_secure_tokens_web.dart'
+    as web_tokens;
 
 // coverage:ignore-line
 final _logger = Logger('Oidc.DefaultStore');
@@ -26,7 +29,13 @@ enum OidcDefaultStoreWebSessionManagementLocation {
 /// {@template oidc_default_store}
 /// The default [OidcStore] implementation for `package:oidc`
 /// this relies on:
-/// - for the [OidcStoreNamespace.secureTokens] namespace, we use [FlutterSecureStorage].
+/// - for the [OidcStoreNamespace.secureTokens] namespace:
+///     - with [OidcDefaultStore.secure] we use [FlutterSecureStorage] on native
+///       platforms and AES-GCM encrypted `localStorage` (via `OidcWebStore`
+///       from `package:oidc_web_core`) on web,
+///     - with [OidcDefaultStore.insecure] (and, unless a
+///       [FlutterSecureStorage] is passed, the deprecated unnamed constructor)
+///       the values are stored UNENCRYPTED via `shared_preferences`.
 /// - for the [OidcStoreNamespace.session] namespace
 ///     - we use `dart:html` for web,
 ///         - if [webSessionManagementLocation] is set to [OidcDefaultStoreWebSessionManagementLocation.sessionStorage]
@@ -108,11 +117,23 @@ class OidcDefaultStore implements OidcStore {
   ///   and needs no migration. Writes and removals also clear any stale
   ///   plaintext copy of the key.
   ///
-  /// On web there is no real secret-storage primitive. Unless you pass
-  /// [secureStorageInstance] explicitly, `.secure()` keeps using browser
-  /// storage on web (as the other constructors do) instead of
-  /// `flutter_secure_storage`'s WebCrypto obfuscation. For a hardened web
-  /// setup use `OidcWebStore` from `package:oidc_web_core`.
+  /// On web, unless you pass [secureStorageInstance] explicitly, the
+  /// [OidcStoreNamespace.secureTokens] namespace is encrypted at rest with
+  /// AES-GCM through `OidcWebStore(encryption: OidcWebStoreEncryption.required)`
+  /// from `package:oidc_web_core`. The key is non-extractable and lives in
+  /// IndexedDB, so the `localStorage` values are ciphertext
+  /// (`oidcenc.v1.<iv>.<ciphertext>`). Existing plaintext values are
+  /// re-written encrypted the first time they are read. Like native `.secure()`
+  /// this never falls back to plaintext: it throws an [OidcException] on a
+  /// non-secure origin (plain `http` other than `localhost`) or when IndexedDB
+  /// is unavailable.
+  ///
+  /// This is defense in depth against profile, disk and backup scraping. It is
+  /// NOT protection against XSS: script running in your origin can ask the
+  /// browser to decrypt. Prefer a BFF (tokens behind HttpOnly cookies) for
+  /// high-value apps. Passing a `FlutterSecureStorage` on web instead gives
+  /// you only obfuscation, because `flutter_secure_storage_web` keeps its AES
+  /// key in the same `localStorage` as the data.
   OidcDefaultStore.secure({
     FlutterSecureStorage? secureStorageInstance,
     SharedPreferencesAsync? sharedPreferencesAsync,
@@ -143,17 +164,20 @@ class OidcDefaultStore implements OidcStore {
          storagePrefix: storagePrefix,
          webSessionManagementLocation: webSessionManagementLocation,
          strictSecure: false,
+         explicitInsecure: true,
        );
 
   OidcDefaultStore._({
     required this.storagePrefix,
     required this.webSessionManagementLocation,
     required bool strictSecure,
+    bool explicitInsecure = false,
     this.secureStorage,
     bool explicitSecureStorage = true,
     SharedPreferences? sharedPreferences,
     SharedPreferencesAsync? sharedPreferencesAsync,
   }) : _strictSecure = strictSecure,
+       _explicitInsecure = explicitInsecure,
        _explicitSecureStorage = explicitSecureStorage,
        _legacySharedPreferences = sharedPreferences,
        _injectedSharedPreferencesAsync = sharedPreferencesAsync;
@@ -164,6 +188,13 @@ class OidcDefaultStore implements OidcStore {
 
   /// False when [OidcDefaultStore.secure] created its own hardened storage.
   final bool _explicitSecureStorage;
+
+  /// True for [OidcDefaultStore.insecure]: plaintext was chosen on purpose.
+  final bool _explicitInsecure;
+
+  /// Encrypted delegate for the secureTokens namespace on web, set by [init]
+  /// for `.secure()` without an injected [FlutterSecureStorage].
+  OidcStore? _webSecureTokens;
 
   /// Recommended hardened [AndroidOptions] for storing OIDC tokens at rest.
   ///
@@ -198,13 +229,12 @@ class OidcDefaultStore implements OidcStore {
   /// ([recommendedAndroidOptions], [recommendedIOSOptions] and
   /// [recommendedMacOsOptions]).
   ///
-  /// This is the default of [OidcDefaultStore.secure]. Pass it to the unnamed
-  /// constructor's `secureStorageInstance` to get
-  /// the recommended at-rest posture for the
-  /// [OidcStoreNamespace.secureTokens] namespace:
+  /// This is the default of [OidcDefaultStore.secure], so you normally do not
+  /// need to call it. It is only useful to give the deprecated unnamed
+  /// constructor the same at-rest posture:
   ///
   /// ```dart
-  /// final store = OidcDefaultStore.secure(
+  /// final store = OidcDefaultStore(
   ///   secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
   /// );
   /// ```
@@ -226,35 +256,41 @@ class OidcDefaultStore implements OidcStore {
   ///
   /// When this is `null`, the [OidcStoreNamespace.secureTokens] namespace falls
   /// back to `package:shared_preferences`, which is **not** secure (it is
-  /// plaintext on most platforms and `localStorage` on web). For the hardened
-  /// at-rest posture on Android/iOS/macOS, pass
-  /// [createHardenedSecureStorage].
+  /// plaintext on most platforms and `localStorage` on web), except for
+  /// [OidcDefaultStore.secure] on web, which encrypts through an internal
+  /// `OidcWebStore` instead. For the hardened at-rest posture use
+  /// [OidcDefaultStore.secure].
   ///
-  /// On web there is no real secret-storage primitive: `shared_preferences`
-  /// maps to `localStorage`, which is readable by any injected script
-  /// (Browser-Based Apps BCP §8). Prefer a BFF (tokens behind HttpOnly cookies)
-  /// or in-memory storage with service-worker refresh; treat web persistence as
-  /// best-effort.
+  /// On web `localStorage` is readable by any injected script (Browser-Based
+  /// Apps BCP §8), and `flutter_secure_storage` there only obfuscates. Prefer a
+  /// BFF (tokens behind HttpOnly cookies) for high-value apps.
   FlutterSecureStorage? secureStorage;
 
   /// One-shot guard so the plaintext-fallback warning is logged once, not per op.
   bool _warnedInsecureSecureTokens = false;
 
-  /// Warns (once) that `secureTokens` is being persisted UNENCRYPTED because no
-  /// [FlutterSecureStorage] was supplied. Previously this fallback was silent,
-  /// so tokens + the PKCE `code_verifier` landed in plaintext SharedPreferences
-  /// with no signal (RFC 9700 / OAuth 2.0 for Browser-Based-Apps BCP).
+  /// Logs (once) that `secureTokens` is being persisted UNENCRYPTED. A warning
+  /// for the deprecated unnamed constructor, where plaintext is an unnoticed
+  /// default; a single info note for [OidcDefaultStore.insecure], where it was
+  /// chosen explicitly.
   void _warnInsecureSecureTokensFallback() {
     if (_warnedInsecureSecureTokens) {
       return;
     }
     _warnedInsecureSecureTokens = true;
+    if (_explicitInsecure) {
+      _logger.info(
+        'OidcDefaultStore.insecure(): the secureTokens namespace (access, '
+        'refresh and id tokens, PKCE code_verifier) is stored UNENCRYPTED, as '
+        'requested.',
+      );
+      return;
+    }
     _logger.warning(
-      'OidcDefaultStore: no FlutterSecureStorage instance was provided, so the '
-      'secureTokens namespace (access/refresh/id tokens and the PKCE '
-      'code_verifier) is persisted via package:shared_preferences, which is '
-      'NOT encrypted at rest. Pass `secureStorageInstance: '
-      'FlutterSecureStorage()` to OidcDefaultStore to store these securely.',
+      'OidcDefaultStore: the secureTokens namespace (access, refresh and id '
+      'tokens, PKCE code_verifier) is persisted UNENCRYPTED. Use '
+      'OidcDefaultStore.secure() to encrypt it (platform secure storage on '
+      'native, AES-GCM via OidcWebStore on web).',
     );
   }
 
@@ -308,8 +344,14 @@ class OidcDefaultStore implements OidcStore {
     await initMemoizer.runOnce(() async {
       html.initWeb();
       if (_strictSecure && !_explicitSecureStorage && testIsWeb) {
-        // No real secret store on web; stay on browser storage (see .secure()).
+        // flutter_secure_storage on web only obfuscates (its key sits in the
+        // same localStorage), so encrypt through OidcWebStore instead. The
+        // factory returns null off the web (conditional import).
         secureStorage = null;
+        _webSecureTokens = web_tokens.createWebSecureTokensStore(
+          storagePrefix: storagePrefix,
+        );
+        await _webSecureTokens?.init();
       }
       _backend ??= await _resolveBackend();
     });
@@ -536,8 +578,8 @@ class OidcDefaultStore implements OidcStore {
   ) {
     return OidcException(
       'OidcDefaultStore.secure(): secure storage failed to $operation the '
-      'secureTokens namespace, and no plaintext fallback is used. Platform '
-      'requirements: macOS needs the Keychain Sharing entitlement; Linux needs '
+      'secureTokens namespace, and no plaintext fallback is used. Common '
+      'platform causes: macOS needs the Keychain Sharing entitlement; Linux needs '
       'libsecret and a running keyring daemon (e.g. gnome-keyring); Android '
       'needs minSdk 24 and a working Keystore. Fix the platform setup, or use '
       'OidcDefaultStore.insecure() to accept plaintext tokens at rest.',
@@ -613,6 +655,25 @@ class OidcDefaultStore implements OidcStore {
       );
       // coverage:ignore-end
     }
+    if (testIsWeb) {
+      return;
+    }
+    // On Android the legacy SharedPreferences API lives in a different file
+    // than SharedPreferencesAsync, and the one-time migration copies but never
+    // removes, so installs from before the async API keep a plaintext copy.
+    try {
+      final legacy = await SharedPreferences.getInstance();
+      for (final key in keys) {
+        await legacy.remove(_getKey(namespace, key, managerId));
+      }
+    } catch (e) {
+      // coverage:ignore-start
+      _logger.warning(
+        'OidcDefaultStore.secure(): could not delete the legacy '
+        'shared_preferences copy of migrated secure tokens: $e',
+      );
+      // coverage:ignore-end
+    }
   }
 
   Future<void> _strictSetMany(
@@ -658,6 +719,9 @@ class OidcDefaultStore implements OidcStore {
   }) async {
     switch (namespace) {
       case OidcStoreNamespace.secureTokens:
+        if (_webSecureTokens case final web?) {
+          return web.getMany(namespace, keys: keys, managerId: managerId);
+        }
         // secure storage might not be supported in all platforms,
         // so we fallback to normal storage if that's the case.
         if (secureStorage case final secureStorage?) {
@@ -724,6 +788,10 @@ class OidcDefaultStore implements OidcStore {
 
     switch (namespace) {
       case OidcStoreNamespace.secureTokens:
+        if (_webSecureTokens case final web?) {
+          await web.setMany(namespace, values: values, managerId: managerId);
+          return;
+        }
         if (secureStorage case final secureStorage?) {
           if (_strictSecure) {
             await _strictSetMany(secureStorage, namespace, values, managerId);
@@ -781,6 +849,10 @@ class OidcDefaultStore implements OidcStore {
     // final mappedKeys = keys.map((e) => _getKey(namespace, e)).toSet();
     switch (namespace) {
       case OidcStoreNamespace.secureTokens:
+        if (_webSecureTokens case final web?) {
+          await web.removeMany(namespace, keys: keys, managerId: managerId);
+          return;
+        }
         if (_strictSecure && secureStorage != null) {
           await _strictRemoveMany(secureStorage!, namespace, keys, managerId);
           return;
