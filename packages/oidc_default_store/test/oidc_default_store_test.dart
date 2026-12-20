@@ -8,9 +8,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 
+import 'support/web_storage.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   group('OidcDefaultStore', () {
+    // Suites share one browser page under `--platform chrome`, in a run-dependent
+    // order, so start from and leave behind empty storage.
+    setUp(clearBrowserStorage);
+    tearDown(clearBrowserStorage);
+
     setUp(() {
       // The default (non-injected) backend is now SharedPreferencesAsync, so
       // register an in-memory async platform alongside the legacy mock.

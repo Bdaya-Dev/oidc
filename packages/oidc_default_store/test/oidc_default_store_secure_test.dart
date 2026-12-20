@@ -1,5 +1,11 @@
 // ignore_for_file: lines_longer_than_80_chars, deprecated_member_use_from_same_package
 
+// The web paths of .secure() are covered by the browser suite
+// (oidc_default_store_web_secure_browser_test.dart); these tests inject an
+// in-memory SharedPreferencesAsync, which the web branches never read.
+@TestOn('vm')
+library;
+
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
