@@ -36,5 +36,10 @@ Changes made in this fork:
    formatter disagreed with: test/block/blowfish_test.dart,
    test/block/camellia_test.dart and test/block/twofish_test.dart, so the
    workspace-wide format check passes.
+6. test/platform/platform_web_test.dart: the full-width-integer
+   expectations depend on the compiler. Upstream assumed dart2js (53-bit
+   integers); under dart2wasm integers are 64-bit, so fullWidthInteger is
+   true there. The test also checks that the web platform (not the generic
+   fallback) is selected, which is what change 1 fixes under dart2wasm.
 
 No cryptographic code was changed.
