@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Repro/regression harness for Bdaya-Dev/oidc#503 (iOS: chained ASWebAuthenticationSession).
-# Usage: tool/repro_503.sh <SIM_UDID>   (env: CHAIN_ROUNDS=5 CHAIN_WAIT_S=20 OUT=build/repro503)
+# Usage: tool/repro_503.sh <SIM_UDID>   (env: CHAIN_ROUNDS=5 CHAIN_WAIT_S=20 CHAIN_STANDARD=false OUT=build/repro503)
 # Exit 0 = every end-session -> authorize chain completed (bug absent / fixed).
 # Exit non-zero = a Future hung (bug reproduced) or the build failed.
 # It builds with `flutter build ios --simulator` and runs `flutter drive --use-application-binary`
@@ -12,8 +12,10 @@ export LANG=en_US.UTF-8
 cd "$(dirname "$0")/.."
 UDID="${1:?usage: repro_503.sh <sim-udid>}"
 OUT="${OUT:-build/repro503}"; mkdir -p "$OUT"
-ROUNDS="${CHAIN_ROUNDS:-14}"; WAIT="${CHAIN_WAIT_S:-20}"
-DEFS=(--dart-define=CHAIN_ROUNDS="$ROUNDS" --dart-define=CHAIN_WAIT_S="$WAIT" --dart-define=CHAIN_GAPS="${CHAIN_GAPS:-0,100,300}" --dart-define=STUB_DELAY_MS="${STUB_DELAY_MS:-0}")
+ROUNDS="${CHAIN_ROUNDS:-14}"
+STANDARD="${CHAIN_STANDARD:-false}"
+if [ "$STANDARD" = true ]; then WAIT="${CHAIN_WAIT_S:-60}"; else WAIT="${CHAIN_WAIT_S:-20}"; fi
+DEFS=(--dart-define=CHAIN_ROUNDS="$ROUNDS" --dart-define=CHAIN_WAIT_S="$WAIT" --dart-define=CHAIN_STANDARD="$STANDARD" --dart-define=CHAIN_GAPS="${CHAIN_GAPS:-0,100,300}" --dart-define=STUB_DELAY_MS="${STUB_DELAY_MS:-0}")
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$UDID" -b >/dev/null 2>&1
 nice -n 10 flutter build ios --simulator --debug -t integration_test/chain_503_test.dart "${DEFS[@]}" \

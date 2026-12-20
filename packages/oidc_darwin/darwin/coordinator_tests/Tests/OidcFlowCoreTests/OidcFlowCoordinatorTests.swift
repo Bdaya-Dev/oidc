@@ -500,7 +500,7 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertEqual(r.replies["B"], 1)
   }
 
-  // MARK: multi-manager (the plugin is process-wide; managers are just callers)
+  // MARK: multi-manager (one coordinator per engine; managers are just callers)
 
   func testM1TwoManagersStartTogether() {
     let r = Rig()
@@ -560,8 +560,6 @@ final class OidcFlowCoordinatorTests: XCTestCase {
   // MARK: S16 property test
 
   func testS16RandomInterleavings() {
-    var g = SystemRandomNumberGenerator()
-    _ = g
     for seed in 1...300 {
       var rng = LCG(seed: UInt64(seed))
       let r = Rig()

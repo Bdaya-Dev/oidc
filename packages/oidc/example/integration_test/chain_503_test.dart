@@ -4,8 +4,11 @@
 // ASWebAuthenticationSession completion handler fires while the previous
 // SFAuthenticationViewController is still appearing/dismissing.
 // FAIL (a call that never completes, reported as "hung") = bug present.
-// Every flow runs once with a standard session (preferEphemeral=false, the
-// configuration #503 was reported with) and once with an ephemeral one.
+// Ephemeral sessions run unattended. Standard sessions (preferEphemeral=false,
+// the configuration #503 was reported with) show the system consent alert before
+// every flow, and nothing here taps it, so their chain rounds run only with
+// --dart-define=CHAIN_STANDARD=true while someone taps Continue each time.
+// _consentAlertTest covers standard sessions in unattended runs.
 // ignore_for_file: avoid_print
 import 'dart:async';
 import 'dart:io';
@@ -20,6 +23,7 @@ const _rounds = int.fromEnvironment('CHAIN_ROUNDS', defaultValue: 5);
 const _gaps = String.fromEnvironment('CHAIN_GAPS', defaultValue: '0');
 const _stubDelayMs = int.fromEnvironment('STUB_DELAY_MS');
 const _waitSeconds = int.fromEnvironment('CHAIN_WAIT_S', defaultValue: 20);
+const _standard = bool.fromEnvironment('CHAIN_STANDARD');
 
 Future<HttpServer> _stub() async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -75,7 +79,7 @@ void _logEvent(Map<Object?, Object?> e) {
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  for (final ephemeral in [false, true]) {
+  for (final ephemeral in [if (_standard) false, true]) {
     _chainTests(ephemeral: ephemeral);
   }
   _consentAlertTest();
