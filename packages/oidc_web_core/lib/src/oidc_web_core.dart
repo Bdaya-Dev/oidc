@@ -334,8 +334,8 @@ class OidcWebCore {
 
         case OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame:
           const iframeId = 'oidc-redirect-iframe';
-          final iframe = _createHiddenIframe(iframeId: iframeId);
-          iframe.src = uri.toString();
+          final iframe = _createHiddenIframe(iframeId: iframeId)
+            ..src = uri.toString();
           final emptyUri = Uri();
           final res = await c.future.timeout(
             options.hiddenIframeTimeout,

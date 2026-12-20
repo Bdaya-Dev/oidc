@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jose_plus/jose.dart';
+import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
 
@@ -251,6 +252,35 @@ void main() {
       expect(user, isNotNull);
       expect(user!.token.accessToken, isNull);
       await manager.dispose();
+    });
+  });
+  group('implicit flow warns about front-channel access tokens (RFC 9700)', () {
+    Future<List<LogRecord>> warningsFor(List<String> responseType) async {
+      final manager = await _build(onAuthorize: (request) async => null);
+      final records = <LogRecord>[];
+      final sub = Logger(
+        'OidcUserManagerBase',
+      ).onRecord.where((r) => r.level == Level.WARNING).listen(records.add);
+      await manager.loginImplicitFlow(responseType: responseType);
+      await Future<void>.delayed(Duration.zero);
+      await sub.cancel();
+      await manager.dispose();
+      return records;
+    }
+
+    for (final responseType in const [
+      ['token'],
+      ['id_token', 'token'],
+    ]) {
+      test('logs a warning for `${responseType.join(' ')}`', () async {
+        final records = await warningsFor(responseType);
+        expect(records, hasLength(1));
+        expect(records.single.message, contains('front channel'));
+      });
+    }
+
+    test('stays silent for `id_token` alone', () async {
+      expect(await warningsFor(const ['id_token']), isEmpty);
     });
   });
 }
