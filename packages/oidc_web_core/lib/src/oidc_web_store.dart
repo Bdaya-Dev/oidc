@@ -13,6 +13,16 @@ enum OidcWebStoreSessionManagementLocation {
   localStorage,
 }
 
+/// Whether [raw] (a value read straight from `localStorage`) is an
+/// [OidcWebStore] `secureTokens` ciphertext envelope (`oidcenc.v1.`) rather than
+/// legacy plaintext.
+///
+/// Lets wrappers such as `OidcDefaultStore.secure()` find plaintext values that
+/// still need to be re-written encrypted. It is a prefix check only: it does
+/// not prove the value decrypts.
+bool isOidcWebEncryptedEnvelope(String raw) =>
+    OidcWebCrypto.isEncryptedEnvelope(raw);
+
 /// controls how [OidcWebStore] handles encrypting the
 /// [OidcStoreNamespace.secureTokens] namespace at rest.
 ///

@@ -31,6 +31,23 @@ void main() {
     OidcWebCrypto.debugReset();
   });
 
+  test(
+    'isOidcWebEncryptedEnvelope tells ciphertext from legacy plaintext',
+    () async {
+      const store = OidcWebStore(storagePrefix: 'envelope-helper');
+      await store.init();
+      await store.setMany(
+        OidcStoreNamespace.secureTokens,
+        values: {'access_token': 'v'},
+      );
+      final raw = web.window.localStorage.getItem(
+        'envelope-helper.secureTokens.access_token',
+      );
+      expect(isOidcWebEncryptedEnvelope(raw!), isTrue);
+      expect(isOidcWebEncryptedEnvelope('plain-token'), isFalse);
+    },
+  );
+
   group('OidcWebStore secureTokens encryption at rest', () {
     test('round-trips a value through setMany/getMany', () async {
       const store = OidcWebStore(storagePrefix: 'roundtrip');
