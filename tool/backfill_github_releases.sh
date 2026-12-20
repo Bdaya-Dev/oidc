@@ -14,7 +14,7 @@ count=0
 for dir in "$root"/packages/*/; do
   pubspec="$dir/pubspec.yaml"
   [ -f "$pubspec" ] || continue
-  if grep -Eq '^publish_to:[[:space:]]*none' "$pubspec"; then continue; fi
+  if grep -Eq "^publish_to:[[:space:]]*['\"]?none['\"]?" "$pubspec"; then continue; fi
   pkg=$(basename "$dir")
   version=$(sed -n 's/^version:[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$pubspec" | head -n1)
   [ -n "$version" ] || continue

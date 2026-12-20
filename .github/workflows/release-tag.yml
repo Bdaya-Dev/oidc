@@ -26,30 +26,10 @@ jobs:
         with:
           run-bootstrap: true
           bootstrap-no-example: true
-      # Snapshot the tags that exist before melos creates new ones, so the GitHub Release
-      # step below only touches tags created by this run.
-      - name: Snapshot existing tags
-        run: git tag --list > "$RUNNER_TEMP/tags-before.txt"
       - uses: bluefireteam/melos-action@main
         with:
           run-bootstrap: false
           tag: true
-      - name: Create GitHub Releases for new tags
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          git tag --list > "$RUNNER_TEMP/tags-after.txt"
-          # New tags = present now, absent before; plus any package tag already on HEAD.
-          { comm -13 <(sort "$RUNNER_TEMP/tags-before.txt") <(sort "$RUNNER_TEMP/tags-after.txt");
-            git tag --points-at HEAD; } | grep -E -- '-v[0-9]' | sort -u > "$RUNNER_TEMP/new-tags.txt" || true
-          echo "Tags to release:"; cat "$RUNNER_TEMP/new-tags.txt"
-          # `--verify-tag` requires the tag on the remote; push in case melos-action did not.
-          while read -r tag; do
-            [ -n "$tag" ] || continue
-            git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1 \
-              || git push origin "refs/tags/$tag"
-            tool/create_github_release.sh "$tag"
-          done < "$RUNNER_TEMP/new-tags.txt"
       - run: |
           melos exec -c 1 --no-published --no-private --order-dependents -- \
           gh workflow run release-publish.yml \

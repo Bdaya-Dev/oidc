@@ -26,12 +26,16 @@ fi
 
 args=(--verify-tag --title "$tag")
 prerelease=no
-case "$version" in *-*) args+=(--prerelease); prerelease=yes ;; esac
+latest=no
+case "${version%%+*}" in *-*) args+=(--prerelease); prerelease=yes ;; esac
+# Only the main package is "Latest"; every other tag must not take over the badge.
+if [ "$tag" = oidc-v"$version" ]; then args+=(--latest); latest=yes; else args+=(--latest=false); latest=no; fi
 
 if [ "$dry_run" = 1 ]; then
   echo "TAG: $tag"
   echo "TITLE: $tag"
   echo "PRERELEASE: $prerelease"
+  echo "LATEST: $latest"
   echo "NOTES (first ${DRY_RUN_NOTE_LINES:-6} lines):"
   printf '%s\n' "$notes" | head -n "${DRY_RUN_NOTE_LINES:-6}" | sed 's/^/    /'
   echo

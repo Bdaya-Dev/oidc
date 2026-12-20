@@ -18,7 +18,8 @@ version=$2
 [ -f "$file" ] || exit 1
 
 body=$(
-  tr -d '\r' <"$file" | awk -v want="$version" '
+  awk -v want="$version" '
+    { sub(/\r$/, "") }
     /^## / {
       if (found) exit
       h = substr($0, 4)
@@ -28,7 +29,7 @@ body=$(
       next
     }
     found { print }
-  '
+  ' "$file"
 )
 # Trim leading and trailing blank lines.
 body=$(printf '%s\n' "$body" | sed -e '/./,$!d')

@@ -32,3 +32,5 @@ jobs:
         with:
           run-bootstrap: false
           publish: true
+          # Creates the GitHub Release (notes from CHANGELOG.md) only after the publish step succeeds.
+          create-release: true
