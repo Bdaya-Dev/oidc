@@ -181,6 +181,9 @@ class OidcUserManagerSettings {
     this.extraRevocationHeaders,
     this.useMtlsEndpointAliases = false,
     this.dynamicClientRegistration,
+    this.interactiveFlowMode = OidcInteractiveFlowMode.queue,
+    this.interactiveFlowMaxWait,
+    this.allowVisiblePromptNoneOnNative = false,
   });
 
   /// The default scopes
@@ -581,6 +584,40 @@ class OidcUserManagerSettings {
 
   /// platform-specific options.
   final OidcPlatformSpecificOptions? options;
+
+  /// What this manager's interactive browser flows do when another manager's
+  /// flow holds the native browser. Defaults to
+  /// [OidcInteractiveFlowMode.queue]: wait in line.
+  ///
+  /// Applies to the native browser flows of Android, iOS and macOS
+  /// (`ASWebAuthenticationSession`). A second flow from the SAME manager
+  /// always replaces the first one, whose call then returns `null`.
+  final OidcInteractiveFlowMode interactiveFlowMode;
+
+  /// How long an interactive browser flow waits for another manager's flow to
+  /// end before it fails with [OidcInteractionInProgressException]. Only used
+  /// in [OidcInteractiveFlowMode.queue] mode.
+  ///
+  /// `null` (the default) waits for as long as it takes: the other flow ends
+  /// when its user finishes, closes the browser, or its `flowTimeoutSeconds`
+  /// expires. Cancel a waiting flow with `cancelInteraction()`.
+  final Duration? interactiveFlowMaxWait;
+
+  /// Whether [OidcUserManagerBase.signInSilent] may fall back to a VISIBLE
+  /// `prompt=none` authorization request on a non-web platform when there is
+  /// no refresh token. Defaults to `false`.
+  ///
+  /// On the web, `prompt=none` runs in a hidden iframe. Android, iOS, macOS
+  /// and desktop have no hidden equivalent: the request opens a Custom Tab, an
+  /// authentication sheet (with the iOS "wants to use ... to sign in" alert)
+  /// or a browser window, and some providers reject `prompt=none` from native
+  /// clients outright. With this `false`, `signInSilent()` opens nothing there
+  /// and throws [OidcSilentSignInUnavailableException]. Set it to `true` only
+  /// if you accept that the user sees a browser briefly, for example to
+  /// detect an existing desktop browser session on first launch.
+  ///
+  /// The web is not affected.
+  final bool allowVisiblePromptNoneOnNative;
 
   /// Customized hooks to modify the user manager behavior.
   final OidcUserManagerHooks? hooks;
