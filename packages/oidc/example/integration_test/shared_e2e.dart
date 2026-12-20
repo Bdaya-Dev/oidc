@@ -1012,7 +1012,6 @@ Future<void> runOidcConformanceTest(
             // No code comes back, so there is nothing to exchange. Deprecated in
             // the library and by the OAuth Security BCP, but the Implicit RP
             // profile is defined in terms of it.
-            // ignore: deprecated_member_use
             return await manager.loginImplicitFlow(responseType: responseTypes);
           }
           if (hasFrontChannelToken) {

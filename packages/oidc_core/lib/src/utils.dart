@@ -11,13 +11,15 @@ class OidcInternalUtilities {
   }) async {
     //
     final shouldDispose = client == null;
-    client ??= http.Client();
+    final effectiveClient = client ?? http.Client();
     try {
-      final res = await client.send(request).then(http.Response.fromStream);
+      final res = await effectiveClient
+          .send(request)
+          .then(http.Response.fromStream);
       return res;
     } finally {
       if (shouldDispose) {
-        client.close();
+        effectiveClient.close();
       }
     }
   }
@@ -512,8 +514,6 @@ class OidcUtils {
         '.well-known',
         'openid-configuration',
       ],
-      query: null,
-      fragment: null,
     );
   }
 
@@ -527,8 +527,6 @@ class OidcUtils {
         'oauth-authorization-server',
         ..._trimTrailingEmptySegments(base.pathSegments),
       ],
-      query: null,
-      fragment: null,
     );
   }
 

@@ -160,7 +160,6 @@ class _AuthPageState extends State<AuthPage> {
               onPressed: () async {
                 final messenger = ScaffoldMessenger.of(context);
 
-                // ignore: deprecated_member_use
                 final result = await manager.loginImplicitFlow(
                   responseType: OidcConstants_AuthorizationEndpoint_ResponseType
                       .idToken_Token,
