@@ -244,6 +244,25 @@ class OidcPluginRedirectTest {
     }
 
     @Test
+    fun `a relaunch the system blocks leaves the next flow cancellable by a closed tab`() {
+        // Android 10+ can silently drop the host relaunch when the app is in
+        // the background. No resume follows, so nothing may have cleared the
+        // "host was left" state: closing the stale tab later must still end
+        // the flow that started after the cancel.
+        val first = startAuthorize()
+        host.pause().stop() // the Custom Tab covers the host
+        plugin.cancel()
+        assertEquals("USER_CANCELLED", (first.single().exceptionOrNull() as? FlutterError)?.code)
+
+        val second = startAuthorize() // the relaunch never lands
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        host.restart().start().resume() // the user closes the stale tab
+
+        assertEquals(1, second.size, "the new flow must end once its host is back")
+        assertEquals("USER_CANCELLED", (second.single().exceptionOrNull() as? FlutterError)?.code)
+    }
+
+    @Test
     fun `cancel with no flow in flight relaunches nothing`() {
         plugin.cancel()
 

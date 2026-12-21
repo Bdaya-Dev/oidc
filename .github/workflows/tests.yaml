@@ -799,6 +799,14 @@ jobs:
         # locked-down adb does not accept the runner's key under this job's
         # relocated ANDROID_SDK_HOME, and the AVD never finishes booting.
         target: [google_apis]
+        include:
+          # Android 15 (API 35). The basic shard holds the lifecycle scenarios
+          # (cancel, dismiss and the queued hand-over), which depend on how the
+          # system treats background activity starts and Custom Tab relaunches.
+          - shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
     defaults:
       run:
         working-directory: packages/oidc/example

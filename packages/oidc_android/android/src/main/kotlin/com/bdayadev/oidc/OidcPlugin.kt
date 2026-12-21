@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.browser.auth.AuthTabIntent
@@ -62,6 +63,19 @@ class OidcPlugin :
     // Set when the host stops (the browser covers it, or the app went to
     // the background); read and cleared by [hostWatch] at its next resume.
     private var hostLeft = false
+
+    // Until this uptime, the next host resume is the one our own
+    // [dismissBrowser] relaunch causes, not a closed tab. It is consumed by that
+    // resume. It is a deadline, not an up-front reset of [hostLeft], so that a
+    // relaunch the system silently blocks (Android 10+ background starts) leaves
+    // [hostLeft] set and a later real resume still ends the flow it should.
+    private var dismissResumeUntil = 0L
+
+    // The flow id of every Auth Tab launched whose Activity Result has not been
+    // delivered yet, oldest first. A dismissed tab still reports RESULT_CANCELED
+    // later, possibly after the next flow started; its result must not end that
+    // flow. Results arrive in launch order, one per tab.
+    private val authTabFlowIds = ArrayDeque<String?>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     // Pigeon event sink for observability events; non-null while Dart listens.
@@ -133,7 +147,15 @@ class OidcPlugin :
         }
 
         override fun onActivityResumed(a: Activity) {
-            if (a !== activity || !hostLeft) return
+            if (a !== activity) return
+            if (SystemClock.uptimeMillis() < dismissResumeUntil) {
+                // Our own relaunch landed: the browser is gone and nothing
+                // was cancelled by the user.
+                dismissResumeUntil = 0L
+                hostLeft = false
+                return
+            }
+            if (!hostLeft) return
             hostLeft = false
             finishWithCancel()
         }
@@ -206,7 +228,6 @@ class OidcPlugin :
             //
             // The relaunch resumes the host; that resume is ours, not a closed
             // tab, so it must not cancel a flow started before it lands.
-            hostLeft = false
             dismissBrowser()
         }
     }
@@ -310,6 +331,9 @@ class OidcPlugin :
         options: Map<String, Any?>,
     ) {
         reportOptionsUnsupportedByAuthTab(options)
+        authTabFlowIds.addLast(flowId)
+        // A tab that never reports must not misalign the ones after it for ever.
+        while (authTabFlowIds.size > MAX_TRACKED_AUTH_TABS) authTabFlowIds.removeFirst()
         val authTab = AuthTabIntent.Builder()
             .setEphemeralBrowsingEnabled(ephemeral)
             .build()
@@ -418,7 +442,6 @@ class OidcPlugin :
         finishPending(Result.success(data.toString()))
         // The CLEAR_TOP relaunch below resumes the host; that resume is ours,
         // not a closed tab, so it must not cancel a flow started before it lands.
-        hostLeft = false
         dismissBrowser()
         return true
     }
@@ -589,6 +612,7 @@ class OidcPlugin :
      */
     private fun dismissBrowser() {
         val host = activity ?: return
+        dismissResumeUntil = SystemClock.uptimeMillis() + DISMISS_RESUME_GRACE_MS
         try {
             host.startActivity(
                 Intent(host, host.javaClass).addFlags(
@@ -598,11 +622,18 @@ class OidcPlugin :
         } catch (_: RuntimeException) {
             // The system may refuse to start the host from the background. The
             // flow is already resolved; the tab stays until the user leaves it.
+            dismissResumeUntil = 0L
         }
     }
 
     /** Handles the Auth Tab [AuthTabIntent.AuthResult] on the main thread. */
     private fun handleAuthResult(authResult: AuthTabIntent.AuthResult) {
+        // Each tab reports once, in launch order. A result that belongs to an
+        // earlier flow (a tab we dismissed, or one an intent-filter redirect
+        // already resolved) is not this flow's. With nothing recorded (a result
+        // redelivered after the plugin was re-created) it is taken as current.
+        val owner = authTabFlowIds.removeFirstOrNull()
+        if (owner != null && owner != flowId) return
         // The intent-filter path may have already resolved this flow; the tab
         // then reports RESULT_CANCELED as it closes. Never override a success.
         if (pendingCallback == null || redirectHandled) return
@@ -694,6 +725,10 @@ class OidcPlugin :
     }
 
     companion object {
+        // How long after [dismissBrowser] a host resume still counts as its own.
+        private const val DISMISS_RESUME_GRACE_MS = 3000L
+        private const val MAX_TRACKED_AUTH_TABS = 8
+
         // The plugin instance currently awaiting a redirect. Set while a flow
         // is in flight so OidcRedirectActivity can deliver the captured URI
         // without needing an Activity/Binding reference.

@@ -298,6 +298,50 @@ class OidcPluginOptionsTest {
     }
 
     @Test
+    fun `a dismissed Auth Tab's late cancel does not end the next flow`() {
+        // `await cancelInteraction(); await login();` on a ComponentActivity
+        // host. Cancel pops the first Auth Tab, which then reports
+        // RESULT_CANCELED, possibly after the second flow started. That result
+        // belongs to the first flow.
+        val componentPlugin = OidcPlugin()
+        val componentActivity =
+            Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        val binding = mock(ActivityPluginBinding::class.java)
+        `when`(binding.activity).thenReturn(componentActivity)
+        componentPlugin.onAttachedToActivity(binding)
+        fun start(results: MutableList<Result<String?>>) = componentPlugin.authorize(
+            "https://op.example.com/authorize",
+            "com.example.app://callback",
+            "com.example.app",
+            emptyMap(),
+        ) { results.add(it) }
+
+        val first = mutableListOf<Result<String?>>()
+        start(first)
+        val requestCode = shadowOf(componentActivity).nextStartedActivityForResult.requestCode
+        componentPlugin.cancel()
+        assertEquals(1, first.size)
+
+        val second = mutableListOf<Result<String?>>()
+        start(second)
+        // The dismissed tab's result lands after the second flow started.
+        componentActivity.activityResultRegistry.dispatchResult(
+            requestCode,
+            Activity.RESULT_CANCELED,
+            null,
+        )
+        assertTrue(second.isEmpty(), "the first flow's late cancel must not end the second flow")
+
+        // The second tab's own result still ends the second flow.
+        componentActivity.activityResultRegistry.dispatchResult(
+            requestCode,
+            Activity.RESULT_CANCELED,
+            null,
+        )
+        assertEquals(1, second.size)
+    }
+
+    @Test
     fun `defaults produce a bare intent, so an unset option changes nothing`() {
         val intent = launchWith(emptyMap())
         assertEquals(-1, intent.getIntExtra(CustomTabsIntent.EXTRA_COLOR_SCHEME, -1))
