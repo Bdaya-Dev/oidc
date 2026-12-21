@@ -1,0 +1,44 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "oidc",
+  "description": "OpenID Connect and OAuth 2.0 client for Dart and Flutter: OidcUserManager, token stores, and platform packages for Android, iOS, macOS, web, Windows and Linux.",
+  "folders": ["docs", "packages"],
+  "excludeFolders": [
+    "docs/maintainers",
+    "packages/.*/test",
+    "packages/.*/build",
+    "packages/.*/coverage",
+    "packages/.*/\\.dart_tool",
+    "packages/.*/android",
+    "packages/.*/ios",
+    "packages/.*/macos",
+    "packages/.*/windows",
+    "packages/.*/linux",
+    "packages/.*/example",
+    "packages/jose_plus",
+    "packages/crypto_keys_plus",
+    "packages/x509_plus",
+    "packages/pointycastle_plus",
+    "site",
+    "e2e",
+    "\\.github",
+    "\\.omc"
+  ],
+  "excludeFiles": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "pubspec.lock"
+  ],
+  "rules": [
+    "In a Flutter app, sign users in with OidcUserManager from package:oidc. In pure Dart use oidc_core; in a Dart web app without Flutter use OidcUserManagerWeb from oidc_web_core.",
+    "Depend on package:oidc, not on oidc_android, oidc_darwin, oidc_desktop, oidc_linux, oidc_windows, oidc_web or oidc_platform_interface. oidc pulls those in.",
+    "Pass a store to OidcUserManager. In Flutter use OidcDefaultStore with secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(). Without it, tokens go to unencrypted shared_preferences.",
+    "Use one OidcUserManager per identity provider or account, and give each a unique, stable id. Don't derive the id from something that changes, such as an email.",
+    "Call await manager.init() once before anything else, then manager.loginAuthorizationCodeFlow() to sign in.",
+    "Get tokens with await manager.getAccessToken(), which refreshes when the token is about to expire, instead of reading a cached value.",
+    "On Windows and Linux, use a loopback redirect URI such as http://127.0.0.1:0/callback. Write the literal 127.0.0.1, not localhost. Port 0 picks a free port.",
+    "On web, the redirect URI must point at a redirect.html page copied from the oidc example project into the app's web folder."
+  ]
+}

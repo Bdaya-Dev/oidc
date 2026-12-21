@@ -1,29 +1,33 @@
+---
+description: "oidc_core is a pure Dart implementation of the OpenID Connect specification: models, requests and OidcUserManagerBase, with no browser or Flutter dependency."
+---
+
 
 # [![package:oidc_core][package_image]][package_link]
 
-This is the core package written in pure dart, and maps the oidc spec to dart classes.
+`oidc_core` is written in pure Dart and maps the OIDC spec to Dart classes. It runs on every Dart platform, but it can't open a browser or receive a redirect by itself, so on its own it can't complete a login. For a Flutter app, use [package:oidc](oidc-getting-started.md), which builds on it. For a Dart web app, use [package:oidc_web_core](oidc_web_core.md).
 
-you can check the [CLI example](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_core/example/main.dart), showing how to use this package to implement the auth code flow in a CLI environment.
+The [CLI example](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_core/example/main.dart) shows how to run the authorization code flow in a terminal, using [package:oidc_loopback_listener](oidc_loopback_listener.md) to receive the redirect.
+
+```bash
+dart pub add oidc_core
+```
 
 ## OidcUtils
 
 ### getOpenIdConfigWellKnownUri
 
-you can use this function to append `.well-known/openid-configuration` to any Uri
+Appends `.well-known/openid-configuration` to any `Uri`.
 
 ## OidcReadOnlyStore + OidcStore
 
-The abstract store implementation that needs to be implemented in order to have a persistent session.
+The interface you implement to persist a session. The manager uses it to store state, tokens and similar data.
 
-we use this to store state, tokens, etc...
-
-this was inspired by [oidc-client-ts](https://github.com/authts/oidc-client-ts/blob/main/src/StateStore.ts), but we have further improved this by adding the concept of namespaces.
-
-So instead of having to maintain `n` stores, you only need one smart store, that is able to decide where to store things based on namespace.
+It is inspired by [oidc-client-ts](https://github.com/authts/oidc-client-ts/blob/main/src/StateStore.ts), with one addition: namespaces. Instead of maintaining several stores, you write one store that decides where to put each value based on its namespace.
 
 ### OidcStoreNamespace
 
-this is an enum that contains all the possible namespaces
+An enum with all the namespaces:
 
 - `session`: Stores ephemeral information, such as the current state id and nonce.
 - `state`: Stores states, this maps state id to state data.
@@ -32,21 +36,16 @@ this is an enum that contains all the possible namespaces
 - `discoveryDocument`: caches discovery documents.
 - `secureTokens`: stores sensitive tokens, like `access_token` and `id_token`.
 
-!!! info Considerations for web
-
-    On the web platform, since we use an external `redirect.html` page, implementations of the store MUST match the used page.
-
-    we made a default implementation in [package:oidc_default_store](oidc_default_store.md) and [package:oidc_web_core](oidc_web_store.md), which matches the `redirect.html` page provided in our examples.
+!!! info "Web"
+    On web, the external `redirect.html` page reads and writes the store directly, so a custom store must use the same keys and locations as that page. [OidcDefaultStore](oidc_default_store.md) and [OidcWebStore](oidc_web_store.md) both do.
 
 ### OidcMemoryStore
 
-A simple implementation of `OidcStore`, used mainly on CLI apps and for testing.
-
-It stores everything in memory, and doesn't persist anything.
+An `OidcStore` that keeps everything in memory and persists nothing. Use it in CLI apps and tests. See [OidcMemoryStore](oidc_memory_store.md).
 
 ## OidcUserManagerBase
 
-An abstract class containing all the base logic needed to implement oidc spec and maintain a user, regardless of platform.
+An abstract class with the platform-independent logic for running the flows and maintaining a user. A subclass supplies the platform parts, such as opening a browser.
 
 Example implementations:
 
@@ -57,7 +56,7 @@ Example implementations:
 
 ## OidcEvent
 
-The base class for all events, this contains an `at` property that stores when the event occurred.
+The base class for all events. Its `at` property records when the event occurred.
 
 ### OidcPreLogoutEvent
 
@@ -69,17 +68,16 @@ Occurs after an RP-initiated `logout()` when session management is enabled, the 
 
 ## OidcPkcePair
 
-you can use this to generate PKCE key pairs.
+Generates PKCE key pairs.
 
 ## OidcConstants_*
 
-A set of classes that map the oauth + openid connect constants to compile time constants for easier usage.
+Classes that map OAuth and OpenID Connect constants to compile-time constants.
 
 
 ## OidcToken
 
-A serializable token.
-This contains information about the `access_token`/`id_token` that was received from the `/token` endpoint.
+A serializable token. It holds the `access_token`, `id_token` and related values received from the token endpoint.
 
 Token properties are:
 
@@ -92,32 +90,32 @@ Token properties are:
 - `refreshToken`: the issued refresh token. If available, we use this to request new access tokens once they expire.
 - `extra`: extra values to extend the token.
 
-The only thing required to create a token is its `creationTime`.
+Only `creationTime` is required to create a token.
 
-to create a token, you can use one of the following:
+Create a token with one of these:
 
 - `fromJson`: to deserialize a token that was serialized using `toJson`
 - `fromResponse`: to create a token from a raw `OidcTokenResponse` that you get from the `/token` endpoint.
 
-There are also some useful methods that the token provides:
+Tokens also provide these methods:
 
 - `calculateExpiresAt`: calculates the exact datetime for the token to expire. This is calculated as `creationTime + expiresIn`.
 - `calculateExpiresInFromNow`: calculates how much time left from now, for the token to expire, you can also override `now` and `creationTime` if you want. This is calculated as `expiresAt - now`.
 - `isAccessTokenAboutToExpire`: determine if the access token is about to expire, with an optional `tolerance` parameter (defaults to 1 minute). you can also override the `now` and `creationTime` parameters.
-- `isAccessTokenExpired`: determine if the access token has expired. This simply calls `isAccessTokenAboutToExpire` with `tolerance: Duration.zero`
+- `isAccessTokenExpired`: determine if the access token has expired. It calls `isAccessTokenAboutToExpire` with `tolerance: Duration.zero`
 - `toJson`: used to serialize the token into json.
 
 
 ## OidcUser
 
-A wrapper around `OidcToken` that requires the existence of `id_token` to understand information about the user; thus implementing the OIDC spec.
+A wrapper around `OidcToken` that requires an `id_token`, so it can describe the user.
 
-to create a user, you should call `fromIdToken` which takes the following parameters:
+Create a user with `fromIdToken`, which takes these parameters:
 
 - `OidcToken token`: the source token, this MUST contain `idToken`.
 - `keystore`: the store that contains information about the public json web keys. When provided, signature
-  verification is **always strict** (fail-closed) — an id_token whose signature cannot be verified throws;
-  there is no opt-out. When omitted, the id_token is parsed but left unverified.
+  verification is always strict (fail-closed): an id_token whose signature cannot be verified throws,
+  and there is no opt-out. When omitted, the id_token is parsed but left unverified.
 
     !!! Info "Key rotation"
         A `kid` absent from the currently-loaded JWKS triggers one rate-limited, cache-busting JWKS refetch
@@ -127,7 +125,7 @@ to create a user, you should call `fromIdToken` which takes the following parame
     !!! Warning "HS256 id_tokens"
         Some OPs (e.g. Auth0, for confidential clients by default) sign id_tokens with the symmetric `HS256`
         algorithm, keyed by the client secret rather than a JWKS-published key. Verifying these requires an
-        `oct` key derived from the client secret to be present in `keystore` — `OidcUserManagerBase.init()`
+        `oct` key derived from the client secret to be present in `keystore`. `OidcUserManagerBase.init()`
         does this automatically when `clientCredentials` carries a `clientSecret`. Calling `fromIdToken`
         directly (bypassing the manager) must add that key itself.
 - `attributes`: extra attributes to put with the user for customization.
@@ -135,13 +133,11 @@ to create a user, you should call `fromIdToken` which takes the following parame
 
 ### Changing user properties
 
-since the `OidcUser` is immutable, you need to create a new instance of it if you want to change its properties.
-
-this is done using these functions:
+`OidcUser` is immutable, so changing a property means creating a new instance. Use these methods:
 
 - `withUserInfo`: changes the response of the `/userinfo` endpoint.
 - `replaceToken`: replaces the token that identifies the user with a new token, while leaving everything else.
-    this is used in refresh token rotation to change the latest token the user has.
+    Refresh token rotation uses this to swap in the latest token.
 - `setAttributes`: merges input attributes with existing attributes.
 - `clearAttributes`: removes all attributes.
 
@@ -196,7 +192,7 @@ user in with that session (by refreshing it, or by cache-first restoring it), th
 
 ### Migrating from 3.x
 
-These are breaking changes for code that subclasses `OidcUserManagerBase`:
+These are the breaking changes for code that subclasses `OidcUserManagerBase`:
 
 - `validateUser({user, metadata, authorizationCode, maxAge})` is now `validateUser({user, metadata, context})`.
 - `validateAndSaveUser({user, metadata, authorizationCode, maxAge, reactToUserInfoUnauthorized})` is now
@@ -283,7 +279,7 @@ tenant (`https://login.microsoftonline.com/<tenant>/v2.0`), so pinning `expected
 
 Most of the errors thrown by this library are of type `OidcException`.
 
-it contains the following properties:
+It has these properties:
 
 - `message`: a message that describes the error.
 - `errorResponse`: the error response coming from the auth server, if it exists.
@@ -294,21 +290,29 @@ it contains the following properties:
 
 Manages token events.
 
-you can load a token, and the watch its events in the `expiring`/`expired` streams.
+Load a token, then watch its `expiring` and `expired` streams.
+
+## Issuer discovery with WebFinger
+
+`OidcEndpoints.getIssuerViaWebFinger('joe@example.com')` finds the issuer for an identifier such as an email address or account URI ([OpenID Connect Discovery §2](https://openid.net/specs/openid-connect-discovery-1_0.html#IssuerDiscovery)). It normalizes the identifier first (`OidcUtils.normalizeWebFingerIdentifier`), only talks over HTTPS, and filters the `links` by `rel` on the client.
+
+- Resolve the identifier to an issuer first, then pass that issuer to `OidcUserManager`. The manager doesn't run WebFinger for you.
+- Treat the result as a hint. The manager checks that the discovery document's `issuer` matches it.
+- Internationalized host names aren't supported. Convert them to their punycode A-label ([RFC 5891](https://www.rfc-editor.org/rfc/rfc5891)) before calling, or normalization throws.
 
 ## OidcEndpoints
 
-Contains methods that help you implement the OIDC spec yourself.
+Static methods for implementing parts of the OIDC spec yourself. These are the most common:
 
-- `prepareAuthorizationCodeFlowRequest`: this is used to prepare an opinionated authorization code flow request, by creating a PKCE pair and a state parameter.
-- `prepareImplicitFlowRequest`: this is used to prepare an opinionated implicit flow request, by creating a state parameter.
-- `getProviderMetadata`: gets and parses provider metadata from the authorization server's well-known endpoint.
-- `parseAuthorizeResponse`: parses the uri that you get from the authorization flow, and returns useful information.
-- `token`: sends a request to the `/token` endpoint.
-- `userInfo`: sends a request to the `/userinfo` endpoint.
-- `deviceAuthorization`: sends a request to the device authorization endpoint.
-
---- 
+- `prepareAuthorizationCodeFlowRequest`: builds an authorization code request, creating the PKCE pair and the state parameter.
+- `prepareImplicitFlowRequest`: builds an implicit flow request, creating the state parameter.
+- `getProviderMetadata`: fetches and parses provider metadata from the well-known endpoint.
+- `parseAuthorizeResponse`: parses the URI the authorization flow redirected to.
+- `token`: calls the token endpoint.
+- `userInfo`: calls the userinfo endpoint.
+- `deviceAuthorization`: calls the device authorization endpoint.
+- `revokeToken`, `introspect`, `pushAuthorizationRequest`: token revocation, introspection and pushed authorization requests.
+- `registerClient`, `readClientConfiguration`, `updateClientConfiguration`: dynamic client registration.
 
 [package_link]: https://pub.dev/packages/oidc_core
 [package_image]: https://img.shields.io/badge/package-oidc__core-0175C2?logo=dart&logoColor=white
