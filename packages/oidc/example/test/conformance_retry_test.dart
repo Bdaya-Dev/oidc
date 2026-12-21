@@ -115,6 +115,51 @@ void main() {
     });
   });
 
+  group('non-idempotent requests (POST)', () {
+    test('retries connectionError and connectionTimeout', () {
+      for (final type in [
+        DioExceptionType.connectionError,
+        DioExceptionType.connectionTimeout,
+      ]) {
+        expect(
+          isRetryableConformanceTransportError(_dioError(type), method: 'POST'),
+          isTrue,
+        );
+      }
+    });
+
+    test('does not retry receiveTimeout or a 502/503/504', () {
+      expect(
+        isRetryableConformanceTransportError(
+          _dioError(DioExceptionType.receiveTimeout),
+          method: 'POST',
+        ),
+        isFalse,
+      );
+      for (final status in [502, 503, 504]) {
+        expect(
+          isRetryableConformanceTransportError(
+            _dioError(DioExceptionType.badResponse, status: status),
+            method: 'POST',
+          ),
+          isFalse,
+        );
+      }
+    });
+
+    test('GET and DELETE keep the full rule', () {
+      for (final method in ['GET', 'DELETE']) {
+        expect(
+          isRetryableConformanceTransportError(
+            _dioError(DioExceptionType.badResponse, status: 503),
+            method: method,
+          ),
+          isTrue,
+        );
+      }
+    });
+  });
+
   test('conformanceRetryBackoff doubles from the initial delay', () {
     expect(conformanceRetryBackoff(1), const Duration(seconds: 1));
     expect(conformanceRetryBackoff(2), const Duration(seconds: 2));
@@ -199,6 +244,23 @@ void main() {
       );
       expect(adapterOf(dio).calls, 1);
       expect(logs, isEmpty);
+    });
+
+    test('does not retry a POST that got a 503', () async {
+      final dio = build([503, 200]);
+      await expectLater(
+        dio.post<dynamic>('api/plan'),
+        throwsA(isA<DioException>()),
+      );
+      expect(adapterOf(dio).calls, 1);
+      expect(logs, isEmpty);
+    });
+
+    test('retries a POST after a connection error', () async {
+      final dio = build([DioExceptionType.connectionError, 200]);
+      final response = await dio.post<dynamic>('api/plan');
+      expect(response.statusCode, 200);
+      expect(adapterOf(dio).calls, 2);
     });
 
     test('does not retry a FormData upload', () async {

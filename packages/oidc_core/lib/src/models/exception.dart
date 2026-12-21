@@ -158,3 +158,150 @@ class OidcInteractionRequiredException extends OidcException {
         'error: ${errorResponse?.error}';
   }
 }
+
+/// Thrown by `signInSilent()` on a non-web platform when the session has no
+/// refresh token to renew with.
+///
+/// Only the web can probe the OP session invisibly (a hidden iframe with
+/// `prompt=none`). On Android, iOS, macOS and desktop the same request opens a
+/// Custom Tab, an authentication sheet or a browser window, so a "silent" call
+/// would show the user a browser at an arbitrary moment. By default the
+/// manager therefore opens nothing and throws this instead. Set
+/// [OidcUserManagerSettings.allowVisiblePromptNoneOnNative] to run the visible
+/// `prompt=none` probe anyway.
+///
+/// It subclasses [OidcInteractionRequiredException], so an existing
+/// `on OidcInteractionRequiredException` handler keeps starting an interactive
+/// login. Unlike a real `login_required` answer it never carries an
+/// [errorResponse]: the OP was not asked. Check for this type, or for [code],
+/// to tell "this platform cannot renew silently" apart from "the OP says the
+/// user must sign in again".
+class OidcSilentSignInUnavailableException
+    extends OidcInteractionRequiredException {
+  ///
+  const OidcSilentSignInUnavailableException({
+    super.message =
+        'Silent sign-in is not available on this platform without a refresh '
+        'token; an interactive login is required.',
+    super.extra,
+  });
+
+  /// The stable [code] of this exception.
+  static const String errorCode = 'silent_sign_in_unavailable';
+
+  /// Always [errorCode].
+  String get code => errorCode;
+
+  @override
+  String toString() => 'OidcSilentSignInUnavailableException: $message';
+}
+
+/// Thrown when an interactive browser flow cannot start because another one
+/// holds the platform's single browser surface.
+///
+/// A native platform can show only one authentication browser at a time
+/// (Custom Tab, `ASWebAuthenticationSession`). Flows from different managers
+/// wait for each other in a queue; this exception is raised instead when
+///
+/// * the flow is a `prompt=none` request, which never waits behind or
+///   interrupts an interactive one;
+/// * the manager runs in [OidcInteractiveFlowMode.reject] mode; or
+/// * the flow waited longer than
+///   [OidcUserManagerSettings.interactiveFlowMaxWait].
+///
+/// It is not an [OidcInteractionRequiredException]: the user does not need to
+/// sign in again, the call can simply be retried once the other flow ends.
+class OidcInteractionInProgressException extends OidcException {
+  ///
+  const OidcInteractionInProgressException({
+    String message =
+        'Another interactive browser flow is in progress; this one could not '
+        'start.',
+    this.blockingOwnerId,
+    super.extra,
+  }) : super(message);
+
+  /// The stable [code] of this exception.
+  static const String errorCode = 'interaction_in_progress';
+
+  /// Always [errorCode].
+  String get code => errorCode;
+
+  /// The owner (usually the [OidcUserManagerBase.interactionOwnerId]) of the
+  /// flow that held the browser, when known. `null` for a flow started without
+  /// an owner, or when the platform could not tell.
+  final String? blockingOwnerId;
+
+  @override
+  String toString() =>
+      'OidcInteractionInProgressException: $message '
+      '(blocking owner: $blockingOwnerId)';
+}
+
+/// Thrown to a flow that another owner's flow pre-empted.
+///
+/// Only a manager running in [OidcInteractiveFlowMode.supersede] mode
+/// pre-empts other managers' flows. A manager that starts a new flow while its
+/// own previous one is still open replaces that flow, and the old call returns
+/// `null` instead (the caller asked for it).
+///
+/// The native plugins also report this (`SUPERSEDED`) if a second native call
+/// ever reaches them while one is still in flight.
+class OidcInteractionSupersededException extends OidcException {
+  ///
+  const OidcInteractionSupersededException({
+    String message =
+        'This interactive browser flow was ended because another flow took '
+        'over the browser.',
+    this.supersedingOwnerId,
+    super.extra,
+    super.internalException,
+    super.internalStackTrace,
+  }) : super(message);
+
+  /// The stable [code] of this exception.
+  static const String errorCode = 'interaction_superseded';
+
+  /// Always [errorCode].
+  String get code => errorCode;
+
+  /// The owner of the flow that took over, when known.
+  final String? supersedingOwnerId;
+
+  @override
+  String toString() =>
+      'OidcInteractionSupersededException: $message '
+      '(superseded by: $supersedingOwnerId)';
+}
+
+/// Thrown when an interactive browser flow hit its configured timeout (for
+/// example `flowTimeoutSeconds` on Android, iOS and macOS) before the browser
+/// returned a redirect.
+///
+/// A user who closes the browser still ends the flow with a `null` result;
+/// this exception exists so that a timeout is not mistaken for that.
+class OidcFlowTimeoutException extends OidcException {
+  ///
+  const OidcFlowTimeoutException({
+    String message =
+        'The interactive browser flow timed out before a redirect arrived.',
+    this.timeout,
+    super.extra,
+    super.internalException,
+    super.internalStackTrace,
+  }) : super(message);
+
+  /// The stable [code] of this exception.
+  static const String errorCode = 'flow_timeout';
+
+  /// Always [errorCode].
+  String get code => errorCode;
+
+  /// The timeout that expired, when known.
+  final Duration? timeout;
+
+  @override
+  String toString() =>
+      'OidcFlowTimeoutException: $message'
+      '${timeout == null ? '' : ' (after $timeout)'}';
+}

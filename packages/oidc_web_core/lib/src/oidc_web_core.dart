@@ -26,6 +26,36 @@ class OidcWebCore {
   /// monitor's iframe stays individually identifiable in devtools.
   static int _nextSessionMonitorIframeId = 0;
 
+  /// Suffix source for per-flow popup window names and silent-renew iframe
+  /// ids. Several managers (one per identity provider) can run flows at once;
+  /// a shared name/id would make the second flow renavigate the first one's
+  /// popup, or delete its iframe.
+  static int _nextFlowId = 0;
+
+  /// The browser flows that are waiting for a redirect right now, so
+  /// [cancelInteraction] can end one from the app.
+  static final List<_WebFlow> _openFlows = [];
+
+  /// Ends every open flow started for [ownerId] (an
+  /// `OidcUserManager.interactionOwnerId`): its auth window or tab is closed,
+  /// or its hidden iframe removed, and the pending call completes with `null`,
+  /// as if the user had closed the window. Flows of other owners are not
+  /// touched. Does nothing when [ownerId] has no open flow.
+  Future<void> cancelInteraction(String ownerId) async {
+    for (final flow in _openFlows.toList()) {
+      if (flow.ownerId == ownerId) {
+        flow.cancel();
+      }
+    }
+  }
+
+  /// Ends every open flow, whoever started it. See [cancelInteraction].
+  Future<void> cancelAllInteractions() async {
+    for (final flow in _openFlows.toList()) {
+      flow.cancel();
+    }
+  }
+
   /// Version of the structured redirect wire protocol understood by this
   /// consumer and emitted by the bundled `redirect.html` template.
   ///
@@ -146,10 +176,6 @@ class OidcWebCore {
     required String iframeId,
     bool appendToDocument = true,
   }) {
-    final prev = window.document.getElementById(iframeId);
-    if (prev != null) {
-      prev.remove();
-    }
     final res = (window.document.createElement('iframe') as HTMLIFrameElement)
       ..id = iframeId
       ..width = '0'
@@ -173,6 +199,16 @@ class OidcWebCore {
   }) async {
     final channel = BroadcastChannel(options.broadcastChannel);
     final c = Completer<Uri>();
+    // A cancelled flow completes `c` with this marker, and returns null.
+    final cancelledMarker = Uri();
+    final openFlow = _WebFlow(
+      ownerId: OidcInteractiveFlowContext.of(preparationResult)?.ownerId,
+      cancel: () {
+        if (!c.isCompleted) {
+          c.complete(cancelledMarker);
+        }
+      },
+    );
     Timer? preparedWindowClosedTimer;
     var canDetectPreparedWindowClosure = false;
 
@@ -234,6 +270,9 @@ class OidcWebCore {
 
     channel.onmessage = eventFunction.toJS;
     final preparedWindow = preparationResult[_webWindowKey] as Window?;
+    // Registered only once nothing above can throw, so the finally below always
+    // pairs with it.
+    _openFlows.add(openFlow);
     try {
       //first prepare
       switch (options.navigationMode) {
@@ -310,10 +349,14 @@ class OidcWebCore {
                       // string, which is how 0/75 conformance modules failed
                       // for a whole investigation without naming a cause.
                       final windowState = describeAuthWindow(preparedWindow);
-                      throw OidcException(
-                        'The authentication flow timed out after '
-                        '$flowTimeout seconds without a redirect. '
-                        '$windowState.',
+                      // OidcFlowTimeoutException (an OidcException), so a
+                      // timeout reads the same on every platform.
+                      throw OidcFlowTimeoutException(
+                        message:
+                            'The authentication flow timed out after '
+                            '$flowTimeout seconds without a redirect. '
+                            '$windowState.',
+                        timeout: Duration(seconds: flowTimeout),
                         extra: {
                           'reason': 'flow_timeout',
                           'auth_window': windowState,
@@ -330,24 +373,29 @@ class OidcWebCore {
               preparedWindow.close();
             }
           }
-          return res;
+          return identical(res, cancelledMarker) ? null : res;
 
         case OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame:
-          const iframeId = 'oidc-redirect-iframe';
-          final iframe = _createHiddenIframe(iframeId: iframeId)
-            ..src = uri.toString();
+          final iframe = _createHiddenIframe(
+            iframeId: 'oidc-redirect-iframe-${_nextFlowId++}',
+          )..src = uri.toString();
           final emptyUri = Uri();
-          final res = await c.future.timeout(
-            options.hiddenIframeTimeout,
-            onTimeout: () => emptyUri,
-          );
-          iframe.remove();
-          if (res == emptyUri) {
+          final Uri res;
+          try {
+            res = await c.future.timeout(
+              options.hiddenIframeTimeout,
+              onTimeout: () => emptyUri,
+            );
+          } finally {
+            iframe.remove();
+          }
+          if (res == emptyUri || identical(res, cancelledMarker)) {
             return null;
           }
           return res;
       }
     } finally {
+      _openFlows.remove(openFlow);
       preparedWindowClosedTimer?.cancel();
       channel.close();
     }
@@ -361,7 +409,7 @@ class OidcWebCore {
       ),
       OidcPlatformSpecificOptions_Web_NavigationMode.popup => window.open(
         '',
-        'oidc_auth_popup',
+        'oidc_auth_popup_${_nextFlowId++}',
         _calculatePopupOptions(options),
       ),
       _ => null,
@@ -756,4 +804,12 @@ class OidcWebCore {
     );
     return sc.stream;
   }
+}
+
+/// One browser flow waiting for its redirect; see `OidcWebCore.cancelInteraction`.
+class _WebFlow {
+  _WebFlow({required this.ownerId, required this.cancel});
+
+  final String? ownerId;
+  final void Function() cancel;
 }

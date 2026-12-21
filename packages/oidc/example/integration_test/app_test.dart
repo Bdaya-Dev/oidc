@@ -9,6 +9,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:oidc_example/main.dart' as example;
 
 import 'shared_e2e.dart';
+import 'shared_lifecycle_e2e.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -25,6 +26,14 @@ void main() {
     } else {
       testWidgets('OIDC Conformance: Basic RP', (tester) async {
         await runOidcConformanceTest(() async {
+          example.main();
+          await tester.pumpAndSettle();
+        });
+      });
+
+      // Several managers at once; see shared_lifecycle_e2e.dart.
+      testWidgets('OIDC Lifecycle: multiple managers', (tester) async {
+        await runLifecycleConformanceTest(() async {
           example.main();
           await tester.pumpAndSettle();
         });

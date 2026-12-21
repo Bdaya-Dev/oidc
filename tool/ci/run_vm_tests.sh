@@ -52,8 +52,12 @@ for pkg in "$@"; do
   start="$(date +%s)"
   (
     cd "$dir" || exit 97
-    timeout -k 10 "$per_package_timeout" \
-      /usr/bin/time -f "[time] $pkg %e s wall, %M KB max RSS (largest process)" \
+    # `timeout` wraps `dart` itself, not /usr/bin/time: wrapped the other way
+    # round, the TERM goes to `time`, and `dart test` (which handles SIGTERM)
+    # can outlive it as an orphan competing with the next package. -k escalates
+    # to KILL if `dart` ignores the TERM.
+    /usr/bin/time -f "[time] $pkg %e s wall, %M KB max RSS (largest process)" \
+      timeout -k 10 "$per_package_timeout" \
       dart test "${coverage_args[@]}" --chain-stack-traces
   )
   rc=$?
@@ -61,8 +65,10 @@ for pkg in "$@"; do
   echo "::endgroup::"
   summary+=("$pkg rc=$rc ${elapsed}s")
   if [ "$rc" -ne 0 ]; then
-    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-      echo "::error::packages/$pkg timed out after ${per_package_timeout}s (rc=$rc)"
+    if [ "$rc" -eq 124 ]; then
+      echo "::error::packages/$pkg timed out after ${per_package_timeout}s (rc=124)"
+    elif [ "$rc" -eq 137 ]; then
+      echo "::error::packages/$pkg was killed (rc=137): ignored the timeout TERM and got KILL, or was OOM-killed"
     else
       echo "::error::packages/$pkg failed (rc=$rc)"
     fi

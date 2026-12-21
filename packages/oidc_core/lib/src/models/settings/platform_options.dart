@@ -317,7 +317,9 @@ class OidcNativeOptionsAndroid implements OidcPlatformOptionsMarker {
   final bool allowInsecureConnections;
 
   /// Maximum seconds the native browser flow may wait for a redirect before
-  /// auto-cancelling with `USER_CANCELLED`.
+  /// it is ended. The call then throws `OidcFlowTimeoutException` (native code
+  /// `TIMEOUT`), so a timeout is not mistaken for the user closing the
+  /// browser, which still returns `null`.
   ///
   /// `null` (default) means no timeout — the flow waits until the user
   /// dismisses the browser or a redirect arrives. Set a value for headless CI
@@ -410,7 +412,9 @@ class OidcNativeOptionsApple implements OidcPlatformOptionsMarker {
   final Map<String, dynamic> rawSessionOptions;
 
   /// Maximum seconds the native `ASWebAuthenticationSession` flow may wait for a
-  /// redirect before auto-cancelling with `USER_CANCELLED`.
+  /// redirect before it is ended. The call then throws
+  /// `OidcFlowTimeoutException` (native code `TIMEOUT`), so a timeout is not
+  /// mistaken for the user closing the sheet, which still returns `null`.
   ///
   /// `null` (default) means no timeout — the flow waits until the user dismisses
   /// the browser or a redirect arrives. Set a finite value for headless CI /

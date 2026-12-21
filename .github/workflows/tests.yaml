@@ -92,13 +92,14 @@ jobs:
   unit_core:
     name: unit_core (${{ matrix.sdk }}, ${{ matrix.group }})
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     # Three legs per SDK, each running its packages serially (one `dart test`
     # at a time) so no two coverage-collecting VMs ever compete for the
     # 4-core / 16 GB runner. Baseline (run 50758320193, melos exec -c 2: peak 5.0-5.2 GB used of 16 GB, >=10.8 GB always free, 4m VM step) and
     # after numbers are in PR #529. `packages` must together cover every
-    # pure-Dart package with a test/ directory: the guard step below fails the
-    # leg that owns format/analyze if one is missing from every group.
+    # pure-Dart package with a test/ directory. The guard step below compares
+    # melos's package list with ALL_VM_GROUPS (a hand-kept list: keep it in
+    # sync with `packages` here); it catches a new package nobody listed.
     strategy:
       fail-fast: false
       matrix:
@@ -143,6 +144,9 @@ jobs:
             echo "::error::unit_core groups are out of date: add the new/removed package to the matrix and ALL_VM_GROUPS"
             exit 1
           fi
+      - name: "[Verify step] Artifact scrubber self-test"
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py
       # A plain loop with a per-package `timeout`, not `melos exec`: a dropped
       # VM-service websocket used to leave melos's exec wrapper hanging until
       # the step bound after every package had finished, hiding the other
@@ -150,7 +154,9 @@ jobs:
       # end naming the packages that failed. It also prints per-package wall
       # time and the peak memory over the run.
       - name: "[Verify step] Test Dart packages [VM]"
-        timeout-minutes: 15
+        # 3 packages x the 480s per-package bound = 24m worst case on the
+        # crypto leg; normal runs take 1.5-3m.
+        timeout-minutes: 30
         run: bash tool/ci/run_vm_tests.sh ${{ matrix.packages }}
       - name: "[Coverage] Format VM coverage for each package"
         if: ${{ matrix.sdk == 'stable' }}
@@ -829,6 +835,14 @@ jobs:
         # locked-down adb does not accept the runner's key under this job's
         # relocated ANDROID_SDK_HOME, and the AVD never finishes booting.
         target: [google_apis]
+        include:
+          # Android 15 (API 35). The basic shard holds the lifecycle scenarios
+          # (cancel, dismiss and the queued hand-over), which depend on how the
+          # system treats background activity starts and Custom Tab relaunches.
+          - shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
     defaults:
       run:
         working-directory: packages/oidc/example
@@ -900,9 +914,10 @@ jobs:
       # shared runner IPs hit it too often (run 50671596287). Gradle's own
       # kotlin-stdlib resolution failed the same way (run 50677926981).
       # setup-gradle above caches ~/.gradle/caches; these two cover what it
-      # does not. Restore and save are split so a run whose later steps fail
-      # still saves what the unit-test step downloaded. The save sits right
-      # after the unit-test step, which has to succeed for the jars to be whole.
+      # does not store (the Robolectric jars in ~/.m2; setup-gradle also keeps
+      # its own copy of the wrapper distribution). Restore and save are split
+      # so the save can sit right after the unit-test step, which has to
+      # succeed for the jars to be whole.
       - name: Restore Gradle wrapper and Maven (Robolectric) caches
         id: android-deps-cache
         uses: actions/cache/restore@v6
@@ -926,8 +941,12 @@ jobs:
           flutter build apk --config-only
           cd android
           ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests
+      # Saved only from main and only by the basic shard, like setup-gradle's
+      # own cache above: PR-scoped saves are not shared with other PRs, and
+      # they push main's large Flutter caches out of the repository quota.
+      # PR runs restore main's entry.
       - name: Save Gradle wrapper and Maven (Robolectric) caches
-        if: steps.android-deps-cache.outputs.cache-hit != 'true'
+        if: steps.android-deps-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
         uses: actions/cache/save@v6
         with:
           path: |
@@ -1136,8 +1155,18 @@ jobs:
       # Same role as the iOS diagnostics artifact: the patrol log, the full
       # logcat (where the Dart exception and stack live) and gradle's own
       # per-test report, kept whether the run passed or not.
-      - name: Upload Android diagnostics
+      - name: "[Security] Scrub secrets before: Upload Android diagnostics"
+        id: scrub_1
         if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/patrol-android.log
+            packages/oidc/example/logcat-android.txt
+            packages/oidc/example/build/app/reports/androidTests/**/*.html
+      - name: Upload Android diagnostics
+        if: always() && steps.scrub_1.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: android-${{ matrix.shard }}-diagnostics
@@ -1146,6 +1175,13 @@ jobs:
             packages/oidc/example/logcat-android.txt
             packages/oidc/example/build/app/reports/androidTests/**/*.html
           if-no-files-found: warn
+      - name: "[Security] Scrub secrets before: Upload Coverage Report"
+        id: scrub_2
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/coverage/android-${{ matrix.shard }}-coverage.info
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
         with:
@@ -1478,8 +1514,19 @@ jobs:
       # Per-shard name: this job is sharded 2 ways (see the job comment
       # above), and actions/upload-artifact requires unique artifact names
       # within one workflow run.
-      - name: Upload iOS diagnostics
+      - name: "[Security] Scrub secrets before: Upload iOS diagnostics"
+        id: scrub_3
         if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            ${{ runner.temp }}/simlog/*.log.gz
+            ${{ runner.temp }}/simlog/metrics.txt
+            ${{ runner.temp }}/simlog/final.png
+            ${{ runner.temp }}/simlog/screen.mp4
+      - name: Upload iOS diagnostics
+        if: always() && steps.scrub_3.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: ios-${{ matrix.shard }}-diagnostics
@@ -1497,6 +1544,13 @@ jobs:
       - name: Run flutter doctor
         if: failure()
         run: flutter doctor -v
+      - name: "[Security] Scrub secrets before: Upload Coverage Report"
+        id: scrub_4
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/coverage/ios-${{ matrix.shard }}-coverage.info
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
         with:
@@ -1737,8 +1791,18 @@ jobs:
       # cleanup", and Playwright's own HTML report -- the one artifact that
       # names the tests it killed on timeout, which patrol's summary cannot --
       # died with the runner.
-      - name: Upload Web Test Diagnostics
+      - name: "[Security] Scrub secrets before: Upload Web Test Diagnostics"
+        id: scrub_5
         if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/patrol-web.log
+            packages/oidc/example/playwright-report
+            packages/oidc/example/test-results
+      - name: Upload Web Test Diagnostics
+        if: always() && steps.scrub_5.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: web-test-diagnostics
@@ -1749,6 +1813,13 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
 
+      - name: "[Security] Scrub secrets before: Upload Coverage Report"
+        id: scrub_6
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/coverage/web-coverage.info
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
         with:
@@ -1817,8 +1888,24 @@ jobs:
             -d macos --coverage-path coverage/macos-offline-coverage.info \
             --dart-define=CI=true --dart-define=OIDC_CONFORMANCE_TOKEN=${{env.OIDC_CONFORMANCE_TOKEN}} \
             -r expanded
+
+          # Several managers sharing one fixed loopback port, through the
+          # opt-in OidcAppleNavigationMode.loopbackSystemBrowser (the default
+          # mode never touches the loopback listener).
+          flutter test integration_test/desktop_shared_port_test.dart \
+            --coverage --branch-coverage --coverage-package "^(oidc|jose_plus|x509_plus|crypto_keys_plus)" \
+            -d macos --coverage-path coverage/macos-shared-port-coverage.info \
+            --dart-define=CI=true --dart-define=OIDC_CONFORMANCE_TOKEN=${{env.OIDC_CONFORMANCE_TOKEN}} \
+            -r expanded
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+      - name: "[Security] Scrub secrets before: Upload Coverage Report"
+        id: scrub_7
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/coverage/macos-*-coverage.info
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
         with:
@@ -1889,6 +1976,13 @@ jobs:
             --dart-define=CONFORMANCE_SHARD=${{ matrix.shard }} \
             --dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN
           cp coverage/patrol_lcov.info "coverage/linux-${{ matrix.shard }}-coverage.info"
+      - name: "[Security] Scrub secrets before: Upload Coverage Report"
+        id: scrub_8
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/coverage/linux-${{ matrix.shard }}-coverage.info
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
         with:
@@ -1896,6 +1990,13 @@ jobs:
           path: packages/oidc/example/coverage/linux-${{ matrix.shard }}-coverage.info
           include-hidden-files: true
           if-no-files-found: error
+      - name: "[Security] Scrub secrets before: Upload Conformance Logs"
+        id: scrub_9
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/client-logs/final.zip
       - name: Upload Conformance Logs
         uses: actions/upload-artifact@v7
         with:
@@ -1953,6 +2054,13 @@ jobs:
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
         shell: bash
+      - name: "[Security] Scrub secrets before: Upload Coverage Report"
+        id: scrub_10
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/coverage/windows-${{ matrix.shard }}-coverage.info
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
         with:

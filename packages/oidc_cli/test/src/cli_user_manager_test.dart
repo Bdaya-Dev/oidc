@@ -226,11 +226,13 @@ void main() {
             printFunction: (uri) async {},
           ),
           throwsA(
-            isA<OidcException>().having(
-              (e) => e.message,
-              'message',
-              contains('timed out'),
-            ),
+            isA<OidcFlowTimeoutException>()
+                .having((e) => e.message, 'message', contains('timed out'))
+                .having(
+                  (e) => e.timeout,
+                  'timeout',
+                  const Duration(seconds: 1),
+                ),
           ),
         );
 

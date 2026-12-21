@@ -11,6 +11,18 @@ class OidcFlutter {
   static Stream<OidcNativeBrowserEvent> nativeBrowserEvents() =>
       _platform.nativeBrowserEvents();
 
+  /// Cancels the running and queued interactive browser flows of [ownerId]
+  /// (an [OidcUserManagerBase.interactionOwnerId]); their calls return `null`.
+  /// Prefer [OidcUserManagerBase.cancelInteraction] on the manager itself.
+  static Future<void> cancelInteraction(String ownerId) =>
+      _platform.cancelInteraction(ownerId);
+
+  /// Cancels every running and queued interactive browser flow, whichever
+  /// manager started it, and closes the native browser session. Their calls
+  /// return `null`.
+  static Future<void> cancelAllInteractions() =>
+      _platform.cancelAllInteractions();
+
   /// Returns a stream that creates a hidden iframe every time you listen to it.
   ///
   /// The hidden iframe starts listening to session status if it's supported.

@@ -9,6 +9,7 @@ import 'package:oidc_example/app_state.dart' as app_state;
 import 'package:oidc_example/pages/add_manager_dialog.dart';
 import 'package:oidc_example/pages/auth.dart';
 import 'package:oidc_example/pages/home.dart';
+import 'package:oidc_example/pages/managers_page.dart';
 import 'package:oidc_example/pages/secret_page.dart';
 
 // you must run this app with --web-port 22433
@@ -129,6 +130,14 @@ void main() {
                               },
                             ),
                             ListTile(
+                              leading: const Icon(Icons.groups),
+                              title: const Text('Multiple managers'),
+                              onTap: () {
+                                context.go('/managers');
+                                Navigator.pop(context);
+                              },
+                            ),
+                            ListTile(
                               leading: const Icon(Icons.login),
                               title: const Text('Login'),
                               onTap: () {
@@ -151,6 +160,10 @@ void main() {
                 GoRoute(
                   path: '/',
                   builder: (context, state) => const HomePage(),
+                ),
+                GoRoute(
+                  path: '/managers',
+                  builder: (context, state) => const ManagersPage(),
                 ),
                 GoRoute(
                   path: '/secret-route',
