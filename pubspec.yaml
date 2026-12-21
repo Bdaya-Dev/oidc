@@ -147,7 +147,7 @@ melos:
         if [ "$TARGET_DART_SDK" = "min" ]; then
           melos exec -c 2 --no-flutter --dir-exists=test --ignore="*web*" -- "dart test --chain-stack-traces"
         else
-          melos exec -c 2 --no-flutter --dir-exists=test --ignore="*web*" -- "dart test --coverage=coverage/vm --chain-stack-traces"
+          melos exec -c 2 --no-flutter --dir-exists=test --ignore="*web*" -- "/usr/bin/time -f '[time] %e s wall, %M KB maxrss' dart test --coverage=coverage/vm --chain-stack-traces"
         fi
     test:web:
       name: Dart Web tests

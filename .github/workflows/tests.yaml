@@ -123,9 +123,22 @@ jobs:
       # which reaches the per-package `dart test` children; --foreground
       # would signal melos alone. Normal runs take well under 4 minutes.
       # The step timeout-minutes is a backstop.
+      # BASELINE MEASUREMENT (temporary): same command as before, plus a
+      # `free -m` sampler. Per-package wall time and max RSS come from the
+      # `[time]` lines (see the pubspec test:vm script).
+      - name: "[Measure] start memory sampler (baseline)"
+        run: |
+          nohup bash -c 'while true; do echo "$(date +%s) $(free -m | awk "/Mem:/{print \$3, \$7}")"; sleep 2; done' > "$RUNNER_TEMP/mem.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/mem.pid"
+          nproc; free -m; command -v /usr/bin/time
       - name: "[Verify step] Test Dart packages [VM]"
         timeout-minutes: 12
         run: timeout -k 10 600 melos run test:vm
+      - name: "[Measure] baseline memory summary"
+        if: always()
+        run: |
+          kill "$(cat "$RUNNER_TEMP/mem.pid")"
+          awk '{ if ($2>m) m=$2; if (n==0||$3<a) a=$3; n++ } END { print "[mem] samples=" n " peak_used_MB=" m " min_available_MB=" a }' "$RUNNER_TEMP/mem.log"
       - name: "[Coverage] Format VM coverage for each package"
         if: ${{ matrix.sdk == 'stable' }}
         run: |
