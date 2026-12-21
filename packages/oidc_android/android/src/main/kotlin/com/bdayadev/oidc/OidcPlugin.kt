@@ -195,7 +195,21 @@ class OidcPlugin :
         callback: (Result<String?>) -> Unit,
     ) = startFlow(url, redirectUri, options, callback)
 
-    override fun cancel() = finishWithCancel()
+    override fun cancel() {
+        val hadFlow = pendingCallback != null
+        finishWithCancel()
+        if (hadFlow) {
+            // Nobody closed the browser, so close it here, the way a redirect
+            // does. Without this the tab keeps covering the app, the app never
+            // resumes, and the next queued flow waits for the user to close a
+            // tab they no longer care about.
+            //
+            // The relaunch resumes the host; that resume is ours, not a closed
+            // tab, so it must not cancel a flow started before it lands.
+            hostLeft = false
+            dismissBrowser()
+        }
+    }
     // endregion
 
     private fun startFlow(
@@ -568,16 +582,23 @@ class OidcPlugin :
      * instead of recreating it, so the Flutter engine and its widget state
      * survive.
      *
-     * Only the intent-filter path needs this. Auth Tab closes its own tab when
-     * it returns the Activity Result.
+     * The intent-filter path needs this after a redirect, and [cancel] uses it on
+     * both paths: an Auth Tab that the app ends itself is popped the same way,
+     * and its late RESULT_CANCELED finds no pending flow ([handleAuthResult]).
+     * Auth Tab closes its own tab when it returns an Activity Result.
      */
     private fun dismissBrowser() {
         val host = activity ?: return
-        host.startActivity(
-            Intent(host, host.javaClass).addFlags(
-                Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
-            ),
-        )
+        try {
+            host.startActivity(
+                Intent(host, host.javaClass).addFlags(
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                ),
+            )
+        } catch (_: RuntimeException) {
+            // The system may refuse to start the host from the background. The
+            // flow is already resolved; the tab stays until the user leaves it.
+        }
     }
 
     /** Handles the Auth Tab [AuthTabIntent.AuthResult] on the main thread. */

@@ -206,8 +206,15 @@ abstract class OidcUserManagerBase {
   /// [loginAuthorizationCodeFlow] or [logout]) end with a `null` result, as if
   /// the user had closed the browser. Flows of other managers are not touched.
   ///
-  /// Does nothing when no flow of this manager is open, or on platforms
-  /// without a native browser queue.
+  /// What is closed depends on the platform:
+  ///  * Android, iOS and macOS: the browser session. On Android the Custom Tab
+  ///    or Auth Tab is dismissed by bringing the app back to the front, so a
+  ///    flow queued behind it starts without the user closing a stale tab.
+  ///  * Linux and Windows (and macOS in loopback mode): the flow's loopback
+  ///    listener. The browser tab the app opened stays open.
+  ///  * Web: the flow's popup, tab or hidden iframe.
+  ///
+  /// Does nothing when no flow of this manager is open.
   Future<void> cancelInteraction() =>
       cancelPlatformInteraction(interactionOwnerId);
 

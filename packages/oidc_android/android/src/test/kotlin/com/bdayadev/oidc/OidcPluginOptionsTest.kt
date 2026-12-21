@@ -271,6 +271,33 @@ class OidcPluginOptionsTest {
     }
 
     @Test
+    fun `cancel dismisses an Auth Tab the same way`() {
+        val componentPlugin = OidcPlugin()
+        val componentActivity =
+            Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        val binding = mock(ActivityPluginBinding::class.java)
+        `when`(binding.activity).thenReturn(componentActivity)
+        componentPlugin.onAttachedToActivity(binding)
+        val results = mutableListOf<Result<String?>>()
+        componentPlugin.authorize(
+            "https://op.example.com/authorize",
+            "com.example.app://callback",
+            "com.example.app",
+            emptyMap(),
+        ) { results.add(it) }
+        // Drain whatever the Auth Tab launch started.
+        while (shadowOf(componentActivity).nextStartedActivity != null) { /* drain */ }
+
+        componentPlugin.cancel()
+
+        assertEquals(1, results.size)
+        val started = shadowOf(componentActivity).nextStartedActivity
+        assertNotNull(started, "the host must be re-launched to pop the Auth Tab")
+        assertEquals(componentActivity.javaClass.name, started.component?.className)
+        assertTrue(started.flags and android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP != 0)
+    }
+
+    @Test
     fun `defaults produce a bare intent, so an unset option changes nothing`() {
         val intent = launchWith(emptyMap())
         assertEquals(-1, intent.getIntExtra(CustomTabsIntent.EXTRA_COLOR_SCHEME, -1))

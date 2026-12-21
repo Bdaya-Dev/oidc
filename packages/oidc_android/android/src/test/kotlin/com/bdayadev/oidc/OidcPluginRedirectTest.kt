@@ -196,6 +196,61 @@ class OidcPluginRedirectTest {
     }
 
     @Test
+    fun `cancel brings the host forward and clears the Custom Tab`() {
+        // Nobody closed the browser, so cancel must: otherwise the tab keeps
+        // covering the app and the next queued flow waits for the user to
+        // close a tab they no longer care about.
+        val results = startAuthorize()
+        assertNotNull(shadowOf(activity).nextStartedActivity, "sanity: the browser was launched")
+        host.pause().stop() // the Custom Tab covers the host
+
+        plugin.cancel()
+
+        assertEquals("USER_CANCELLED", (results.single().exceptionOrNull() as? FlutterError)?.code)
+        val started = shadowOf(activity).nextStartedActivity
+        assertNotNull(started, "the host must be re-launched to clear the browser above it")
+        assertEquals(activity.javaClass.name, started.component?.className)
+        assertTrue(started.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP != 0)
+        assertTrue(started.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP != 0)
+    }
+
+    @Test
+    fun `the resume that cancel causes neither cancels nor repeats anything`() {
+        val results = startAuthorize()
+        host.pause().stop()
+
+        plugin.cancel()
+        host.restart().start().resume() // the relaunch lands
+
+        assertEquals(1, results.size, "the cancelled call resolves exactly once")
+    }
+
+    @Test
+    fun `a flow started before cancel's relaunch lands is not cancelled`() {
+        // The queued flow starts once the app is resumed. Even if it starts
+        // before the relaunch's resume reaches the plugin, that resume is
+        // ours, not a closed tab, so it must not cancel the new flow.
+        val first = startAuthorize()
+        host.pause().stop()
+        plugin.cancel()
+        assertEquals("USER_CANCELLED", (first.single().exceptionOrNull() as? FlutterError)?.code)
+
+        val second = startAuthorize()
+        host.restart().start().resume() // the relaunch lands
+
+        assertTrue(second.isEmpty(), "the next flow must survive the cancel's resume")
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b")))
+        assertEquals("com.example.app://callback?code=b", second.single().getOrNull())
+    }
+
+    @Test
+    fun `cancel with no flow in flight relaunches nothing`() {
+        plugin.cancel()
+
+        assertNull(shadowOf(activity).nextStartedActivity)
+    }
+
+    @Test
     fun `cancel still ends the flow with USER_CANCELLED`() {
         val results = startAuthorize()
         plugin.cancel()

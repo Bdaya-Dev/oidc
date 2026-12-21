@@ -496,6 +496,59 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
             : LifecycleOutcome.failed(name, problems.join('; '));
       });
     }
+
+    // L8: a manager's cancelInteraction() hands the browser to the flow queued
+    // behind it, with nobody closing a stale tab. On Android the cancelled
+    // Custom Tab or Auth Tab must be dismissed for the app to resume; the
+    // queued flow waits for that resume before it opens its own browser.
+    await scenario('cancelInteraction() hands over to a queued flow', () async {
+      const name = 'cancelInteraction() hands over to a queued flow';
+      if (!nativeQueue) {
+        return const LifecycleOutcome.skipped(
+          name,
+          'only the native browser queue has a flow waiting behind another',
+        );
+      }
+      final (a, override) = await holdOpenManager(
+        'lifecycle-handover-a',
+        options: conformanceOptionsWithFlowTimeout(120),
+      );
+      final live = await readyInstance();
+      final b = await newManager('lifecycle-handover-b', live.issuer);
+      final aLogin = a.loginAuthorizationCodeFlow(
+        discoveryDocumentOverride: override,
+      );
+      unawaited(aLogin.then<OidcUser?>((_) => null, onError: (_) => null));
+      // Let A's browser open before B queues behind it.
+      await Future<void>.delayed(const Duration(seconds: 10));
+      final bLogin = b.loginAuthorizationCodeFlow();
+      unawaited(bLogin.then<OidcUser?>((_) => null, onError: (_) => null));
+      await Future<void>.delayed(const Duration(seconds: 2));
+      await a.cancelInteraction();
+      final problems = <String>[];
+      OidcUser? aUser;
+      try {
+        aUser = await aLogin.timeout(_promptBound);
+      } on Object catch (e) {
+        problems.add('A threw $e instead of returning null');
+      }
+      if (aUser != null) problems.add('A still logged in');
+      OidcUser? bUser;
+      try {
+        bUser = await bLogin.timeout(_flowBound);
+      } on Object catch (e) {
+        problems.add('B did not proceed after A was cancelled: $e');
+      }
+      if (bUser == null) problems.add('B got no user');
+      if (plan.logsOut && bUser != null) {
+        await b.logout().timeout(_flowBound);
+      }
+      final v = await verdictOf(live.id);
+      if (!accepted(v)) problems.add('B instance verdict $v');
+      return problems.isEmpty
+          ? LifecycleOutcome.passed(name, 'B signed in, verdict $v')
+          : LifecycleOutcome.failed(name, problems.join('; '));
+    });
   } finally {
     for (final sub in eventSubs) {
       await sub.cancel();

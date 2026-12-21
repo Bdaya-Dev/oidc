@@ -77,7 +77,7 @@ On the same platforms, a visible `prompt=none` request never waits and never tak
 
 What gets closed depends on the platform:
 
-- Android, iOS and macOS: the running flow's browser and any flow waiting in the queue.
+- Android, iOS and macOS: the running flow's browser session and any flow waiting in the queue. On Android the Custom Tab or Auth Tab is closed by bringing your app back to the front, so the next queued flow starts without the user closing a stale tab.
 - Linux and Windows (and macOS in `loopbackSystemBrowser` mode): the flow's loopback listener, on a fixed port and on port `0`. The browser tab itself stays open, because the app didn't open it.
 - Web: the flow's popup, tab or hidden iframe.
 
