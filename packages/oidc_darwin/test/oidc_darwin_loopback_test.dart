@@ -1,5 +1,6 @@
 // ignore_for_file: prefer_const_constructors
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -130,6 +131,43 @@ void main() {
       expect(response.state, 'state-1');
     });
 
+    test('getAuthorizationResponse throws an OidcException instead of '
+        'hanging when the fixed loopback port is already in use', () async {
+      final blocker = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(blocker.close);
+      final request = authRequest()
+        ..redirectUri = Uri(
+          scheme: 'http',
+          host: '127.0.0.1',
+          port: blocker.port,
+          path: '/cb',
+        );
+      await expectLater(
+        OidcDarwin()
+            .getAuthorizationResponse(
+              metadata,
+              request,
+              OidcPlatformSpecificOptions(
+                macos: OidcNativeOptionsApple(
+                  navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
+                  launchUrl: (uri) async => true,
+                ),
+              ),
+              const {},
+            )
+            .timeout(const Duration(seconds: 5)),
+        throwsA(
+          isA<OidcException>()
+              .having((e) => e.message, 'message', contains('bind'))
+              .having(
+                (e) => e.internalException,
+                'internalException',
+                isA<SocketException>(),
+              ),
+        ),
+      );
+    });
+
     test('getAuthorizationResponse throws a timeout OidcException when no '
         'redirect arrives within flowTimeoutSeconds', () async {
       await expectLater(
@@ -148,13 +186,122 @@ void main() {
           const {},
         ),
         throwsA(
-          isA<OidcException>().having(
-            (e) => e.message,
-            'message',
-            contains('timed out'),
-          ),
+          isA<OidcFlowTimeoutException>()
+              .having((e) => e.message, 'message', contains('timed out'))
+              .having((e) => e.timeout, 'timeout', const Duration(seconds: 1)),
         ),
       );
+    });
+
+    group('interactive flow ownership', () {
+      Future<int> freePort() async {
+        final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final p = s.port;
+        await s.close();
+        return p;
+      }
+
+      OidcAuthorizeRequest fixedPortRequest(int port, String state) =>
+          OidcAuthorizeRequest(
+            clientId: 'client-1',
+            redirectUri: Uri(
+              scheme: 'http',
+              host: '127.0.0.1',
+              port: port,
+              path: '/cb',
+            ),
+            responseType: const [
+              OidcConstants_AuthorizationEndpoint_ResponseType.code,
+            ],
+            scope: const ['openid'],
+            state: state,
+          );
+
+      Future<Future<OidcAuthorizeResponse?>> startPending(
+        OidcDarwin darwin,
+        int port,
+        String state,
+        String owner,
+        List<Uri> launched,
+      ) async {
+        final f = darwin.getAuthorizationResponse(
+          metadata,
+          fixedPortRequest(port, state),
+          OidcPlatformSpecificOptions(
+            macos: OidcNativeOptionsApple(
+              navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
+              launchUrl: (uri) async {
+                launched.add(uri);
+                return true;
+              },
+            ),
+          ),
+          OidcInteractiveFlowContext(ownerId: owner).attachTo(const {}),
+        );
+        unawaited(f.then<void>((_) {}, onError: (_) {}));
+        final want = launched.length + 1;
+        while (launched.length < want) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        return f;
+      }
+
+      Future<void> redirect(Uri launchedUri, String code) async {
+        final redirectUri = Uri.parse(
+          launchedUri.queryParameters['redirect_uri']!,
+        );
+        final client = HttpClient();
+        try {
+          final req = await client.getUrl(
+            redirectUri.replace(
+              queryParameters: {
+                'code': code,
+                'state': launchedUri.queryParameters['state'],
+              },
+            ),
+          );
+          await (await req.close()).drain<void>();
+        } finally {
+          client.close(force: true);
+        }
+      }
+
+      test(
+        'a retry from the same manager replaces its abandoned flow',
+        () async {
+          final port = await freePort();
+          final launched = <Uri>[];
+          final darwin = OidcDarwin();
+          final first = await startPending(darwin, port, 's1', 'm1', launched);
+          final second = await startPending(darwin, port, 's2', 'm1', launched);
+          expect(await first, isNull);
+          await redirect(launched.last, 'code-2');
+          expect((await second)!.code, 'code-2');
+        },
+      );
+
+      test('cancelInteraction ends only that owner loopback flow', () async {
+        final port = await freePort();
+        final launched = <Uri>[];
+        final darwin = OidcDarwin();
+        final a = await startPending(darwin, port, 's1', 'm1', launched);
+        final b = await startPending(darwin, port, 's2', 'm2', launched);
+        await darwin.cancelInteraction('m1');
+        expect(await a, isNull);
+        await redirect(launched[1], 'code-b');
+        expect((await b)!.code, 'code-b');
+      });
+
+      test('cancelAllInteractions ends every loopback flow', () async {
+        final port = await freePort();
+        final launched = <Uri>[];
+        final darwin = OidcDarwin();
+        final a = await startPending(darwin, port, 's1', 'm1', launched);
+        final b = await startPending(darwin, port, 's2', 'm2', launched);
+        await darwin.cancelAllInteractions();
+        expect(await a, isNull);
+        expect(await b, isNull);
+      });
     });
 
     test(
@@ -328,6 +475,59 @@ void main() {
 
         expect(response, isNull);
         expect(launchAttempted, isFalse);
+      },
+    );
+  });
+
+  group('loopback routing by state', () {
+    setUp(() {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    });
+    tearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    test(
+      'the flow state reaches the listener: with one flow waiting, a redirect '
+      'with another state is handed to it so the caller can reject it at once',
+      () async {
+        final bodies = <String>[];
+        Future<String> hit(Uri redirect, Map<String, String> q) async {
+          final client = HttpClient();
+          try {
+            final req = await client.getUrl(
+              redirect.replace(queryParameters: q),
+            );
+            return await (await req.close()).transform(utf8.decoder).join();
+          } finally {
+            client.close(force: true);
+          }
+        }
+
+        final response = await OidcDarwin().getAuthorizationResponse(
+          metadata,
+          authRequest(),
+          OidcPlatformSpecificOptions(
+            macos: OidcNativeOptionsApple(
+              navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
+              successfulPageResponse: '<html>done</html>',
+              launchUrl: (uri) async {
+                final redirect = Uri.parse(
+                  uri.queryParameters['redirect_uri']!,
+                );
+                bodies.add(
+                  await hit(redirect, {'code': 'evil', 'state': 'other'}),
+                );
+                return true;
+              },
+            ),
+          ),
+          const {},
+        );
+
+        expect(bodies.single, '<html>done</html>');
+        expect(response!.code, 'evil');
+        expect(response.state, 'other');
       },
     );
   });

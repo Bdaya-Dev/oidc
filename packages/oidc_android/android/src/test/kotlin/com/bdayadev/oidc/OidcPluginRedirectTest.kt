@@ -3,7 +3,9 @@ package com.bdayadev.oidc
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Looper
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import io.flutter.plugin.common.PluginRegistry
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -14,6 +16,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.Duration
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -39,6 +42,9 @@ class OidcPluginRedirectTest {
     private lateinit var host: ActivityController<Activity>
     private lateinit var activity: Activity
 
+    /** The listener the plugin registered for the host's onNewIntent. */
+    private var newIntentListener: PluginRegistry.NewIntentListener? = null
+
     /** A non-ComponentActivity host, which is the Custom Tab path. */
     @Before
     fun setUp() {
@@ -47,7 +53,25 @@ class OidcPluginRedirectTest {
         activity = host.get()
         val binding = mock(ActivityPluginBinding::class.java)
         `when`(binding.activity).thenReturn(activity)
+        org.mockito.Mockito.doAnswer {
+            newIntentListener = it.getArgument(0)
+            null
+        }.`when`(binding).addOnNewIntentListener(org.mockito.Mockito.any())
         plugin.onAttachedToActivity(binding)
+    }
+
+    /**
+     * Delivers the host relaunch that [OidcPlugin] sent, the way Android does:
+     * through onNewIntent, which comes before the resume it causes. Everything
+     * queued before it (the browser launches) is skipped.
+     */
+    private fun deliverRelaunch() {
+        var intent = shadowOf(activity).nextStartedActivity
+        while (intent != null && !intent.getBooleanExtra("com.bdayadev.oidc.dismiss", false)) {
+            intent = shadowOf(activity).nextStartedActivity
+        }
+        assertNotNull(intent, "the plugin must have relaunched the host")
+        newIntentListener!!.onNewIntent(intent)
     }
 
     private fun startAuthorize(
@@ -153,18 +177,161 @@ class OidcPluginRedirectTest {
     }
 
     @Test
-    fun `starting a new flow supersedes the previous one`() {
+    fun `a second native call ends the first with SUPERSEDED, not USER_CANCELLED`() {
+        // Dart never sends a second call while one is pending (its
+        // OidcInteractiveFlowCoordinator queues flows). This is the safety net
+        // for anything else: the old call must be resolved, not leaked, and
+        // with a code Dart does not mistake for the user closing the browser.
         val first = startAuthorize()
         val second = startAuthorize()
 
         assertEquals(1, first.size, "the superseded flow must be resolved, not leaked")
-        assertTrue(first.single().isFailure)
+        assertEquals("SUPERSEDED", (first.single().exceptionOrNull() as? FlutterError)?.code)
         assertTrue(second.isEmpty())
 
         assertTrue(
             OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=code-2")),
         )
         assertEquals("com.example.app://callback?code=code-2", second.single().getOrNull())
+    }
+
+    @Test
+    fun `flowTimeoutSeconds expiry ends the flow with TIMEOUT, not USER_CANCELLED`() {
+        val results = mutableListOf<Result<String?>>()
+        plugin.authorize(
+            "https://op.example.com/authorize?client_id=c&state=s",
+            "com.example.app://callback",
+            "com.example.app",
+            mapOf("flowTimeoutSeconds" to 2),
+        ) { results.add(it) }
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1900))
+        assertTrue(results.isEmpty(), "not yet")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+
+        assertEquals(1, results.size)
+        assertEquals("TIMEOUT", (results.single().exceptionOrNull() as? FlutterError)?.code)
+        assertFalse(
+            OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=late")),
+            "a timed-out flow no longer consumes its redirect",
+        )
+    }
+
+    @Test
+    fun `cancel brings the host forward and clears the Custom Tab`() {
+        // Nobody closed the browser, so cancel must: otherwise the tab keeps
+        // covering the app and the next queued flow waits for the user to
+        // close a tab they no longer care about.
+        val results = startAuthorize()
+        assertNotNull(shadowOf(activity).nextStartedActivity, "sanity: the browser was launched")
+        host.pause().stop() // the Custom Tab covers the host
+
+        plugin.cancel()
+
+        assertEquals("USER_CANCELLED", (results.single().exceptionOrNull() as? FlutterError)?.code)
+        val started = shadowOf(activity).nextStartedActivity
+        assertNotNull(started, "the host must be re-launched to clear the browser above it")
+        assertEquals(activity.javaClass.name, started.component?.className)
+        assertTrue(started.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP != 0)
+        assertTrue(started.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP != 0)
+    }
+
+    @Test
+    fun `the resume that cancel causes neither cancels nor repeats anything`() {
+        val results = startAuthorize()
+        host.pause().stop()
+
+        plugin.cancel()
+        deliverRelaunch()
+        host.restart().start().resume() // the relaunch lands
+
+        assertEquals(1, results.size, "the cancelled call resolves exactly once")
+    }
+
+    @Test
+    fun `a flow started before cancel's relaunch lands is not cancelled`() {
+        // The queued flow starts once the app is resumed. Even if it starts
+        // before the relaunch's resume reaches the plugin, that resume is
+        // ours, not a closed tab, so it must not cancel the new flow.
+        val first = startAuthorize()
+        host.pause().stop()
+        plugin.cancel()
+        assertEquals("USER_CANCELLED", (first.single().exceptionOrNull() as? FlutterError)?.code)
+
+        val second = startAuthorize()
+        deliverRelaunch()
+        host.restart().start().resume() // the relaunch lands
+
+        assertTrue(second.isEmpty(), "the next flow must survive the cancel's resume")
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b")))
+        assertEquals("com.example.app://callback?code=b", second.single().getOrNull())
+    }
+
+    @Test
+    fun `a relaunch the system blocks leaves the next flow cancellable by a closed tab`() {
+        // Android 10+ can silently drop the host relaunch when the app is in
+        // the background. No resume follows, so nothing may have cleared the
+        // "host was left" state: closing the stale tab later must still end
+        // the flow that started after the cancel.
+        val first = startAuthorize()
+        host.pause().stop() // the Custom Tab covers the host
+        plugin.cancel()
+        assertEquals("USER_CANCELLED", (first.single().exceptionOrNull() as? FlutterError)?.code)
+
+        val second = startAuthorize() // the relaunch never lands
+        host.restart().start().resume() // the user closes the stale tab
+
+        assertEquals(1, second.size, "the new flow must end once its host is back")
+        assertEquals("USER_CANCELLED", (second.single().exceptionOrNull() as? FlutterError)?.code)
+    }
+
+    @Test
+    fun `a relaunch that resumes late does not cancel the next flow`() {
+        // On a slow device the relaunch can reach the host long after the next
+        // flow started. Its resume is still ours, whatever the delay.
+        val first = startAuthorize()
+        host.pause().stop()
+        plugin.cancel()
+        assertEquals("USER_CANCELLED", (first.single().exceptionOrNull() as? FlutterError)?.code)
+
+        val second = startAuthorize()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(30))
+        deliverRelaunch()
+        host.restart().start().resume()
+
+        assertTrue(second.isEmpty(), "the late relaunch's resume must not end the next flow")
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b")))
+        assertEquals("com.example.app://callback?code=b", second.single().getOrNull())
+    }
+
+    @Test
+    fun `a relaunch delivered while the host is in front swallows no later resume`() {
+        // No resume follows a relaunch to a host that never stopped. It must
+        // not be remembered, or the next real close of a tab goes unnoticed.
+        val first = startAuthorize()
+        plugin.cancel() // host never stopped
+        deliverRelaunch()
+        assertEquals(1, first.size)
+
+        val second = startAuthorize()
+        host.pause().stop() // the next tab covers the host
+        host.restart().start().resume() // the user closes it
+
+        assertEquals("USER_CANCELLED", (second.single().exceptionOrNull() as? FlutterError)?.code)
+    }
+
+    @Test
+    fun `cancel with no flow in flight relaunches nothing`() {
+        plugin.cancel()
+
+        assertNull(shadowOf(activity).nextStartedActivity)
+    }
+
+    @Test
+    fun `cancel still ends the flow with USER_CANCELLED`() {
+        val results = startAuthorize()
+        plugin.cancel()
+        assertEquals("USER_CANCELLED", (results.single().exceptionOrNull() as? FlutterError)?.code)
     }
 
     @Test
@@ -237,6 +404,7 @@ class OidcPluginRedirectTest {
         host.pause().stop()
 
         assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c")))
+        deliverRelaunch()
         host.restart().start().resume()
 
         assertEquals(1, results.size)
@@ -254,6 +422,7 @@ class OidcPluginRedirectTest {
         assertEquals("com.example.app://callback?code=a", first.single().getOrNull())
 
         val second = startAuthorize() // before the relaunch resumes the host
+        deliverRelaunch()
         host.restart().start().resume() // the relaunch lands
 
         assertTrue(second.isEmpty(), "flow B must survive the dismissal resume")

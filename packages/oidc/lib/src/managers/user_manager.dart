@@ -90,7 +90,18 @@ class OidcUserManager extends OidcUserManagerBase {
     return OidcFlutter.prepareForRedirectFlow(options);
   }
 
+  /// The native browser events of this manager's own flows: the platform
+  /// tags each event with the owner of the flow that produced it (see
+  /// `OidcNativeBrowserEvent.ownerId`), and events of other managers' flows,
+  /// or that could not be attributed, are left out.
+  /// [OidcFlutter.nativeBrowserEvents] still has all of them.
   @override
   Stream<OidcEvent> listenToNativeBrowserEvents() =>
-      OidcFlutter.nativeBrowserEvents();
+      OidcFlutter.nativeBrowserEvents().where(
+        (e) => e.ownerId == interactionOwnerId,
+      );
+
+  @override
+  Future<void> cancelPlatformInteraction(String ownerId) =>
+      OidcFlutter.cancelInteraction(ownerId);
 }

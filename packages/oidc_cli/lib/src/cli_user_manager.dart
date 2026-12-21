@@ -55,6 +55,7 @@ class CliUserManager extends OidcUserManagerBase {
     final listener = OidcLoopbackListener(
       path: originalRedirectUri.path,
       port: originalRedirectUri.port,
+      state: requestParameters['state']?.toString(),
     );
     final serverCompleter = Completer<HttpServer>();
     // Mirror `oidc_desktop.startListenerAndGetUri`: an opt-in, per-OS flow
@@ -94,8 +95,9 @@ class CliUserManager extends OidcUserManagerBase {
           'The $logRequestDesc flow timed out after $ts seconds without '
           'receiving a redirect on the loopback listener.';
       cliLogger.warn(message);
-      throw OidcException(
-        message,
+      throw OidcFlowTimeoutException(
+        message: message,
+        timeout: timeout,
         internalException: e,
         internalStackTrace: st,
       );

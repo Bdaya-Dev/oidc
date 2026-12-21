@@ -136,6 +136,8 @@ final class Rig {
         switch r {
         case .success(let s): self.log.add("reply:\(name):ok:\(s ?? "nil")")
         case .failure(.cancelled): self.log.add("reply:\(name):cancelled")
+        case .failure(.superseded): self.log.add("reply:\(name):superseded")
+        case .failure(.timedOut): self.log.add("reply:\(name):timeout")
         case .failure(.startFailed): self.log.add("reply:\(name):startFailed")
         case .failure(.platform): self.log.add("reply:\(name):platform")
         }
@@ -249,7 +251,7 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     _ = sheetA
     r.probe.presented = []
     r.clock.advance(100)
-    XCTAssertLessThan(r.log.index("reply:A:cancelled")!, r.log.index("start:B")!)
+    XCTAssertLessThan(r.log.index("reply:A:superseded")!, r.log.index("start:B")!)
   }
 
   func testSupersedeBeforeSheetAppearsDefersCancelUntilSeen() {
@@ -265,7 +267,7 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertNil(r.factory.last("B"))
     r.probe.presented = []
     r.clock.advance(200)
-    XCTAssertNotNil(r.log.index("reply:A:cancelled"))
+    XCTAssertNotNil(r.log.index("reply:A:superseded"))
     XCTAssertNotNil(r.factory.last("B"))
   }
 
@@ -274,7 +276,7 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     r.request("A")
     r.request("B")
     r.clock.advance(2100)
-    XCTAssertNotNil(r.log.index("reply:A:cancelled"))
+    XCTAssertNotNil(r.log.index("reply:A:superseded"))
     XCTAssertEqual(r.events.warnings("deferredCancelExpired"), 1)
     r.clock.advance(400)
     XCTAssertNotNil(r.factory.last("B"))
@@ -289,7 +291,7 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     r.request("B")
     r.request("C")
     XCTAssertEqual(r.replies["B"], 1)
-    XCTAssertNotNil(r.log.index("reply:B:cancelled"))
+    XCTAssertNotNil(r.log.index("reply:B:superseded"))
     r.probe.presented = []
     r.clock.advance(200)
     XCTAssertNil(r.factory.last("B"), "B never started")
@@ -320,7 +322,7 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 1)
     r.probe.presented = []
     r.clock.advance(200)
-    XCTAssertNotNil(r.log.index("reply:A:cancelled"))
+    XCTAssertNotNil(r.log.index("reply:A:timeout"))
   }
 
   func testS10bTimeoutOfAIgnoresB() {
@@ -382,7 +384,7 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertEqual(r.factory.handles.count, 1)
     XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
     r.clock.advance(500)
-    XCTAssertNotNil(r.log.index("reply:A:cancelled"))
+    XCTAssertNotNil(r.log.index("reply:A:timeout"))
     XCTAssertEqual(r.replies["A"], 1)
     r.clock.advance(10_000)
     XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 1)
@@ -406,7 +408,7 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     r.request("B", ephemeral: false)
     XCTAssertEqual(r.factory.last("A")!.cancelCount, 1, "cancel is not deferred")
     r.clock.advance(400)
-    XCTAssertNotNil(r.log.index("reply:A:cancelled"))
+    XCTAssertNotNil(r.log.index("reply:A:superseded"))
     XCTAssertNotNil(r.factory.last("B"))
   }
 
@@ -485,7 +487,7 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     r.request("B")
     XCTAssertEqual(r.log.lines.last, "start:B")
     r.request("C")  // supersede: A cancelled sync, new starts at once
-    XCTAssertEqual(r.log.lines.suffix(3), ["cancel:B", "reply:B:cancelled", "start:C"])
+    XCTAssertEqual(r.log.lines.suffix(3), ["cancel:B", "reply:B:superseded", "start:C"])
   }
 
   func testTeardownRepliesEverything() {
@@ -512,7 +514,7 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
     r.probe.presented = []
     r.clock.advance(300)
-    XCTAssertNotNil(r.log.index("reply:A:cancelled"))
+    XCTAssertNotNil(r.log.index("reply:A:superseded"))
     XCTAssertNotNil(r.factory.last("B"))
     r.factory.last("B")!.complete(Rig.redirect)
     r.clock.advance(400)
@@ -610,5 +612,39 @@ struct LCG {
   mutating func next() -> UInt64 {
     s = s &* 6364136223846793005 &+ 1442695040888963407
     return s >> 33
+  }
+
+  // e2e-gap-audit B5: a timeout must reach Dart as TIMEOUT, never as the
+  // USER_CANCELLED a closed sheet produces, and it emits no `cancelled` event.
+  func testTimeoutRepliesTimedOutNotCancelled() {
+    let r = Rig()
+    r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 1)])
+    r.probe.presented = [Sheet()]
+    r.clock.advance(1100)
+    r.probe.presented = []
+    r.clock.advance(300)
+    XCTAssertNotNil(r.log.index("reply:A:timeout"))
+    XCTAssertNil(r.log.index("reply:A:cancelled"))
+    XCTAssertEqual(r.events.events.filter { $0.type == "cancelled" }.count, 0)
+    XCTAssertEqual(r.replies["A"], 1)
+  }
+
+  // A cancelApple() is still a cancel, even after a supersede was deferred.
+  func testCancelCurrentRepliesCancelled() {
+    let r = Rig()
+    r.request("A", ephemeral: false)
+    r.coordinator.cancelCurrent()
+    r.clock.advance(400)
+    XCTAssertNotNil(r.log.index("reply:A:cancelled"))
+  }
+
+  // e2e-gap-audit B5: a superseded flow is told so, not "cancelled".
+  func testSupersedeRepliesSupersededNotCancelled() {
+    let r = Rig()
+    r.request("A", ephemeral: false)
+    r.request("B", ephemeral: false)
+    r.clock.advance(400)
+    XCTAssertNotNil(r.log.index("reply:A:superseded"))
+    XCTAssertNil(r.log.index("reply:A:cancelled"))
   }
 }

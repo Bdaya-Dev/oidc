@@ -173,6 +173,57 @@ abstract class OidcUserManagerBase {
 
   final String? id;
 
+  static int _anonymousOwnerCounter = 0;
+
+  /// Identifies this manager's interactive browser flows to the platform.
+  ///
+  /// It is [id] when one was given, otherwise a value unique to this instance.
+  /// The native plugins use it to queue flows of different managers one after
+  /// another, to let a new flow replace the same manager's previous one, and
+  /// to deliver each native browser event only to the manager whose flow
+  /// produced it (see [OidcInteractiveFlowMode]). Two managers created with the
+  /// same [id] count as one owner.
+  late final String interactionOwnerId =
+      id ?? 'oidc-manager-${_anonymousOwnerCounter++}';
+
+  /// The [OidcInteractiveFlowContext] for the next browser flow, built from
+  /// [settings].
+  @protected
+  OidcInteractiveFlowContext get interactiveFlowContext =>
+      OidcInteractiveFlowContext(
+        ownerId: interactionOwnerId,
+        mode: settings.interactiveFlowMode,
+        maxWait: settings.interactiveFlowMaxWait,
+      );
+
+  /// [prepareForRedirectFlow] plus this manager's [interactiveFlowContext].
+  Map<String, dynamic> _prepareForRedirectFlow(
+    OidcPlatformSpecificOptions options,
+  ) => interactiveFlowContext.attachTo(prepareForRedirectFlow(options));
+
+  /// Cancels this manager's interactive browser flow: the running one is
+  /// closed and a waiting one leaves the queue. Their calls (for example
+  /// [loginAuthorizationCodeFlow] or [logout]) end with a `null` result, as if
+  /// the user had closed the browser. Flows of other managers are not touched.
+  ///
+  /// What is closed depends on the platform:
+  ///  * Android, iOS and macOS: the browser session. On Android the Custom Tab
+  ///    or Auth Tab is dismissed by bringing the app back to the front, so a
+  ///    flow queued behind it starts without the user closing a stale tab.
+  ///  * Linux and Windows (and macOS in loopback mode): the flow's loopback
+  ///    listener. The browser tab the app opened stays open.
+  ///  * Web: the flow's popup, tab or hidden iframe.
+  ///
+  /// Does nothing when no flow of this manager is open.
+  Future<void> cancelInteraction() =>
+      cancelPlatformInteraction(interactionOwnerId);
+
+  /// Asks the platform to cancel the running and queued interactive flows of
+  /// [ownerId]. A no-op by default; `OidcUserManager` forwards it to the
+  /// platform plugin.
+  @protected
+  Future<void> cancelPlatformInteraction(String ownerId) async {}
+
   OidcClientAuthentication _clientCredentials;
 
   /// The client authentication information.
@@ -762,7 +813,7 @@ abstract class OidcUserManagerBase {
     final discoveryDocument =
         discoveryDocumentOverride ?? this.discoveryDocument;
     final platformOptions = getPlatformOptions(options);
-    final prep = prepareForRedirectFlow(platformOptions);
+    final prep = _prepareForRedirectFlow(platformOptions);
     // RFC 9126 Pushed Authorization Requests: decide up front whether this flow
     // pushes, because that selects where the DPoP authorization-code binding
     // (`dpop_jkt`, RFC 9449 §10) is emitted — on the direct authorization
@@ -1291,7 +1342,7 @@ abstract class OidcUserManagerBase {
     }
     final doc = discoveryDocumentOverride ?? discoveryDocument;
     final platformOptions = getPlatformOptions(options);
-    final prep = prepareForRedirectFlow(platformOptions);
+    final prep = _prepareForRedirectFlow(platformOptions);
 
     final simpleReq = OidcSimpleImplicitFlowRequest(
       responseType: responseType,
@@ -1589,7 +1640,7 @@ abstract class OidcUserManagerBase {
     final discoveryDocument =
         discoveryDocumentOverride ?? this.discoveryDocument;
     final platformOptions = getPlatformOptions(options);
-    final prep = prepareForRedirectFlow(platformOptions);
+    final prep = _prepareForRedirectFlow(platformOptions);
     final currentUser = this.currentUser;
     if (currentUser == null) {
       return;
@@ -6130,6 +6181,19 @@ abstract class OidcUserManagerBase {
     // auto-refresh whose response lands mid-dispose observes it and no-ops
     // (see [isDisposed] / [_performAutoRefresh]).
     _isDisposed = true;
+    // Close this manager's browser flow and drop the ones it has waiting, so a
+    // disposed manager neither holds the shared native browser nor makes other
+    // managers wait behind it. Best effort: a platform failure must not stop
+    // the teardown below.
+    try {
+      await cancelPlatformInteraction(interactionOwnerId);
+    } on Object catch (e, st) {
+      logger.warning(
+        'Cancelling the interactive flow on dispose failed.',
+        e,
+        st,
+      );
+    }
     // Release every [userChangesAfterInit] listener still waiting on
     // [initFuture] (dispose-before-init / dispose-mid-init). Listeners that
     // already settled or cancelled are no longer in the set. Draining it here
@@ -6226,17 +6290,23 @@ abstract class OidcUserManagerBase {
   ///    also joins an in-flight [OidcInitMode.cacheFirst] background
   ///    revalidation the same way [getAccessToken] does, reusing its outcome
   ///    instead of presenting the refresh token a second time.
-  /// 2. otherwise `prompt=none` against the authorization endpoint, which
-  ///    renews off the OP's own session cookie. This is the classic web-SPA
-  ///    renewal path for a public client whose OP issues no refresh token.
+  /// 2. otherwise, on the web, `prompt=none` against the authorization
+  ///    endpoint in a hidden iframe, which renews off the OP's own session
+  ///    cookie. This is the classic web-SPA renewal path for a public client
+  ///    whose OP issues no refresh token.
   ///
   /// ## Platform matrix — read before relying on step 2
   ///
-  /// The `prompt=none` variant runs in a HIDDEN IFRAME and is therefore
-  /// **web-only**: on native platforms the navigation mode is ignored and the
-  /// request would surface a browser/Custom Tab, which is not silent. On native,
-  /// treat this method as "refresh-token renewal" and expect
-  /// [OidcInteractionRequiredException] when there is no refresh token.
+  /// Only the web can send `prompt=none` without showing anything. On Android,
+  /// iOS, macOS and desktop the same request opens a Custom Tab, an
+  /// authentication sheet or a browser window, so there this method is
+  /// "refresh-token renewal" only: with no refresh token it opens nothing and
+  /// throws [OidcSilentSignInUnavailableException] (an
+  /// [OidcInteractionRequiredException]). Set
+  /// [OidcUserManagerSettings.allowVisiblePromptNoneOnNative] to send the
+  /// visible `prompt=none` request instead. While another interactive flow
+  /// holds the native browser, that request does not wait: it fails with
+  /// [OidcInteractionInProgressException].
   ///
   /// Even on web the iframe variant is not universally reliable: it depends on
   /// the OP session cookie being readable in a third-party context, which
@@ -6248,6 +6318,9 @@ abstract class OidcUserManagerBase {
   /// Returns the renewed [OidcUser], or `null` when the platform completes the
   /// flow out-of-band (a full-page redirect hands the result to
   /// `init()` instead) or when the manager was disposed mid-flight.
+  ///
+  /// Throws [OidcSilentSignInUnavailableException] on a non-web platform with
+  /// no refresh token (see above).
   ///
   /// Throws [OidcInteractionRequiredException] when the OP requires interaction
   /// — a terminal refresh failure (`invalid_grant`), or a `prompt=none` response
@@ -6303,6 +6376,11 @@ abstract class OidcUserManagerBase {
       return _userFromRefreshOutcome(outcome);
     }
 
+    // Mechanism 2 is invisible only on the web. Elsewhere it would open a
+    // browser the user never asked for, so it runs only when the app opted in.
+    if (!isWeb && !settings.allowVisiblePromptNoneOnNative) {
+      throw const OidcSilentSignInUnavailableException();
+    }
     final baseOptions = getPlatformOptions();
     try {
       return await loginAuthorizationCodeFlow(

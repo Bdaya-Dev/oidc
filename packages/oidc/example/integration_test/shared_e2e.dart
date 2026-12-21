@@ -45,6 +45,11 @@ const String conformanceForceStallModule = String.fromEnvironment(
 /// variant.
 bool _forcedStallUsed = false;
 
+/// How many module attempts this process discarded and ran again
+/// ([shouldRerunModuleOnFreshInstance]). Printed per plan, so a rerun is
+/// never silent.
+int conformanceRerunCount = 0;
+
 /// The Config RP module whose correct outcome is `init()` throwing: the RP
 /// must stop after fetching a discovery document with the wrong `issuer`.
 const discoveryIssuerMismatchModule =
@@ -394,80 +399,22 @@ String describeNativeBrowserEvent(OidcNativeBrowserEvent event) =>
       OidcBrowserOpeningEvent() => 'opening',
       OidcBrowserOpenedEvent() => 'opened',
       OidcBrowserRedirectReceivedEvent() => 'redirectReceived',
-      // On darwin/android this is also what flowTimeoutSeconds produces.
       OidcBrowserFlowCancelledEvent() => 'cancelled',
+      // flowTimeoutSeconds expiry on darwin/android arrives as a failed event
+      // whose raw code is TIMEOUT (and the login throws
+      // OidcFlowTimeoutException).
       final OidcBrowserFlowFailedEvent e =>
         'failed(${e.error.kind.name}: ${e.error.message})',
       OidcBrowserNativeWarningEvent() => 'warning',
     };
 
-/// Smoke path used when no conformance token is supplied: just initialize the
-/// example's default manager.
-Future<void> runManagerSmokeTest(LaunchApp launchApp) async {
-  _testLogger.info('Running smoke test path (no OIDC token supplied).');
-  print('Starting test: Simple manager initializes correctly');
-  await launchApp();
-  print('App launched');
+/// The hosted OpenID conformance suite.
+const conformanceBaseUrl = 'https://www.certification.openid.net/';
 
-  if (!app_state.currentManagerRx.$.didInit) {
-    print('Initializing manager...');
-    await app_state.currentManagerRx.$.init();
-    print('Manager initialization complete');
-  }
-
-  expect(app_state.currentManagerRx.$.didInit, true);
-  print('Verified that manager is initialized');
-}
-
-/// Full OIDC conformance flow against certification.openid.net.
-/// Runs one OpenID Connect RP certification plan end to end.
-///
-/// [planName] is a conformance-suite plan id. Each plan is driven as its own
-/// test case rather than looped here, so a failure names the profile that broke
-/// and one profile's outage cannot mask another's.
-///
-/// Plan ids, all four confirmed green against the live suite:
-///   oidcc-client-basic-certification-test-plan    - 14 modules; the certified
-///                                                   profile
-///   oidcc-client-hybrid-certification-test-plan   - 48 modules; includes the
-///                                                   invalid/missing c_hash
-///                                                   negatives
-///   oidcc-client-implicit-certification-test-plan - 27 modules
-///   oidcc-client-config-certification-test-plan   -  6 modules; OP config
-///                                                   from .well-known
-///
-/// The flow each module needs is read from that module's own `response_type`
-/// variant rather than assumed, so hybrid and implicit need no special driving
-/// here -- only their plan id.
-///
-/// The logout profiles ARE wired now, and they are two-step: log in, then
-/// logout. See [isLogoutConformancePlan] -- driving only the login leaves every
-/// module waiting for an end-session request that never arrives.
-///
-/// [clientRegistration], [requestType] and [clientAuthType] are the plan's
-/// variant dimensions, and which ones a plan REQUIRES is not uniform. The
-/// basic plan resolves `client_auth_type` to `client_secret_basic` on its own,
-/// so omitting it works there. The config plan does not:
-///
-///   TestModule 'oidcc-client-test-discovery-openid-config' requires a value
-///   for variant 'client_auth_type'
-///
-/// which is an HTTP 400 at plan creation, before any module runs. Pass
-/// [clientAuthType] for any plan whose modules need it stated outright.
-Future<void> runOidcConformanceTest(
-  LaunchApp launchApp, {
-  String planName = 'oidcc-client-basic-certification-test-plan',
-  String? clientRegistration = 'static_client',
-  String? requestType = 'plain_http_request',
-  String? clientAuthType,
-  Map<String, String> extraPlanVariant = const {},
-}) async {
-  _testLogger.info('Running OIDC conformance plan: $planName');
-  await launchApp();
-  _testLogger.info('Example app launched and settled.');
-
-  const baseUrl = 'https://www.certification.openid.net/';
-  _testLogger.fine('Conformance base URL: $baseUrl');
+/// A [Dio] for the conformance suite's REST API, authenticated with
+/// [oidcConformanceToken] (and routed through the CORS proxy on web).
+Dio createConformanceDio() {
+  const baseUrl = conformanceBaseUrl;
 
   final dio = Dio(
     BaseOptions(
@@ -536,6 +483,75 @@ Future<void> runOidcConformanceTest(
       ),
     );
   }
+  return dio;
+}
+
+/// Smoke path used when no conformance token is supplied: just initialize the
+/// example's default manager.
+Future<void> runManagerSmokeTest(LaunchApp launchApp) async {
+  _testLogger.info('Running smoke test path (no OIDC token supplied).');
+  print('Starting test: Simple manager initializes correctly');
+  await launchApp();
+  print('App launched');
+
+  if (!app_state.currentManagerRx.$.didInit) {
+    print('Initializing manager...');
+    await app_state.currentManagerRx.$.init();
+    print('Manager initialization complete');
+  }
+
+  expect(app_state.currentManagerRx.$.didInit, true);
+  print('Verified that manager is initialized');
+}
+
+/// Full OIDC conformance flow against certification.openid.net.
+/// Runs one OpenID Connect RP certification plan end to end.
+///
+/// [planName] is a conformance-suite plan id. Each plan is driven as its own
+/// test case rather than looped here, so a failure names the profile that broke
+/// and one profile's outage cannot mask another's.
+///
+/// Plan ids, all four confirmed green against the live suite:
+///   oidcc-client-basic-certification-test-plan    - 14 modules; the certified
+///                                                   profile
+///   oidcc-client-hybrid-certification-test-plan   - 48 modules; includes the
+///                                                   invalid/missing c_hash
+///                                                   negatives
+///   oidcc-client-implicit-certification-test-plan - 27 modules
+///   oidcc-client-config-certification-test-plan   -  6 modules; OP config
+///                                                   from .well-known
+///
+/// The flow each module needs is read from that module's own `response_type`
+/// variant rather than assumed, so hybrid and implicit need no special driving
+/// here -- only their plan id.
+///
+/// The logout profiles ARE wired now, and they are two-step: log in, then
+/// logout. See [isLogoutConformancePlan] -- driving only the login leaves every
+/// module waiting for an end-session request that never arrives.
+///
+/// [clientRegistration], [requestType] and [clientAuthType] are the plan's
+/// variant dimensions, and which ones a plan REQUIRES is not uniform. The
+/// basic plan resolves `client_auth_type` to `client_secret_basic` on its own,
+/// so omitting it works there. The config plan does not:
+///
+///   TestModule 'oidcc-client-test-discovery-openid-config' requires a value
+///   for variant 'client_auth_type'
+///
+/// which is an HTTP 400 at plan creation, before any module runs. Pass
+/// [clientAuthType] for any plan whose modules need it stated outright.
+Future<void> runOidcConformanceTest(
+  LaunchApp launchApp, {
+  String planName = 'oidcc-client-basic-certification-test-plan',
+  String? clientRegistration = 'static_client',
+  String? requestType = 'plain_http_request',
+  String? clientAuthType,
+  Map<String, String> extraPlanVariant = const {},
+}) async {
+  _testLogger.info('Running OIDC conformance plan: $planName');
+  await launchApp();
+  _testLogger.info('Example app launched and settled.');
+
+  final dio = createConformanceDio();
   _testLogger
     ..info('Dio client configured for conformance API.')
     ..info('Fetching server diagnostics (api/server)...');
@@ -832,7 +848,7 @@ Future<void> runOidcConformanceTest(
       final webFingerIdentifier = webFingerIdentifierFor(
         moduleName: moduleName,
         alias: conformanceAlias(planName: planName, platform: platform),
-        host: Uri.parse(baseUrl).host,
+        host: Uri.parse(conformanceBaseUrl).host,
       );
       if (webFingerIdentifier != null) {
         logger.info('Resolving issuer via WebFinger: $webFingerIdentifier');
@@ -911,6 +927,9 @@ Future<void> runOidcConformanceTest(
           await sub.cancel();
           app_state.currentManagerRx.$ = app_state.managersRx.$.first;
           app_state.managersRx.update((managers) => managers..remove(manager));
+          // The audit found the harness never disposed a module's manager, so
+          // dispose() and what it tears down were never exercised.
+          await manager.dispose();
           if (!kIsWeb && Platform.isLinux && !Platform.isAndroid) {
             archive.addFile(
               ArchiveFile.bytes(
@@ -942,6 +961,9 @@ Future<void> runOidcConformanceTest(
         );
         app_state.currentManagerRx.$ = app_state.managersRx.$.first;
         app_state.managersRx.update((managers) => managers..remove(manager));
+        // The audit found the harness never disposed a module's manager, so
+        // dispose() and what it tears down were never exercised.
+        await manager.dispose();
         await sub.cancel();
         continue moduleLoop;
       }
@@ -975,12 +997,15 @@ Future<void> runOidcConformanceTest(
       // that line is the only output that reaches the job log (see
       // describeSuiteLogForFailure, api.dart).
       String? loginError;
+      // What the login threw, for the rerun gate: a stalled browser and a
+      // client error look the same from the suite's side.
+      Object? loginException;
       int? loginStartedAtMs;
       final loginStopwatch = Stopwatch();
       // The native browser layer's own events (oidc_android / oidc_darwin; empty
       // elsewhere), timed from the login start: they show whether the browser
       // opened promptly, and whether the flow ended in a redirect or in
-      // flowTimeoutSeconds' cancel.
+      // flowTimeoutSeconds' timeout.
       //
       // Subscribed for the whole module rather than per attempt: the native
       // event channel and the method reply that completes the login are
@@ -1002,6 +1027,7 @@ Future<void> runOidcConformanceTest(
       Future<OidcUser?> attemptLogin() async {
         browserTimeline.clear();
         loginError = null;
+        loginException = null;
         loginStartedAt = DateTime.now();
         loginStartedAtMs = loginStartedAt.millisecondsSinceEpoch;
         loginStopwatch
@@ -1023,6 +1049,7 @@ Future<void> runOidcConformanceTest(
           // must reject, so record it rather than failing the run here.
           logger.severe('Login flow threw for $moduleName', e, stackTrace);
           loginError = '$e';
+          loginException = e;
           return null;
         } finally {
           loginStopwatch.stop();
@@ -1044,9 +1071,8 @@ Future<void> runOidcConformanceTest(
         _forcedStallUsed = true;
         loginStartedAtMs = DateTime.now().millisecondsSinceEpoch;
         loginStopwatch.reset();
-        loginError =
-            'forced stall (CONFORMANCE_FORCE_STALL_MODULE=$moduleName): the '
-            'browser was never opened';
+        loginException = ConformanceForcedStall(moduleName);
+        loginError = '$loginException';
         print('[e2e] $moduleName -> $loginError');
         authResult = null;
       } else {
@@ -1073,6 +1099,7 @@ Future<void> runOidcConformanceTest(
           attempt: attempt,
           suiteStatus: suiteStatus,
           suiteLog: suiteLog,
+          clientError: loginException,
         )) {
           rerunNote =
               'RERUN: instance $testInstanceId (suite status=$suiteStatus, '
@@ -1086,6 +1113,15 @@ Future<void> runOidcConformanceTest(
             '[e2e] $moduleName -> $rerunNote; running it once more on a '
             'fresh instance',
           );
+          // A rerun must be visible on the run itself, not only in its log.
+          conformanceRerunCount++;
+          print(
+            conformanceRerunAnnotation(
+              moduleName: moduleName,
+              platform: platform,
+              note: rerunNote,
+            ),
+          );
           logger.warning(rerunNote);
           try {
             // Stop the abandoned instance rather than leave it WAITING on the
@@ -1098,6 +1134,9 @@ Future<void> runOidcConformanceTest(
           await sub.cancel();
           app_state.currentManagerRx.$ = app_state.managersRx.$.first;
           app_state.managersRx.update((managers) => managers..remove(manager));
+          // The audit found the harness never disposed a module's manager, so
+          // dispose() and what it tears down were never exercised.
+          await manager.dispose();
           continue;
         }
       }
@@ -1166,11 +1205,66 @@ Future<void> runOidcConformanceTest(
         // on the plan request, which is exactly why this looked wired.
         if (isLogoutConformancePlan(planName)) {
           logger.info('Logout profile: initiating RP-initiated logout...');
+          // The `-other-state` and `-no-state` modules send an end-session
+          // response whose state is foreign or missing. What a correct client
+          // does with it depends on whether it can tell whose response it is;
+          // see [expectedLogoutStateOutcome].
+          final expected = expectedLogoutStateOutcome(
+            moduleName,
+            platform: getPlatformName(),
+          );
           try {
             await manager.logout();
+            if (expected == LogoutStateOutcome.timeout ||
+                expected == LogoutStateOutcome.stateMismatch) {
+              moduleFailures.add(
+                '$moduleName: logout returned although the end-session '
+                'response carried a missing or foreign state; expected '
+                '${expected.name}',
+              );
+            } else if (expected == LogoutStateOutcome.returnsAtOnce) {
+              print(
+                '[e2e] $moduleName logout returned at once, as expected for a '
+                'response without state',
+              );
+            }
             successfulLogouts++;
             logger.info('Logout completed.');
           } catch (e, stackTrace) {
+            switch (expected) {
+              case LogoutStateOutcome.timeout:
+                if (e is OidcFlowTimeoutException) {
+                  print(
+                    '[e2e] $moduleName logout ended with '
+                    'OidcFlowTimeoutException, as expected for a response '
+                    'whose state is missing or foreign',
+                  );
+                } else {
+                  moduleFailures.add(
+                    '$moduleName: expected OidcFlowTimeoutException, got $e',
+                  );
+                }
+              case LogoutStateOutcome.stateMismatch:
+                if (e is OidcException &&
+                    e is! OidcFlowTimeoutException &&
+                    e.message.contains('correct state value')) {
+                  print(
+                    '[e2e] $moduleName logout failed at once with the state '
+                    'mismatch, as expected for a foreign state: ${e.message}',
+                  );
+                } else {
+                  moduleFailures.add(
+                    '$moduleName: expected the state-mismatch OidcException, '
+                    'got $e',
+                  );
+                }
+              case LogoutStateOutcome.returnsAtOnce:
+                moduleFailures.add(
+                  '$moduleName: expected logout to return at once, got $e',
+                );
+              case LogoutStateOutcome.unconstrained:
+                break;
+            }
             // Some logout modules deliberately break the end-session response;
             // record it rather than failing the whole plan here, matching how the
             // login step treats its own negative modules.
@@ -1281,6 +1375,9 @@ Future<void> runOidcConformanceTest(
       await sub.cancel();
       app_state.currentManagerRx.$ = app_state.managersRx.$.first;
       app_state.managersRx.update((managers) => managers..remove(manager));
+      // The audit found the harness never disposed a module's manager, so
+      // dispose() and what it tears down were never exercised.
+      await manager.dispose();
       if (!kIsWeb && Platform.isLinux && !Platform.isAndroid) {
         final strToWrite = logsToWrite.join('\n');
         final data = utf8.encode(strToWrite);
@@ -1303,6 +1400,7 @@ Future<void> runOidcConformanceTest(
   print(
     '[e2e] successful logins: $successfulLogins / ${testPlanModules.length}',
   );
+  print('[e2e] module reruns so far in this process: $conformanceRerunCount');
   expect(
     successfulLogins,
     greaterThan(0),
