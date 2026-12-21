@@ -1,8 +1,10 @@
+---
+description: "Get a valid access token with OidcUserManager.getAccessToken() and attach it to requests made with dio or package:http."
+---
+
 # Using the access token
 
-`package:oidc` hands you an `access_token`; what you do with it against your own API is outside the scope of the package.
-
-However here are common best practices on how you can get and use the `access_token` in different libraries.
+`package:oidc` gives you an `access_token`. What you send it to, and how, is up to your app. This page shows how to get a fresh token and attach it to requests with `dio` and `package:http`.
 
 ## Getting the access token
 
@@ -12,18 +14,18 @@ Use `OidcUserManager.getAccessToken()`. It returns an access token that is guara
 final accessToken = await userManager.getAccessToken();
 ```
 
-Three things it does that reading the token yourself does not:
+It does three things that reading the token yourself doesn't:
 
-* **it refreshes only when needed** — a still-fresh token is returned without any network call;
-* **it coalesces concurrent callers** — N parallel requests that all find a stale token share ONE refresh-token exchange. This matters against a provider that rotates refresh tokens, which [RFC 9700 §2.2.2](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.2.2) requires for public clients ("Refresh tokens for public clients MUST be sender-constrained or use refresh token rotation"): rotation invalidates the previous refresh token on every exchange, so a second concurrent exchange presents an invalidated token and the server "will revoke the active refresh token" ([§4.14.2](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14.2)) — logging the user out;
-* **it tells you when a login is genuinely required** — via a typed exception rather than an OAuth error string you have to match on.
+* It refreshes only when needed. A token that's still fresh comes back without a network call.
+* It shares one refresh between concurrent callers. If ten parallel requests all find a stale token, they wait on a single refresh-token exchange. This matters when the provider rotates refresh tokens: each exchange invalidates the previous refresh token, so a second concurrent exchange would present a dead token, and the provider may then revoke the active one and log the user out (see [RFC 9700 §4.14.2](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14.2)).
+* It tells you when a login is required. You get a typed exception, not an OAuth error string to match on.
 
 ```dart
 try {
   final accessToken = await userManager.getAccessToken();
   // ... send the request
 } on OidcInteractionRequiredException {
-  // The session cannot be renewed silently — start an interactive login.
+  // The session cannot be renewed silently, so start an interactive login.
   await userManager.loginAuthorizationCodeFlow();
 }
 ```
@@ -38,17 +40,17 @@ try {
 
 Pass `forceRefresh: true` to exchange unconditionally, or a larger `minValidity` when your request may take a while to reach the resource server.
 
-You can still read the raw token off the user object (`userManager.currentUser?.token.accessToken`, or the `userManager.userChanges()` stream) when you want the current value WITHOUT any freshness guarantee — for display, diagnostics, or when you manage renewal yourself.
+You can also read the raw token from the user object (`userManager.currentUser?.token.accessToken`, or the `userManager.userChanges()` stream). That gives you the current value with no freshness guarantee, which is fine for display or diagnostics, or when you manage renewal yourself.
 
 ### Silent re-authentication
 
-When the session has no refresh token — a public web client whose provider does not issue one — `signInSilent()` renews off the provider's own session cookie with a `prompt=none` request in a hidden iframe:
+When the session has no refresh token (for example, a public web client whose provider doesn't issue one), `signInSilent()` renews from the provider's own session cookie. It sends a `prompt=none` request in a hidden iframe:
 
 ```dart
 final user = await userManager.signInSilent();
 ```
 
-It tries the refresh-token grant first when one is available, and shares the same in-flight exchange as `getAccessToken()`. It throws `OidcInteractionRequiredException` when the provider answers `login_required` / `interaction_required` / `consent_required` / `account_selection_required`.
+It tries the refresh-token grant first when there is a refresh token, and shares the in-flight exchange with `getAccessToken()`. It throws `OidcInteractionRequiredException` when the provider answers `login_required`, `interaction_required`, `consent_required` or `account_selection_required`.
 
 The `prompt=none` half is **web-only**. Android, iOS, macOS and desktop have no hidden equivalent: the request would open a Custom Tab, an authentication sheet or a browser window. There, `signInSilent()` is refresh-token renewal only. With no refresh token it opens nothing and throws `OidcSilentSignInUnavailableException`, a subclass of `OidcInteractionRequiredException`, so an existing `on OidcInteractionRequiredException` handler still starts an interactive login. Check for the subclass if you need to tell "this platform can't renew silently" apart from a real `login_required` from the provider. To send the visible `prompt=none` request anyway (for example to pick up an existing desktop browser session on first launch), set `allowVisiblePromptNoneOnNative: true` in `OidcUserManagerSettings`. That request never waits for another sign-in in progress: it throws `OidcInteractionInProgressException` instead.
 
@@ -80,7 +82,7 @@ Future<void> tryAppendAccessToken(
 
 ### DPoP-protected resources
 
-When you enabled DPoP (`OidcUserManagerSettings.dpop`), your access token is sender-constrained (RFC 9449) and sending it as a plain `Bearer` throws that guarantee away. Mint a proof for each request with `createDPoPProof` and send the pair — `Authorization: DPoP <token>` plus a `DPoP: <proof>` header:
+When you enabled DPoP (`OidcUserManagerSettings.dpop`), your access token is sender-constrained (RFC 9449) and sending it as a plain `Bearer` throws that guarantee away. Mint a proof for each request with `createDPoPProof` and send the pair: `Authorization: DPoP <token>` plus a `DPoP: <proof>` header:
 
 ```dart
 Future<void> tryAppendDPoPAccessToken(
@@ -120,13 +122,13 @@ if (response.statusCode == 401 && nonce != null) {
 }
 ```
 
-`userManager.dpopThumbprint` exposes the RFC 7638 thumbprint of the session proof key — the value the provider binds the token to as `cnf.jkt`.
+`userManager.dpopThumbprint` exposes the RFC 7638 thumbprint of the session proof key, the value the provider binds the token to as `cnf.jkt`.
 
 ## package:dio
 
 Best practice is to create an [interceptor](https://pub.dev/packages/dio#interceptors) that is aware of the current `OidcUserManager`.
 
-### Interceptor Example
+### Interceptor example
 
 ```dart
 import 'package:dio/dio.dart';
@@ -150,7 +152,7 @@ class OidcUserManagerInterceptors extends Interceptor {
 }
 ```
 
-### Usage Example
+### Usage example
 
 ```dart
 dio.interceptors.add(OidcUserManagerInterceptors(userManager: manager));
@@ -160,7 +162,7 @@ dio.interceptors.add(OidcUserManagerInterceptors(userManager: manager));
 
 Best practice is to create your own `Client` that wraps around another `Client`.
 
-### Client Example
+### Client example
 ```dart
 import 'package:http/http.dart';
 import 'package:oidc/oidc.dart';
@@ -183,7 +185,7 @@ class OidcHttpClient extends BaseClient {
 }
 ```
 
-### Usage Example
+### Usage example
 
 ```dart
 final client = OidcHttpClient(

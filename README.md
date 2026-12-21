@@ -1,39 +1,79 @@
 # oidc
 
-[![openid certification](http://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/developers/certified-openid-connect-implementations/)
+[![openid certification](https://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/developers/certified-openid-connect-implementations/)
 
 [![melos](https://img.shields.io/badge/maintained%20with-melos-f700ff.svg?style=flat-square)](https://github.com/invertase/melos)
 [![codecov](https://codecov.io/github/Bdaya-Dev/oidc/graph/badge.svg?token=HSEDM6I7TH)](https://codecov.io/github/Bdaya-Dev/oidc)
 [![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
 [![License: MIT][license_badge]][license_link]
 
-The most comprehensive OpenIdConnect package for dart.
+This repository holds `oidc`, an OpenID Connect and OAuth 2.0 client for Dart and Flutter, along with the packages it is built from. It runs on Android, iOS, macOS, Windows, Linux and the web.
 
-This is a Mono repo of multiple packages:
+## Install
 
- - [oidc_core](packages/oidc_core/README.md):
-    The main dart package, it implements the basic openid/oauth specification, except the platform specific parts (like redirection)
- - [oidc](packages/oidc/README.md): builds on top of `oidc_core`, and adds platform-specific parts, this also contains the `UserManager` class.
- - [oidc_default_store](packages/oidc_default_store/README.md): the default `OidcStore` store implementation.
- - [oidc_cli](packages/oidc_cli/README.md): a provider-agnostic CLI for authenticating against an OIDC provider.
+If you are building a Flutter app, add the `oidc` package and the default store:
 
-Make sure you read the [![Static Badge](https://img.shields.io/badge/wiki-purple)](https://bdaya-dev.github.io/oidc/) for extra information.
+```sh
+flutter pub add oidc oidc_default_store
+```
 
-## Code Coverage graph
+Then follow the [getting started guide](https://bdaya-dev.github.io/oidc/oidc-getting-started/) for platform setup and a first login. The full documentation is at [bdaya-dev.github.io/oidc](https://bdaya-dev.github.io/oidc/).
+
+## Packages
+
+You normally depend on `oidc` and one store, and nothing else. The other packages are listed so you can find what a dependency is for.
+
+### Use these in your app
+
+| Package | What it is |
+| --- | --- |
+| [oidc](packages/oidc) | The Flutter plugin. It contains `OidcUserManager`, which handles login, logout, token refresh and session restore. |
+| [oidc_default_store](packages/oidc_default_store) | An `OidcStore` that keeps data in `flutter_secure_storage` and `shared_preferences`. |
+| [oidc_cli](packages/oidc_cli) | A command-line tool for signing in to an OIDC provider, useful for local development and scripts. |
+
+### Libraries for Dart code
+
+| Package | What it is |
+| --- | --- |
+| [oidc_core](packages/oidc_core) | Pure Dart models, endpoint helpers and `OidcUserManagerBase`, which `OidcUserManager` extends. It has no Flutter dependency, so you can use it in a server or CLI. |
+| [oidc_web_core](packages/oidc_web_core) | An alternative to `oidc` for Dart web apps that don't use Flutter. Built on `package:web`; `oidc_web` uses it too. |
+| [oidc_loopback_listener](packages/oidc_loopback_listener) | A small HTTP server on the loopback address that receives an authorization response. Used by the desktop and CLI flows. |
+
+### Platform implementations
+
+These are the federated implementations behind `oidc`. The `oidc` package already depends on them, so you don't add them yourself.
+
+| Package | Platform |
+| --- | --- |
+| [oidc_platform_interface](packages/oidc_platform_interface) | The interface every implementation fulfills. |
+| [oidc_android](packages/oidc_android) | Android, using Auth Tab with a Custom Tabs fallback. |
+| [oidc_darwin](packages/oidc_darwin) | iOS and macOS, using `ASWebAuthenticationSession`. |
+| [oidc_web](packages/oidc_web) | Web, using redirect, popup and iframe flows. |
+| [oidc_desktop](packages/oidc_desktop) | Shared base for the Windows and Linux implementations. |
+| [oidc_windows](packages/oidc_windows) | Windows. |
+| [oidc_linux](packages/oidc_linux) | Linux. |
+
+### Forks
+
+Maintained forks of four upstream packages. `oidc_core` uses `jose_plus` to validate tokens, and `jose_plus` builds on the other three.
+
+| Package | Forked from |
+| --- | --- |
+| [jose_plus](packages/jose_plus) | [`jose`](https://pub.dev/packages/jose) |
+| [crypto_keys_plus](packages/crypto_keys_plus) | [`crypto_keys`](https://pub.dev/packages/crypto_keys) |
+| [x509_plus](packages/x509_plus) | [`x509`](https://pub.dev/packages/x509) |
+| [pointycastle_plus](packages/pointycastle_plus) | [`pointycastle`](https://pub.dev/packages/pointycastle) |
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) to set up the workspace and run the tests. To report a vulnerability, follow [SECURITY.md](SECURITY.md).
+
+## Code coverage
 
 [![coverage_graph][coverage_graph_svg]](https://app.codecov.io/github/Bdaya-Dev/oidc)
-
----
-
-
-Generated by the [Very Good CLI][very_good_cli_link] 🤖
 
 [coverage_graph_svg]: https://codecov.io/github/Bdaya-Dev/oidc/graphs/tree.svg?token=HSEDM6I7TH
 [license_badge]: https://img.shields.io/badge/license-MIT-blue.svg
 [license_link]: https://opensource.org/licenses/MIT
 [very_good_analysis_badge]: https://img.shields.io/badge/style-very_good_analysis-B22C89.svg
 [very_good_analysis_link]: https://pub.dev/packages/very_good_analysis
-[very_good_cli_link]: https://github.com/VeryGoodOpenSource/very_good_cli
-[very_good_ventures_link]: https://verygood.ventures/?utm_source=github&utm_medium=banner&utm_campaign=core
-[very_good_ventures_link_dark]: https://verygood.ventures/?utm_source=github&utm_medium=banner&utm_campaign=core#gh-dark-mode-only
-[very_good_ventures_link_light]: https://verygood.ventures/?utm_source=github&utm_medium=banner&utm_campaign=core#gh-light-mode-only

@@ -1,70 +1,7 @@
-# Oidc Desktop
+# oidc_desktop
 
-[![openid certification](http://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/developers/certified-openid-connect-implementations/)
+Shared code for the `oidc` desktop implementations. This is an internal package: you don't depend on it. [`oidc_linux`](https://pub.dev/packages/oidc_linux) and [`oidc_windows`](https://pub.dev/packages/oidc_windows) build on it, and [`oidc`](https://pub.dev/packages/oidc) pulls those in for you.
 
-[![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
-[![Powered by Mason](https://img.shields.io/endpoint?url=https%3A%2F%2Ftinyurl.com%2Fmason-badge)](https://github.com/felangel/mason)
-[![License: MIT][license_badge]][license_link]
+It provides the `OidcDesktop` mixin for `OidcPlatform`. The mixin starts an [`oidc_loopback_listener`](https://pub.dev/packages/oidc_loopback_listener) on `127.0.0.1`, opens the authorization or end-session URL in the default browser with `url_launcher`, waits for the redirect, and brings the app window back to the front.
 
-Base Implementation for `oidc_*` desktop plugins (mainly windows/linux).
-
-This relies on [oidc_loopback_listener](https://pub.dev/packages/oidc_loopback_listener).
-
-## Installation 💻
-
-**❗ In order to start using Oidc Desktop you must have the [Flutter SDK][flutter_install_link] installed on your machine.**
-
-Add `oidc_desktop` to your `pubspec.yaml`:
-
-```yaml
-dependencies:
-  oidc_desktop:
-```
-
-Install it:
-
-```sh
-flutter packages get
-```
-
----
-
-## Running Tests 🧪
-
-For first time users, install the [very_good_cli][very_good_cli_link]:
-
-```sh
-dart pub global activate very_good_cli
-```
-
-To run all unit tests:
-
-```sh
-very_good test --coverage
-```
-
-To view the generated coverage report you can use [lcov](https://github.com/linux-test-project/lcov).
-
-```sh
-# Generate Coverage Report
-genhtml coverage/lcov.info -o coverage/
-
-# Open Coverage Report
-open coverage/index.html
-```
-
-[flutter_install_link]: https://docs.flutter.dev/get-started/install
-[github_actions_link]: https://docs.github.com/en/actions/learn-github-actions
-[license_badge]: https://img.shields.io/badge/license-MIT-blue.svg
-[license_link]: https://opensource.org/licenses/MIT
-[logo_black]: https://raw.githubusercontent.com/VGVentures/very_good_brand/main/styles/README/vgv_logo_black.png#gh-light-mode-only
-[logo_white]: https://raw.githubusercontent.com/VGVentures/very_good_brand/main/styles/README/vgv_logo_white.png#gh-dark-mode-only
-[mason_link]: https://github.com/felangel/mason
-[very_good_analysis_badge]: https://img.shields.io/badge/style-very_good_analysis-B22C89.svg
-[very_good_analysis_link]: https://pub.dev/packages/very_good_analysis
-[very_good_cli_link]: https://pub.dev/packages/very_good_cli
-[very_good_coverage_link]: https://github.com/marketplace/actions/very-good-coverage
-[very_good_ventures_link]: https://verygood.ventures
-[very_good_ventures_link_light]: https://verygood.ventures#gh-light-mode-only
-[very_good_ventures_link_dark]: https://verygood.ventures#gh-dark-mode-only
-[very_good_workflows_link]: https://github.com/VeryGoodOpenSource/very_good_workflows
+For redirect URI setup on Windows and Linux, see [`oidc_linux`](https://pub.dev/packages/oidc_linux) or the [getting started guide](https://bdaya-dev.github.io/oidc/oidc-getting-started/).

@@ -41,7 +41,7 @@ jobs:
           path: .cache
           restore-keys: |
             mkdocs-material-${{ runner.os }}-
-      - run: pip install mkdocs mkdocs-material click-man
+      - run: pip install mkdocs mkdocs-material mkdocs-llmstxt click-man
       - run: mkdocs build
 
       - name: Copy MkDocs site for Firebase

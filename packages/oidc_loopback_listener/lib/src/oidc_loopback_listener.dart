@@ -515,8 +515,12 @@ const oidcDefaultHtmlPage = '''
 </html>
 ''';
 
-/// Page shown when a redirect arrives whose `state` matches no pending
-/// sign-in, for example a stale browser tab from an abandoned attempt.
+/// Page shown when a redirect arrives whose `state` matches no pending sign-in
+/// and cannot be given to a flow, for example a stale browser tab from an
+/// abandoned attempt while two or more flows are waiting.
+///
+/// With exactly one flow waiting, such a redirect goes to that flow instead, so
+/// it fails at once on the state mismatch.
 const oidcExpiredHtmlPage = '''
 <html>
 

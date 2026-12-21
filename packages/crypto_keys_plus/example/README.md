@@ -1,7 +1,6 @@
+# crypto_keys_plus examples
 
-Run `pub run example/signing_example.dart` in the root of the package, for an example of crypto signing.
+Run these from the root of the `crypto_keys_plus` package.
 
-
-Run `pub run example/encryption_example.dart` in the root of the package, for an example of encryption.
-
-
+- Signing and verifying: `dart run example/signing_example.dart`
+- Encrypting and decrypting: `dart run example/encryption_example.dart`
