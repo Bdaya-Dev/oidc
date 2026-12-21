@@ -126,7 +126,7 @@ jobs:
 
       - name: Install MkDocs
         if: steps.filter.outputs.docs == 'true'
-        run: pip install mkdocs mkdocs-material click-man
+        run: pip install mkdocs mkdocs-material mkdocs-llmstxt click-man
 
       - name: Build Docs (MkDocs)
         if: steps.filter.outputs.docs == 'true'

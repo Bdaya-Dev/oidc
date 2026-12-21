@@ -1,8 +1,51 @@
-# OIDC loopback listener
+---
+description: "oidc_loopback_listener starts a local HTTP server on 127.0.0.1 to receive the OAuth redirect in CLI and desktop apps (RFC 8252)."
+---
 
-A pure dart package that creates a simple http server.
+# [![package:oidc_loopback_listener][package_image]][package_link]
 
-this package is used by CLI dart apps, and desktop flutter apps to interact with the user agent to complete an OIDC auth flow.
+A pure Dart package that starts a small HTTP server on `127.0.0.1` and waits for one authorization response. CLI apps and desktop Flutter apps use it as the redirect target, because they have no web page to receive the redirect (see [RFC 8252 section 7.3](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3)).
 
-[package_link]: https://pub.dev/packages/oidc_default_store
-[package_image]: https://img.shields.io/badge/package-oidc__default__store-0175C2?logo=dart&logoColor=white
+`oidc_desktop`, `oidc_darwin` and [oidc_cli](oidc_cli.md) already use it, so you only need it when you write your own integration.
+
+## Use it
+
+```dart
+const listener = OidcLoopbackListener(
+  path: '/callback', // null accepts any path
+  port: 0, // 0 picks a free port
+);
+
+final serverCompleter = Completer<HttpServer>();
+final responseFuture = listener.listenForSingleResponse(
+  serverCompleter: serverCompleter,
+  timeout: const Duration(minutes: 2),
+);
+
+// The port is only known once the server is bound.
+final server = await serverCompleter.future;
+final redirectUri = Uri.parse('http://127.0.0.1:${server.port}/callback');
+
+// Send the user to the provider with this redirectUri, then wait.
+final responseUri = await responseFuture; // path and query, no host
+```
+
+`listenForSingleResponse` answers the first request that matches `path`, shows the user a "Please return to the app" page (it redirects to google.com after 10 seconds; override it with `successfulPageResponse`), closes the socket, and returns the request URI. Requests with another path get a 404 and requests with a method other than `GET` or `POST` get a 405, and neither ends the wait. `POST` is accepted for `response_mode=form_post`. When you set `timeout`, a `TimeoutException` is thrown if nothing arrives in time, and the socket is always released.
+
+## Options
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `path` | `null` | Only answer this exact path. `null` answers every path. |
+| `port` | `0` | Port to bind. `0` picks a free one. Some providers need the redirect URI registered exactly, so pass a fixed port for those. |
+| `captureFragment` | `false` | Recover a response sent in the URI fragment. See below. |
+| `successfulPageResponse` | built-in page | HTML shown after a matching request. |
+| `notFoundResponse` | empty | HTML for a request with the wrong `path`. |
+| `methodMismatchResponse` | empty | HTML for an unsupported method. |
+
+### Fragment responses
+
+The `id_token` and `code id_token` response types use `response_mode=fragment` by default. A browser never sends the fragment to a server, so a plain listener would receive an empty query. With `captureFragment: true`, the listener answers the first request with a page that moves the fragment into the query string and requests again, and it completes on that second request. It costs one extra round trip and only works when the client is a real browser running JavaScript.
+
+[package_link]: https://pub.dev/packages/oidc_loopback_listener
+[package_image]: https://img.shields.io/badge/package-oidc__loopback__listener-0175C2?logo=dart&logoColor=white

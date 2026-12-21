@@ -2,6 +2,8 @@ name: oidc_cli
 description: A small provider-agnostic CLI for authenticating against an OpenID Connect (OIDC) provider.
 version: 1.0.4
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_cli
+issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
+documentation: https://bdaya-dev.github.io/oidc/oidc_cli/
 homepage: https://bdaya-dev.github.io/oidc/
 topics: ["oidc", "openidconnect", "oauth", "authentication"]
 resolution: workspace

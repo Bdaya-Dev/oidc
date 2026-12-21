@@ -106,9 +106,10 @@ class OidcDefaultStore implements OidcStore {
   ///
   /// Differences from the deprecated unnamed constructor:
   /// - If secure storage throws on read/write/remove, an [OidcException] is
-  ///   thrown. There is NO silent fallback to plaintext. Typical causes: the
-  ///   macOS Keychain Sharing entitlement is missing, or Linux has no
-  ///   `libsecret` / running keyring daemon.
+  ///   thrown. There is NO silent fallback to plaintext. Typical causes: an
+  ///   unsigned macOS build using the data protection keychain (see
+  ///   [recommendedMacOsOptions]), or Linux without `libsecret` / a running,
+  ///   unlocked keyring daemon.
   /// - One-time migration: when a read finds no value in secure storage but a
   ///   plaintext (`shared_preferences`) value exists for the same key, the value
   ///   is written to secure storage and only after that write succeeds is the
@@ -219,16 +220,35 @@ class OidcDefaultStore implements OidcStore {
 
   /// Recommended hardened [MacOsOptions] for storing OIDC tokens at rest.
   ///
-  /// Mirrors [recommendedIOSOptions]. Note that macOS Flutter apps additionally
-  /// require the Keychain Sharing entitlement for `flutter_secure_storage` to
-  /// work at all.
+  /// Mirrors [recommendedIOSOptions], and keeps `usesDataProtectionKeychain`
+  /// at its default of `true`. The data protection keychain is the stronger
+  /// store: items are bound to the app's code signature and team, and its
+  /// accessibility classes (such as `first_unlock_this_device`) are enforced.
+  /// The price is that the app has to be signed with the `keychain-access-groups`
+  /// entitlement (Keychain Sharing), which needs a provisioning profile.
+  ///
+  /// An unsigned build (CI runners, `flutter run` without a team) or an app that
+  /// can't ship that entitlement can opt out, per the `flutter_secure_storage`
+  /// README, which says `usesDataProtectionKeychain: false` needs neither the
+  /// entitlement nor a profile:
+  ///
+  /// ```dart
+  /// OidcDefaultStore.secure(
+  ///   secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(
+  ///     mOptions: const MacOsOptions(usesDataProtectionKeychain: false),
+  ///   ),
+  /// );
+  /// ```
+  ///
+  /// That falls back to the legacy file-based keychain: still encrypted and
+  /// per-app, but without the data protection class guarantees.
   static const MacOsOptions recommendedMacOsOptions = MacOsOptions(
     accessibility: KeychainAccessibility.first_unlock_this_device,
   );
 
   /// Builds a [FlutterSecureStorage] configured with the hardened OIDC defaults
-  /// ([recommendedAndroidOptions], [recommendedIOSOptions] and
-  /// [recommendedMacOsOptions]).
+  /// ([recommendedAndroidOptions], [recommendedIOSOptions] and, unless you pass
+  /// [mOptions], [recommendedMacOsOptions]).
   ///
   /// This is the default of [OidcDefaultStore.secure], so you normally do not
   /// need to call it. It is only useful to give the deprecated unnamed
@@ -246,11 +266,10 @@ class OidcDefaultStore implements OidcStore {
   /// The deprecated unnamed constructor does not use it by default, to preserve backward
   /// compatibility: callers that pass their own [FlutterSecureStorage], or rely
   /// on the `shared_preferences` fallback, are unaffected.
-  static FlutterSecureStorage createHardenedSecureStorage() =>
-      const FlutterSecureStorage(
-        iOptions: recommendedIOSOptions,
-        mOptions: recommendedMacOsOptions,
-      );
+  static FlutterSecureStorage createHardenedSecureStorage({
+    MacOsOptions mOptions = recommendedMacOsOptions,
+  }) =>
+      FlutterSecureStorage(iOptions: recommendedIOSOptions, mOptions: mOptions);
 
   /// instance of [FlutterSecureStorage] to use for the
   /// [OidcStoreNamespace.secureTokens] namespace.
@@ -596,10 +615,13 @@ class OidcDefaultStore implements OidcStore {
     return OidcException(
       'OidcDefaultStore.secure(): secure storage failed to $operation the '
       'secureTokens namespace, and no plaintext fallback is used. Common '
-      'platform causes: macOS needs the Keychain Sharing entitlement; Linux needs '
-      'libsecret and a running keyring daemon (e.g. gnome-keyring); Android '
-      'needs minSdk 24 and a working Keystore. Fix the platform setup, or use '
-      'OidcDefaultStore.insecure() to accept plaintext tokens at rest.',
+      'platform causes: an unsigned macOS build using the data protection '
+      'keychain (sign it with Keychain Sharing, or use '
+      'OidcDefaultStore.createHardenedSecureStorage with '
+      'MacOsOptions(usesDataProtectionKeychain: false)); Linux needs '
+      'libsecret and a running, unlocked keyring daemon (e.g. gnome-keyring); '
+      'Android needs minSdk 24 and a working Keystore. Fix the platform setup, '
+      'or use OidcDefaultStore.insecure() to accept plaintext tokens at rest.',
       internalException: error,
       internalStackTrace: stackTrace,
     );

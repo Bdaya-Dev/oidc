@@ -76,6 +76,32 @@ void main() {
       expect(OidcDefaultStore(secureStorageInstance: secure), isNotNull);
     });
 
+    test('the hardened macOS options keep the data protection keychain, and '
+        'can be overridden for unsigned builds', () {
+      expect(
+        OidcDefaultStore.recommendedMacOsOptions.usesDataProtectionKeychain,
+        isTrue,
+      );
+      expect(
+        (OidcDefaultStore.createHardenedSecureStorage().mOptions
+                as MacOsOptions)
+            .usesDataProtectionKeychain,
+        isTrue,
+      );
+      final unsigned = OidcDefaultStore.createHardenedSecureStorage(
+        mOptions: const MacOsOptions(usesDataProtectionKeychain: false),
+      );
+      expect(
+        (unsigned.mOptions as MacOsOptions).usesDataProtectionKeychain,
+        isFalse,
+      );
+      // iOS stays hardened whatever the macOS override.
+      expect(
+        unsigned.iOptions.accessibility,
+        KeychainAccessibility.first_unlock_this_device,
+      );
+    });
+
     final storeConfigs = [
       OidcDefaultStore(),
       OidcDefaultStore(

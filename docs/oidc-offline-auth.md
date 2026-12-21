@@ -1,17 +1,18 @@
-# Offline Authentication Guide
+---
+description: "Keep users signed in without network access using package:oidc offline authentication, and the security trade-offs of doing so."
+---
+
+# Offline authentication
 
 ## Overview
 
-Offline authentication allows your application to keep users authenticated even when the device cannot reach the authentication server. This is particularly useful for:
+With offline authentication on, a user stays signed in when the device can't reach the identity provider. The manager keeps the cached tokens, even expired ones, until it can refresh them. That helps apps used on flaky connections or in places with poor coverage, such as mobile and desktop apps.
 
-- Mobile applications with unreliable network connectivity
-- Applications that need to work in areas with poor internet
-- Providing a better user experience during temporary network outages
-- Desktop applications that may lose network connectivity
+The trade-off is security: while the user is offline, nothing checks their tokens against the provider. Read [Security considerations](#security-considerations) before you turn it on.
 
-## Enabling Offline Authentication
+## Enable offline authentication
 
-Offline authentication is **disabled by default** for security reasons. To enable it, set `supportOfflineAuth` to `true` in your `OidcUserManagerSettings`:
+It's off by default. Set `supportOfflineAuth` to `true` in your `OidcUserManagerSettings`:
 
 ```dart
 final manager = OidcUserManager.lazy(
@@ -21,7 +22,7 @@ final manager = OidcUserManager.lazy(
   clientCredentials: const OidcClientAuthentication.none(
     clientId: 'your-client-id',
   ),
-  store: OidcDefaultStore(),
+  store: OidcDefaultStore.secure(),
   settings: OidcUserManagerSettings(
     redirectUri: Uri.parse('your-redirect-uri'),
     scope: ['openid', 'profile', 'email', 'offline_access'],
@@ -30,14 +31,14 @@ final manager = OidcUserManager.lazy(
 );
 ```
 
-### Tuning Refresh Timing
+### Tune refresh timing
 
 Two callbacks help you control when the manager refreshes tokens:
 
-- `refreshBefore` decides how early to refresh **before** a token expires.
-- `offlineRefreshRetryDelay` decides how long to wait **between retry attempts** while offline.
+- `refreshBefore` sets how long before a token expires the manager refreshes it.
+- `offlineRefreshRetryDelay` sets how long the manager waits between retry attempts while offline.
 
-Both callbacks provide sensible defaults (refresh 1 minute before expiry and exponential backoff retries: 30s → 1m → 2m → 4m → 5m). Override them to match your UX:
+The defaults refresh one minute before expiry and retry with exponential backoff (30 seconds, 1 minute, 2, 4, then 5 minutes). Override them to fit your app:
 
 ```dart
 settings: OidcUserManagerSettings(
@@ -56,41 +57,25 @@ settings: OidcUserManagerSettings(
 ),
 ```
 
-Shorter retry windows make the UI respond faster when connectivity returns; longer windows reduce battery and server load. Pick values that balance responsiveness and resource usage for your app.
+Shorter retry delays make the app recover sooner when the connection returns. Longer ones save battery and server load.
 
-## How Offline Authentication Works
+## How it works
 
-### 1. Normal Authentication Flow
+### Normal sign-in
 
-When network is available:
+While the network is available, the user signs in with the provider. The manager stores the tokens (ID token, access token, refresh token), caches the token metadata and userinfo, and caches the discovery document for offline use.
 
-1. User authenticates with the identity provider
-2. Tokens (ID token, access token, refresh token) are stored securely
-3. Token metadata and userinfo are cached
-4. Discovery document is cached for offline use
+### Offline mode
 
-### 2. Offline Mode
+When the server is unreachable, the manager tries to refresh the token. If the refresh fails because of a network or server error, offline mode starts: the manager keeps using the cached tokens, even expired ones, and the user stays authenticated with cached data. It emits an `OidcOfflineModeEnteredEvent`.
 
-When the server is unreachable:
+### Network recovery
 
-1. The app attempts token refresh
-2. If refresh fails due to network/server errors, offline mode activates
-3. Cached tokens are used even if expired
-4. User remains authenticated with cached data
-5. An `OidcOfflineModeEnteredEvent` is emitted
+When connectivity returns, the manager refreshes the tokens, validates them with the server and updates the user data. It then emits an `OidcOfflineModeExitedEvent`.
 
-### 3. Network Recovery
+## Monitor offline mode
 
-When connectivity is restored:
-
-1. The app automatically attempts to refresh tokens
-2. Tokens are validated with the server
-3. User data is updated
-4. An `OidcOfflineModeExitedEvent` is emitted
-
-## Monitoring Offline Mode
-
-### Listening to Events
+### Listen to events
 
 Subscribe to offline mode events to update your UI:
 
@@ -123,45 +108,37 @@ if (lastSync != null) {
 }
 ```
 
-### Offline Mode Reasons
+### Offline mode reasons
 
-The `OfflineModeReason` enum indicates why offline mode was activated:
+The `OfflineModeReason` enum tells you why offline mode started:
 
-- `networkUnavailable` - Device has no internet connection
-- `serverUnavailable` - Authentication server is down or unreachable
-- `tokenRefreshFailed` - Token refresh failed due to network/server errors
-- `discoveryDocumentUnavailable` - Cannot fetch discovery document
-- `userInfoUnavailable` - UserInfo endpoint is offline
+- `networkUnavailable`: the device has no internet connection.
+- `serverUnavailable`: the authentication server is down or unreachable.
+- `tokenRefreshFailed`: the token refresh failed because of a network or server error.
+- `discoveryDocumentUnavailable`: the discovery document can't be fetched.
+- `userInfoUnavailable`: the UserInfo endpoint is unreachable.
 
-### Warning Types
+### Warning types
 
-The `OfflineAuthWarningType` enum provides security warnings:
+The `OfflineAuthWarningType` enum names the security warnings:
 
-- `usingExpiredToken` - App is using an expired token
-- `extendedOfflineDuration` - User has been offline for an extended period
-- `tokenValidationSkipped` - Cannot validate token with server
-- `staleUserInfo` - User information may be outdated
-- `repeatRefreshFailure` - Multiple refresh attempts have failed
+- `usingExpiredToken`: the app is using an expired token.
+- `extendedOfflineDuration`: the user has been offline for a long time.
+- `tokenValidationSkipped`: the token can't be validated with the server.
+- `staleUserInfo`: the user information may be out of date.
+- `repeatRefreshFailure`: several refresh attempts have failed.
 
-## Error Handling
+## Error handling
 
-### Network vs Authentication Errors
+### Network errors versus authentication errors
 
-The offline auth system distinguishes between different error types:
+The manager treats network problems and authentication problems differently.
 
-**Continue in Offline Mode (keepUser logged in):**
-- Network unavailable (SocketException)
-- Connection timeouts
-- Server errors (5xx HTTP status codes)
-- SSL/TLS errors
+These errors keep the user signed in and start offline mode: no network (`SocketException`), connection timeouts, server errors (5xx), and SSL/TLS errors.
 
-**Force Logout (authenticationErrors):**
-- Invalid credentials (401, 403)
-- Invalid grant or token
-- Access denied
-- Client errors (4xx HTTP status codes)
+These errors sign the user out: invalid credentials (401, 403), an invalid grant or token, access denied, and other client errors (4xx).
 
-### Example Error Handling
+### Example
 
 ```dart
 try {
@@ -177,18 +154,18 @@ try {
 }
 ```
 
-## Security Considerations
+## Security considerations
 
-### ⚠️ Important Security Notes
+### Risks
 
-1. **Token Expiration**: Expired tokens are accepted in offline mode, which could be a security risk
-2. **No Server Validation**: Tokens cannot be validated with the identity provider
-3. **Stale Data**: User information and permissions may be outdated
-4. **Attack Vectors**: Offline mode may open unexpected security vulnerabilities
+1. Expired tokens stay in use. In offline mode the app keeps tokens that may have expired.
+2. Nothing is validated with the server. The provider can't confirm the tokens are still valid, or that the user wasn't signed out or disabled in the meantime.
+3. Data goes stale. User info and permissions can be out of date.
+4. The attack surface grows. Keeping tokens past their lifetime gives anyone who gets hold of the device or its storage a longer window to use them.
 
-### Best Practices
+### Best practices
 
-#### 1. Implement Maximum Offline Duration
+#### Cap the offline duration
 
 ```dart
 // Track when offline mode started
@@ -203,7 +180,7 @@ manager.events().listen((event) {
 });
 
 // Check offline duration periodically
-Timer.periodic(Duration(hours: 1), (timer) {
+Timer.periodic(const Duration(hours: 1), (timer) async {
   if (offlineModeStart != null) {
     final offlineDuration = DateTime.now().difference(offlineModeStart!);
     if (offlineDuration > Duration(days: 7)) {
@@ -215,7 +192,7 @@ Timer.periodic(Duration(hours: 1), (timer) {
 });
 ```
 
-#### 2. Show Clear Offline Indicators
+#### Show an offline indicator
 
 Always inform users when they're using cached authentication:
 
@@ -237,7 +214,7 @@ Widget buildAuthStatus() {
 }
 ```
 
-#### 3. Limit Sensitive Operations
+#### Limit sensitive operations
 
 Restrict certain actions when in offline mode:
 
@@ -249,7 +226,7 @@ Future<void> performSensitiveOperation() async {
   }
 
   // Check if token is expired
-  if (user.token.isIdTokenExpired()) {
+  if (user.token.isAccessTokenExpired()) {
     // Try to refresh
     try {
       await manager.refreshToken();
@@ -263,7 +240,7 @@ Future<void> performSensitiveOperation() async {
 }
 ```
 
-#### 4. Validate Tokens on Network Recovery
+#### Validate tokens when the network returns
 
 ```dart
 manager.events().listen((event) async {
@@ -280,7 +257,7 @@ manager.events().listen((event) async {
 });
 ```
 
-#### 5. Use Refresh Tokens
+#### Request a refresh token
 
 Always request `offline_access` scope to get refresh tokens:
 
@@ -291,9 +268,9 @@ settings: OidcUserManagerSettings(
 ),
 ```
 
-## Testing Offline Scenarios
+## Test offline scenarios
 
-### Simulating Network Failures
+### Simulate network failures
 
 For testing, you can simulate network failures:
 
@@ -315,13 +292,13 @@ final manager = OidcUserManager.lazy(
 // - Use network link conditioner tools
 
 // 3. Mocking server failures
-final mockClient = MockClient((request) async {
+final serverErrorClient = MockClient((request) async {
   // Simulate server error
   return http.Response('Server Error', 503);
 });
 ```
 
-### Testing with Example App
+### Use the example app
 
 The example app includes offline mode testing:
 
@@ -332,54 +309,23 @@ The example app includes offline mode testing:
 
 ## Troubleshooting
 
-### User Gets Logged Out Despite Offline Auth Being Enabled
+### The user is signed out even though offline auth is on
 
-**Causes:**
-- Authentication error (401, 403, invalid_grant) occurred
-- Token was removed due to another error
-- supportOfflineAuth was false when error occurred
+An authentication error (401, 403, `invalid_grant`) probably happened. Another error may also have removed the token, or `supportOfflineAuth` was `false` when the error occurred. Check your logs for the error type, make sure `supportOfflineAuth` is `true` before errors can occur, and handle authentication errors separately.
 
-**Solution:**
-- Check error logs to identify the error type
-- Ensure supportOfflineAuth is true before errors occur
-- Handle authentication errors separately
+### Offline mode never starts
 
-### Offline Mode Not Activating
+Either `supportOfflineAuth` is `false`, the error isn't network related (a 401, for example), or the discovery document was never cached. Check the setting, make sure the user has signed in successfully at least once, and look at the network error types in your logs.
 
-**Causes:**
-- supportOfflineAuth is set to false
-- Error is not network-related (e.g., 401)
-- Discovery document was never cached
+### Token refresh loops
 
-**Solution:**
-- Verify supportOfflineAuth setting
-- Ensure user successfully authenticated at least once
-- Check network error types in logs
+The refresh token may have expired, the server may keep returning errors, or the network may be unstable. Check when the refresh token expires and how stable the connection is. If you override `offlineRefreshRetryDelay`, use a delay that grows with each failure.
 
-### Token Refresh Loops
+### Stale user data
 
-**Causes:**
-- Refresh token is expired
-- Server repeatedly returns errors
-- Network is unstable
+This happens after a long offline period or when the userinfo isn't being refreshed. Force a new sign-in after an extended offline period, show users that the data may be out of date, and refresh the userinfo when the network returns.
 
-**Solution:**
-- Implement exponential backoff for refresh attempts
-- Check refresh token expiration
-- Monitor network stability
-
-### Stale User Data
-
-**Causes:**
-- Extended offline duration
-- UserInfo not being refreshed
-
-**Solution:**
-- Force re-authentication after extended offline period
-- Update UI to show data staleness
-- Attempt userinfo refresh when network returns
-
-## API Reference
+## API reference
 
 ### Settings
 
@@ -434,22 +380,24 @@ class OidcUserManagerBase {
 }
 ```
 
-### Utility Methods
+### Utility methods
+
+Both are static methods on `OidcOfflineAuthErrorHandler`:
 
 ```dart
-/// Check if error should allow offline mode
-bool shouldContinueInOfflineMode({
+/// Whether this error should keep the user signed in while offline.
+static bool shouldContinueInOfflineMode({
   required Object error,
   required bool supportOfflineAuth,
 });
 
-/// Categorize error type
-OfflineAuthErrorType categorizeError(Object error);
+/// Classifies an error as network, server, authentication, and so on.
+static OfflineAuthErrorType categorizeError(Object error);
 ```
 
-## Related Documentation
+## Related pages
 
-- [Authentication Flow](./oidc-usage.md)
-- [Token Management](./oidc-usage-accesstoken.md)
-- [Getting Started](./oidc-getting-started.md)
-- [OidcUserManager API](./oidc_core.md)
+- [Usage](./oidc-usage.md)
+- [Using the access token](./oidc-usage-accesstoken.md)
+- [Getting started](./oidc-getting-started.md)
+- [oidc_core](./oidc_core.md)

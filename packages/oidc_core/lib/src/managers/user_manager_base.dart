@@ -761,8 +761,8 @@ abstract class OidcUserManagerBase {
     final credentials = clientCredentials;
     final discoveryDocument =
         discoveryDocumentOverride ?? this.discoveryDocument;
-    options = getPlatformOptions(options);
-    final prep = prepareForRedirectFlow(options);
+    final platformOptions = getPlatformOptions(options);
+    final prep = prepareForRedirectFlow(platformOptions);
     // RFC 9126 Pushed Authorization Requests: decide up front whether this flow
     // pushes, because that selects where the DPoP authorization-code binding
     // (`dpop_jkt`, RFC 9449 §10) is emitted — on the direct authorization
@@ -806,7 +806,7 @@ abstract class OidcUserManagerBase {
       maxAge: maxAgeOverride ?? settings.maxAge,
       resource: settings.resource,
       requestObjectSettings: settings.requestObject,
-      options: getSerializableOptions(options),
+      options: getSerializableOptions(platformOptions),
       managerId: id,
     );
     // this function adds state, state data, nonce to the store
@@ -875,7 +875,7 @@ abstract class OidcUserManagerBase {
     return tryGetAuthResponse(
       grantType: OidcConstants_GrantType.authorizationCode,
       request: requestContainer.request,
-      options: options,
+      options: platformOptions,
       metadata: discoveryDocument,
       prep: prep,
     );
@@ -1250,8 +1250,17 @@ abstract class OidcUserManagerBase {
     );
   }
 
+  /// Starts an implicit flow login (OIDC Core §3.2).
   ///
-  @Deprecated('Implicit flow is deprecated due to security reasons.')
+  /// A [responseType] of just `id_token` is fine. Response types that contain
+  /// `token` (`token`, `id_token token`) return the access token in the
+  /// front channel; RFC 9700 §2.1.2 says clients SHOULD NOT do that unless
+  /// access token injection is prevented, and OAuth 2.1 omits
+  /// `response_type=token` entirely. A warning is logged when `token` is
+  /// requested.
+  ///
+  /// Prefer [loginAuthorizationCodeFlow] with PKCE where the provider supports
+  /// it.
   Future<OidcUser?> loginImplicitFlow({
     required List<String> responseType,
     OidcProviderMetadata? discoveryDocumentOverride,
@@ -1271,9 +1280,18 @@ abstract class OidcUserManagerBase {
     OidcPlatformSpecificOptions? options,
   }) async {
     ensureInit();
+    if (responseType.contains(
+      OidcConstants_AuthorizationEndpoint_ResponseType.token,
+    )) {
+      logger.warning(
+        'loginImplicitFlow requested response type "${responseType.join(' ')}" '
+        'which returns an access token in the front channel. RFC 9700 §2.1.2 '
+        'discourages this; prefer loginAuthorizationCodeFlow with PKCE.',
+      );
+    }
     final doc = discoveryDocumentOverride ?? discoveryDocument;
-    options = getPlatformOptions(options);
-    final prep = prepareForRedirectFlow(options);
+    final platformOptions = getPlatformOptions(options);
+    final prep = prepareForRedirectFlow(platformOptions);
 
     final simpleReq = OidcSimpleImplicitFlowRequest(
       responseType: responseType,
@@ -1295,7 +1313,7 @@ abstract class OidcUserManagerBase {
         ...?extraParameters,
       },
       maxAge: maxAgeOverride ?? settings.maxAge,
-      options: getSerializableOptions(options),
+      options: getSerializableOptions(platformOptions),
     );
     final request = await OidcEndpoints.prepareImplicitFlowRequest(
       input: simpleReq,
@@ -1305,7 +1323,7 @@ abstract class OidcUserManagerBase {
     return tryGetAuthResponse(
       request: request,
       grantType: OidcConstants_GrantType.implicit,
-      options: options,
+      options: platformOptions,
       metadata: doc,
       prep: prep,
     );
@@ -1570,8 +1588,8 @@ abstract class OidcUserManagerBase {
     ensureInit();
     final discoveryDocument =
         discoveryDocumentOverride ?? this.discoveryDocument;
-    options = getPlatformOptions(options);
-    final prep = prepareForRedirectFlow(options);
+    final platformOptions = getPlatformOptions(options);
+    final prep = prepareForRedirectFlow(platformOptions);
     final currentUser = this.currentUser;
     if (currentUser == null) {
       return;
@@ -1611,7 +1629,7 @@ abstract class OidcUserManagerBase {
         : OidcEndSessionState(
             postLogoutRedirectUri: postLogoutRedirectUri,
             originalUri: originalUri,
-            options: getSerializableOptions(options),
+            options: getSerializableOptions(platformOptions),
             data: extraStateData,
             managerId: id,
             // Captured now, while `currentUser` is still populated: a web
@@ -1643,7 +1661,7 @@ abstract class OidcUserManagerBase {
         logoutHint: logoutHint,
         state: stateData?.id,
       ),
-      options,
+      platformOptions,
       prep,
     );
     if (stateData == null) {
@@ -1655,7 +1673,7 @@ abstract class OidcUserManagerBase {
     final result = await resultFuture;
     if (result == null) {
       if (isWeb &&
-          options.web.navigationMode ==
+          platformOptions.web.navigationMode ==
               OidcPlatformSpecificOptions_Web_NavigationMode.samePage) {
         //wait for a result after redirect.
         return;
@@ -2254,7 +2272,7 @@ abstract class OidcUserManagerBase {
           ),
         ).listen((event) {
           switch (event) {
-            case OidcValidMonitorSessionResult(changed: final changed):
+            case OidcValidMonitorSessionResult(:final changed):
               if (changed) {
                 unawaited(sessionSub?.cancel());
                 unawaited(reAuthorizeUser());

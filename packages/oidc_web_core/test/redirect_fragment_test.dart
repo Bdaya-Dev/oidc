@@ -1,13 +1,6 @@
 @TestOn('browser')
 library;
 
-// `OidcAuthorizeResponse.accessToken` / `idToken` / `tokenType` are deprecated
-// because they are only populated by the implicit and hybrid flows -- which is
-// exactly what this file exercises. Asserting the front-channel fields is the
-// point: reading them from the token endpoint instead would test a different
-// flow and prove nothing about the fragment.
-// ignore_for_file: deprecated_member_use
-
 import 'dart:convert';
 import 'dart:js_interop';
 
