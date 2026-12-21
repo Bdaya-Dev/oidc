@@ -1,3 +1,7 @@
+## 1.1.2
+
+ - **DOCS**: rewrite federated implementation READMEs for pub.dev readers. ([3c475164](https://github.com/Bdaya-Dev/oidc/commit/3c4751642424fe6fe9888599e75526efe1b3ce36))
+
 ## 1.1.1
 
  - Update a dependency to the latest release.

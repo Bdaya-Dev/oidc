@@ -1,6 +1,6 @@
 name: oidc_web_core
 description: Browser OIDC core for Dart web apps, built on package web with no Flutter dependency. Use it directly in non-Flutter web apps, or through oidc.
-version: 1.2.2
+version: 2.0.0
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_web_core
 issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
 documentation: https://bdaya-dev.github.io/oidc/oidc_web_core/
@@ -15,7 +15,7 @@ dependencies:
   collection: ^1.18.0
   logging: ^1.2.0
   meta: ^1.16.0
-  oidc_core: ^4.0.0
+  oidc_core: ^4.0.1
   web: "^1.1.1"
 
 dev_dependencies:

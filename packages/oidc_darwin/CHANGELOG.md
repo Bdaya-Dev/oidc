@@ -1,3 +1,11 @@
+## 1.1.4
+
+ - **FIX**(oidc_darwin): iOS: resolve a flow only after its sheet is dismissed, and start the next only once it is gone ([#503](https://github.com/Bdaya-Dev/oidc/issues/503)) ([#504](https://github.com/Bdaya-Dev/oidc/issues/504)). ([52033987](https://github.com/Bdaya-Dev/oidc/commit/52033987c6499e198cbf5cf156f0e04dfb6bd3d0))
+ - **DOCS**: fix final-review findings (WASM claims, popup mode, fork metadata). ([824943de](https://github.com/Bdaya-Dev/oidc/commit/824943de353e22b3864367bd2133f5112c66f431))
+ - **DOCS**: fix front-channel logout, web core id, loopback page and Android description. ([51143037](https://github.com/Bdaya-Dev/oidc/commit/511430373c46585c5d965f250f428b1fb3857f40))
+ - **DOCS**: rewrite federated implementation READMEs for pub.dev readers. ([3c475164](https://github.com/Bdaya-Dev/oidc/commit/3c4751642424fe6fe9888599e75526efe1b3ce36))
+ - **DOCS**: lengthen short pubspec descriptions for pub.dev. ([b37ff60d](https://github.com/Bdaya-Dev/oidc/commit/b37ff60d7bfd2211d10cd2a043fcd93a0e52c242))
+
 ## 1.1.3
 
  - Update a dependency to the latest release.

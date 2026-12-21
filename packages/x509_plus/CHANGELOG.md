@@ -1,3 +1,9 @@
+## 1.0.1
+
+ - **FIX**(ci): repair the three jobs failing on main ([#505](https://github.com/Bdaya-Dev/oidc/issues/505)). ([f924ad0b](https://github.com/Bdaya-Dev/oidc/commit/f924ad0b50d389f276cbd0719c635cc648c4d891))
+ - **DOCS**: fix final-review findings (WASM claims, popup mode, fork metadata). ([824943de](https://github.com/Bdaya-Dev/oidc/commit/824943de353e22b3864367bd2133f5112c66f431))
+ - **DOCS**(jose_plus,crypto_keys_plus,x509_plus): rewrite READMEs as maintained forks. ([6de8ca1e](https://github.com/Bdaya-Dev/oidc/commit/6de8ca1ed35e8d3060f0718884b9467acf98a351))
+
 ## 1.0.0
 
 > Note: This release has breaking changes.

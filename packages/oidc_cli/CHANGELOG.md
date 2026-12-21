@@ -1,3 +1,7 @@
+## 1.0.5
+
+ - **DOCS**: rewrite library package READMEs and docs pages (batch F). ([9669b240](https://github.com/Bdaya-Dev/oidc/commit/9669b240a9429768e394964dd8e9b5f4845d81c9))
+
 ## 1.0.4
 
  - Update a dependency to the latest release.

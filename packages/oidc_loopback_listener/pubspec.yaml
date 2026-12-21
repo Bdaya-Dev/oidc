@@ -1,6 +1,6 @@
 name: oidc_loopback_listener
 description: A server that listens on loopback address for an authorization response
-version: 1.1.1
+version: 1.1.2
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_loopback_listener
 issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
 documentation: https://bdaya-dev.github.io/oidc/oidc_loopback_listener/
