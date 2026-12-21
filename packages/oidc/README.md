@@ -1,7 +1,5 @@
 # oidc <!-- omit from toc -->
 
-[![openid certification](https://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/developers/certified-openid-connect-implementations/)
-
 [![Pub Version][pub_badge]][pub_link]
 [![last commit][github_last_commit_image]][github_link]
 [![codecov][coverage_badge]][coverage_link]
@@ -90,7 +88,7 @@ The redirect URI is the one value that changes per platform, and each platform n
 
 ## Certification and conformance
 
-| Profile | Certified (0.12.0) | Latest (5.0.2), conformance suite in CI. Not certified |
+| Profile | Certified (0.12.0) | main at ef245dfa (unreleased), conformance suite in CI. Not certified |
 | --- | --- | --- |
 | Basic RP | Yes | 12 passed, 1 warning, 1 skipped |
 | Config RP | Not listed | 5 passed, 1 skipped |
