@@ -555,7 +555,7 @@ Future<void> runOidcConformanceTest(
 
   if (isThirdPartyInitPlan(planName)) {
     markTestSkipped(
-      '$planName sends the user's browser to the RP's initiate_login_uri '
+      "$planName sends the user's browser to the RP's initiate_login_uri "
       '(OIDC Core §4). This example app has no route or deep link that '
       'receives it and starts a login, so the module waits for a login that '
       'never begins.',
