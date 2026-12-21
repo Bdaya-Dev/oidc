@@ -88,7 +88,7 @@ The redirect URI is the one value that changes per platform, and each platform n
 
 ## Certification and conformance
 
-| Profile | Certified (0.12.0) | main at ef245dfa (unreleased), conformance suite in CI. Not certified |
+| Profile | Certified (0.12.0) | Conformance suite in CI |
 | --- | --- | --- |
 | Basic RP | Yes | 12 passed, 1 warning, 1 skipped |
 | Config RP | Not listed | 5 passed, 1 skipped |

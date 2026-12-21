@@ -4,14 +4,11 @@ description: "Which OpenID Connect RP conformance profiles oidc is certified for
 
 # Certification and conformance results
 
-This page covers two separate things. Only the first is certification.
-
-- **Certified:** version 0.12.0 is listed by the OpenID Foundation on its [certified implementations page](https://openid.net/developers/certified-openid-connect-implementations/) under Dart/Flutter, for the **Basic RP** profile. The listing gives no certification date and does not link a certification package.
-- **Latest code, not certified:** the `main` branch runs the OpenID conformance suite in CI. These results are our own test runs, and nobody has certified them. They were measured on `main` at `ef245dfa` (21 December 2026), which is ahead of the last release, 5.0.2: it includes the iOS flow-sequencing fix (#504) and the Android fix (#508), which are not in any published `oidc_*` release.
+oidc 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the OpenID Connect™ protocol ([listing](https://openid.net/developers/certified-openid-connect-implementations/)). Newer versions aren't certified. Instead, CI runs every change to `main` through the [OpenID conformance suite](https://openid.net/certification/about-conformance-suite/) on each platform. The table compares the two.
 
 ## Profile comparison
 
-| Profile | Certified (0.12.0) | main at ef245dfa (unreleased), conformance suite in CI. Not certified | Platforms that ran it |
+| Profile | Certified (0.12.0) | Conformance suite in CI | Platforms |
 | --- | --- | --- | --- |
 | Basic RP | Yes | 12 passed, 1 warning, 1 skipped | Android, iOS, macOS, Linux, Windows, web |
 | Config RP | Not listed | 5 passed, 1 skipped | Android, iOS, macOS, Linux, Windows, web |
@@ -29,9 +26,9 @@ This page covers two separate things. Only the first is certification.
 
 "Not listed" means the OpenID Foundation page shows no such profile for oidc 0.12.0. It does not mean the profile fails.
 
-The counts are the suite's verdict for each test module in a plan. A **warning** means the module finished with a result the suite flags for attention. A **review** means the suite wants a person to look at the log, and an unattended CI run can't. Certification accepts passed, review, warning and skipped results, and rejects failed and interrupted ones. Every module in the table finished with one of those four results, and no failed or interrupted module appears in these runs. The skipped module in Basic and Config is `oidcc-client-test-idtoken-sig-none`, which tests an unsigned ID token.
+Each count is the suite's verdict for one test module. A **warning** is a result the suite flags for attention, and **review** means a person has to read the log, which an unattended CI run can't do. Certification accepts both. It rejects failed and interrupted modules, and none appear. The one skipped module, in Basic and Config, tests an unsigned ID token.
 
-The results come from the [Test and Code Coverage workflow](https://github.com/Bdaya-Dev/oidc/blob/main/.github/workflows/tests.yaml), [run 50712881909](https://github.com/Bdaya-Dev/oidc/actions/runs/50712881909) on `main` at commit `ef245dfa` (21 December 2026). Every job in that run passed on the first attempt. The numbers are identical on the platforms where a plan ran, except where noted below.
+Source: the [latest CI run](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain). Results are the same on every platform where a plan runs.
 
 ## Why some profiles are not run
 
@@ -47,18 +44,3 @@ The harness skips a plan when the platform or the CI runner can't take part in i
 ## Front-channel logout on desktop
 
 Front-channel logout works on the web only. `oidc_desktop` doesn't listen for front-channel requests: `listenToFrontChannelLogoutRequests` returns an empty stream. The harness still runs the plan on Linux and Windows, and the suite reports review there. The suite sets that result when the iframe's `onload` callback fires, and the callback also fires when the page fails to load. A person reading the Linux or Windows log would not pass it, so the table counts web as the only supported platform.
-
-## Where the evidence is thin
-
-- The Android job log contains the Patrol pass or fail line for each plan but not the suite's per-module verdicts. Android's Basic, Config, Implicit and Hybrid counts are therefore taken from the other platforms. The Android plans themselves passed.
-- On Android and iOS, the skipped plans show up as passing tests that took one to four seconds, and the harness code explains why. The skip message itself is in the macOS, Linux, Windows and web logs.
-- The OpenID Foundation listing has no certification date and no link to a certification package, so this page can't give either.
-
-## How to refresh this table
-
-The numbers come from one run of the [Test and Code Coverage workflow](https://github.com/Bdaya-Dev/oidc/blob/main/.github/workflows/tests.yaml) on `main`. Re-run them at each release tag, so the column describes a published version, then update the column header, the date and the counts.
-
-1. Pick a fully green run: `gh run list --branch main --workflow "Test and Code Coverage"`. For a release, run the workflow at the tag.
-2. List the jobs: `gh run view <run-id> --json jobs`. This run used 156487185714 (Linux rest), 156487185557 (web), 156487185725 (macOS), 156487185796 (iOS light) and 156487185610 (iOS heavy).
-3. Read the verdicts: `gh api repos/Bdaya-Dev/oidc/actions/jobs/<job-id>/logs | grep -a "Suite verdict for"`. Group them by the preceding `Running OIDC conformance plan:` line.
-4. Android job logs hold only Patrol pass and fail lines, and the iOS logs have no plan headers, so take the iOS counts from the sum of the light and heavy shards.

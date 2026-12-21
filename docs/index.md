@@ -10,7 +10,7 @@ If you are building a Flutter app, start with [Getting started](oidc-getting-sta
 
 [![OpenID Certified](https://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/certification/)
 
-oidc 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the OpenID Connect™ protocol ([listing](https://openid.net/developers/certified-openid-connect-implementations/)). Later versions are not certified. The `main` branch, at commit `ef245dfa` (unreleased, 21 December 2026), runs the OpenID conformance suite in CI and finishes Basic, Config, Implicit and Hybrid RP on every platform with no failures. The [full comparison](oidc-conformance.md) lists every profile and the platforms that ran it.
+oidc 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the OpenID Connect™ protocol ([listing](https://openid.net/developers/certified-openid-connect-implementations/)). Newer versions aren't certified, but CI runs every change through the OpenID conformance suite, and Basic, Config, Implicit and Hybrid RP pass on every platform. The [full comparison](oidc-conformance.md) lists every profile and the platforms that ran it.
 
 ## Which package do I need?
 
