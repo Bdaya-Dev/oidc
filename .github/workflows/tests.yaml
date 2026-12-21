@@ -151,7 +151,7 @@ jobs:
       # time and the peak memory over the run.
       - name: "[Verify step] Test Dart packages [VM]"
         timeout-minutes: 15
-        run: tool/ci/run_vm_tests.sh ${{ matrix.packages }}
+        run: bash tool/ci/run_vm_tests.sh ${{ matrix.packages }}
       - name: "[Coverage] Format VM coverage for each package"
         if: ${{ matrix.sdk == 'stable' }}
         run: |
