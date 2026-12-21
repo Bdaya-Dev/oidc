@@ -54,7 +54,8 @@ mixin OidcDesktop on OidcPlatform {
       captureFragment: responseArrivesInFragment(requestParameters),
       // Route redirects sharing a fixed port by the flow's own `state`.
       state: requestParameters['state']?.toString(),
-      // A retry from the same manager replaces its own abandoned flow.
+      // A retry from the same manager replaces its own abandoned flow, on a
+      // fixed port and on port 0 alike.
       ownerId: ownerId,
     );
     final serverCompleter = Completer<HttpServer>();

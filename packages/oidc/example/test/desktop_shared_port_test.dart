@@ -34,17 +34,21 @@ void main() {
   });
 
   group('scenarios', () {
-    test('cover back-to-back, concurrent and retry-after-abandoned', () {
-      expect(DesktopSharedPortScenario.values.map((s) => s.name), [
-        'backToBack',
-        'concurrent',
-        'retryAfterAbandoned',
-      ]);
-      expect(
-        DesktopSharedPortScenario.values.map((s) => s.title).toSet(),
-        hasLength(3),
-      );
-    });
+    test(
+      'cover back-to-back, concurrent, retry-after-abandoned and port 0',
+      () {
+        expect(DesktopSharedPortScenario.values.map((s) => s.name), [
+          'backToBack',
+          'concurrent',
+          'retryAfterAbandoned',
+          'portZeroAbandoned',
+        ]);
+        expect(
+          DesktopSharedPortScenario.values.map((s) => s.title).toSet(),
+          hasLength(4),
+        );
+      },
+    );
 
     test('the desktop redirect uri is a fixed port, not 0', () {
       // The whole point of the scenarios: managers must COLLIDE on one port.

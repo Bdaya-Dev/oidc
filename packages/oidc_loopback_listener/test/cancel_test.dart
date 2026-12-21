@@ -99,4 +99,44 @@ void main() {
       expect(await _isListening(port), isFalse);
     });
   });
+
+  group('same owner starts again', () {
+    test(
+      'on port 0 the earlier flow completes with null and its server closes',
+      () async {
+        final c1 = Completer<HttpServer>();
+        final first = OidcLoopbackListener(
+          ownerId: 'm1',
+        ).listenForSingleResponse(serverCompleter: c1);
+        unawaited(first.then<void>((_) {}, onError: (_) {}));
+        final firstPort = (await c1.future).port;
+        final second = await _start(0, ownerId: 'm1');
+        expect(await first, isNull);
+        expect(await _isListening(firstPort), isFalse);
+        OidcLoopbackListener.cancelAll();
+        expect(await second, isNull);
+      },
+    );
+
+    test('a different owner on port 0 is left alone', () async {
+      final a = await _start(0, ownerId: 'm1');
+      final b = await _start(0, ownerId: 'm2');
+      var aDone = false;
+      unawaited(a.then((_) => aDone = true));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(aDone, isFalse);
+      OidcLoopbackListener.cancelAll();
+      expect(await a, isNull);
+      expect(await b, isNull);
+    });
+
+    test('across ports: a fixed-port retry replaces the port 0 flow', () async {
+      final port = await _freePort();
+      final first = await _start(0, ownerId: 'm1');
+      final second = await _start(port, state: 'B', ownerId: 'm1');
+      expect(await first, isNull);
+      OidcLoopbackListener.cancelAll();
+      expect(await second, isNull);
+    });
+  });
 }

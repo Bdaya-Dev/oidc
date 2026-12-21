@@ -74,10 +74,11 @@ class OidcLoopbackListener {
 
   /// Optional identity of whoever started this flow (for example a manager).
   ///
-  /// Starting a flow on a shared [port] with the same non-null [ownerId] as a
-  /// still-pending flow replaces that flow: the old
-  /// [listenForSingleResponse] completes with `null`, so an abandoned
-  /// attempt is cleared by the owner's retry.
+  /// Starting a flow with the same non-null [ownerId] as a still-pending flow
+  /// replaces that flow, on a shared [port] and on port `0` alike: the old
+  /// [listenForSingleResponse] completes with `null` and its server closes
+  /// when it was the last flow, so an abandoned attempt is cleared by the
+  /// owner's retry. See also [cancelOwner].
   final String? ownerId;
 
   /// Listens for a single successful response from the server.
@@ -103,10 +104,18 @@ class OidcLoopbackListener {
   /// replacement). A failed bind fails fast with the bind error.
   ///
   /// Port `0` is never shared: each flow gets its own server on a fresh port.
+  /// A flow with an [ownerId] still replaces that owner's earlier pending flow
+  /// there, so the abandoned flow's server is closed.
   Future<Uri?> listenForSingleResponse({
     Completer<HttpServer>? serverCompleter,
     Duration? timeout,
   }) async {
+    final owner = ownerId;
+    if (owner != null) {
+      // The same owner starting again abandons its earlier flow, whichever
+      // port that one listens on.
+      cancelOwner(owner);
+    }
     final shared = port == 0
         ? _SharedServer(0, registered: false)
         : _servers.putIfAbsent(port, () => _SharedServer(port));

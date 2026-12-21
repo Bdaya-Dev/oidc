@@ -208,6 +208,37 @@ void main() {
         },
       );
 
+      test(
+          'on port 0 a retry from the same manager replaces its abandoned '
+          'flow and frees its listener', () async {
+        final launched = <Uri>[];
+        final oidc = recording(launched);
+        final first = await startPending(oidc, 0, 's1', 'm1', launched);
+        final firstPort = Uri.parse(
+          launched.first.queryParameters['redirect_uri']!,
+        ).port;
+        final second = await startPending(oidc, 0, 's2', 'm1', launched);
+        expect(await first, isNull);
+        // The abandoned flow's listener is gone.
+        await expectLater(
+          Socket.connect(InternetAddress.loopbackIPv4, firstPort),
+          throwsA(isA<SocketException>()),
+        );
+        await redirect(launched.last, 'code-2');
+        expect((await second)!.code, 'code-2');
+      });
+
+      test('on port 0 cancelInteraction ends only that owner flow', () async {
+        final launched = <Uri>[];
+        final oidc = recording(launched);
+        final a = await startPending(oidc, 0, 's1', 'm1', launched);
+        final b = await startPending(oidc, 0, 's2', 'm2', launched);
+        await oidc.cancelInteraction('m1');
+        expect(await a, isNull);
+        await redirect(launched[1], 'code-b');
+        expect((await b)!.code, 'code-b');
+      });
+
       test('different managers on one port both complete', () async {
         final port = await freePort();
         final launched = <Uri>[];

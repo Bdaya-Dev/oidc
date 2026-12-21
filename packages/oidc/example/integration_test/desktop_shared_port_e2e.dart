@@ -16,6 +16,7 @@
 // all the real ones.
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:logging/logging.dart';
@@ -38,6 +39,14 @@ enum DesktopSharedPortScenario {
   /// A flow that never got its redirect must not stop the next sign-in.
   retryAfterAbandoned(
     'a retry on the same loopback port succeeds after an abandoned flow',
+  ),
+
+  /// On port 0, where every flow has its own listener, a retry, a
+  /// cancelInteraction() and a dispose() each end the manager's abandoned flow
+  /// with null and close its listener.
+  portZeroAbandoned(
+    'on port 0 a retry, cancelInteraction() and dispose() end an abandoned '
+    'flow and free its listener',
   );
 
   const DesktopSharedPortScenario(this.title);
@@ -227,10 +236,11 @@ Future<void> runDesktopSharedPortScenario(
       _Prepared p,
       Future<bool> Function(Uri) launcher, {
       int flowTimeoutSeconds = 60,
+      Uri? redirectOverride,
     }) async {
       final m = desktopSharedPortManager(
         p.issuer,
-        redirectUri: redirectUri,
+        redirectUri: redirectOverride ?? redirectUri,
         launchUrl: launcher,
         flowTimeoutSeconds: flowTimeoutSeconds,
       );
@@ -240,6 +250,61 @@ Future<void> runDesktopSharedPortScenario(
     }
 
     switch (scenario) {
+      case DesktopSharedPortScenario.portZeroAbandoned:
+        final p = await prepare();
+        final launched = <Uri>[];
+        final m = await managerFor(p, (url) async {
+          launched.add(url);
+          return true;
+        }, redirectOverride: Uri.parse('http://localhost:0'));
+
+        /// Starts a login whose browser never answers and returns the call
+        /// plus the loopback port it listens on.
+        Future<(Future<OidcUser?>, int)> startAbandoned() async {
+          final seen = launched.length;
+          final call = m.loginAuthorizationCodeFlow();
+          unawaited(call.then<OidcUser?>((_) => null, onError: (_) => null));
+          for (var i = 0; i < 100 && launched.length == seen; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+          if (launched.length == seen) {
+            throw StateError('the flow never launched its browser');
+          }
+          final port = Uri.parse(
+            launched.last.queryParameters['redirect_uri']!,
+          ).port;
+          if (port == 0) {
+            throw StateError('the loopback listener kept port 0');
+          }
+          return (call, port);
+        }
+
+        Future<void> expectEnded(
+          Future<OidcUser?> call,
+          int port,
+          String how,
+        ) async {
+          final result = await call.timeout(const Duration(seconds: 10));
+          if (result != null) {
+            throw StateError('$how: the flow returned a user');
+          }
+          if (await _isListening(port)) {
+            throw StateError('$how: the old listener on port $port is open');
+          }
+          print('[e2e-shared-port] port 0: $how ended the abandoned flow');
+        }
+
+        // 1. A retry from the same manager.
+        final (first, firstPort) = await startAbandoned();
+        final (second, secondPort) = await startAbandoned();
+        await expectEnded(first, firstPort, 'a same-manager retry');
+        // 2. cancelInteraction() on the retry.
+        await m.cancelInteraction();
+        await expectEnded(second, secondPort, 'cancelInteraction()');
+        // 3. dispose() on a third attempt.
+        final (third, thirdPort) = await startAbandoned();
+        await m.dispose();
+        await expectEnded(third, thirdPort, 'dispose()');
       case DesktopSharedPortScenario.backToBack:
         final a = await prepare();
         final b = await prepare();
@@ -338,6 +403,20 @@ Future<void> runDesktopSharedPortScenario(
     } on Object catch (e) {
       _log.warning('could not delete plan $planId: $e');
     }
+  }
+}
+
+Future<bool> _isListening(int port) async {
+  try {
+    final s = await Socket.connect(
+      InternetAddress.loopbackIPv4,
+      port,
+      timeout: const Duration(seconds: 1),
+    );
+    s.destroy();
+    return true;
+  } on SocketException {
+    return false;
   }
 }
 
