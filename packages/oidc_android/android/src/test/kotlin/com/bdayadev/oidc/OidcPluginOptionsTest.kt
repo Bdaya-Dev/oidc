@@ -342,6 +342,40 @@ class OidcPluginOptionsTest {
     }
 
     @Test
+    fun `an Auth Tab launch that throws fails the flow once and leaves later logins working`() {
+        val failing = Robolectric.buildActivity(FailingAuthTabActivity::class.java).setup().get()
+        val componentPlugin = OidcPlugin()
+        val binding = mock(ActivityPluginBinding::class.java)
+        `when`(binding.activity).thenReturn(failing)
+        componentPlugin.onAttachedToActivity(binding)
+        fun start(results: MutableList<Result<String?>>) = componentPlugin.authorize(
+            "https://op.example.com/authorize",
+            "com.example.app://callback",
+            "com.example.app",
+            emptyMap(),
+        ) { results.add(it) }
+
+        val first = mutableListOf<Result<String?>>()
+        failing.failNextLaunch = true
+        start(first)
+        assertEquals(1, first.size, "the call must end exactly once")
+        assertEquals("START_FAILED", (first.single().exceptionOrNull() as? FlutterError)?.code)
+
+        // A launch that never opened a tab must not leave an id in front of
+        // the next login's own result.
+        val second = mutableListOf<Result<String?>>()
+        start(second)
+        val requestCode = shadowOf(failing).nextStartedActivityForResult.requestCode
+        failing.activityResultRegistry.dispatchResult(
+            requestCode,
+            Activity.RESULT_OK,
+            android.content.Intent().setData(Uri.parse("com.example.app://callback?code=c")),
+        )
+        assertEquals(1, second.size, "the next login's result must not be dropped")
+        assertEquals("com.example.app://callback?code=c", second.single().getOrNull())
+    }
+
+    @Test
     fun `defaults produce a bare intent, so an unset option changes nothing`() {
         val intent = launchWith(emptyMap())
         assertEquals(-1, intent.getIntExtra(CustomTabsIntent.EXTRA_COLOR_SCHEME, -1))
@@ -350,5 +384,22 @@ class OidcPluginOptionsTest {
             -1,
             intent.getIntExtra(CustomTabsIntent.EXTRA_INITIAL_ACTIVITY_HEIGHT_PX, -1),
         )
+    }
+}
+
+/** A host whose next activity-for-result launch throws, like a missing browser. */
+class FailingAuthTabActivity : ComponentActivity() {
+    var failNextLaunch = false
+
+    override fun startActivityForResult(
+        intent: android.content.Intent,
+        requestCode: Int,
+        options: android.os.Bundle?,
+    ) {
+        if (failNextLaunch) {
+            failNextLaunch = false
+            throw android.content.ActivityNotFoundException("no browser")
+        }
+        super.startActivityForResult(intent, requestCode, options)
     }
 }

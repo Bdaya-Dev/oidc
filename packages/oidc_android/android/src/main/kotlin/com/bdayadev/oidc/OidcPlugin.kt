@@ -7,7 +7,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.browser.auth.AuthTabIntent
@@ -16,6 +15,7 @@ import androidx.browser.customtabs.CustomTabsIntent
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import io.flutter.plugin.common.PluginRegistry
 
 /**
  * First-party Android implementation of the oidc browser primitive.
@@ -64,17 +64,25 @@ class OidcPlugin :
     // the background); read and cleared by [hostWatch] at its next resume.
     private var hostLeft = false
 
-    // Until this uptime, the next host resume is the one our own
-    // [dismissBrowser] relaunch causes, not a closed tab. It is consumed by that
-    // resume. It is a deadline, not an up-front reset of [hostLeft], so that a
-    // relaunch the system silently blocks (Android 10+ background starts) leaves
-    // [hostLeft] set and a later real resume still ends the flow it should.
-    private var dismissResumeUntil = 0L
+    // Set when our own [dismissBrowser] relaunch reaches the host through
+    // onNewIntent, which precedes the resume it causes; consumed by that resume.
+    // Nothing is reset when the relaunch is requested, so a relaunch the system
+    // silently blocks (Android 10+ background starts) never arrives here and
+    // leaves [hostLeft] set: a later real resume still ends the flow it should.
+    private var relaunchSeen = false
+
+    private val newIntentListener = PluginRegistry.NewIntentListener { intent ->
+        if (intent.getBooleanExtra(EXTRA_DISMISS, false)) relaunchSeen = true
+        // Only observed, never consumed: other plugins and the app still see it.
+        false
+    }
 
     // The flow id of every Auth Tab launched whose Activity Result has not been
     // delivered yet, oldest first. A dismissed tab still reports RESULT_CANCELED
     // later, possibly after the next flow started; its result must not end that
-    // flow. Results arrive in launch order, one per tab.
+    // flow. Results are matched to launches in order, one per tab, which holds
+    // while tabs close in the order they were opened. An id is only queued once
+    // its launch has returned.
     private val authTabFlowIds = ArrayDeque<String?>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -129,6 +137,8 @@ class OidcPlugin :
         this.activity = binding.activity
         binding.activity.application.unregisterActivityLifecycleCallbacks(hostWatch)
         binding.activity.application.registerActivityLifecycleCallbacks(hostWatch)
+        binding.removeOnNewIntentListener(newIntentListener)
+        binding.addOnNewIntentListener(newIntentListener)
         registerAuthTabLauncher(binding.activity)
     }
 
@@ -143,15 +153,19 @@ class OidcPlugin :
      */
     private val hostWatch = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityStopped(a: Activity) {
-            if (a === activity) hostLeft = true
+            if (a !== activity) return
+            hostLeft = true
+            // A relaunch that arrived while the host was already in front gets
+            // no resume; it must not swallow a later one.
+            relaunchSeen = false
         }
 
         override fun onActivityResumed(a: Activity) {
             if (a !== activity) return
-            if (SystemClock.uptimeMillis() < dismissResumeUntil) {
+            if (relaunchSeen) {
                 // Our own relaunch landed: the browser is gone and nothing
                 // was cancelled by the user.
-                dismissResumeUntil = 0L
+                relaunchSeen = false
                 hostLeft = false
                 return
             }
@@ -194,6 +208,7 @@ class OidcPlugin :
         authLauncher?.unregister()
         authLauncher = null
         activity?.application?.unregisterActivityLifecycleCallbacks(hostWatch)
+        binding?.removeOnNewIntentListener(newIntentListener)
         binding = null
         activity = null
     }
@@ -331,20 +346,38 @@ class OidcPlugin :
         options: Map<String, Any?>,
     ) {
         reportOptionsUnsupportedByAuthTab(options)
-        authTabFlowIds.addLast(flowId)
-        // A tab that never reports must not misalign the ones after it for ever.
-        while (authTabFlowIds.size > MAX_TRACKED_AUTH_TABS) authTabFlowIds.removeFirst()
         val authTab = AuthTabIntent.Builder()
             .setEphemeralBrowsingEnabled(ephemeral)
             .build()
         val redirect = expectedRedirect
         val host = redirect?.host
-        if (redirect?.scheme.equals("https", ignoreCase = true) && host != null) {
-            // https / App-Links variant.
-            authTab.launch(launcher, Uri.parse(url), host, redirect?.path ?: "/")
-        } else {
-            authTab.launch(launcher, Uri.parse(url), redirect?.scheme ?: "")
+        try {
+            if (redirect?.scheme.equals("https", ignoreCase = true) && host != null) {
+                // https / App-Links variant.
+                authTab.launch(launcher, Uri.parse(url), host, redirect?.path ?: "/")
+            } else {
+                authTab.launch(launcher, Uri.parse(url), redirect?.scheme ?: "")
+            }
+        } catch (e: RuntimeException) {
+            // No tab opened, so no result will ever come for this flow: do not
+            // queue its id (it would sit in front of every later result), and
+            // end the call exactly once.
+            emit("failed", mapOf("error" to mapOf("kind" to "startFailed")))
+            finishPending(
+                Result.failure(
+                    FlutterError(
+                        "START_FAILED",
+                        "The Auth Tab could not be launched: ${e.message}",
+                        null,
+                    ),
+                ),
+            )
+            return
         }
+        authTabFlowIds.addLast(flowId)
+        // Bounds the memory of a tab that never reports; it does not realign
+        // the queue, which assumes one result per launched tab.
+        while (authTabFlowIds.size > MAX_TRACKED_AUTH_TABS) authTabFlowIds.removeFirst()
         emit(
             "opened",
             mapOf(
@@ -612,17 +645,18 @@ class OidcPlugin :
      */
     private fun dismissBrowser() {
         val host = activity ?: return
-        dismissResumeUntil = SystemClock.uptimeMillis() + DISMISS_RESUME_GRACE_MS
         try {
             host.startActivity(
-                Intent(host, host.javaClass).addFlags(
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
-                ),
+                Intent(host, host.javaClass)
+                    // Tells [newIntentListener] this is our own relaunch.
+                    .putExtra(EXTRA_DISMISS, true)
+                    .addFlags(
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                    ),
             )
         } catch (_: RuntimeException) {
             // The system may refuse to start the host from the background. The
             // flow is already resolved; the tab stays until the user leaves it.
-            dismissResumeUntil = 0L
         }
     }
 
@@ -725,8 +759,8 @@ class OidcPlugin :
     }
 
     companion object {
-        // How long after [dismissBrowser] a host resume still counts as its own.
-        private const val DISMISS_RESUME_GRACE_MS = 3000L
+        // Marks the relaunch intent that [dismissBrowser] sends the host.
+        private const val EXTRA_DISMISS = "com.bdayadev.oidc.dismiss"
         private const val MAX_TRACKED_AUTH_TABS = 8
 
         // The plugin instance currently awaiting a redirect. Set while a flow
