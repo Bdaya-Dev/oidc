@@ -78,28 +78,41 @@ defaults:
 # introduces must be accounted for there, same as `unit_tests` was before).
 # ---------------------------------------------------------------------------
 jobs:
-  # Format + analyze (stable only, unchanged) + VM tests (both channels) +
-  # VM coverage formatting (stable only). The "analyze+VM" leg from the
-  # design doc: Set up 31s + Analyze 63s + Test VM 188s in the baseline.
-  # timeout-minutes (job level): measured max ~7m16s end-to-end (setup +
-  # format + analyze + VM + coverage format/upload, across several runs on
-  # both channels). 25m is ~3.4x that, with headroom above the VM step's
-  # own 12m bound for setup/format/analyze. Added after run 37486189186's
-  # unit_core (beta) job hung 85+ minutes in "Test Dart packages [VM]" with
-  # NO bound at all (GitHub's default job timeout is 360 minutes) until a
-  # human cancelled it -- every package had already printed its own
-  # "N tests passed" summary (oidc_core's, the last one, at the 4-minute
-  # mark), so the hang was melos's exec wrapper never returning after an
-  # orphaned `dart:test.dart-` process from a mid-run "Connection reset by
-  # peer" on x509_plus's VM-service websocket. See the VM step below for
-  # the matching per-step bound.
+  # VM tests (both channels), split into three serial legs per SDK (see the
+  # matrix below), plus format + analyze (stable, on the cli-jose leg) and VM
+  # coverage formatting (stable only).
+  # timeout-minutes (job level): the old single job measured ~7m end-to-end;
+  # each leg now runs a third of the packages. 25m is a backstop only: the VM
+  # step has its own bound, and tool/ci/run_vm_tests.sh bounds every package.
+  # History: run 37486189186's unit_core (beta) hung 85+ minutes after a
+  # "Connection reset by peer" on a package's VM-service websocket, and run
+  # 50746971837 hit its 10-minute bound the same way, because melos's exec
+  # wrapper never returned after every package had finished. Running the
+  # packages through a plain per-package-timeout loop removes that wrapper.
   unit_core:
+    name: unit_core (${{ matrix.sdk }}, ${{ matrix.group }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # Three legs per SDK, each running its packages serially (one `dart test`
+    # at a time) so no two coverage-collecting VMs ever compete for the
+    # 4-core / 16 GB runner. Baseline (run 50758320193, melos exec -c 2: peak 5.0-5.2 GB used of 16 GB, >=10.8 GB always free, 4m VM step) and
+    # after numbers are in PR #529. `packages` must together cover every
+    # pure-Dart package with a test/ directory: the guard step below fails the
+    # leg that owns format/analyze if one is missing from every group.
     strategy:
       fail-fast: false
       matrix:
         sdk: [stable, beta]
+        group: [core, crypto, cli-jose]
+        include:
+          - group: core
+            packages: oidc_core oidc_loopback_listener
+          - group: crypto
+            packages: pointycastle_plus x509_plus crypto_keys_plus
+          - group: cli-jose
+            packages: oidc_cli jose_plus
+    env:
+      ALL_VM_GROUPS: oidc_core oidc_loopback_listener pointycastle_plus x509_plus crypto_keys_plus oidc_cli jose_plus
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
@@ -111,34 +124,34 @@ jobs:
       - run: |
           echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
       - name: "[Verify step] ✨ Format"
-        if: ${{ matrix.sdk == 'stable' }}
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: melos run format
       - name: "[Verify step] 🕵️ Analyze packages"
-        if: ${{ matrix.sdk == 'stable' }}
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: melos run analyze
-      # timeout -k 10 600 bounds the hang above (an orphaned `dart test`
-      # kept the step alive after every package had printed its summary).
-      # Without --foreground, GNU timeout runs melos in its own process
-      # group and signals the whole group (TERM at 600s, KILL 10s later),
-      # which reaches the per-package `dart test` children; --foreground
-      # would signal melos alone. Normal runs take well under 4 minutes.
-      # The step timeout-minutes is a backstop.
-      # BASELINE MEASUREMENT (temporary): same command as before, plus a
-      # `free -m` sampler. Per-package wall time and max RSS come from the
-      # `[time]` lines (see the pubspec test:vm script).
-      - name: "[Measure] start memory sampler (baseline)"
+      # Every pure-Dart package with tests must be in a group above, or its
+      # tests would silently stop running.
+      - name: "[Verify step] Every VM test package belongs to a group"
+        if: ${{ matrix.group == 'cli-jose' }}
         run: |
-          nohup bash -c 'while true; do echo "$(date +%s) $(free -m | awk "/Mem:/{print \$3, \$7}")"; sleep 2; done' > "$RUNNER_TEMP/mem.log" 2>&1 &
-          echo $! > "$RUNNER_TEMP/mem.pid"
-          nproc; free -m; command -v /usr/bin/time
+          set -eo pipefail
+          discovered="$(melos list --no-flutter --dir-exists=test --ignore="*web*" --parsable | xargs -n1 basename | sort | tr '\n' ' ')"
+          declared="$(echo "$ALL_VM_GROUPS" | tr ' ' '\n' | sort | tr '\n' ' ')"
+          echo "discovered: $discovered"
+          echo "declared:   $declared"
+          if [ "$discovered" != "$declared" ]; then
+            echo "::error::unit_core groups are out of date: add the new/removed package to the matrix and ALL_VM_GROUPS"
+            exit 1
+          fi
+      # A plain loop with a per-package `timeout`, not `melos exec`: a dropped
+      # VM-service websocket used to leave melos's exec wrapper hanging until
+      # the step bound after every package had finished, hiding the other
+      # results. The script records every package's exit code and fails at the
+      # end naming the packages that failed. It also prints per-package wall
+      # time and the peak memory over the run.
       - name: "[Verify step] Test Dart packages [VM]"
-        timeout-minutes: 12
-        run: timeout -k 10 600 melos run test:vm
-      - name: "[Measure] baseline memory summary"
-        if: always()
-        run: |
-          kill "$(cat "$RUNNER_TEMP/mem.pid")"
-          awk '{ if ($2>m) m=$2; if (n==0||$3<a) a=$3; n++ } END { print "[mem] samples=" n " peak_used_MB=" m " min_available_MB=" a }' "$RUNNER_TEMP/mem.log"
+        timeout-minutes: 15
+        run: tool/ci/run_vm_tests.sh ${{ matrix.packages }}
       - name: "[Coverage] Format VM coverage for each package"
         if: ${{ matrix.sdk == 'stable' }}
         run: |
@@ -156,11 +169,15 @@ jobs:
             cp "$f" "coverage/flat/${pkg}.info"
           done
           ls -la coverage/flat
+      # One artifact per group; unit_tests_coverage downloads
+      # `unit-coverage-*-stable` with merge-multiple, so each group's
+      # <package>.info files land in one directory (file names are distinct
+      # because the groups own disjoint packages).
       - name: Upload VM coverage
         if: ${{ matrix.sdk == 'stable' }}
         uses: actions/upload-artifact@v7
         with:
-          name: unit-coverage-vm-stable
+          name: unit-coverage-vm-${{ matrix.group }}-stable
           path: coverage/flat/*.info
           if-no-files-found: error
 
