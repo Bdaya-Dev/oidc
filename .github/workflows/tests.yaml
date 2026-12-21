@@ -865,6 +865,24 @@ jobs:
           cache-read-only: ${{ github.ref_name != github.event.repository.default_branch || matrix.shard != 'basic' }}
       - name: Run flutter precache
         run: flutter precache -v
+      # Robolectric downloads android-all-instrumented-*.jar into
+      # ~/.m2/repository at test time, and Maven Central answers 429 when the
+      # shared runner IPs hit it too often (run 50671596287). Gradle's own
+      # kotlin-stdlib resolution failed the same way (run 50677926981).
+      # setup-gradle above caches ~/.gradle/caches; these two cover what it
+      # does not. Restore and save are split so a run whose later steps fail
+      # still saves what the unit-test step downloaded. The save sits right
+      # after the unit-test step, which has to succeed for the jars to be whole.
+      - name: Restore Gradle wrapper and Maven (Robolectric) caches
+        id: android-deps-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: android-deps-${{ runner.os }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml') }}
+          restore-keys: |
+            android-deps-${{ runner.os }}-
       # Native (Kotlin/Robolectric) tests for the oidc_android plugin, covering
       # the redirect-capture path the Dart suite cannot reach: it mocks the
       # Pigeon channel, so OidcPlugin.kt never executes there. JVM-only, so it
@@ -878,6 +896,14 @@ jobs:
           flutter build apk --config-only
           cd android
           ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests
+      - name: Save Gradle wrapper and Maven (Robolectric) caches
+        if: steps.android-deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: ${{ steps.android-deps-cache.outputs.cache-primary-key }}
       - name: AVD cache
         uses: actions/cache@v6
         id: avd-cache
@@ -962,6 +988,17 @@ jobs:
           # `set -eo pipefail` is set above, so tee preserves patrol's exit code.
           # Capture the status rather than letting `set -e` abort here: the
           # diagnostics below matter most when the run failed. Honoured at the end.
+          # Patrol's Android runner reports a failed Dart test as just
+          # `AssertionError: Dart test failed: <name>` + `null`; the Dart
+          # exception and stack only ever go to logcat (tag `flutter`), which
+          # patrol reads for the VM service URI but never prints. Capture it so
+          # a failure is diagnosable from this job's log and its artifact.
+          # -G enlarges the ring buffer: the 256 KB default rolls over within
+          # a conformance plan.
+          if ! adb -s "$EMU_ID" logcat -G 16M; then
+            echo "::warning::could not enlarge the logcat buffer; early lines may be lost"
+          fi
+          adb -s "$EMU_ID" logcat -c
           set +e
           patrol_plus test \
             --coverage \
@@ -974,8 +1011,18 @@ jobs:
             --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN} \
             2>&1 | tee patrol-android.log
           PATROL_RC=${PIPESTATUS[0]}
+          adb -s "$EMU_ID" logcat -d -v threadtime > logcat-android.txt
           set -e
           echo "patrol exit status: $PATROL_RC"
+          if [ "$PATROL_RC" -ne 0 ]; then
+            echo "--- Dart/app side of the failure (logcat: flutter tag, crashes) ---"
+            # `flutter` is the tag Dart print/logging/uncaught errors use;
+            # AndroidRuntime/DEBUG cover a native crash.
+            if ! grep -E ' (flutter|AndroidRuntime|DEBUG|System\.err)[ ]*:|FATAL EXCEPTION|Unhandled Exception|\[e2e\]' logcat-android.txt | cut -c1-600 | tail -400; then
+              echo "no matching lines in logcat-android.txt ($(wc -l < logcat-android.txt) lines total)"
+            fi
+            echo "--- end Dart/app side of the failure ---"
+          fi
 
           # POST-INSTALL, which is the only point this means anything: patrol is what
           # builds and installs the APK, so probing before it always reports "No
@@ -1056,6 +1103,20 @@ jobs:
           pwd
           echo "$GITHUB_WORKSPACE"
           find "$GITHUB_WORKSPACE" \( -name "*.info" -o -path "*/coverage/*" \) -type f -exec ls -l {} +
+      # Same role as the iOS diagnostics artifact: the patrol log, the full
+      # logcat (where the Dart exception and stack live) and gradle's own
+      # per-test report, kept whether the run passed or not.
+      - name: Upload Android diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-${{ matrix.shard }}-diagnostics
+          path: |
+            packages/oidc/example/patrol-android.log
+            packages/oidc/example/logcat-android.txt
+            packages/oidc/example/build/app/reports/androidTests/**
+            packages/oidc/example/build/app/outputs/androidTest-results/**
+          if-no-files-found: warn
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
         with:
