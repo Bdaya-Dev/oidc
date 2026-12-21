@@ -1133,11 +1133,49 @@ Stream<List<Map<String, dynamic>>> monitorTestLogs({
   return controller.stream;
 }
 
-/// Whether [moduleName] is a logout module whose end-session response carries
-/// a missing or foreign `state` (`...-other-state`, `...-no-state`).
+/// What a correct client does with an end-session response whose `state` is
+/// foreign (`...-other-state`) or missing (`...-no-state`).
+enum LogoutStateOutcome {
+  /// Any outcome: not one of those two modules.
+  unconstrained,
+
+  /// The waiting flow cannot attribute the response (a web popup), so it
+  /// ignores it and ends at `flowTimeoutSeconds` with an
+  /// `OidcFlowTimeoutException`.
+  timeout,
+
+  /// The only flow waiting on the loopback listener is handed the response and
+  /// the manager rejects the unknown state at once ("Didn't receive correct
+  /// state value").
+  stateMismatch,
+
+  /// Handed to the only waiting flow, which has no state to check: the logout
+  /// ends at once and the user is forgotten.
+  returnsAtOnce,
+}
+
+/// The expected [LogoutStateOutcome] of [moduleName] on [platform] (the value
+/// of `getPlatformName()`).
 ///
-/// A response that is not for the flow that is waiting must be ignored, so the
-/// web popup is not completed by it and ends at `flowTimeoutSeconds` with an
-/// `OidcFlowTimeoutException`. That is the expected outcome for these modules.
-bool logoutModuleResponseIsIgnoredByState(String moduleName) =>
-    moduleName.endsWith('-other-state') || moduleName.endsWith('-no-state');
+/// Linux and windows have exactly one flow waiting in these modules, so the
+/// loopback listener hands it the unmatched response; the web cannot attribute
+/// a redirect to the waiting popup. Other platforms do not run the logout
+/// plans with a host-less redirect, so they stay unconstrained.
+LogoutStateOutcome expectedLogoutStateOutcome(
+  String moduleName, {
+  required String platform,
+}) {
+  final otherState = moduleName.endsWith('-other-state');
+  final noState = moduleName.endsWith('-no-state');
+  if (!otherState && !noState) {
+    return LogoutStateOutcome.unconstrained;
+  }
+  return switch (platform) {
+    'Web' => LogoutStateOutcome.timeout,
+    'linux' || 'windows' =>
+      otherState
+          ? LogoutStateOutcome.stateMismatch
+          : LogoutStateOutcome.returnsAtOnce,
+    _ => LogoutStateOutcome.unconstrained,
+  };
+}

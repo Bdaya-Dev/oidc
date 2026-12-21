@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
 
 import '../integration_test/conformance/api.dart'
-    show logoutModuleResponseIsIgnoredByState;
+    show LogoutStateOutcome, expectedLogoutStateOutcome;
 import '../integration_test/conformance/lifecycle.dart';
 import '../integration_test/conformance/manager.dart';
 import '../integration_test/desktop_shared_port_e2e.dart'
@@ -130,29 +130,40 @@ void main() {
     expect(a.settings.options, isNotNull);
   });
 
-  test(
-    'only the other-state and no-state logout modules ignore the response',
-    () {
+  test('the foreign and missing state logout modules expect a platform '
+      'specific outcome', () {
+    const other = 'oidcc-client-test-rp-init-logout-other-state';
+    const none = 'oidcc-client-test-rp-init-logout-no-state';
+    expect(
+      expectedLogoutStateOutcome(other, platform: 'Web'),
+      LogoutStateOutcome.timeout,
+    );
+    expect(
+      expectedLogoutStateOutcome(none, platform: 'Web'),
+      LogoutStateOutcome.timeout,
+    );
+    for (final p in ['linux', 'windows']) {
       expect(
-        logoutModuleResponseIsIgnoredByState(
-          'oidcc-client-test-rp-init-logout-other-state',
-        ),
-        isTrue,
+        expectedLogoutStateOutcome(other, platform: p),
+        LogoutStateOutcome.stateMismatch,
       );
       expect(
-        logoutModuleResponseIsIgnoredByState(
-          'oidcc-client-test-rp-init-logout-no-state',
-        ),
-        isTrue,
+        expectedLogoutStateOutcome(none, platform: p),
+        LogoutStateOutcome.returnsAtOnce,
       );
-      expect(
-        logoutModuleResponseIsIgnoredByState(
-          'oidcc-client-test-rp-init-logout',
-        ),
-        isFalse,
-      );
-    },
-  );
+    }
+    expect(
+      expectedLogoutStateOutcome(
+        'oidcc-client-test-rp-init-logout',
+        platform: 'linux',
+      ),
+      LogoutStateOutcome.unconstrained,
+    );
+    expect(
+      expectedLogoutStateOutcome(other, platform: 'macos'),
+      LogoutStateOutcome.unconstrained,
+    );
+  });
 
   test('the shared-port scenarios run on linux, windows and macOS with a '
       'token, on a fixed port', () {

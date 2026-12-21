@@ -87,24 +87,67 @@ void main() {
       await f2;
     });
 
-    test('an unknown state gets the expired page, keeps listening', () async {
+    test('with two flows waiting, an unknown state gets the expired page and '
+        'both keep listening', () async {
       final port = await _freePort();
       final a = await _start(port, state: 'A');
+      final b = await _start(port, state: 'B');
       final resp = await http.get(_uri(port, 'state=ZZZ&code=x'));
       expect(resp.body, contains('expired'));
       expect(resp.body, isNot(contains('Please return to the app.')));
       await http.get(_uri(port, 'state=A&code=ok'));
       expect((await a)!.queryParameters['code'], 'ok');
+      await http.get(_uri(port, 'state=B&code=ok-b'));
+      expect((await b)!.queryParameters['code'], 'ok-b');
     });
 
-    test('a response without state goes to the oldest waiter', () async {
+    test('with ONE flow waiting, an unknown state is handed to it at once '
+        '(so it can fail on the state mismatch)', () async {
+      final port = await _freePort();
+      final a = await _start(port, state: 'A');
+      final resp = await http.get(_uri(port, 'state=ZZZ&code=x'));
+      expect(resp.body, isNot(contains('expired')));
+      final r = (await a)!;
+      expect(r.queryParameters['state'], 'ZZZ');
+      expect(r.queryParameters['code'], 'x');
+      expect(await _isListening(port), isFalse);
+    });
+
+    test(
+      'with ONE flow waiting, a response without state is handed to it',
+      () async {
+        final port = await _freePort();
+        final a = await _start(port, state: 'A');
+        await http.get(_uri(port, 'code=nostate'));
+        expect((await a)!.queryParameters['code'], 'nostate');
+      },
+    );
+
+    test('with two flows waiting, a response without state is ignored, not '
+        'given to the oldest', () async {
       final port = await _freePort();
       final a = await _start(port, state: 'A');
       final b = await _start(port, state: 'B');
-      await http.get(_uri(port, 'code=nostate'));
-      expect((await a)!.queryParameters['code'], 'nostate');
+      final resp = await http.get(_uri(port, 'code=nostate'));
+      expect(resp.body, contains('expired'));
+      var done = false;
+      unawaited(a.then((_) => done = true));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(done, isFalse);
+      await http.get(_uri(port, 'state=A&code=a'));
       await http.get(_uri(port, 'state=B&code=b'));
+      expect((await a)!.queryParameters['code'], 'a');
       expect((await b)!.queryParameters['code'], 'b');
+    });
+
+    test('a stateless response goes to a flow that expects no state', () async {
+      final port = await _freePort();
+      final a = await _start(port, state: 'A');
+      final stateless = await _start(port);
+      await http.get(_uri(port, 'code=plain'));
+      expect((await stateless)!.queryParameters['code'], 'plain');
+      await http.get(_uri(port, 'state=A&code=a'));
+      await a;
     });
 
     test('re-registering the same owner replaces the old flow', () async {
@@ -173,10 +216,9 @@ void main() {
       expect((await a)!.queryParameters['code'], 'fa');
     });
 
-    test('a stateless response with a capturing flow present is relayed '
-        'once, then goes to the oldest waiter', () async {
+    test('a stateless first hop is relayed whatever the number of flows; the '
+        'second hop is then routed by its state', () async {
       final port = await _freePort();
-      // Oldest flow does not capture; a newer one does.
       final a = await _start(port, state: 'A');
       final b = await _start(port, state: 'B', captureFragment: true);
       // First hop has no state (it may be hiding in the fragment): relay page,
@@ -187,14 +229,27 @@ void main() {
       unawaited(a.then((_) => aDone = true));
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(aDone, isFalse);
-      // Second hop, still stateless: the oldest waiter takes it, marker
-      // stripped, and the other flow is untouched.
-      await http.get(_uri(port, 'code=end&$kOidcFragmentRelayMarker=1'));
-      final r = (await a)!;
-      expect(r.queryParameters['code'], 'end');
-      expect(r.queryParameters.containsKey(kOidcFragmentRelayMarker), isFalse);
+      // Second hop carries the promoted state: B takes it, marker stripped.
       await http.get(_uri(port, 'state=B&code=b&$kOidcFragmentRelayMarker=1'));
-      expect((await b)!.queryParameters['code'], 'b');
+      final r = (await b)!;
+      expect(r.queryParameters['code'], 'b');
+      expect(r.queryParameters.containsKey(kOidcFragmentRelayMarker), isFalse);
+      await http.get(_uri(port, 'state=A&code=a'));
+      expect((await a)!.queryParameters['code'], 'a');
+    });
+
+    test('a stateless second hop with two flows waiting is ignored', () async {
+      final port = await _freePort();
+      final a = await _start(port, state: 'A', captureFragment: true);
+      final b = await _start(port, state: 'B', captureFragment: true);
+      final resp = await http.get(
+        _uri(port, 'code=end&$kOidcFragmentRelayMarker=1'),
+      );
+      expect(resp.body, contains('expired'));
+      await http.get(_uri(port, 'state=A&code=a&$kOidcFragmentRelayMarker=1'));
+      await http.get(_uri(port, 'state=B&code=b&$kOidcFragmentRelayMarker=1'));
+      await a;
+      await b;
     });
 
     test('a stateless response is not relayed when no flow captures', () async {
@@ -203,8 +258,9 @@ void main() {
       final b = await _start(port, state: 'B');
       final resp = await http.get(_uri(port, 'code=plain'));
       expect(resp.body, isNot(contains(kOidcFragmentRelayMarker)));
-      expect((await a)!.queryParameters['code'], 'plain');
+      await http.get(_uri(port, 'state=A&code=a'));
       await http.get(_uri(port, 'state=B&code=b'));
+      await a;
       await b;
     });
 

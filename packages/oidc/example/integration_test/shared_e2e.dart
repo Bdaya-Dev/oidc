@@ -1206,37 +1206,65 @@ Future<void> runOidcConformanceTest(
         // on the plan request, which is exactly why this looked wired.
         if (isLogoutConformancePlan(planName)) {
           logger.info('Logout profile: initiating RP-initiated logout...');
-          // On the web a response whose state is missing or foreign is not
-          // this popup's response, so the popup keeps waiting until
-          // flowTimeoutSeconds ends it with the distinct timeout. That is the
-          // correct outcome for those two negative modules; anything else
-          // means the RP accepted, or crashed on, a state it must ignore.
-          final expectsTimeout =
-              kIsWeb && logoutModuleResponseIsIgnoredByState(moduleName);
+          // The `-other-state` and `-no-state` modules send an end-session
+          // response whose state is foreign or missing. What a correct client
+          // does with it depends on whether it can tell whose response it is;
+          // see [expectedLogoutStateOutcome].
+          final expected = expectedLogoutStateOutcome(
+            moduleName,
+            platform: getPlatformName(),
+          );
           try {
             await manager.logout();
-            if (expectsTimeout) {
+            if (expected == LogoutStateOutcome.timeout ||
+                expected == LogoutStateOutcome.stateMismatch) {
               moduleFailures.add(
                 '$moduleName: logout returned although the end-session '
-                'response carried a missing or foreign state; expected an '
-                'OidcFlowTimeoutException',
+                'response carried a missing or foreign state; expected '
+                '${expected.name}',
+              );
+            } else if (expected == LogoutStateOutcome.returnsAtOnce) {
+              print(
+                '[e2e] $moduleName logout returned at once, as expected for a '
+                'response without state',
               );
             }
             successfulLogouts++;
             logger.info('Logout completed.');
           } catch (e, stackTrace) {
-            if (expectsTimeout) {
-              if (e is OidcFlowTimeoutException) {
-                print(
-                  '[e2e] $moduleName logout ended with '
-                  'OidcFlowTimeoutException, as expected for a response '
-                  'whose state is missing or foreign',
-                );
-              } else {
+            switch (expected) {
+              case LogoutStateOutcome.timeout:
+                if (e is OidcFlowTimeoutException) {
+                  print(
+                    '[e2e] $moduleName logout ended with '
+                    'OidcFlowTimeoutException, as expected for a response '
+                    'whose state is missing or foreign',
+                  );
+                } else {
+                  moduleFailures.add(
+                    '$moduleName: expected OidcFlowTimeoutException, got $e',
+                  );
+                }
+              case LogoutStateOutcome.stateMismatch:
+                if (e is OidcException &&
+                    e is! OidcFlowTimeoutException &&
+                    e.message.contains('correct state value')) {
+                  print(
+                    '[e2e] $moduleName logout failed at once with the state '
+                    'mismatch, as expected for a foreign state: ${e.message}',
+                  );
+                } else {
+                  moduleFailures.add(
+                    '$moduleName: expected the state-mismatch OidcException, '
+                    'got $e',
+                  );
+                }
+              case LogoutStateOutcome.returnsAtOnce:
                 moduleFailures.add(
-                  '$moduleName: expected OidcFlowTimeoutException, got $e',
+                  '$moduleName: expected logout to return at once, got $e',
                 );
-              }
+              case LogoutStateOutcome.unconstrained:
+                break;
             }
             // Some logout modules deliberately break the end-session response;
             // record it rather than failing the whole plan here, matching how the

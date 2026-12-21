@@ -93,9 +93,12 @@ class OidcLoopbackListener {
   ///
   /// Flows that request the same non-zero [port] within this isolate share ONE
   /// [HttpServer]; each request is routed to the flow whose [state] it carries
-  /// (see [state]). A request with an unknown `state` gets
-  /// [oidcExpiredHtmlPage] and the server keeps listening; a request without
-  /// `state` (such as an end-session redirect) goes to the oldest waiting flow.
+  /// (see [state]). A request whose `state` is unknown, or that has none (such
+  /// as an end-session redirect that does not echo it), goes to the sole
+  /// waiting flow when there is exactly one, so it can fail at once on the
+  /// mismatch. With two or more flows waiting it cannot be attributed, so it
+  /// gets [oidcExpiredHtmlPage] and every flow keeps waiting (a flow that
+  /// expects no `state` at all may claim it).
   /// The server closes when its last flow settles (success, timeout, error, or
   /// replacement). A failed bind fails fast with the bind error.
   ///
@@ -322,19 +325,49 @@ class _SharedServer {
     }
 
     final requestState = res.queryParameters['state'];
-    _Flow? target;
-    if (requestState == null) {
-      target = active.first;
-    } else {
+    final isRelayHop = res.queryParameters.containsKey(
+      kOidcFragmentRelayMarker,
+    );
+
+    // First hop of a fragment response: the fragment (and so the `state` it
+    // carries) never reached us, so this request cannot be attributed yet.
+    // Relay it before routing, whatever the number of waiting flows; the
+    // second hop carries the state.
+    final relayFlow =
+        requestState == null && request.method == 'GET' && !isRelayHop
+        ? active.where((f) => f.config.captureFragment).firstOrNull
+        : null;
+
+    final _Flow? target;
+    if (relayFlow != null) {
+      target = relayFlow;
+    } else if (requestState != null) {
+      // The flow that expects this state; failing that, a flow that expects no
+      // state at all.
       target =
           active.where((f) => f.config.state == requestState).firstOrNull ??
-          active.where((f) => f.config.state == null).firstOrNull;
-      if (target == null) {
-        request.response.statusCode = HttpStatus.gone;
-        request.response.write(oidcExpiredHtmlPage);
-        await request.response.close();
-        return;
-      }
+          active.where((f) => f.config.state == null).firstOrNull ??
+          // Nobody expects it. With exactly ONE flow waiting the response can
+          // only be meant for it, so it gets it and fails at once on the
+          // state mismatch ("Didn't receive correct state value"), as a
+          // single-flow listener always did.
+          (active.length == 1 ? active.first : null);
+    } else {
+      // No state at all (an end-session redirect that does not echo it, or a
+      // response with the state stripped). The sole waiter gets it; of
+      // several, only a flow that expects no state can claim it.
+      target = active.length == 1
+          ? active.first
+          : active.where((f) => f.config.state == null).firstOrNull;
+    }
+    if (target == null) {
+      // Two or more flows waiting and nothing says whose this is: ignore it,
+      // so it cannot settle the wrong manager's flow. They end at their own
+      // flowTimeoutSeconds.
+      request.response.statusCode = HttpStatus.gone;
+      request.response.write(oidcExpiredHtmlPage);
+      await request.response.close();
+      return;
     }
     final config = target.config;
 
@@ -364,12 +397,13 @@ class _SharedServer {
     // recover: observed live as every form_post hybrid/implicit module failing
     // with "Couldn't resolve the response mode" because `state` arrived in the
     // POST body and was dropped.
-    final needsRelay = requestState == null
-        ? active.any((f) => f.config.captureFragment)
-        : config.captureFragment;
-    if (needsRelay &&
-        request.method == 'GET' &&
-        !res.queryParameters.containsKey(kOidcFragmentRelayMarker)) {
+    final needsRelay =
+        relayFlow != null ||
+        (requestState != null &&
+            config.captureFragment &&
+            request.method == 'GET' &&
+            !isRelayHop);
+    if (needsRelay) {
       request.response.write(oidcFragmentRelayHtmlPage);
       await request.response.close();
       return;

@@ -747,8 +747,8 @@ void main() {
 
   group('loopback routing by state', () {
     test(
-      'the flow state reaches the listener: a redirect with another state is '
-      'answered with the expired page and does not complete the flow',
+      'the flow state reaches the listener: with one flow waiting, a redirect '
+      'with another state is handed to it so the caller can reject it at once',
       () async {
         final bodies = <String>[];
         Future<String> hit(Uri redirect, Map<String, String> q) async {
@@ -768,10 +768,7 @@ void main() {
           launchUrl: (uri) async {
             final redirect = Uri.parse(uri.queryParameters['redirect_uri']!);
             expect(uri.queryParameters['state'], 'desk-state');
-            bodies
-              ..add(await hit(redirect, {'code': 'evil', 'state': 'other'}))
-              ..add(
-                  await hit(redirect, {'code': 'good', 'state': 'desk-state'}));
+            bodies.add(await hit(redirect, {'code': 'evil', 'state': 'other'}));
             return true;
           },
         );
@@ -796,10 +793,11 @@ void main() {
           const {},
         );
 
-        expect(bodies[0], contains('expired'));
-        expect(bodies[1], '<html>done</html>');
-        expect(response!.code, 'good');
-        expect(response.state, 'desk-state');
+        expect(bodies.single, '<html>done</html>');
+        // The foreign state is returned as is; the manager rejects it with
+        // "Didn't receive correct state value".
+        expect(response!.code, 'evil');
+        expect(response.state, 'other');
       },
     );
   });

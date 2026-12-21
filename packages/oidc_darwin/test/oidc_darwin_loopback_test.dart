@@ -488,8 +488,8 @@ void main() {
     });
 
     test(
-      'the flow state reaches the listener: a redirect with another state '
-      'is answered with the expired page and does not complete the flow',
+      'the flow state reaches the listener: with one flow waiting, a redirect '
+      'with another state is handed to it so the caller can reject it at once',
       () async {
         final bodies = <String>[];
         Future<String> hit(Uri redirect, Map<String, String> q) async {
@@ -515,11 +515,9 @@ void main() {
                 final redirect = Uri.parse(
                   uri.queryParameters['redirect_uri']!,
                 );
-                bodies
-                  ..add(await hit(redirect, {'code': 'evil', 'state': 'other'}))
-                  ..add(
-                    await hit(redirect, {'code': 'good', 'state': 'state-1'}),
-                  );
+                bodies.add(
+                  await hit(redirect, {'code': 'evil', 'state': 'other'}),
+                );
                 return true;
               },
             ),
@@ -527,9 +525,9 @@ void main() {
           const {},
         );
 
-        expect(bodies[0], contains('expired'));
-        expect(bodies[1], '<html>done</html>');
-        expect(response!.code, 'good');
+        expect(bodies.single, '<html>done</html>');
+        expect(response!.code, 'evil');
+        expect(response.state, 'other');
       },
     );
   });
