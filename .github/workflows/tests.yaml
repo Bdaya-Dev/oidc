@@ -1114,8 +1114,7 @@ jobs:
           path: |
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
-            packages/oidc/example/build/app/reports/androidTests/**
-            packages/oidc/example/build/app/outputs/androidTest-results/**
+            packages/oidc/example/build/app/reports/androidTests/**/*.html
           if-no-files-found: warn
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
