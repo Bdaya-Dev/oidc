@@ -1,5 +1,6 @@
 // ignore_for_file: prefer_const_constructors
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -104,11 +105,220 @@ void main() {
             const {},
           ),
           throwsA(
-            isA<OidcException>().having(
-              (e) => e.message,
-              'message',
-              contains('timed out'),
+            isA<OidcFlowTimeoutException>()
+                .having((e) => e.message, 'message', contains('timed out'))
+                .having((e) => e.timeout, 'timeout', const Duration(seconds: 1))
+                .having((e) => e.code, 'code', 'flow_timeout'),
+          ),
+        );
+      },
+    );
+
+    group('interactive flow ownership', () {
+      final metadata = OidcProviderMetadata.fromJson({
+        'issuer': 'https://op.example.com',
+        'authorization_endpoint': 'https://op.example.com/authorize',
+      });
+
+      Future<int> freePort() async {
+        final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final p = s.port;
+        await s.close();
+        return p;
+      }
+
+      OidcAuthorizeRequest request(int port, String state) =>
+          OidcAuthorizeRequest(
+            responseType: const ['code'],
+            clientId: 'client-1',
+            redirectUri: Uri(
+              scheme: 'http',
+              host: '127.0.0.1',
+              port: port,
+              path: '/cb',
             ),
+            scope: const ['openid'],
+            state: state,
+          );
+
+      Map<String, dynamic> prep(String owner) =>
+          OidcInteractiveFlowContext(ownerId: owner).attachTo(const {});
+
+      /// Starts a flow whose browser never answers; resolves once the
+      /// listener is bound and the url was "launched".
+      Future<Future<OidcAuthorizeResponse?>> startPending(
+        MockDesktopImpl oidc,
+        int port,
+        String state,
+        String? owner,
+        List<Uri> launched,
+      ) async {
+        final f = oidc.getAuthorizationResponse(
+          metadata,
+          request(port, state),
+          const OidcPlatformSpecificOptions(),
+          owner == null ? const {} : prep(owner),
+        );
+        unawaited(f.then<void>((_) {}, onError: (_) {}));
+        final want = launched.length + 1;
+        while (launched.length < want) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        return f;
+      }
+
+      Future<void> redirect(Uri launchedUri, String code) async {
+        final redirectUri = Uri.parse(
+          launchedUri.queryParameters['redirect_uri']!,
+        );
+        final client = HttpClient();
+        try {
+          final req = await client.getUrl(
+            redirectUri.replace(
+              queryParameters: {
+                'code': code,
+                'state': launchedUri.queryParameters['state'],
+              },
+            ),
+          );
+          await (await req.close()).drain<void>();
+        } finally {
+          client.close(force: true);
+        }
+      }
+
+      MockDesktopImpl recording(List<Uri> launched) => MockDesktopImpl(
+            launchUrl: (uri) async {
+              launched.add(uri);
+              return true;
+            },
+          );
+
+      test(
+        'a retry from the same manager replaces its abandoned flow',
+        () async {
+          final port = await freePort();
+          final launched = <Uri>[];
+          final oidc = recording(launched);
+          final first = await startPending(oidc, port, 's1', 'm1', launched);
+          final second = await startPending(oidc, port, 's2', 'm1', launched);
+          expect(await first, isNull);
+          await redirect(launched.last, 'code-2');
+          expect((await second)!.code, 'code-2');
+        },
+      );
+
+      test(
+          'on port 0 a retry from the same manager replaces its abandoned '
+          'flow and frees its listener', () async {
+        final launched = <Uri>[];
+        final oidc = recording(launched);
+        final first = await startPending(oidc, 0, 's1', 'm1', launched);
+        final firstPort = Uri.parse(
+          launched.first.queryParameters['redirect_uri']!,
+        ).port;
+        final second = await startPending(oidc, 0, 's2', 'm1', launched);
+        expect(await first, isNull);
+        // The abandoned flow's listener is gone.
+        await expectLater(
+          Socket.connect(InternetAddress.loopbackIPv4, firstPort),
+          throwsA(isA<SocketException>()),
+        );
+        await redirect(launched.last, 'code-2');
+        expect((await second)!.code, 'code-2');
+      });
+
+      test('on port 0 cancelInteraction ends only that owner flow', () async {
+        final launched = <Uri>[];
+        final oidc = recording(launched);
+        final a = await startPending(oidc, 0, 's1', 'm1', launched);
+        final b = await startPending(oidc, 0, 's2', 'm2', launched);
+        await oidc.cancelInteraction('m1');
+        expect(await a, isNull);
+        await redirect(launched[1], 'code-b');
+        expect((await b)!.code, 'code-b');
+      });
+
+      test('different managers on one port both complete', () async {
+        final port = await freePort();
+        final launched = <Uri>[];
+        final oidc = recording(launched);
+        final a = await startPending(oidc, port, 's1', 'm1', launched);
+        final b = await startPending(oidc, port, 's2', 'm2', launched);
+        await redirect(launched[1], 'code-b');
+        await redirect(launched[0], 'code-a');
+        expect((await a)!.code, 'code-a');
+        expect((await b)!.code, 'code-b');
+      });
+
+      test('cancelInteraction ends only that owner flow with null', () async {
+        final port = await freePort();
+        final launched = <Uri>[];
+        final oidc = recording(launched);
+        final a = await startPending(oidc, port, 's1', 'm1', launched);
+        final b = await startPending(oidc, port, 's2', 'm2', launched);
+        await oidc.cancelInteraction('m1');
+        expect(await a, isNull);
+        await redirect(launched[1], 'code-b');
+        expect((await b)!.code, 'code-b');
+      });
+
+      test('cancelAllInteractions ends every flow and frees the port',
+          () async {
+        final port = await freePort();
+        final launched = <Uri>[];
+        final oidc = recording(launched);
+        final a = await startPending(oidc, port, 's1', 'm1', launched);
+        final b = await startPending(oidc, port, 's2', null, launched);
+        await oidc.cancelAllInteractions();
+        expect(await a, isNull);
+        expect(await b, isNull);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
+        await s.close();
+      });
+    });
+
+    test(
+      'getAuthorizationResponse throws an OidcException instead of hanging '
+      'when the fixed loopback port is already in use',
+      () async {
+        final blocker = await ServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(blocker.close);
+        final oidc = MockDesktopImpl(launchUrl: (uri) async => true);
+        final metadata = OidcProviderMetadata.fromJson({
+          'issuer': 'https://op.example.com',
+          'authorization_endpoint': 'https://op.example.com/authorize',
+        });
+        final request = OidcAuthorizeRequest(
+          responseType: const ['code'],
+          clientId: 'client-1',
+          redirectUri: Uri(
+            scheme: 'http',
+            host: '127.0.0.1',
+            port: blocker.port,
+          ),
+          scope: const ['openid'],
+        );
+
+        await expectLater(
+          oidc.getAuthorizationResponse(
+            metadata,
+            request,
+            const OidcPlatformSpecificOptions(),
+            const {},
+          ).timeout(const Duration(seconds: 5)),
+          throwsA(
+            isA<OidcException>()
+                .having((e) => e.message, 'message', contains('bind'))
+                .having(
+                  (e) => e.internalException,
+                  'internalException',
+                  isA<SocketException>(),
+                ),
           ),
         );
       },
@@ -564,5 +774,62 @@ void main() {
         },
       );
     });
+  });
+
+  group('loopback routing by state', () {
+    test(
+      'the flow state reaches the listener: with one flow waiting, a redirect '
+      'with another state is handed to it so the caller can reject it at once',
+      () async {
+        final bodies = <String>[];
+        Future<String> hit(Uri redirect, Map<String, String> q) async {
+          final client = HttpClient();
+          try {
+            final req = await client.getUrl(
+              redirect.replace(queryParameters: q),
+            );
+            return await (await req.close()).transform(utf8.decoder).join();
+          } finally {
+            client.close(force: true);
+          }
+        }
+
+        final oidc = MockDesktopImpl(
+          successfulPageResponse: '<html>done</html>',
+          launchUrl: (uri) async {
+            final redirect = Uri.parse(uri.queryParameters['redirect_uri']!);
+            expect(uri.queryParameters['state'], 'desk-state');
+            bodies.add(await hit(redirect, {'code': 'evil', 'state': 'other'}));
+            return true;
+          },
+        );
+        final response = await oidc.getAuthorizationResponse(
+          OidcProviderMetadata.fromJson({
+            'issuer': 'https://op.example.com',
+            'authorization_endpoint': 'https://op.example.com/authorize',
+          }),
+          OidcAuthorizeRequest(
+            responseType: const ['code'],
+            clientId: 'client-1',
+            redirectUri: Uri(
+              scheme: 'http',
+              host: '127.0.0.1',
+              port: 0,
+              path: '/callback',
+            ),
+            scope: const ['openid'],
+            state: 'desk-state',
+          ),
+          const OidcPlatformSpecificOptions(),
+          const {},
+        );
+
+        expect(bodies.single, '<html>done</html>');
+        // The foreign state is returned as is; the manager rejects it with
+        // "Didn't receive correct state value".
+        expect(response!.code, 'evil');
+        expect(response.state, 'other');
+      },
+    );
   });
 }

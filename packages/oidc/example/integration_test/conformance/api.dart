@@ -6,6 +6,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:oidc/oidc.dart';
 
 /// Variant dimensions a plan's modules require to be stated outright.
 ///
@@ -884,6 +885,44 @@ bool suiteLogShowsAuthorizationRequest(List<Map<String, dynamic>> suiteLog) =>
               msg.startsWith(_authorizationEndpointBlock));
     });
 
+/// The client-side outcome CONFORMANCE_FORCE_STALL_MODULE fakes: the browser
+/// was never opened.
+class ConformanceForcedStall implements Exception {
+  ///
+  const ConformanceForcedStall(this.moduleName);
+
+  /// The module whose first attempt was stalled on purpose.
+  final String moduleName;
+
+  @override
+  String toString() =>
+      'forced stall (CONFORMANCE_FORCE_STALL_MODULE=$moduleName): the browser '
+      'was never opened';
+}
+
+/// Whether [error], what the client's login threw (`null` when it returned
+/// without throwing), is what a stalled browser leaves behind: nothing at all,
+/// or the flow's own `flowTimeoutSeconds` expiring
+/// ([OidcFlowTimeoutException]). Anything else is a real client error that a
+/// rerun must not hide. See [shouldRerunModuleOnFreshInstance].
+bool isBrowserStallClientError(Object? error) =>
+    error == null ||
+    error is OidcFlowTimeoutException ||
+    error is ConformanceForcedStall;
+
+/// A GitHub Actions `::warning` workflow command announcing a module rerun,
+/// so it shows up as an annotation on the run instead of a line nobody reads.
+String conformanceRerunAnnotation({
+  required String moduleName,
+  required String platform,
+  required String note,
+}) {
+  String escape(String v) =>
+      v.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+  return '::warning title=conformance-rerun ($platform)::'
+      '${escape('$moduleName: $note')}';
+}
+
 /// The most times a module is run on a fresh instance after its browser never
 /// reached the suite. See [shouldRerunModuleOnFreshInstance].
 const maxModuleReruns = 1;
@@ -913,7 +952,12 @@ const maxModuleReruns = 1;
 ///     refused is not mistaken for one that never came. Every negative
 ///     module's request arrives, so negative modules are never rerun;
 ///   * this is not already a rerun ([attempt] counts from 1;
-///     [maxModuleReruns] caps it).
+///     [maxModuleReruns] caps it);
+///   * the client raised no error other than the stall's own signature
+///     ([isBrowserStallClientError]). A client that THREW for any other reason
+///     (e.g. `START_FAILED`, a library bug) never reached the suite because of
+///     that error, and a rerun would hide it: that is how PR #504's 2 s
+///     watchdog passed CI (e2e-gap-audit defect 7).
 /// An empty log means it could not be read, which proves nothing, so it does
 /// not qualify either.
 bool shouldRerunModuleOnFreshInstance({
@@ -921,8 +965,10 @@ bool shouldRerunModuleOnFreshInstance({
   required int attempt,
   required String? suiteStatus,
   required List<Map<String, dynamic>> suiteLog,
+  required Object? clientError,
 }) =>
     !loggedIn &&
+    isBrowserStallClientError(clientError) &&
     attempt <= maxModuleReruns &&
     suiteStatus == 'WAITING' &&
     suiteLog.isNotEmpty &&
@@ -1085,4 +1131,51 @@ Stream<List<Map<String, dynamic>>> monitorTestLogs({
   );
 
   return controller.stream;
+}
+
+/// What a correct client does with an end-session response whose `state` is
+/// foreign (`...-other-state`) or missing (`...-no-state`).
+enum LogoutStateOutcome {
+  /// Any outcome: not one of those two modules.
+  unconstrained,
+
+  /// The waiting flow cannot attribute the response (a web popup), so it
+  /// ignores it and ends at `flowTimeoutSeconds` with an
+  /// `OidcFlowTimeoutException`.
+  timeout,
+
+  /// The only flow waiting on the loopback listener is handed the response and
+  /// the manager rejects the unknown state at once ("Didn't receive correct
+  /// state value").
+  stateMismatch,
+
+  /// Handed to the only waiting flow, which has no state to check: the logout
+  /// ends at once and the user is forgotten.
+  returnsAtOnce,
+}
+
+/// The expected [LogoutStateOutcome] of [moduleName] on [platform] (the value
+/// of `getPlatformName()`).
+///
+/// Linux and windows have exactly one flow waiting in these modules, so the
+/// loopback listener hands it the unmatched response; the web cannot attribute
+/// a redirect to the waiting popup. Other platforms do not run the logout
+/// plans with a host-less redirect, so they stay unconstrained.
+LogoutStateOutcome expectedLogoutStateOutcome(
+  String moduleName, {
+  required String platform,
+}) {
+  final otherState = moduleName.endsWith('-other-state');
+  final noState = moduleName.endsWith('-no-state');
+  if (!otherState && !noState) {
+    return LogoutStateOutcome.unconstrained;
+  }
+  return switch (platform) {
+    'Web' => LogoutStateOutcome.timeout,
+    'linux' || 'windows' =>
+      otherState
+          ? LogoutStateOutcome.stateMismatch
+          : LogoutStateOutcome.returnsAtOnce,
+    _ => LogoutStateOutcome.unconstrained,
+  };
 }

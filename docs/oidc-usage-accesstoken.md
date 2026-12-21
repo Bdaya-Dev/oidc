@@ -52,7 +52,9 @@ final user = await userManager.signInSilent();
 
 It tries the refresh-token grant first when there is a refresh token, and shares the in-flight exchange with `getAccessToken()`. It throws `OidcInteractionRequiredException` when the provider answers `login_required`, `interaction_required`, `consent_required` or `account_selection_required`.
 
-The silent half only works on web. On native platforms there is no hidden iframe, so a call with no refresh token falls through to a normal `prompt=none` authorization request, which opens the system browser. So on native, rely on the refresh token and don't call `signInSilent()` expecting no UI. Even on web, the iframe needs the provider's session cookie to be readable in a third-party context, which Safari blocks and Chrome restricts. Prefer a refresh token when your provider can issue one.
+The `prompt=none` half is **web-only**. Android, iOS, macOS and desktop have no hidden equivalent: the request would open a Custom Tab, an authentication sheet or a browser window. There, `signInSilent()` is refresh-token renewal only. With no refresh token it opens nothing and throws `OidcSilentSignInUnavailableException`, a subclass of `OidcInteractionRequiredException`, so an existing `on OidcInteractionRequiredException` handler still starts an interactive login. Check for the subclass if you need to tell "this platform can't renew silently" apart from a real `login_required` from the provider. To send the visible `prompt=none` request anyway (for example to pick up an existing desktop browser session on first launch), set `allowVisiblePromptNoneOnNative: true` in `OidcUserManagerSettings`. On Android, iOS and macOS in the default mode, that request never waits for another sign-in in progress: it throws `OidcInteractionInProgressException` instead. Desktop has no sign-in queue, so there the request opens its browser even while another flow is open.
+
+Even on web, the hidden iframe depends on the provider session cookie being readable in a third-party context, which Safari's ITP blocks and Chrome restricts. Prefer a refresh token where your provider can issue one.
 
 ## Sending the token
 
