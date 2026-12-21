@@ -1,0 +1,39 @@
+name: Pana wasm-ready gate
+
+# Checks that every published package that runs on the web keeps pana's
+# `is:wasm-ready` tag. pana resolves dependencies from pub.dev (not from this
+# workspace), so this measures what pub.dev will report and only makes sense
+# once the packages and their dependencies are published: it runs after the
+# "Publish packages" workflow and on demand. Unpublished changes are covered
+# before merge by the unit_wasm job in tests.yaml, which runs the same
+# packages' tests compiled with dart2wasm.
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Publish packages"]
+    types: [completed]
+
+jobs:
+  pana:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - pointycastle_plus
+          - crypto_keys_plus
+          - x509_plus
+          - jose_plus
+          - oidc_core
+          - oidc_web_core
+          - oidc_platform_interface
+          - oidc_default_store
+          - oidc_web
+          - oidc
+    uses: ./.github/workflows/pana.yaml
+    with:
+      working_directory: packages/${{ matrix.package }}
+      # Only the tag is gated here; the score threshold stays with whoever
+      # calls pana.yaml for scoring.
+      min_score: 0
+      required_tags: is:wasm-ready

@@ -483,6 +483,75 @@ jobs:
         timeout-minutes: 10
         run: melos run test:oidc_web:chrome
 
+  # dart2wasm leg. Every other web job compiles tests with dart2js, which
+  # hides wasm-only breakage: a conditional import on a legacy
+  # dart.library.html/js condition silently falls back to its stub under
+  # dart2wasm (this is how Ed25519 used to throw UnsupportedError there,
+  # via ed25519_edwards -> adaptive_number). This job runs the published
+  # web-capable packages' tests compiled to WebAssembly in Chrome, on PRs
+  # and pushes. pana's static is:wasm-ready check for the published
+  # packages lives in pana_wasm_ready.yaml.
+  # Same flags as the dart2js jobs, minus --coverage (#372 is a coverage
+  # hang; this job collects none). jose_plus runs one file per `dart test`
+  # process like its dart2js jobs do, and honors WEB_EXCLUDE_TAGS on PRs.
+  # timeout-minutes: backstop above the step-level bounds below.
+  unit_wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [stable, beta]
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+      - name: Set up Environment
+        uses: ./.github/actions/flutter_base
+        with:
+          channel: ${{ matrix.sdk }}
+          flutter-version: ""
+      - run: |
+          echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
+      - name: "[Verify step] Test Dart packages [Chrome, dart2wasm]"
+        timeout-minutes: 25
+        run: |
+          set -e
+          for pkg in pointycastle_plus crypto_keys_plus x509_plus oidc_core oidc_web_core; do
+            echo "::group::$pkg"
+            (cd "packages/$pkg" && dart test --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces)
+            echo "::endgroup::"
+          done
+      - name: "[Verify step] Test jose_plus [Chrome, dart2wasm]"
+        timeout-minutes: 25
+        working-directory: packages/jose_plus
+        run: |
+          set -e
+          for f in test/*_test.dart; do
+            echo "::group::$f"
+            rc=0
+            dart test "$f" --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"} || rc=$?
+            echo "::endgroup::"
+            # dart test exits 79 when every test in the file is excluded by
+            # tag, which happens for the files tagged slow-web-crypto on PRs.
+            if [ "$rc" -eq 79 ] && [ -n "$WEB_EXCLUDE_TAGS" ]; then
+              echo "$f: every test is tagged $WEB_EXCLUDE_TAGS; skipped on this event"
+            elif [ "$rc" -ne 0 ]; then
+              exit "$rc"
+            fi
+          done
+      # `--platform chrome` is the only `flutter test` flag that actually
+      # runs a browser (see test:oidc_web:chrome in pubspec.yaml); `--wasm`
+      # then compiles the suite with dart2wasm instead of dart2js.
+      - name: "[Verify step] Test Flutter packages [Chrome, wasm]"
+        timeout-minutes: 15
+        run: |
+          set -e
+          for pkg in oidc_default_store oidc oidc_web; do
+            echo "::group::$pkg"
+            (cd "packages/$pkg" && flutter test --platform chrome --wasm)
+            echo "::endgroup::"
+          done
+
   # Flutter-package unit tests + the example's own unit tests (the latter is
   # test signal only, not part of CI's coverage upload -- unchanged from the
   # original job). `flutter test --coverage` writes lcov.info directly, no
@@ -1836,6 +1905,7 @@ jobs:
         unit_jose_firefox,
         unit_webcore_coverage,
         unit_oidc_web_chrome,
+        unit_wasm,
         unit_flutter,
         unit_tests_coverage,
         android,
@@ -1854,6 +1924,7 @@ jobs:
       (needs.unit_jose_firefox.result == 'success' || needs.unit_jose_firefox.result == 'skipped') &&
       (needs.unit_webcore_coverage.result == 'success' || needs.unit_webcore_coverage.result == 'skipped') &&
       needs.unit_oidc_web_chrome.result == 'success' &&
+      needs.unit_wasm.result == 'success' &&
       needs.unit_flutter.result == 'success' &&
       needs.unit_tests_coverage.result == 'success' &&
       needs.android.result == 'success' &&

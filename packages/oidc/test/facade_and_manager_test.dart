@@ -1,5 +1,6 @@
 // ignore_for_file: prefer_single_quotes
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:oidc/oidc.dart';
@@ -409,8 +410,8 @@ void main() {
       );
     });
 
-    test('isWeb reflects the current platform (false under flutter test)', () {
-      expect(manager.isWeb, isFalse);
+    test('isWeb reflects the current platform', () {
+      expect(manager.isWeb, kIsWeb);
     });
 
     test('getAuthorizationResponse delegates to the platform', () async {

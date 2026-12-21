@@ -70,7 +70,7 @@ class _M extends OidcUserManagerBase {
 
   /// When set, [getAuthorizationResponse] throws this instead of returning
   /// `null` (models an OP answering the `prompt=none` request with an error).
-  Object? authorizeError;
+  Exception? authorizeError;
 
   @override
   bool get isWeb => web;
@@ -857,10 +857,11 @@ void main() {
           MockClient((req) async => http.Response('{}', 404)),
           web: true,
         );
-        manager.seed(await _user(refreshToken: null));
-        manager.authorizeError = OidcException.serverError(
-          errorResponse: OidcErrorResponse(src: const {}, error: code),
-        );
+        manager
+          ..seed(await _user(refreshToken: null))
+          ..authorizeError = OidcException.serverError(
+            errorResponse: OidcErrorResponse(src: const {}, error: code),
+          );
 
         await expectLater(
           manager.signInSilent(),
@@ -883,13 +884,14 @@ void main() {
         MockClient((req) async => http.Response('{}', 404)),
         web: true,
       );
-      manager.seed(await _user(refreshToken: null));
-      manager.authorizeError = OidcException.serverError(
-        errorResponse: const OidcErrorResponse(
-          src: {},
-          error: 'invalid_request',
-        ),
-      );
+      manager
+        ..seed(await _user(refreshToken: null))
+        ..authorizeError = const OidcException.serverError(
+          errorResponse: OidcErrorResponse(
+            src: {},
+            error: 'invalid_request',
+          ),
+        );
 
       await expectLater(
         manager.signInSilent(),

@@ -341,8 +341,7 @@ class OidcWebCore {
         case OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame:
           final iframe = _createHiddenIframe(
             iframeId: 'oidc-redirect-iframe-${_nextFlowId++}',
-          );
-          iframe.src = uri.toString();
+          )..src = uri.toString();
           final emptyUri = Uri();
           final Uri res;
           try {
