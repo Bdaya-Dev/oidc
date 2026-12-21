@@ -406,10 +406,18 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
 
     // L6/L7: cancelInteraction() and dispose() while a flow is open end it
     // with null at once, and the next manager's flow still works.
-    for (final viaDispose in [false, true]) {
-      final name = viaDispose
-          ? 'dispose() mid-flow, then another manager signs in'
-          : 'cancelInteraction() mid-flow';
+    // The web runs both once with a new tab and once with a popup window.
+    for (final (viaDispose, popup) in [
+      (false, false),
+      (true, false),
+      if (kIsWeb) (false, true),
+      if (kIsWeb) (true, true),
+    ]) {
+      final name =
+          (viaDispose
+              ? 'dispose() mid-flow, then another manager signs in'
+              : 'cancelInteraction() mid-flow') +
+          (popup ? ' (popup)' : '');
       await scenario(name, () async {
         if (!cancelsFlow) {
           return LifecycleOutcome.skipped(
@@ -419,9 +427,10 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           );
         }
         final (m, override) = await holdOpenManager(
-          viaDispose ? 'lifecycle-dispose' : 'lifecycle-cancel',
+          '${viaDispose ? 'lifecycle-dispose' : 'lifecycle-cancel'}'
+          '${popup ? '-popup' : ''}',
           // Long enough that only the cancel can end the flow.
-          options: conformanceOptionsWithFlowTimeout(120),
+          options: conformanceOptionsWithFlowTimeout(120, webPopup: popup),
         );
         final opened = Completer<void>();
         final sub = m.events().listen((e) {

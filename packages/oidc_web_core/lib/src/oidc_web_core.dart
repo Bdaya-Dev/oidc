@@ -209,7 +209,6 @@ class OidcWebCore {
         }
       },
     );
-    _openFlows.add(openFlow);
     Timer? preparedWindowClosedTimer;
     var canDetectPreparedWindowClosure = false;
 
@@ -271,6 +270,9 @@ class OidcWebCore {
 
     channel.onmessage = eventFunction.toJS;
     final preparedWindow = preparationResult[_webWindowKey] as Window?;
+    // Registered only once nothing above can throw, so the finally below always
+    // pairs with it.
+    _openFlows.add(openFlow);
     try {
       //first prepare
       switch (options.navigationMode) {

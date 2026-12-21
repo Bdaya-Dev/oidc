@@ -135,6 +135,7 @@ void main() {
     test('closes the auth window of a popup flow and returns null '
         '(skips when window.open is blocked)', () async {
       final options = OidcPlatformSpecificOptions_Web(
+        navigationMode: OidcPlatformSpecificOptions_Web_NavigationMode.popup,
         broadcastChannel: 'cancel-popup',
       );
       final preparation = OidcInteractiveFlowContext(

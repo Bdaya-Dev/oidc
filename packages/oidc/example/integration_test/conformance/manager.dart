@@ -86,21 +86,31 @@ OidcUserManager conformanceManager(
 /// The same platform options as [conformancePlatformOptions], with every
 /// platform's flow timeout set to [seconds]. The lifecycle suite uses it to
 /// make a flow time out on purpose.
-OidcPlatformSpecificOptions conformanceOptionsWithFlowTimeout(int seconds) =>
-    OidcPlatformSpecificOptions(
-      macos: OidcNativeOptionsApple(
-        prefersEphemeralWebBrowserSession: true,
-        flowTimeoutSeconds: seconds,
-      ),
-      ios: OidcNativeOptionsApple(
-        prefersEphemeralWebBrowserSession: true,
-        flowTimeoutSeconds: seconds,
-      ),
-      android: OidcNativeOptionsAndroid(flowTimeoutSeconds: seconds),
-      linux: OidcPlatformSpecificOptions_Native(flowTimeoutSeconds: seconds),
-      windows: OidcPlatformSpecificOptions_Native(flowTimeoutSeconds: seconds),
-      web: OidcPlatformSpecificOptions_Web(flowTimeoutSeconds: seconds),
-    );
+///
+/// With [webPopup] the web flows use the popup navigation mode instead of the
+/// default new tab.
+OidcPlatformSpecificOptions conformanceOptionsWithFlowTimeout(
+  int seconds, {
+  bool webPopup = false,
+}) => OidcPlatformSpecificOptions(
+  macos: OidcNativeOptionsApple(
+    prefersEphemeralWebBrowserSession: true,
+    flowTimeoutSeconds: seconds,
+  ),
+  ios: OidcNativeOptionsApple(
+    prefersEphemeralWebBrowserSession: true,
+    flowTimeoutSeconds: seconds,
+  ),
+  android: OidcNativeOptionsAndroid(flowTimeoutSeconds: seconds),
+  linux: OidcPlatformSpecificOptions_Native(flowTimeoutSeconds: seconds),
+  windows: OidcPlatformSpecificOptions_Native(flowTimeoutSeconds: seconds),
+  web: OidcPlatformSpecificOptions_Web(
+    flowTimeoutSeconds: seconds,
+    navigationMode: webPopup
+        ? OidcPlatformSpecificOptions_Web_NavigationMode.popup
+        : OidcPlatformSpecificOptions_Web_NavigationMode.newPage,
+  ),
+);
 
 /// The platform options every conformance manager uses unless told
 /// otherwise; why each timeout has its value is written up below.
