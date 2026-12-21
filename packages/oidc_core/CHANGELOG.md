@@ -1,3 +1,14 @@
+## 5.0.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(oidc_example): lifecycle dead-flow scenarios init the manager before stopping its instance; desktop shared-port test registers no skipped tests. ([332efa25](https://github.com/Bdaya-Dev/oidc/commit/332efa25f62290ddf85b95d769bc705dfe1e73cd))
+ - **FIX**(oidc_core): stop deprecating the implicit and hybrid response fields. ([740c260f](https://github.com/Bdaya-Dev/oidc/commit/740c260f53a92487339d51566cd42740e49bb76f))
+ - **FEAT**(oidc_android): cancel() dismisses the Custom Tab or Auth Tab so a queued flow starts. ([8981a539](https://github.com/Bdaya-Dev/oidc/commit/8981a539ae7706426baeccfbce6418f87c106560))
+ - **DOCS**: native flow queue, flow timeouts and native signInSilent. ([0e81dba7](https://github.com/Bdaya-Dev/oidc/commit/0e81dba758435965fe5e43aa4beb1e8b5a18b0f2))
+ - **DOCS**: rewrite library package READMEs and docs pages (batch F). ([9669b240](https://github.com/Bdaya-Dev/oidc/commit/9669b240a9429768e394964dd8e9b5f4845d81c9))
+ - **BREAKING** **FEAT**(oidc_core): interactive flow owner context, cancelInteraction, typed flow exceptions, no native prompt=none by default. ([fd50e999](https://github.com/Bdaya-Dev/oidc/commit/fd50e999a4fe310105fb0088354f8f588ca47350))
+
 ## 4.0.0
 
 > Note: This release has breaking changes.
