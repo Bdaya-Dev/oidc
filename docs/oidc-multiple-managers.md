@@ -50,7 +50,7 @@ You can pass the same `OidcStore` instance to every manager. The `id` keeps thei
 
 ### Starting sign-ins together
 
-You can start sign-ins and sign-outs from several managers at the same time. What happens depends on the platform.
+You can start sign-ins and sign-outs from several managers at the same time. What happens depends on the platform. The queue, the modes and `interactiveFlowMaxWait` below apply to Android, iOS and macOS in the default `ASWebAuthenticationSession` mode only. Desktop loopback flows and the web don't queue: each flow opens its own listener, tab or popup.
 
 On Android, iOS and macOS only one sign-in browser is open at a time. By default the second manager waits until the first has finished, then opens its own browser. Neither call is cancelled, so this works:
 
@@ -69,15 +69,21 @@ You can change how a manager behaves when another manager's flow holds the brows
 
 `interactiveFlowMaxWait` limits how long a flow waits in the queue. It stops counting when the flow's turn comes, so a flow that was promoted while the Android app is in the background still waits for the app to come back, whatever the limit says.
 
-A silent `prompt=none` request never waits and never takes over. If another flow is running or queued, it throws `OidcInteractionInProgressException`.
+On the same platforms, a visible `prompt=none` request never waits and never takes over. If another flow is running or queued, it throws `OidcInteractionInProgressException`.
 
 ### Ending a flow from your code
 
 `manager.cancelInteraction()` ends that manager's running or waiting flow. The call that started it returns `null`. Other managers' flows aren't touched. `dispose()` does the same, so disposing a manager mid-sign-in doesn't leave a browser waiting for it.
 
+What gets closed depends on the platform:
+
+- Android, iOS and macOS: the running flow's browser and any flow waiting in the queue.
+- Linux and Windows (and macOS in `loopbackSystemBrowser` mode): the flow's loopback listener, on a fixed port and on port `0`. The browser tab itself stays open, because the app didn't open it.
+- Web: the flow's popup, tab or hidden iframe.
+
 ### Set a timeout
 
-A flow that nobody finishes waits for ever, because there's no way to tell that the user closed the tab. Set `flowTimeoutSeconds` in the platform options so an abandoned flow ends with an `OidcFlowTimeoutException` instead. That is a different outcome from `null`, which means the user cancelled. On Linux and Windows it is the only thing that ends a flow whose tab was closed, apart from a new login from the same manager, `cancelInteraction()` and `dispose()`.
+A flow that nobody finishes waits for ever, because there's no way to tell that the user closed the tab. Set `flowTimeoutSeconds` in the platform options so an abandoned flow ends with an `OidcFlowTimeoutException` instead. That is a different outcome from `null`, which means the user cancelled. On Linux and Windows nothing else notices that the tab was closed. The ways out are the timeout, `cancelInteraction()`, `dispose()`, and a new login from the same manager, which replaces its earlier flow on a fixed port and on port `0`. On the web a new login opens a second popup instead of replacing the first, so use `cancelInteraction()` or the timeout there.
 
 ### Desktop: several flows on one fixed port
 
