@@ -55,11 +55,12 @@ bool platformHasNativeFlowQueue(String platform) =>
 const desktopLoopbackPlatforms = {'linux', 'windows'};
 
 /// Whether `cancelInteraction()` / `dispose()` end a running interactive flow
-/// with `null` on [platform]: the native browser queue and the desktop
-/// loopback listener do; the web popup does not.
+/// with `null` on [platform]: the native browser queue, the desktop loopback
+/// listener and the web (which closes the popup, tab or iframe) all do.
 bool platformCancelsRunningFlow(String platform) =>
     platformHasNativeFlowQueue(platform) ||
-    desktopLoopbackPlatforms.contains(platform);
+    desktopLoopbackPlatforms.contains(platform) ||
+    platform == 'Web';
 
 /// Whether [error] is the distinct timeout `flowTimeoutSeconds` must produce:
 /// an [OidcFlowTimeoutException], never a `null` result (which means the user

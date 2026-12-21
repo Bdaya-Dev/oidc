@@ -52,7 +52,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     canGenerateSessionState: canGenerateSessionState(redirectUri),
   );
   final nativeQueue = !kIsWeb && platformHasNativeFlowQueue(platform);
-  final cancelsFlow = !kIsWeb && platformCancelsRunningFlow(platform);
+  final cancelsFlow = platformCancelsRunningFlow(platform);
   print(
     '[lifecycle] platform=$platform plan=${plan.planName} '
     'module=${plan.moduleName} logsOut=${plan.logsOut} '
@@ -202,6 +202,31 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     return manager;
   }
 
+  // A manager whose login never redirects, plus the discovery document its
+  // login must be given (null when the manager's own already holds it open).
+  //
+  // Native and desktop stop the suite instance. A browser cannot (the DELETE
+  // is blocked by CORS), so there the popup goes to a page that never
+  // redirects instead: the manager keeps its live discovery document, except
+  // for an authorization_endpoint that points at that page.
+  Future<(OidcUserManager, OidcProviderMetadata?)> holdOpenManager(
+    String id, {
+    OidcPlatformSpecificOptions? options,
+  }) async {
+    if (!kIsWeb) {
+      return (await deadManager(id, options: options), null);
+    }
+    final live = await readyInstance();
+    final m = await newManager(id, live.issuer, options: options);
+    final override = OidcProviderMetadata.fromJson({
+      ...m.discoveryDocument.src,
+      'authorization_endpoint': Uri.base
+          .resolve('never_redirects.html')
+          .toString(),
+    });
+    return (m, override);
+  }
+
   try {
     // L1: two managers, one after the other. The first manager is not the
     // newest one, which is exactly what the conformance plans never test.
@@ -314,31 +339,10 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     // L4: flowTimeoutSeconds against a flow that never redirects must throw
     // the distinct timeout, not return null like a closed browser.
     await scenario('flowTimeoutSeconds is a distinct error', () async {
-      final options = conformanceOptionsWithFlowTimeout(
-        lifecycleTimeoutSeconds,
+      final (m, override) = await holdOpenManager(
+        'lifecycle-timeout',
+        options: conformanceOptionsWithFlowTimeout(lifecycleTimeoutSeconds),
       );
-      final OidcUserManager m;
-      OidcProviderMetadata? override;
-      if (kIsWeb) {
-        // A browser cannot stop a suite instance (the DELETE is blocked by
-        // CORS), so the popup goes to a page that never redirects instead:
-        // the manager keeps its live discovery document, except for an
-        // authorization_endpoint that points at that page.
-        final live = await readyInstance();
-        m = await newManager(
-          'lifecycle-timeout',
-          live.issuer,
-          options: options,
-        );
-        override = OidcProviderMetadata.fromJson({
-          ...m.discoveryDocument.src,
-          'authorization_endpoint': Uri.base
-              .resolve('never_redirects.html')
-              .toString(),
-        });
-      } else {
-        m = await deadManager('lifecycle-timeout', options: options);
-      }
       Object? error;
       OidcUser? user;
       try {
@@ -410,12 +414,11 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
         if (!cancelsFlow) {
           return LifecycleOutcome.skipped(
             name,
-            'cancelInteraction() ends a running flow only on the native '
-            'browser queue (android, ios, macos) and the desktop loopback '
-            'listener (linux, windows), not the web popup',
+            'cancelInteraction() does not end a running flow on this '
+            'platform',
           );
         }
-        final m = await deadManager(
+        final (m, override) = await holdOpenManager(
           viaDispose ? 'lifecycle-dispose' : 'lifecycle-cancel',
           // Long enough that only the cancel can end the flow.
           options: conformanceOptionsWithFlowTimeout(120),
@@ -426,7 +429,9 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
             opened.complete();
           }
         });
-        final login = m.loginAuthorizationCodeFlow();
+        final login = m.loginAuthorizationCodeFlow(
+          discoveryDocumentOverride: override,
+        );
         var sawOpened = true;
         if (nativeQueue) {
           try {
@@ -435,8 +440,8 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
             sawOpened = false;
           }
         } else {
-          // The desktop loopback path emits no browser events. Give the flow
-          // time to bind its listener and launch the browser.
+          // The desktop loopback path and the web emit no browser events. Give
+          // the flow time to bind its listener or open its popup.
           await Future<void>.delayed(const Duration(seconds: 5));
         }
         await sub.cancel();

@@ -68,6 +68,13 @@ class OidcWeb extends OidcPlatform {
   }
 
   @override
+  Future<void> cancelInteraction(String ownerId) =>
+      _coreInstance.cancelInteraction(ownerId);
+
+  @override
+  Future<void> cancelAllInteractions() => _coreInstance.cancelAllInteractions();
+
+  @override
   Map<String, dynamic> prepareForRedirectFlow(
     OidcPlatformSpecificOptions options,
   ) {

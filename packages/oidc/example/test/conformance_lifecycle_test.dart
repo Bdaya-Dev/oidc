@@ -59,12 +59,12 @@ void main() {
     expect(getPlatformName(), isNotEmpty);
   });
 
-  test('native queue and desktop loopback platforms cancel a running flow', () {
+  test('native, desktop and web platforms cancel a running flow', () {
     for (final p in ['android', 'ios', 'macos', 'linux', 'windows']) {
       expect(platformCancelsRunningFlow(p), isTrue, reason: p);
     }
-    // The web popup cannot be ended from Dart.
-    expect(platformCancelsRunningFlow('Web'), isFalse);
+    // The web closes the popup, tab or iframe of the flow.
+    expect(platformCancelsRunningFlow('Web'), isTrue);
     // Desktop loopback has no native browser queue (no native events).
     expect(platformHasNativeFlowQueue('linux'), isFalse);
   });

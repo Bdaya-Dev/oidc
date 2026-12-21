@@ -32,6 +32,30 @@ class OidcWebCore {
   /// popup, or delete its iframe.
   static int _nextFlowId = 0;
 
+  /// The browser flows that are waiting for a redirect right now, so
+  /// [cancelInteraction] can end one from the app.
+  static final List<_WebFlow> _openFlows = [];
+
+  /// Ends every open flow started for [ownerId] (an
+  /// `OidcUserManager.interactionOwnerId`): its auth window or tab is closed,
+  /// or its hidden iframe removed, and the pending call completes with `null`,
+  /// as if the user had closed the window. Flows of other owners are not
+  /// touched. Does nothing when [ownerId] has no open flow.
+  Future<void> cancelInteraction(String ownerId) async {
+    for (final flow in _openFlows.toList()) {
+      if (flow.ownerId == ownerId) {
+        flow.cancel();
+      }
+    }
+  }
+
+  /// Ends every open flow, whoever started it. See [cancelInteraction].
+  Future<void> cancelAllInteractions() async {
+    for (final flow in _openFlows.toList()) {
+      flow.cancel();
+    }
+  }
+
   /// Version of the structured redirect wire protocol understood by this
   /// consumer and emitted by the bundled `redirect.html` template.
   ///
@@ -175,6 +199,17 @@ class OidcWebCore {
   }) async {
     final channel = BroadcastChannel(options.broadcastChannel);
     final c = Completer<Uri>();
+    // A cancelled flow completes `c` with this marker, and returns null.
+    final cancelledMarker = Uri();
+    final openFlow = _WebFlow(
+      ownerId: OidcInteractiveFlowContext.of(preparationResult)?.ownerId,
+      cancel: () {
+        if (!c.isCompleted) {
+          c.complete(cancelledMarker);
+        }
+      },
+    );
+    _openFlows.add(openFlow);
     Timer? preparedWindowClosedTimer;
     var canDetectPreparedWindowClosure = false;
 
@@ -336,7 +371,7 @@ class OidcWebCore {
               preparedWindow.close();
             }
           }
-          return res;
+          return identical(res, cancelledMarker) ? null : res;
 
         case OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame:
           final iframe = _createHiddenIframe(
@@ -352,12 +387,13 @@ class OidcWebCore {
           } finally {
             iframe.remove();
           }
-          if (res == emptyUri) {
+          if (res == emptyUri || identical(res, cancelledMarker)) {
             return null;
           }
           return res;
       }
     } finally {
+      _openFlows.remove(openFlow);
       preparedWindowClosedTimer?.cancel();
       channel.close();
     }
@@ -766,4 +802,12 @@ class OidcWebCore {
     );
     return sc.stream;
   }
+}
+
+/// One browser flow waiting for its redirect; see `OidcWebCore.cancelInteraction`.
+class _WebFlow {
+  _WebFlow({required this.ownerId, required this.cancel});
+
+  final String? ownerId;
+  final void Function() cancel;
 }
