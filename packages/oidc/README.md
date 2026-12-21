@@ -8,7 +8,7 @@
 [![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
 [![License: MIT][license_badge]][license_link]
 
-An [OpenID Connect relying party][spec_link] for Flutter: sign users in with the system browser, keep their session, and refresh tokens for you. Version 0.12.0 is [OpenID certified](https://openid.net/developers/certified-openid-connect-implementations/) for the Basic RP and Config RP profiles; later versions are tested against the conformance suite.
+An [OpenID Connect relying party][spec_link] for Flutter: sign users in with the system browser, keep their session, and refresh tokens for you. Version 0.12.0 is [OpenID certified](https://openid.net/developers/certified-openid-connect-implementations/) for the Basic RP profile. Later versions are not certified; they are tested against the same conformance suite in CI.
 
 ## Install
 
@@ -88,7 +88,16 @@ The redirect URI is the one value that changes per platform, and each platform n
 - [Session management](https://bdaya-dev.github.io/oidc/oidc-session-management/) (`check_session_iframe`, web only).
 - [Several managers in one app](https://bdaya-dev.github.io/oidc/oidc-multiple-managers/), for multiple identity providers or accounts.
 
-It is also tested against [other conformance profiles](https://github.com/Bdaya-Dev/oidc/issues/11).
+## Certification and conformance
+
+| Profile | Certified (0.12.0) | Latest (5.0.2), conformance suite in CI. Not certified |
+| --- | --- | --- |
+| Basic RP | Yes | 12 passed, 1 warning, 1 skipped |
+| Config RP | Not listed | 5 passed, 1 skipped |
+| Implicit RP | Not listed | 27 passed |
+| Hybrid RP | Not listed | 45 passed, 3 warnings |
+
+The [full comparison](https://bdaya-dev.github.io/oidc/oidc-conformance/) covers every profile, the platforms that ran each one, and the plans that don't run in CI. A warning is a result the suite flags, and a review needs a person to read the log.
 
 ## Specs
 
