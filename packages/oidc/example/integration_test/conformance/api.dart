@@ -621,6 +621,103 @@ bool isTransientConformancePollError(Object error) {
   }
 }
 
+/// Whether [error] is a connection-level failure of the conformance suite's
+/// hosted API, one that says nothing about the RP under test and is worth
+/// repeating.
+///
+/// Evidence: iOS light runs failed with `DioException [connection error]:
+/// Connection closed before full header was received, uri =
+/// https://www.certification.openid.net/api/server` -- the shared suite
+/// dropped a socket before it answered, which turned main and PR CI red with
+/// no defect anywhere in this repo.
+///
+/// Retried: [DioExceptionType.connectionError],
+/// [DioExceptionType.connectionTimeout], [DioExceptionType.receiveTimeout]
+/// (no response arrived at all) and a response of 502, 503 or 504.
+///
+/// Never retried: any 4xx, any other 5xx (a 500 carries the suite's own
+/// complaint, which the callers print), a cancel, a bad certificate, an
+/// `unknown` error, or anything that is not a [DioException] -- assertion
+/// failures included.
+bool isRetryableConformanceTransportError(Object error) {
+  if (error is! DioException) {
+    return false;
+  }
+  switch (error.type) {
+    case DioExceptionType.connectionError:
+    case DioExceptionType.connectionTimeout:
+    case DioExceptionType.receiveTimeout:
+      return true;
+    case DioExceptionType.badResponse:
+      final statusCode = error.response?.statusCode;
+      return statusCode == 502 || statusCode == 503 || statusCode == 504;
+    case DioExceptionType.sendTimeout:
+    case DioExceptionType.cancel:
+    case DioExceptionType.badCertificate:
+    case DioExceptionType.unknown:
+    case DioExceptionType.transformTimeout:
+      return false;
+  }
+}
+
+/// Delay before retry number [retry] (1-based): 1s, 2s, 4s, ...
+Duration conformanceRetryBackoff(
+  int retry, {
+  Duration initialDelay = const Duration(seconds: 1),
+}) => initialDelay * (1 << (retry - 1));
+
+/// Dio interceptor that repeats a request whose failure
+/// [isRetryableConformanceTransportError] calls transient, up to
+/// [maxAttempts] attempts in total, logging each retry as an `[e2e] retry`
+/// line.
+///
+/// A request whose body is a [FormData] is never retried here: a finalized
+/// `FormData` cannot be sent twice. `publishCertificationPackage` has its own
+/// loop that rebuilds the form.
+class ConformanceRetryInterceptor extends Interceptor {
+  ConformanceRetryInterceptor({
+    required this.dio,
+    this.maxAttempts = 3,
+    this.initialDelay = const Duration(seconds: 1),
+    void Function(String message)? log,
+  }) : log = log ?? print;
+
+  final Dio dio;
+  final int maxAttempts;
+  final Duration initialDelay;
+  final void Function(String message) log;
+
+  static const _attemptKey = 'e2eRetryAttempt';
+
+  @override
+  Future<void> onError(
+    DioException err,
+    ErrorInterceptorHandler handler,
+  ) async {
+    final options = err.requestOptions;
+    final attempt = (options.extra[_attemptKey] as int?) ?? 1;
+    if (attempt >= maxAttempts ||
+        options.data is FormData ||
+        !isRetryableConformanceTransportError(err)) {
+      return handler.next(err);
+    }
+    final delay = conformanceRetryBackoff(attempt, initialDelay: initialDelay);
+    log(
+      '[e2e] retry ${options.method} ${options.uri} after ${err.type.name}'
+      '${err.response == null ? '' : ' ${err.response?.statusCode}'} '
+      '(attempt $attempt/$maxAttempts failed, next in '
+      '${delay.inMilliseconds}ms): ${err.message}',
+    );
+    await Future<void>.delayed(delay);
+    options.extra[_attemptKey] = attempt + 1;
+    try {
+      handler.resolve(await dio.fetch<dynamic>(options));
+    } on DioException catch (e) {
+      handler.reject(e);
+    }
+  }
+}
+
 /// Retries [poll] while it fails with a transient error
 /// ([isTransientConformancePollError]), up to [maxAttempts] attempts total,
 /// waiting `initialDelay * 2^(attempt - 1)` between tries.

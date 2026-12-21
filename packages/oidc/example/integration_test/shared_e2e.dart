@@ -523,6 +523,12 @@ Future<void> runOidcConformanceTest(
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
+          // A retried request (ConformanceRetryInterceptor re-fetches the
+          // already rewritten options) must not be wrapped a second time.
+          if (options.extra['e2eProxied'] == true) {
+            return handler.next(options);
+          }
+          options.extra['e2eProxied'] = true;
           final target = options.uri;
           options
             ..baseUrl = ''
@@ -536,6 +542,9 @@ Future<void> runOidcConformanceTest(
       ),
     );
   }
+  // Added after the web proxy rewrite so a retry re-dispatches the final
+  // request; see [ConformanceRetryInterceptor].
+  dio.interceptors.add(ConformanceRetryInterceptor(dio: dio));
   _testLogger
     ..info('Dio client configured for conformance API.')
     ..info('Fetching server diagnostics (api/server)...');
