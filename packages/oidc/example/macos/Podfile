@@ -1,4 +1,5 @@
-platform :osx, '10.15'
+# Xcode 27 builds macOS 12.0 and later only.
+platform :osx, '12.0'
 
 # CocoaPods analytics sends network stats synchronously affecting flutter build latency.
 ENV['COCOAPODS_DISABLE_STATS'] = 'true'
@@ -38,7 +39,7 @@ post_install do |installer|
     flutter_additional_macos_build_settings(target)
 
     target.build_configurations.each do |config|
-      config.build_settings['MACOSX_DEPLOYMENT_TARGET'] = '10.15'
+      config.build_settings['MACOSX_DEPLOYMENT_TARGET'] = '12.0'
     end
 
     next unless target.respond_to?(:source_build_phase)
