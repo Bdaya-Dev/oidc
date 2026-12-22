@@ -1,0 +1,643 @@
+# TEMPORARY experiment, never merged: repeats the Android 15 basic leg to find
+# out what makes it fail intermittently (guest RAM, host RAM or coverage).
+# Runs only on pushes to exp/** branches that touch this file; no macOS.
+name: Patrol coverage events
+
+on:
+  push:
+    branches:
+      - "exp/**"
+    paths:
+      - ".github/workflows/patrol_cov_events.yaml"
+      - ".github/patches/coverage_events_552.patch"
+
+env:
+  TEST_PRESET: all
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    # Sharded 4 ways (not 2, like ios -- see that job's comment): this job
+    # runs on ubuntu-latest, drawing from GitHub's large general-purpose
+    # concurrent-job pool (20-60 depending on plan), not the much smaller
+    # 5-job *concurrent macOS jobs* cap that constrains ios/macos, so there's
+    # no cross-job concurrency budget to conserve here. CONFORMANCE_SHARD,
+    # read by patrol_test/app_test.dart, splits the 13 conformance plans into
+    # 4 parallel matrix legs instead of one job running them all sequentially.
+    # The AVD cache key below is intentionally NOT shard-scoped: the snapshot
+    # itself doesn't depend on which plans a leg runs, so every shard shares
+    # it (concurrent cache restores are fine; a cold-cache run may have more
+    # than one shard attempt to save the same key, which is a harmless no-op
+    # for whichever shard loses that race).
+    name: android35 ${{ matrix.variant }} r${{ matrix.rep }}
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - variant: control
+            rep: 1
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: stock
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: control
+            rep: 2
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: stock
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: control
+            rep: 3
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: stock
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: control
+            rep: 4
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: stock
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: control
+            rep: 5
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: stock
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: control
+            rep: 6
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: stock
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: control
+            rep: 7
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: stock
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: control
+            rep: 8
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: stock
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: control
+            rep: 9
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: stock
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: control
+            rep: 10
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: stock
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: events
+            rep: 1
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: events
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: events
+            rep: 2
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: events
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: events
+            rep: 3
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: events
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: events
+            rep: 4
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: events
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: events
+            rep: 5
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: events
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: events
+            rep: 6
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: events
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: events
+            rep: 7
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: events
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: events
+            rep: 8
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: events
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: events
+            rep: 9
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: events
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+          - variant: events
+            rep: 10
+            ram: 3072M
+            coverage: "on"
+            adbka: "off"
+            patrol: events
+            shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            disk: 6G
+    defaults:
+      run:
+        working-directory: packages/oidc/example
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+      - name: Set up Environment
+        uses: ./.github/actions/integration_test_base
+      - name: Free disk space
+        run: |
+          set -euxo pipefail
+          df -h
+          # Keep Android SDK (we need it). Remove other heavy toolchains.
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune --all --force || true
+          sudo docker builder prune -a --force || true
+          df -h
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Configure Android AVD home
+        run: |
+          # GitHub hosted runners have more free space under /mnt than $HOME.
+          # This prevents "Not enough space to create userdata partition" errors.
+          echo "ANDROID_SDK_HOME=/mnt/.android" >> $GITHUB_ENV
+          echo "ANDROID_AVD_HOME=/mnt/.android/avd" >> $GITHUB_ENV
+          sudo mkdir -p /mnt/.android/avd
+          sudo chown -R "$USER":"$USER" /mnt/.android
+
+      # gradle/actions/setup-gradle's own `cache-read-only` default is
+      # `${{ github.ref_name != github.event.repository.default_branch }}`
+      # -- i.e. already read-only on every PR/branch run, write-enabled
+      # only on pushes to main. That default doesn't account for this job
+      # being matrix-sharded 4 ways (basic/implicit/hybrid/rest): on a main
+      # push, all 4 shards run concurrently and ALL get write-enabled by
+      # that default, independently populating the (mostly OS/project-
+      # keyed, not shard-keyed) gradle-dependencies-v2/gradle-transforms-v2
+      # entries. Confirmed live via `gh api repos/Bdaya-Dev/oidc/actions/
+      # caches`: two sibling entries each for gradle-dependencies-v2
+      # (1.13GB + 0.67GB) and gradle-transforms-v2 (1.31GB + 0.47GB) --
+      # different shards' concurrent first-save races producing
+      # non-identical content for what should be one shared entry, instead
+      # of the normal harmless "first writer wins" no-op. Explicitly
+      # layering a single-writer rule on top (keeping the upstream default
+      # untouched for every non-default-branch case, where it's already
+      # correct) fixes this: only the `basic` shard gets write access on
+      # main; `implicit`/`hybrid`/`rest` are forced read-only there too, so
+      # exactly one shard ever saves.
+      # The ubuntu-latest image now defaults to JDK 25, which Gradle 8.14
+      # cannot run ("Error resolving plugin flutter-plugin-loader > 25.0.5.1").
+      # JDK 21 is the one Flutter bundles with Android Studio and is supported
+      # by Gradle 8.14 and AGP 8.11.
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Gradle cache
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.ref_name != github.event.repository.default_branch || matrix.shard != 'basic' }}
+      - name: Run flutter precache
+        run: flutter precache -v
+      # Robolectric downloads android-all-instrumented-*.jar into
+      # ~/.m2/repository at test time, and Maven Central answers 429 when the
+      # shared runner IPs hit it too often (run 50671596287). Gradle's own
+      # kotlin-stdlib resolution failed the same way (run 50677926981).
+      # setup-gradle above caches ~/.gradle/caches; these two cover what it
+      # does not store (the Robolectric jars in ~/.m2; setup-gradle also keeps
+      # its own copy of the wrapper distribution). Restore and save are split
+      # so the save can sit right after the unit-test step, which has to
+      # succeed for the jars to be whole.
+      - name: Restore Gradle wrapper and Maven (Robolectric) caches
+        id: android-deps-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: android-deps-${{ runner.os }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml') }}
+          restore-keys: |
+            android-deps-${{ runner.os }}-
+      # Native (Kotlin/Robolectric) tests for the oidc_android plugin, covering
+      # the redirect-capture path the Dart suite cannot reach: it mocks the
+      # Pigeon channel, so OidcPlugin.kt never executes there. JVM-only, so it
+      # needs no emulator and fails fast, ahead of one.
+      - name: "[Verify step] Native Android unit tests (oidc_android)"
+        # gradlew / gradle-wrapper.jar are gitignored repo-wide (only
+        # gradle-wrapper.properties is tracked), so a fresh checkout has no
+        # wrapper to invoke. --config-only generates the android build files
+        # without building any artifact.
+        run: |
+          flutter build apk --config-only
+          cd android
+          ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests
+      # Saved only from main and only by the basic shard, like setup-gradle's
+      # own cache above: PR-scoped saves are not shared with other PRs, and
+      # they push main's large Flutter caches out of the repository quota.
+      # PR runs restore main's entry.
+      - name: Save Gradle wrapper and Maven (Robolectric) caches
+        if: steps.android-deps-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: ${{ steps.android-deps-cache.outputs.cache-primary-key }}
+      - name: AVD cache
+        uses: actions/cache@v6
+        id: avd-cache
+        with:
+          path: |
+            /mnt/.android/avd/*
+            /mnt/.android/adb*
+          # include arch + target to avoid reusing old 32-bit / browserless images
+          key: avd-${{ matrix.api-level }}-${{ matrix.arch }}-${{ matrix.target }}-r${{ matrix.ram }}-d${{ matrix.disk }}-novulkan
+
+      - name: create AVD and generate snapshot for caching
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          arch: ${{ matrix.arch }}
+          target: ${{ matrix.target }}
+          force-avd-creation: true
+          ram-size: ${{ matrix.ram }}
+          disk-size: ${{ matrix.disk }}
+          # For snapshot caching, do NOT use -no-snapshot.
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
+          disable-animations: true
+          emulator-boot-timeout: 900
+          script: echo "Generated AVD snapshot for caching."
+      - name: Run flutter precache
+        run: flutter precache -v
+      - name: Activate Patrol CLI (patrol_cli_plus, stock)
+        if: matrix.patrol == 'stock'
+        run: dart pub global activate patrol_cli_plus
+      - name: Activate Patrol CLI (patrol_cli_plus 5.5.2 + event-driven coverage wait)
+        if: matrix.patrol == 'events'
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -eo pipefail
+          curl -sSfL -o pcp.tgz https://pub.dev/api/archives/patrol_cli_plus-5.5.2.tar.gz
+          mkdir pcp
+          tar -xzf pcp.tgz -C pcp
+          cd pcp
+          patch -p1 < "$GITHUB_WORKSPACE/.github/patches/coverage_events_552.patch"
+          dart pub global activate --source path "$PWD"
+      - name: Prepare Android integration script
+        run: |
+          cat <<'EOF' > android_emulator_ci.sh
+          #!/usr/bin/env bash
+          set -eo pipefail
+
+          # patrol_cli_plus installs the `patrol_plus` executable into the pub
+          # cache bin; make sure it's resolvable inside the emulator-runner shell.
+          export PATH="$PATH:$HOME/.pub-cache/bin"
+
+          echo "ADB devices before:"
+          adb devices -l || true
+
+          # Wait for a device to be 'device' (boot completed)
+          adb wait-for-device
+
+          # Pick the first Android device id
+          EMU_ID="$(adb devices | while read -r serial state _; do if [ "$state" = "device" ]; then echo "$serial"; break; fi; done)"
+          if [ -z "$EMU_ID" ]; then
+            echo "No Android device found. Available devices:"
+            flutter devices
+            exit 1
+          fi
+
+          echo "Using device: $EMU_ID"
+          flutter devices
+
+          # The conformance leg needs a browser that lacks Auth Tab support to
+          # be meaningful, so record what this image actually ships. "No browser"
+          # and "browser present but redirect not captured" are different defects
+          # with different fixes.
+          echo "--- browser packages on the emulator (pre-install) ---"
+          adb -s "$EMU_ID" shell pm list packages | grep -iE 'chrome|browser|webview|firefox' || echo "NO browser/chrome/webview package matched"
+          echo "--- what resolves an https VIEW intent ---"
+          adb -s "$EMU_ID" shell 'cmd package resolve-activity --brief -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d https://example.com' || true
+          echo "--- end pre-install diagnostics ---"
+
+          # A first-run device shows Chrome's welcome/ToS gate, and a Custom Tab
+          # opened behind it never reaches the auth URL, so no redirect returns.
+          #
+          # /data/local/tmp, not /data/local: the latter is SELinux-blocked. The
+          # first token is a placeholder because Chrome parses the file as an argv
+          # line and discards element 0.
+          # Ref: chromium.org/developers/how-tos/run-chromium-with-flags
+          echo "--- suppressing Chrome first-run ---"
+          adb -s "$EMU_ID" root >/dev/null 2>&1 || true
+          adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line' || true
+          adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
+          adb -s "$EMU_ID" shell 'cat /data/local/tmp/chrome-command-line' || true
+          echo "--- end Chrome first-run suppression ---"
+          # Runs every patrol_test/*_test.dart (conformance + e2e + offline) on
+          # the emulator and collects Dart coverage via the VM service.
+          # --verbose: patrol forwards NO test stdout without it, so neither the
+          # test names nor the "Total: N" summary reach the job log.
+          # `set -eo pipefail` is set above, so tee preserves patrol's exit code.
+          echo "--- emulator memory ---"
+          adb -s "$EMU_ID" shell 'grep -E "MemTotal|MemAvailable" /proc/meminfo'
+          # Capture the status rather than letting `set -e` abort here: the
+          # diagnostics below matter most when the run failed. Honoured at the end.
+          # Patrol's Android runner reports a failed Dart test as just
+          # `AssertionError: Dart test failed: <name>` + `null`; the Dart
+          # exception and stack only ever go to logcat (tag `flutter`), which
+          # patrol reads for the VM service URI but never prints. Capture it so
+          # a failure is diagnosable from this job's log and its artifact.
+          # -G enlarges the ring buffer: the 256 KB default rolls over within
+          # a conformance plan.
+          if ! adb -s "$EMU_ID" logcat -G 16M; then
+            echo "::warning::could not enlarge the logcat buffer; early lines may be lost"
+          fi
+          adb -s "$EMU_ID" logcat -c
+          set +e
+          COVERAGE_ARGS=()
+          if [ "${COVERAGE:-on}" = "on" ]; then
+            COVERAGE_ARGS=(--coverage --coverage-ignore="**/*.g.dart" --coverage-workspace)
+          fi
+          # Samplers: host memory (+ the emulator process) and guest memory and
+          # pressure-stall info every 5s, to see what runs short before a failure.
+          ( while true; do
+              echo "$(date +%T) host_used_mb_avail_mb=$(free -m | awk '/Mem:/{print $3, $7}') qemu_rss_kb=$(ps -C qemu-system-x86_64 -o rss= | head -1) load=$(cut -d' ' -f1-3 /proc/loadavg)"
+              sleep 5
+            done ) > host-mem.log 2>&1 &
+          HOST_SAMPLER=$!
+          GUEST_SAMPLER=""
+          if [ "${ADB_KEEPALIVE:-off}" = "on" ]; then
+          ( while true; do
+              echo "$(date +%T) $(adb -s "$EMU_ID" shell 'grep -E "MemAvailable|SwapFree|Cached:" /proc/meminfo | tr "\n" " "; cat /proc/pressure/memory /proc/pressure/cpu 2>/dev/null | tr "\n" " "' 2>&1)"
+              sleep 2
+            done ) > guest-mem.log 2>&1 &
+          GUEST_SAMPLER=$!
+          fi
+          patrol_plus test \
+            "${COVERAGE_ARGS[@]}" \
+            -d "$EMU_ID" \
+            --verbose \
+            --dart-define=CI=true \
+            --dart-define=CONFORMANCE_SHARD=${CONFORMANCE_SHARD} \
+            --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN} \
+            2>&1 | tee patrol-android.log
+          PATROL_RC=${PIPESTATUS[0]}
+          adb -s "$EMU_ID" logcat -d -v threadtime > logcat-android.txt
+          kill "$HOST_SAMPLER" $GUEST_SAMPLER 2>/dev/null
+          sudo dmesg 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -20 > host-dmesg-oom.log
+          echo "host OOM lines in dmesg: $(wc -l < host-dmesg-oom.log)"
+          awk '{for(i=1;i<=NF;i++) if ($i ~ /^qemu_rss_kb=/) {split($i,a,"="); if (a[2]+0>m) m=a[2]+0}} END {print "qemu peak RSS MB: " int(m/1024)}' host-mem.log
+          grep -o "host_used_mb_avail_mb=[0-9]* [0-9]*" host-mem.log | awk '{split($1,a,"="); if (a[2]+0>u) u=a[2]+0; if (min==""||$2+0<min) min=$2+0} END {print "host peak used MB: " u ", host min available MB: " min}'
+          grep -o "MemAvailable: *[0-9]*" guest-mem.log | awk '{if (min==""||$2+0<min) min=$2+0} END {print "guest min MemAvailable MB: " int(min/1024)}'
+          set -e
+          echo "patrol exit status: $PATROL_RC"
+          if [ "$PATROL_RC" -ne 0 ]; then
+            echo "--- Dart/app side of the failure (logcat: flutter tag, crashes) ---"
+            # `flutter` is the tag Dart print/logging/uncaught errors use;
+            # AndroidRuntime/DEBUG cover a native crash.
+            if ! grep -E ' (flutter|AndroidRuntime|DEBUG|System\.err)[ ]*:|FATAL EXCEPTION|Unhandled Exception|\[e2e\]' logcat-android.txt | cut -c1-600 | tail -400; then
+              echo "no matching lines in logcat-android.txt ($(wc -l < logcat-android.txt) lines total)"
+            fi
+            echo "--- end Dart/app side of the failure ---"
+          fi
+
+          # POST-INSTALL, which is the only point this means anything: patrol is what
+          # builds and installs the APK, so probing before it always reports "No
+          # activity found" whether or not the manifest is wired.
+          #
+          # Direct check that the merged manifest registered OidcRedirectActivity
+          # for the app's redirect scheme. If it resolves, capture is wired and a
+          # remaining failure is browser or flow side; if not, the wiring is.
+          # Read the manifest from the APK patrol built, not from the device:
+          # patrol uninstalls the app when it finishes, so an adb probe afterwards
+          # always reports it missing. This reads the bytes that were installed.
+          echo "--- APK manifest: which scheme is OidcRedirectActivity registered for? ---"
+          APK="$(find build/app/outputs -name 'app-debug.apk' -print -quit 2>/dev/null || true)"
+          echo "apk: ${APK:-<none found>}"
+          if [ -n "$APK" ]; then
+            AAPT2="$(find "$ANDROID_SDK_ROOT/build-tools" "$ANDROID_HOME/build-tools" -name aapt2 -type f 2>/dev/null | sort | tail -1)"
+            echo "aapt2: ${AAPT2:-<none found>}"
+            if [ -n "$AAPT2" ]; then
+              "$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" 2>/dev/null \
+                | grep -A 12 'OidcRedirectActivity' | head -20 || echo "OidcRedirectActivity NOT in the APK manifest"
+            fi
+          fi
+          echo "--- end post-run diagnostics ---"
+
+          # patrol_cli_plus exits 0 on a run that executed nothing, because its
+          # android backend only inspects gradle's exit code. Until a release
+          # carries the upstream guard, assert the count here so a green job
+          # cannot mean "no tests ran".
+          TOTAL="$(grep -oE 'Total:[[:space:]]*[0-9]+' patrol-android.log | tail -1 | grep -oE '[0-9]+' || true)"
+          echo "Android patrol executed ${TOTAL:-<no Total line>} test(s)."
+          if [ -z "$TOTAL" ]; then
+            echo "::error::patrol printed no 'Total:' line - cannot prove any test ran."
+            exit 1
+          fi
+          if [ "$TOTAL" -lt 4 ]; then
+            echo "::error::patrol executed $TOTAL test(s), expected at least 4 (app_test + 3 offline_mode_test)."
+            exit 1
+          fi
+          # patrol writes coverage/patrol_lcov.info; rename for the combine
+          # step. Shard-suffixed so the 4 matrix legs' coverage files don't
+          # collide once upload-coverage's merge-multiple download flattens
+          # every *-integration-coverage artifact into one directory.
+          if [ "${COVERAGE:-on}" = "on" ]; then cp coverage/patrol_lcov.info "coverage/android-${CONFORMANCE_SHARD}-api${API_LEVEL}-coverage.info"; fi
+
+          # Deferred above so the diagnostics always run. The count ratchet is an
+          # additional gate, not a replacement: a run can execute every test and
+          # still fail one.
+          if [ "$PATROL_RC" -ne 0 ]; then
+            echo "::error::patrol reported failure (exit $PATROL_RC); see the test output above."
+            exit "$PATROL_RC"
+          fi
+          EOF
+          chmod +x android_emulator_ci.sh
+      - name: Run Android Emulator and Integration Tests
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          CONFORMANCE_SHARD: ${{ matrix.shard }}
+          API_LEVEL: ${{ matrix.api-level }}
+          COVERAGE: ${{ matrix.coverage }}
+          ADB_KEEPALIVE: ${{ matrix.adbka }}
+        with:
+          working-directory: packages/oidc/example
+          api-level: ${{ matrix.api-level }}
+          arch: ${{ matrix.arch }}
+          force-avd-creation: false
+          ram-size: ${{ matrix.ram }}
+          disk-size: ${{ matrix.disk }}
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
+          disable-animations: true
+          emulator-boot-timeout: 900
+          target: ${{ matrix.target }}
+          script: ./android_emulator_ci.sh
+      # Diagnostics only, same reasoning as the iOS job: moved off the normal
+      # path and gated on failure so it no longer costs anything when the run
+      # is healthy.
+      - name: Run flutter doctor
+        if: failure()
+        run: flutter doctor -v
+      - name: Find .info files and files in coverage folders
+        run: |
+          echo "Listing all .info files and files inside any coverage/ directory:"
+          pwd
+          echo "$GITHUB_WORKSPACE"
+          find "$GITHUB_WORKSPACE" \( -name "*.info" -o -path "*/coverage/*" \) -type f -exec ls -l {} +
+      # Same role as the iOS diagnostics artifact: the patrol log, the full
+      # logcat (where the Dart exception and stack live) and gradle's own
+      # per-test report, kept whether the run passed or not.
+      - name: "[Security] Scrub secrets before: Upload Android diagnostics"
+        id: scrub_1
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/patrol-android.log
+            packages/oidc/example/logcat-android.txt
+            packages/oidc/example/host-mem.log
+            packages/oidc/example/guest-mem.log
+            packages/oidc/example/host-dmesg-oom.log
+            packages/oidc/example/build/app/reports/androidTests/**/*.html
+      - name: Upload Android diagnostics
+        if: always() && steps.scrub_1.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pce-${{ matrix.variant }}-r${{ matrix.rep }}-diagnostics
+          path: |
+            packages/oidc/example/patrol-android.log
+            packages/oidc/example/logcat-android.txt
+            packages/oidc/example/host-mem.log
+            packages/oidc/example/guest-mem.log
+            packages/oidc/example/host-dmesg-oom.log
+            packages/oidc/example/build/app/reports/androidTests/**/*.html
+          if-no-files-found: warn

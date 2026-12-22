@@ -1,0 +1,232 @@
+diff --git a/lib/src/coverage/coverage_tool.dart b/lib/src/coverage/coverage_tool.dart
+--- a/lib/src/coverage/coverage_tool.dart	2026-09-06 00:39:32.000000000 +0300
++++ b/lib/src/coverage/coverage_tool.dart	2026-12-22 13:52:57.696319800 +0200
+@@ -12,6 +12,7 @@
+ import 'package:patrol_cli_plus/src/base/exceptions.dart';
+ import 'package:patrol_cli_plus/src/base/logger.dart';
+ import 'package:patrol_cli_plus/src/coverage/device_to_host_port_transformer.dart';
++import 'package:patrol_cli_plus/src/coverage/service_extension_wait.dart';
+ import 'package:patrol_cli_plus/src/coverage/vm_connection_details.dart';
+ import 'package:patrol_cli_plus/src/devices.dart';
+ import 'package:patrol_cli_plus/src/runner/flutter_command.dart';
+@@ -48,6 +49,10 @@
+   final Logger _logger;
+   final DisposeScope _disposeScope;
+ 
++  /// How long to wait for a test to finish and register
++  /// ext.patrol.coverageReady. The wait also ends when the app exits.
++  static const coverageReadyTimeout = Duration(minutes: 30);
++
+   Future<void> run({
+     required Device device,
+     required Set<RegExp> packagesRegExps,
+@@ -219,37 +224,35 @@
+     );
+     _disposeScope.addDispose(serviceClient.dispose);
+ 
+-    // Poll for ext.patrol.coverageReady service extension.
+-    // Unlike postEvent (fire-and-forget), registered extensions are
+-    // discoverable via isolate.extensionRPCs after the fact.
++    // Wait for the app to register ext.patrol.coverageReady (it does so in the
++    // test's tear-down). This listens for the VM's ServiceExtensionAdded event
++    // instead of polling getVM/getIsolate: each getIsolate answer lists every
++    // library of the app, and polling every 500 ms during the test moved that
++    // over the adb forward, and gave up after 15 s, so a test longer than that
++    // never had its coverage collected.
++    final readyIsolateId = await waitForServiceExtension(
++      VmServiceExtensionSource(serviceClient),
++      extension: 'ext.patrol.coverageReady',
++      timeout: coverageReadyTimeout,
++    );
+     String? mainIsolateId;
+-    final deadline = DateTime.now().add(const Duration(seconds: 15));
+-    while (DateTime.now().isBefore(deadline)) {
++    if (readyIsolateId != null) {
+       try {
+-        final vm = await serviceClient.getVM();
+-        for (final isolateRef in vm.isolates ?? <IsolateRef>[]) {
+-          final isolate = await serviceClient.getIsolate(isolateRef.id!);
+-          if (isolate.extensionRPCs?.contains('ext.patrol.coverageReady') ??
+-              false) {
+-            final response = await serviceClient.callServiceExtension(
+-              'ext.patrol.coverageReady',
+-              isolateId: isolateRef.id,
+-            );
+-            mainIsolateId = response.json?['mainIsolateId'] as String?;
+-            break;
+-          }
+-        }
+-      } on Exception {
+-        // VM might not be ready yet
++        final response = await serviceClient.callServiceExtension(
++          'ext.patrol.coverageReady',
++          isolateId: readyIsolateId,
++        );
++        mainIsolateId = response.json?['mainIsolateId'] as String?;
++      } on Exception catch (e) {
++        _logger.warn('ext.patrol.coverageReady call failed: $e');
+       }
+-      if (mainIsolateId != null) {
+-        break;
+-      }
+-      await Future<void>.delayed(const Duration(milliseconds: 500));
+     }
+ 
+     if (mainIsolateId == null) {
+-      _logger.warn('ext.patrol.coverageReady not found within 15s');
++      _logger.warn(
++        'ext.patrol.coverageReady not registered before the app exited or '
++        '${coverageReadyTimeout.inMinutes} min passed',
++      );
+       await serviceClient.dispose();
+       return {};
+     }
+diff --git a/lib/src/coverage/service_extension_wait.dart b/lib/src/coverage/service_extension_wait.dart
+--- a/lib/src/coverage/service_extension_wait.dart	1970-01-01 02:00:00.000000000 +0200
++++ b/lib/src/coverage/service_extension_wait.dart	2026-12-22 13:52:57.695321100 +0200
+@@ -0,0 +1,145 @@
++// Modified by Bdaya-Dev from the original LeanCode Patrol source (Apache-2.0). See NOTICE.md.
++import 'dart:async';
++
++import 'package:vm_service/vm_service.dart';
++
++/// A service extension registered on an isolate.
++class ServiceExtensionAdded {
++  const ServiceExtensionAdded({
++    required this.isolateId,
++    required this.extension,
++  });
++
++  final String isolateId;
++  final String extension;
++}
++
++/// The part of a VM service connection [waitForServiceExtension] needs.
++///
++/// Kept small so the wait logic can be tested without a VM service.
++abstract interface class ServiceExtensionSource {
++  /// Starts delivery of [added] events. Safe to call more than once.
++  Future<void> subscribe();
++
++  /// `ServiceExtensionAdded` events, in the order the VM sent them.
++  Stream<ServiceExtensionAdded> get added;
++
++  /// Id of an isolate that has already registered [extension], or null.
++  Future<String?> findIsolateWithExtension(String extension);
++
++  /// Completes when the connection closes (the app exited or was killed).
++  Future<void> get closed;
++}
++
++/// [ServiceExtensionSource] backed by a real [VmService] connection.
++class VmServiceExtensionSource implements ServiceExtensionSource {
++  VmServiceExtensionSource(this._service);
++
++  final VmService _service;
++
++  @override
++  Future<void> subscribe() async {
++    try {
++      await _service.streamListen(EventStreams.kIsolate);
++    } on RPCError {
++      // Already subscribed.
++    }
++  }
++
++  @override
++  Stream<ServiceExtensionAdded> get added => _service.onIsolateEvent
++      .where(
++        (event) =>
++            event.kind == EventKind.kServiceExtensionAdded &&
++            event.isolate?.id != null &&
++            event.extensionRPC != null,
++      )
++      .map(
++        (event) => ServiceExtensionAdded(
++          isolateId: event.isolate!.id!,
++          extension: event.extensionRPC!,
++        ),
++      );
++
++  @override
++  Future<String?> findIsolateWithExtension(String extension) async {
++    final vm = await _service.getVM();
++    for (final isolateRef in vm.isolates ?? <IsolateRef>[]) {
++      final isolate = await _service.getIsolate(isolateRef.id!);
++      if (isolate.extensionRPCs?.contains(extension) ?? false) {
++        return isolateRef.id;
++      }
++    }
++    return null;
++  }
++
++  @override
++  Future<void> get closed => _service.onDone;
++}
++
++/// Returns the id of the isolate that registers [extension], or null if the
++/// connection closes or [timeout] passes first.
++///
++/// Waits for the VM's `ServiceExtensionAdded` event instead of polling
++/// `getVM`/`getIsolate`. Each `getIsolate` answer lists every library the app
++/// loaded, so polling every 500 ms moves a lot of data over the adb forward
++/// during the test itself, and it gave up after 15 s, long before a longer test
++/// registers the extension in its tear-down. One lookup after subscribing
++/// covers an extension that was registered before the subscription.
++Future<String?> waitForServiceExtension(
++  ServiceExtensionSource source, {
++  required String extension,
++  Duration timeout = const Duration(minutes: 30),
++  int lookupAttempts = 3,
++  Duration lookupRetryDelay = const Duration(milliseconds: 500),
++}) async {
++  final result = Completer<String?>();
++
++  await source.subscribe();
++  final subscription = source.added
++      .where((event) => event.extension == extension)
++      .listen((event) {
++        if (!result.isCompleted) {
++          result.complete(event.isolateId);
++        }
++      });
++  unawaited(
++    source.closed.then<void>(
++      (_) {
++        if (!result.isCompleted) {
++          result.complete(null);
++        }
++      },
++      onError: (Object _) {
++        if (!result.isCompleted) {
++          result.complete(null);
++        }
++      },
++    ),
++  );
++
++  // After subscribing, so an extension added in between is not missed. A VM
++  // that is not ready yet fails the lookup; try a few times, then rely on the
++  // event.
++  for (
++    var attempt = 0;
++    attempt < lookupAttempts && !result.isCompleted;
++    attempt++
++  ) {
++    try {
++      final existing = await source.findIsolateWithExtension(extension);
++      if (existing != null && !result.isCompleted) {
++        result.complete(existing);
++      }
++      break;
++    } on Object {
++      await Future<void>.delayed(lookupRetryDelay);
++    }
++  }
++
++  try {
++    return await result.future.timeout(timeout, onTimeout: () => null);
++  } finally {
++    await subscription.cancel();
++  }
++}
