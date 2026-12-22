@@ -261,7 +261,11 @@ void main() {
           isA<SocketException>().having(
             (e) => e.message,
             'message',
-            contains('could not also bind'),
+            allOf(
+              contains('could not also bind'),
+              contains('::1'),
+              contains('(the address that failed)'),
+            ),
           ),
         ),
       );
@@ -304,6 +308,45 @@ void main() {
       expect(OidcLoopbackListener.cancelAll(), greaterThanOrEqualTo(1));
       expect(await f, isNull);
       await expectReleased(port);
+    });
+  });
+
+  group('a 127.x.y.z literal binds that very address', () {
+    Future<bool> canBind(String a) async {
+      try {
+        final s = await ServerSocket.bind(InternetAddress(a), 0);
+        await s.close();
+        return true;
+      } on SocketException {
+        return false;
+      }
+    }
+
+    test('127.0.0.2 is served on 127.0.0.2, not on 127.0.0.1', () async {
+      if (!await canBind('127.0.0.2')) {
+        markTestSkipped('127.0.0.2 is not assignable on this machine');
+        return;
+      }
+      final port = await _freePort();
+      final f = await _start(port, host: '127.0.0.2');
+      expect(await _isListening(InternetAddress('127.0.0.2'), port), isTrue);
+      expect(await _isListening(InternetAddress.loopbackIPv4, port), isFalse);
+      await http.get(Uri.parse('http://127.0.0.2:$port/?code=c'));
+      expect((await f)!.queryParameters['code'], 'c');
+    });
+
+    test('127.0.0.1 then 127.0.0.2 on one port: both are bound', () async {
+      if (!await canBind('127.0.0.2')) {
+        markTestSkipped('127.0.0.2 is not assignable on this machine');
+        return;
+      }
+      final port = await _freePort();
+      final a = await _start(port, host: '127.0.0.1', state: 'A');
+      final b = await _start(port, host: '127.0.0.2', state: 'B');
+      await http.get(Uri.parse('http://127.0.0.2:$port/?state=B&code=bb'));
+      await http.get(Uri.parse('http://127.0.0.1:$port/?state=A&code=aa'));
+      expect((await a)!.queryParameters['code'], 'aa');
+      expect((await b)!.queryParameters['code'], 'bb');
     });
   });
 }

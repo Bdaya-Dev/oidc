@@ -247,26 +247,48 @@ class _Want {
     this.host, {
     required this.ipv4,
     required this.ipv6,
+    required this.v4,
     this.ipv6Optional = false,
   });
 
   factory _Want.of(String? host) {
     final h = host ?? '';
     if (h.toLowerCase() == 'localhost') {
-      return _Want(h, ipv4: true, ipv6: true, ipv6Optional: true);
+      return _Want(
+        h,
+        ipv4: true,
+        ipv6: true,
+        v4: InternetAddress.loopbackIPv4,
+        ipv6Optional: true,
+      );
     }
     final address = InternetAddress.tryParse(h);
     if (address != null &&
         address.isLoopback &&
         address.type == InternetAddressType.IPv6) {
-      return _Want(h, ipv4: false, ipv6: true);
+      return _Want(
+        h,
+        ipv4: false,
+        ipv6: true,
+        v4: InternetAddress.loopbackIPv4,
+      );
     }
-    return _Want(h, ipv4: true, ipv6: false);
+    // Any 127.x.y.z literal is loopback; bind that very address, not 127.0.0.1.
+    final v4 =
+        address != null &&
+            address.isLoopback &&
+            address.type == InternetAddressType.IPv4
+        ? address
+        : InternetAddress.loopbackIPv4;
+    return _Want(h, ipv4: true, ipv6: false, v4: v4);
   }
 
   final String host;
   final bool ipv4;
   final bool ipv6;
+
+  /// The IPv4 loopback address to bind when [ipv4] is set.
+  final InternetAddress v4;
 
   /// The IPv6 socket is best effort (the `localhost` case).
   final bool ipv6Optional;
@@ -280,15 +302,16 @@ class _SharedServer {
     bound = after
         .then(
           (_) => HttpServer.bind(
-            first.ipv4
-                ? InternetAddress.loopbackIPv4
-                : InternetAddress.loopbackIPv6,
+            first.ipv4 ? first.v4 : InternetAddress.loopbackIPv6,
             port,
             v6Only: !first.ipv4,
           ),
         )
         .then((server) {
           _attach(server, ipv4: first.ipv4);
+          if (first.ipv4) {
+            _bound4.add(first.v4.address);
+          }
           return server;
         });
     // A failed bind must not poison later flows on this port, and must not be
@@ -305,7 +328,7 @@ class _SharedServer {
   final bool registered;
   final List<HttpServer> _sockets = [];
 
-  bool _has4 = false;
+  final Set<String> _bound4 = {};
   bool _has6 = false;
   bool _triedOptional6 = false;
   Future<void> _ensureChain = Future<void>.value();
@@ -319,11 +342,9 @@ class _SharedServer {
   Future<void> ensure(_Want want) {
     final run = _ensureChain.then((_) async {
       final actualPort = (await bound).port;
-      if (want.ipv4 && !_has4) {
-        _attach(
-          await _bindOrExplain(InternetAddress.loopbackIPv4, actualPort, want),
-          ipv4: true,
-        );
+      if (want.ipv4 && !_bound4.contains(want.v4.address)) {
+        _attach(await _bindOrExplain(want.v4, actualPort, want), ipv4: true);
+        _bound4.add(want.v4.address);
       }
       if (want.ipv6 && !_has6) {
         if (want.ipv6Optional) {
@@ -370,7 +391,7 @@ class _SharedServer {
       throw SocketException(
         'This flow redirects to ${want.host} on port $actualPort, but the '
         'listener already serving that port could not also bind '
-        '${address.address}: ${e.message}',
+        '${address.address} (the address that failed): ${e.message}',
         osError: e.osError,
         address: address,
         port: actualPort,
@@ -379,9 +400,7 @@ class _SharedServer {
   }
 
   void _attach(HttpServer server, {required bool ipv4}) {
-    if (ipv4) {
-      _has4 = true;
-    } else {
+    if (!ipv4) {
       _has6 = true;
     }
     _sockets.add(server);
