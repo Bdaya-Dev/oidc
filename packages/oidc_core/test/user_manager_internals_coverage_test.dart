@@ -232,6 +232,21 @@ class _ListFailingStore extends OidcMemoryStore {
   }
 }
 
+/// A store whose secureTokens removals never complete.
+class _HangingSecureRemoveStore extends OidcMemoryStore {
+  @override
+  Future<void> removeMany(
+    OidcStoreNamespace namespace, {
+    required Set<String> keys,
+    String? managerId,
+  }) {
+    if (namespace == OidcStoreNamespace.secureTokens) {
+      return Completer<void>().future;
+    }
+    return super.removeMany(namespace, keys: keys, managerId: managerId);
+  }
+}
+
 void main() {
   group('validateAndSaveUser + UserInfo', () {
     test('a matching-sub UserInfo response is merged into the user', () async {
@@ -1012,6 +1027,22 @@ void main() {
   });
 
   group('background housekeeping errors', () {
+    test('a hanging stale-state delete does not block init', () async {
+      final store = _HangingSecureRemoveStore();
+      await store.setStateData(state: 'old', stateData: 'not-json');
+      final manager = _make(
+        client: MockClient((req) async => http.Response('{}', 404)),
+        store: store,
+      );
+      await manager.init().timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => fail('init() waited for the stale-state sweep'),
+      );
+      expect(manager.didInit, isTrue);
+      expect(manager.staleStateSweep, isNotNull);
+      await manager.dispose();
+    });
+
     test('a store that cannot list state keys does not fail init', () async {
       final manager = _make(
         client: MockClient((req) async => http.Response('{}', 404)),

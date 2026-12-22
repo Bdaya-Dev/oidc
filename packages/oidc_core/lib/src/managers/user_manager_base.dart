@@ -5887,15 +5887,27 @@ abstract class OidcUserManagerBase {
   @protected
   final toDispose = <StreamSubscription<dynamic>>[];
 
+  /// Sweeps stale authorization state from the store. Housekeeping only: it
+  /// never throws, and [init] starts it without waiting, so a slow or hanging
+  /// storage delete cannot block app startup.
   @protected
-  Future<void> clearUnusedStates() async {
+  Future<void> clearUnusedStates() {
+    final sweep = _sweepStaleStates();
+    staleStateSweep = sweep;
+    return sweep;
+  }
+
+  /// The most recently started stale-state sweep, so tests can await it.
+  @visibleForTesting
+  Future<void>? staleStateSweep;
+
+  Future<void> _sweepStaleStates() async {
     try {
       await OidcState.clearStaleState(
         store: store,
         age: const Duration(days: 1),
       );
     } on Object catch (e, st) {
-      // Housekeeping only: a storage error must not fail init().
       logger.warning('Failed to clear stale authorization state.', e, st);
     }
   }
@@ -6071,7 +6083,7 @@ abstract class OidcUserManagerBase {
     // current credentials at lookup time.)
     await ensureClientRegistration();
     setupKeyStore();
-    await clearUnusedStates();
+    unawaited(clearUnusedStates());
     if (!await loadLogoutRequests()) {
       //no logout requests.
       if (!await loadStateResult()) {
@@ -6121,7 +6133,7 @@ abstract class OidcUserManagerBase {
       return false;
     }
     setupKeyStore();
-    await clearUnusedStates();
+    unawaited(clearUnusedStates());
     final restored = await _restoreCachedUserLocally();
     if (restored == null) {
       // Couldn't restore locally; reset the (cache-only) discovery document so
