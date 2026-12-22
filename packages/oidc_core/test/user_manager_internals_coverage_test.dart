@@ -9,6 +9,7 @@ import 'package:clock/clock.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jose_plus/jose.dart';
+import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
 
@@ -20,6 +21,7 @@ String _signIdToken({
   String? nonce,
   Duration expiresIn = const Duration(hours: 1),
   String issuer = _issuer,
+  String? sid,
 }) {
   final now = clock.now().millisecondsSinceEpoch ~/ 1000;
   return (JsonWebSignatureBuilder()
@@ -30,6 +32,7 @@ String _signIdToken({
           'exp': now + expiresIn.inSeconds,
           'iat': now,
           'nonce': ?nonce,
+          'sid': ?sid,
         }
         ..addRecipient(_signingKey, algorithm: 'RS256'))
       .build()
@@ -139,6 +142,7 @@ Future<OidcUser> _seedUser({
   bool expired = false,
   String subject = 'user-1',
   String? sessionState,
+  String? sid,
 }) => OidcUser.fromIdToken(
   token: OidcToken(
     creationTime: expired
@@ -147,6 +151,7 @@ Future<OidcUser> _seedUser({
     idToken: _signIdToken(
       subject: subject,
       expiresIn: expired ? const Duration(hours: -1) : const Duration(hours: 1),
+      sid: sid,
     ),
     accessToken: 'at-seed',
     refreshToken: 'rt-seed',
@@ -210,6 +215,20 @@ class _StaleRemoveFailingStore extends OidcMemoryStore {
       throw StateError('disk full');
     }
     return super.removeMany(namespace, keys: keys, managerId: managerId);
+  }
+}
+
+/// A store that cannot list the keys of the state namespace.
+class _ListFailingStore extends OidcMemoryStore {
+  @override
+  Future<Set<String>> getAllKeys(
+    OidcStoreNamespace namespace, {
+    String? managerId,
+  }) async {
+    if (namespace == OidcStoreNamespace.state) {
+      throw StateError('cannot list');
+    }
+    return super.getAllKeys(namespace, managerId: managerId);
   }
 }
 
@@ -992,6 +1011,65 @@ void main() {
     });
   });
 
+  group('background housekeeping errors', () {
+    test('a store that cannot list state keys does not fail init', () async {
+      final manager = _make(
+        client: MockClient((req) async => http.Response('{}', 404)),
+        store: _ListFailingStore(),
+      );
+      await manager.init();
+      expect(manager.didInit, isTrue);
+      await manager.dispose();
+    });
+
+    test(
+      'a failing session re-authorization is logged, not uncaught',
+      () async {
+        final records = <LogRecord>[];
+        final previous = Logger.root.level;
+        Logger.root.level = Level.ALL;
+        final logSub = Logger.root.onRecord.listen(records.add);
+        final controller =
+            StreamController<OidcMonitorSessionResult>.broadcast();
+        final errors = <Object>[];
+        await runZonedGuarded(() async {
+          final manager = _make(
+            client: MockClient((req) async => http.Response('{}', 404)),
+            metadata: _metadata(
+              extra: {'check_session_iframe': '$_issuer/checksession'},
+            ),
+            monitorStream: controller.stream,
+            // No error response, so reAuthorizeUser rethrows.
+            onAuthorize: (request) async => throw const OidcException('boom'),
+            settings: OidcUserManagerSettings(
+              redirectUri: Uri.parse('com.example.app://cb'),
+              sessionManagementSettings: const OidcSessionManagementSettings(
+                enabled: true,
+              ),
+              userInfoSettings: const OidcUserInfoSettings(
+                sendUserInfoRequest: false,
+              ),
+            ),
+          );
+          await manager.init();
+          manager.seed(await _seedUser(sessionState: 'sess-1'));
+          await Future<void>.delayed(Duration.zero);
+          controller.add(const OidcValidMonitorSessionResult(changed: true));
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await controller.close();
+          await manager.dispose();
+        }, (e, st) => errors.add(e));
+        await logSub.cancel();
+        Logger.root.level = previous;
+        expect(errors, isEmpty);
+        expect(
+          records.where((r) => r.message.contains('re-authorization failed')),
+          isNotEmpty,
+        );
+      },
+    );
+  });
+
   group('loadLogoutRequests', () {
     test('a stored front-channel logout request is consumed on init', () async {
       final store = OidcMemoryStore();
@@ -1176,6 +1254,44 @@ void main() {
 
         expect(await pending, isNull);
         expect(manager.currentUser, isNull);
+        await manager.dispose();
+      },
+    );
+
+    test(
+      'an authorization error does not forget a newer session of the same '
+      'subject (different sid)',
+      () async {
+        final gate = Completer<void>();
+        final manager = _make(
+          client: MockClient((req) async => http.Response('{}', 404)),
+          settings: OidcUserManagerSettings(
+            redirectUri: Uri.parse('com.example.app://cb'),
+            userInfoSettings: const OidcUserInfoSettings(
+              sendUserInfoRequest: false,
+            ),
+          ),
+          onAuthorize: (request) async {
+            await gate.future;
+            throw OidcException.serverError(
+              errorResponse: OidcErrorResponse.fromJson({
+                'error': 'login_required',
+                'state': ?request.state,
+              }),
+            );
+          },
+        );
+        await manager.init();
+        manager.seed(await _seedUser(sid: 'sid-a'));
+
+        final pending = manager.reAuthorizeUserTest();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        final newer = await _seedUser(sid: 'sid-b');
+        manager.seed(newer);
+        gate.complete();
+
+        expect(await pending, isNull);
+        expect(manager.currentUser, same(newer));
         await manager.dispose();
       },
     );

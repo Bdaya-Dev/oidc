@@ -84,6 +84,7 @@ class OidcState {
   }) async {
     final cutoff = clock.now().toUtc().subtract(age);
     final keys = await store.getAllKeys(OidcStoreNamespace.state);
+    final pending = <Future<void>>[];
     for (final key in keys) {
       final item = await store.get(OidcStoreNamespace.state, key: key);
       var remove = false;
@@ -101,25 +102,28 @@ class OidcState {
       }
 
       if (remove) {
-        // No need to await, but a failed delete must be observed (and logged)
-        // rather than surface as an uncaught async error.
-        void observe(Future<void> pending) => unawaited(
-          pending.then<void>(
-            (_) {},
-            onError: (Object e, StackTrace st) => _staleStateLogger.warning(
-              'Failed to remove stale state $key; it will be retried.',
+        // Dependents first, the state key (the one this sweep enumerates)
+        // last: if a delete fails the chain stops there, the state key
+        // survives, and the next sweep retries the whole chain.
+        pending.add(() async {
+          try {
+            await store.remove(OidcStoreNamespace.stateResponse, key: key);
+            // #324 item 20: also drop the secureTokens `code_verifier` keyed
+            // by this stale state, so an abandoned flow doesn't leave the
+            // secret behind.
+            await store.setStateCodeVerifier(state: key, codeVerifier: null);
+            await store.remove(OidcStoreNamespace.state, key: key);
+          } on Object catch (e, st) {
+            _staleStateLogger.warning(
+              'Failed to remove stale state $key; it is retried by the next '
+              'sweep.',
               e,
               st,
-            ),
-          ),
-        );
-        observe(store.remove(OidcStoreNamespace.state, key: key));
-        observe(store.remove(OidcStoreNamespace.stateResponse, key: key));
-        // #324 item 20: also drop the secureTokens `code_verifier` keyed by
-        // this stale state, so an abandoned flow doesn't leave the secret
-        // behind.
-        observe(store.setStateCodeVerifier(state: key, codeVerifier: null));
+            );
+          }
+        }());
       }
     }
+    await Future.wait(pending);
   }
 }
