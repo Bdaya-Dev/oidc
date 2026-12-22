@@ -97,6 +97,10 @@ struct CoordinatorConfig {
   /// Upper bound for a cancel that was deferred until the sheet appears. It
   /// only runs after a cancel was requested, so it never ends a live login.
   var deferredCancelMaxMs = 2000
+  /// How long a flow that was ended by this coordinator before its sheet was
+  /// seen (cancel cap, flow timeout) is still watched for a late sheet. CI
+  /// simulators have shown sheets taking up to 35 s to appear.
+  var lateSheetWatchMs = 60_000
   static let `default` = CoordinatorConfig()
 }
 
@@ -155,6 +159,23 @@ final class OidcFlowCoordinator {
     }
   }
 
+  // A flow the coordinator ended before its sheet was ever seen. The session may
+  // still present its sheet later; that sheet is cancelled again when it shows,
+  // otherwise it stays up and blocks the next flow (#518).
+  private final class Ghost {
+    let flowId: String
+    let handle: SessionHandle
+    let baseline: PresentedSnapshot
+    let expiresAt: TimeInterval
+    var cancelledSheets: [WeakRef] = []
+    init(from a: Active, expiresAt: TimeInterval) {
+      flowId = a.flowId
+      handle = a.handle
+      baseline = a.baseline
+      self.expiresAt = expiresAt
+    }
+  }
+
   private struct Queued {
     let flowId: String
     let req: FlowRequest
@@ -171,6 +192,8 @@ final class OidcFlowCoordinator {
   private var settling: Settling?
   private var queued: Queued?
   private var flowTimer: (id: String, timer: Cancellable)?
+  private var ghosts: [Ghost] = []
+  private var ghostTimer: Cancellable?
 
   init(
     factory: SessionFactory, probe: PresentationProbe, scheduler: Scheduler,
@@ -247,6 +270,9 @@ final class OidcFlowCoordinator {
       s.tick?.cancel()
       s.req.reply(s.result)
     }
+    ghostTimer?.cancel()
+    ghostTimer = nil
+    ghosts = []
   }
 
   /// Cancels the live session now, or once its sheet has appeared (iOS).
@@ -268,7 +294,46 @@ final class OidcFlowCoordinator {
   private func cancelNow(_ a: Active) {
     a.handle.cancel()
     events.emit("cancelled", flowId: a.flowId, [:])
+    watchForLateSheet(a)
     retire(a, result: .failure(a.cancelReason ?? .cancelled))
+  }
+
+  // MARK: late sheet (iOS only)
+
+  private func watchForLateSheet(_ a: Active) {
+    guard probe.isActive, !a.sawSheet else { return }
+    let expiry = scheduler.now() + Double(config.lateSheetWatchMs) / 1000
+    ghosts.append(Ghost(from: a, expiresAt: expiry))
+    if ghostTimer == nil { scheduleGhostPoll() }
+  }
+
+  private func scheduleGhostPoll() {
+    ghostTimer = scheduler.after(ms: config.presencePollMs) { [weak self] in
+      self?.pollGhosts()
+    }
+  }
+
+  private func pollGhosts() {
+    ghostTimer = nil
+    let now = scheduler.now()
+    ghosts.removeAll { $0.expiresAt <= now }
+    if ghosts.isEmpty { return }
+    let snap = probe.snapshot()
+    // The probe cannot tell whose sheet it is when a newer flow is live. A
+    // cancel on a session that does not own the sheet does nothing, so every
+    // sheet that appears is cancelled once through each watched session.
+    for g in ghosts {
+      for r in snap.added(relativeTo: g.baseline) {
+        guard let o = r.object, !g.cancelledSheets.contains(where: { $0.object === o }) else {
+          continue
+        }
+        g.cancelledSheets.append(r)
+        events.emit(
+          "warning", flowId: g.flowId, ["code": "lateSheetCancelled", "class": r.className])
+        g.handle.cancel()
+      }
+    }
+    scheduleGhostPoll()
   }
 
   // MARK: start
@@ -438,6 +503,7 @@ final class OidcFlowCoordinator {
     // Not deferred: this is the bound, so it must always end the flow. It
     // replies TIMEOUT, not USER_CANCELLED, so Dart can tell the two apart.
     a.handle.cancel()
+    watchForLateSheet(a)
     retire(a, result: .failure(.timedOut(sec)))
   }
 }

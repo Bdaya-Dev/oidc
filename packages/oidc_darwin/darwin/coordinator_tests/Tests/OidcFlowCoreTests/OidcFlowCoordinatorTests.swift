@@ -282,6 +282,69 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertNotNil(r.factory.last("B"))
   }
 
+  // #518: the deferred cancel gives up after 2 s, but the sheet can show up
+  // later. It is cancelled again when it does, so it cannot block the next flow.
+  func testLateSheetAfterDeferredCancelExpiryIsCancelledAgain() {
+    let r = Rig()
+    r.request("A")
+    r.request("B")
+    r.clock.advance(2100)
+    XCTAssertEqual(r.events.warnings("deferredCancelExpired"), 1)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
+    XCTAssertNotNil(r.factory.last("B"), "B started while A's sheet was still missing")
+    r.clock.advance(5000)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1, "nothing to cancel yet")
+    r.probe.presented = [Sheet()]
+    r.clock.advance(60)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 2)
+    XCTAssertEqual(r.events.warnings("lateSheetCancelled"), 1)
+    r.clock.advance(500)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 2, "cancelled once per sheet")
+    XCTAssertEqual(r.factory.last("B")!.cancelCount, 0, "B itself is left alone")
+  }
+
+  func testLateSheetAfterFlowTimeoutIsCancelledAgain() {
+    let r = Rig()
+    r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 1)])
+    r.clock.advance(1100)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
+    r.clock.advance(3000)
+    r.probe.presented = [Sheet()]
+    r.clock.advance(60)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 2)
+  }
+
+  func testLateSheetWatchExpires() {
+    let r = Rig()
+    r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 1)])
+    r.clock.advance(1100)
+    r.clock.advance(61_000)
+    XCTAssertEqual(r.clock.pendingTimers, 0)
+    r.probe.presented = [Sheet()]
+    r.clock.advance(500)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
+  }
+
+  // A flow whose sheet was seen needs no watch.
+  func testFlowWithSeenSheetIsNotWatched() {
+    let r = Rig()
+    r.request("A")
+    r.probe.presented = [Sheet()]
+    r.clock.advance(100)
+    r.coordinator.cancelCurrent()
+    r.probe.presented = []
+    r.clock.advance(1000)
+    XCTAssertEqual(r.clock.pendingTimers, 0)
+  }
+
+  func testTeardownStopsLateSheetWatch() {
+    let r = Rig()
+    r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 1)])
+    r.clock.advance(1100)
+    r.coordinator.teardown()
+    XCTAssertEqual(r.clock.pendingTimers, 0)
+  }
+
   func testS8ThirdRequestCancelsQueuedImmediately() {
     let r = Rig()
     r.request("A")
