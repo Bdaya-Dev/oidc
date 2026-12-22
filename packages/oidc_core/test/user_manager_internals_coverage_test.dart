@@ -197,6 +197,22 @@ class _SecureRemoveFailingStore extends OidcMemoryStore {
   }
 }
 
+/// A store whose removals in the state namespaces throw.
+class _StaleRemoveFailingStore extends OidcMemoryStore {
+  @override
+  Future<void> removeMany(
+    OidcStoreNamespace namespace, {
+    required Set<String> keys,
+    String? managerId,
+  }) async {
+    if (namespace == OidcStoreNamespace.state ||
+        namespace == OidcStoreNamespace.stateResponse) {
+      throw StateError('disk full');
+    }
+    return super.removeMany(namespace, keys: keys, managerId: managerId);
+  }
+}
+
 void main() {
   group('validateAndSaveUser + UserInfo', () {
     test('a matching-sub UserInfo response is merged into the user', () async {
@@ -909,13 +925,14 @@ void main() {
       () async {
         final store = _SecureRemoveFailingStore();
         String? capturedState;
+        String? capturedNonce;
         final client = MockClient((req) async {
           if (req.url.path.endsWith('/token')) {
             return http.Response(
               jsonEncode({
                 'access_token': 'at',
                 'token_type': 'Bearer',
-                'id_token': _signIdToken(),
+                'id_token': _signIdToken(nonce: capturedNonce),
               }),
               200,
               headers: const {'content-type': 'application/json'},
@@ -934,6 +951,7 @@ void main() {
           ),
           onAuthorize: (request) async {
             capturedState = request.state;
+            capturedNonce = request.nonce;
             return OidcAuthorizeResponse.fromJson({
               'code': 'c',
               'state': request.state,
@@ -943,16 +961,35 @@ void main() {
         await manager.init();
         store.failSecureRemove = true;
 
-        await manager.loginAuthorizationCodeFlow().then<void>(
-          (_) {},
-          onError: (Object _) {},
-        );
+        // A storage failure after a successful exchange must not turn the
+        // login into an error.
+        final user = await manager.loginAuthorizationCodeFlow();
 
+        expect(user, isNotNull);
+        expect(manager.currentUser, isNotNull);
         expect(capturedState, isNotNull);
         expect(await store.getStateData(capturedState!), isNotNull);
         await manager.dispose();
       },
     );
+  });
+
+  group('stale state sweep failures', () {
+    test('a failing stale-state delete does not fail init', () async {
+      final store = _StaleRemoveFailingStore();
+      await store.setStateData(state: 'old', stateData: 'not-json');
+      final errors = <Object>[];
+      await runZonedGuarded(() async {
+        final manager = _make(
+          client: MockClient((req) async => http.Response('{}', 404)),
+          store: store,
+        );
+        await manager.init();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await manager.dispose();
+      }, (e, st) => errors.add(e));
+      expect(errors, isEmpty, reason: 'no uncaught async error');
+    });
   });
 
   group('loadLogoutRequests', () {
@@ -1100,6 +1137,45 @@ void main() {
         final result = await manager.reAuthorizeUserTest();
         expect(result, isNull);
         expect(manager.currentUser, same(seeded));
+        await manager.dispose();
+      },
+    );
+
+    test(
+      'an authorization error still forgets the user when a refresh swapped '
+      'the user object mid-check',
+      () async {
+        final gate = Completer<void>();
+        final client = MockClient((req) async => http.Response('{}', 404));
+        final manager = _make(
+          client: client,
+          settings: OidcUserManagerSettings(
+            redirectUri: Uri.parse('com.example.app://cb'),
+            userInfoSettings: const OidcUserInfoSettings(
+              sendUserInfoRequest: false,
+            ),
+          ),
+          onAuthorize: (request) async {
+            await gate.future;
+            throw OidcException.serverError(
+              errorResponse: OidcErrorResponse.fromJson({
+                'error': 'login_required',
+                'state': ?request.state,
+              }),
+            );
+          },
+        );
+        await manager.init();
+        manager.seed(await _seedUser());
+
+        final pending = manager.reAuthorizeUserTest();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        // Same subject, new object: what a token refresh produces.
+        manager.seed(await _seedUser());
+        gate.complete();
+
+        expect(await pending, isNull);
+        expect(manager.currentUser, isNull);
         await manager.dispose();
       },
     );

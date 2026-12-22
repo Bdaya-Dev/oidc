@@ -1263,7 +1263,9 @@ abstract class OidcUserManagerBase {
   }) {
     const idToken = OidcConstants_AuthorizationEndpoint_ResponseType.idToken;
     const token = OidcConstants_AuthorizationEndpoint_ResponseType.token;
-    if (!responseType.contains(
+    // A response type may be one space-delimited element (`['code id_token']`).
+    final effectiveTypes = responseType.expand((e) => e.split(' ')).toSet();
+    if (!effectiveTypes.contains(
       OidcConstants_AuthorizationEndpoint_ResponseType.code,
     )) {
       logAndThrow(
@@ -1278,7 +1280,7 @@ abstract class OidcUserManagerBase {
     // nothing to check and this method silently becomes
     // loginAuthorizationCodeFlow. Rejecting it closes the degradation the
     // branch above guards in the other direction.
-    if (!responseType.contains(idToken) && !responseType.contains(token)) {
+    if (!effectiveTypes.contains(idToken) && !effectiveTypes.contains(token)) {
       logAndThrow(
         'Hybrid flow requires `id_token` and/or `token` alongside `code` '
         '(OIDC Core §3.3.2.1); got "${responseType.join(' ')}". With `code` '
@@ -2129,19 +2131,46 @@ abstract class OidcUserManagerBase {
       );
     } finally {
       //remove the state + state response since we already handled it.
-      await store.setStateResponseData(
-        state: receivedStateKey,
-        stateData: null,
+      //
+      // A storage failure here must not replace the flow's result (or its
+      // original error), so each step is guarded and logged. The state key goes
+      // last, and only when the others succeeded: the stale-state sweep
+      // enumerates state keys, so a failed delete leaves it behind and the
+      // cleanup stays retryable.
+      var dependentsRemoved = true;
+      Future<void> cleanUp(Future<void> Function() step) async {
+        try {
+          await step();
+        } on Object catch (cleanupError, cleanupStack) {
+          dependentsRemoved = false;
+          logger.warning(
+            'Failed to clean up the authorization state $receivedStateKey; '
+            'it is left for the stale-state sweep.',
+            cleanupError,
+            cleanupStack,
+          );
+        }
+      }
+
+      await cleanUp(
+        () => store.setStateResponseData(
+          state: receivedStateKey,
+          stateData: null,
+        ),
       );
       // #324 item 20: drop the secureTokens `code_verifier` for this state too,
       // so the secret does not outlive the flow that consumed it.
-      await store.setStateCodeVerifier(
-        state: receivedStateKey,
-        codeVerifier: null,
+      await cleanUp(
+        () => store.setStateCodeVerifier(
+          state: receivedStateKey,
+          codeVerifier: null,
+        ),
       );
-      // Last: the stale-state sweep enumerates state keys, so a failed delete
-      // above leaves this one behind and the cleanup stays retryable.
-      await store.setStateData(state: receivedStateKey, stateData: null);
+      if (dependentsRemoved) {
+        await cleanUp(
+          () => store.setStateData(state: receivedStateKey, stateData: null),
+        );
+      }
     }
   }
 
@@ -2337,7 +2366,16 @@ abstract class OidcUserManagerBase {
             case OidcValidMonitorSessionResult(:final changed):
               if (changed) {
                 unawaited(sessionSub?.cancel());
-                unawaited(reAuthorizeUser());
+                unawaited(
+                  reAuthorizeUser().then<void>(
+                    (_) {},
+                    onError: (Object e, StackTrace st) => logger.warning(
+                      'Session re-authorization failed.',
+                      e,
+                      st,
+                    ),
+                  ),
+                );
               }
             case OidcErrorMonitorSessionResult():
               if (settings.sessionManagementSettings.stopIfErrorReceived) {
@@ -5851,10 +5889,15 @@ abstract class OidcUserManagerBase {
 
   @protected
   Future<void> clearUnusedStates() async {
-    await OidcState.clearStaleState(
-      store: store,
-      age: const Duration(days: 1),
-    );
+    try {
+      await OidcState.clearStaleState(
+        store: store,
+        age: const Duration(days: 1),
+      );
+    } on Object catch (e, st) {
+      // Housekeeping only: a storage error must not fail init().
+      logger.warning('Failed to clear stale authorization state.', e, st);
+    }
   }
 
   /// Throws an [UnsupportedError] when [credentials] uses an RFC 8705 mutual
@@ -6494,6 +6537,11 @@ abstract class OidcUserManagerBase {
     // The user this check was started for. The prompt=none round trip can take
     // a while, and a different session may be signed in by the time it fails.
     final startedFor = currentUser;
+    bool sameSession(OidcUser? u) =>
+        u != null &&
+        startedFor != null &&
+        u.uid == startedFor.uid &&
+        u.parsedIdToken.claims['sid'] == startedFor.parsedIdToken.claims['sid'];
     try {
       final user = await loginAuthorizationCodeFlow(
         promptOverride: ['none'],
@@ -6515,7 +6563,7 @@ abstract class OidcUserManagerBase {
             e.rawRequest == null && e.rawResponse == null;
         if (fromAuthorizationEndpoint &&
             !settings.supportOfflineAuth &&
-            identical(currentUser, startedFor)) {
+            sameSession(currentUser)) {
           await forgetUser();
         }
         return null;

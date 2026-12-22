@@ -4,10 +4,13 @@ import 'dart:convert';
 
 import 'package:clock/clock.dart';
 import 'package:json_annotation/json_annotation.dart';
+import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:uuid/uuid.dart';
 
 part 'state.g.dart';
+
+final _staleStateLogger = Logger('OidcState');
 
 /// Base class for any state
 @JsonSerializable(
@@ -98,13 +101,24 @@ class OidcState {
       }
 
       if (remove) {
-        //no need to await
-        unawaited(store.remove(OidcStoreNamespace.state, key: key));
-        unawaited(store.remove(OidcStoreNamespace.stateResponse, key: key));
+        // No need to await, but a failed delete must be observed (and logged)
+        // rather than surface as an uncaught async error.
+        void observe(Future<void> pending) => unawaited(
+          pending.then<void>(
+            (_) {},
+            onError: (Object e, StackTrace st) => _staleStateLogger.warning(
+              'Failed to remove stale state $key; it will be retried.',
+              e,
+              st,
+            ),
+          ),
+        );
+        observe(store.remove(OidcStoreNamespace.state, key: key));
+        observe(store.remove(OidcStoreNamespace.stateResponse, key: key));
         // #324 item 20: also drop the secureTokens `code_verifier` keyed by
         // this stale state, so an abandoned flow doesn't leave the secret
         // behind.
-        unawaited(store.setStateCodeVerifier(state: key, codeVerifier: null));
+        observe(store.setStateCodeVerifier(state: key, codeVerifier: null));
       }
     }
   }
