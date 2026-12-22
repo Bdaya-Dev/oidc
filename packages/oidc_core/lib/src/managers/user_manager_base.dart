@@ -5711,21 +5711,40 @@ abstract class OidcUserManagerBase {
       }
       switch (stateData) {
         case OidcAuthorizeState():
-          final resp = await OidcEndpoints.parseAuthorizeResponse(
-            responseUri: stateResponseUrl,
-            // Enables JARM: a signed `response` JWT is verified against the
-            // provider keys (never `alg:none`) and its `iss`/`aud`/`exp` are
-            // enforced before its inner parameters are used.
-            keyStore: keyStore,
-            allowedAlgorithms:
-                discoveryDocument.idTokenSigningAlgValuesSupported,
-            expectedAudience: clientCredentials.clientId,
-            // RFC 9207: validate `iss` (incl. on error redirects) before the
-            // server-error throw; require it when the AS advertises support.
-            expectedIssuer: discoveryDocument.issuer,
-            requireIss: discoveryDocument
-                .authorizationResponseIssParameterSupportedOrDefault,
-          );
+          final OidcAuthorizeResponse resp;
+          try {
+            resp = await OidcEndpoints.parseAuthorizeResponse(
+              responseUri: stateResponseUrl,
+              // Enables JARM: a signed `response` JWT is verified against the
+              // provider keys (never `alg:none`) and its `iss`/`aud`/`exp` are
+              // enforced before its inner parameters are used.
+              keyStore: keyStore,
+              allowedAlgorithms:
+                  discoveryDocument.idTokenSigningAlgValuesSupported,
+              expectedAudience: clientCredentials.clientId,
+              // RFC 9207: validate `iss` (incl. on error redirects) before the
+              // server-error throw; require it when the AS advertises support.
+              expectedIssuer: discoveryDocument.issuer,
+              requireIss: discoveryDocument
+                  .authorizationResponseIssParameterSupportedOrDefault,
+            );
+          } on Object {
+            // #507: an error (or otherwise unusable) redirect is consumed by
+            // this one read. It is reported to the caller of init() once and
+            // removed with its state, so it cannot make every later init()
+            // throw until clearUnusedStates() ages it out. The success path
+            // gets the same cleanup from handleSuccessfulAuthResponse.
+            await store.setStateResponseData(
+              state: entry.key,
+              stateData: null,
+            );
+            await store.setStateData(state: entry.key, stateData: null);
+            await store.setStateCodeVerifier(
+              state: entry.key,
+              codeVerifier: null,
+            );
+            rethrow;
+          }
 
           await handleSuccessfulAuthResponse(
             response: resp,
