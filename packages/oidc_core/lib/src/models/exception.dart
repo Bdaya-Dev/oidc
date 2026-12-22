@@ -72,12 +72,31 @@ class OidcException implements Exception {
   /// which is every path that existed before this field was added.
   final OidcTokenRefreshFailureKind? kind;
 
+  /// `, cause: <internalException>`, or empty when there is none.
+  ///
+  /// Without it a transport failure (a dropped connection, a TLS error) prints
+  /// as `error: null`, because [errorResponse] only holds a server's OAuth
+  /// error, and the reader of a log or crash report never learns what failed.
+  ///
+  /// A [FormatException] prints its message only: its own `toString()` quotes
+  /// the input around the failure, and for a token response cut off mid-body
+  /// that input is part of a token.
+  String get _causeSuffix {
+    final cause = internalException;
+    return switch (cause) {
+      null => '',
+      FormatException(:final message) => ', cause: FormatException: $message',
+      _ => ', cause: $cause',
+    };
+  }
+
   @override
   String toString() {
     final message = this.message;
     return 'OidcException: $message, '
         'extra: $extra, '
-        'error: ${errorResponse?.error}';
+        'error: ${errorResponse?.error}'
+        '$_causeSuffix';
   }
 }
 
@@ -155,7 +174,8 @@ class OidcInteractionRequiredException extends OidcException {
     final message = this.message;
     return 'OidcInteractionRequiredException: $message, '
         'extra: $extra, '
-        'error: ${errorResponse?.error}';
+        'error: ${errorResponse?.error}'
+        '$_causeSuffix';
   }
 }
 

@@ -283,7 +283,7 @@ It has these properties:
 
 - `message`: a message that describes the error.
 - `errorResponse`: the error response coming from the auth server, if it exists.
-- `internalException` and `internalStackTrace`, if this error contains other internal errors.
+- `internalException` and `internalStackTrace`, if this error contains other internal errors. `toString()` ends with `cause: <internalException>` when there is one, so a dropped connection prints as `cause: ClientException: Connection closed before full header was received` instead of a bare `error: null`.
 - `extra`: some extra parameters that describe the error, this can contain the raw `Request`/`Response` objects from `package:http`.
 
 ## OidcTokenEventsManager
