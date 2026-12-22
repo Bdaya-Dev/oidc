@@ -499,20 +499,23 @@ void main() {
   group('migration of the legacy localStorage session index', () {
     const session = OidcStoreNamespace.session;
 
-    test('an upgraded open tab keeps the keys it holds and drops the '
-        'shared entry', () async {
+    test('an upgraded open tab keeps the keys it holds, per manager, and drops '
+        'the shared entries on the first read', () async {
       const store = OidcWebStore(storagePrefix: 'mig');
       _Tab().activate();
       web.window.sessionStorage
         ..setItem('mig.session.user', 'u')
-        ..setItem('mig.m.session.user', 'mu');
+        ..setItem('mig.m.session.mkey', 'mu')
+        ..setItem('mig.session.', 'empty key')
+        ..setItem('other.session.foreign', 'f')
+        ..setItem('unrelated', 'x');
       web.window.localStorage
         ..setItem('mig.keys.session', '["user","gone"]')
-        ..setItem('mig.m.keys.session', '["user"]');
+        ..setItem('mig.m.keys.session', '["mkey"]');
 
       expect(await store.getAllKeys(session), {'user'});
-      expect(await store.getAllKeys(session, managerId: 'm'), {'user'});
       expect(web.window.localStorage.getItem('mig.keys.session'), isNull);
+      expect(await store.getAllKeys(session, managerId: 'm'), {'mkey'});
       expect(web.window.localStorage.getItem('mig.m.keys.session'), isNull);
     });
 
@@ -535,6 +538,29 @@ void main() {
         expect(await store.getAllKeys(session), {'user'});
       },
     );
+
+    test('merges legacy keys into an index the tab already has', () async {
+      const store = OidcWebStore(storagePrefix: 'mig');
+      _Tab().activate();
+      web.window.sessionStorage
+        ..setItem('mig.session.old', 'o')
+        ..setItem('mig.session.new', 'n')
+        ..setItem('mig.keys.session', '["new","ghost"]');
+      web.window.localStorage.setItem('mig.keys.session', '["old"]');
+
+      // `ghost` has no value but was in the tab's own index: it is kept.
+      expect(await store.getAllKeys(session), {'old', 'new', 'ghost'});
+      expect(web.window.localStorage.getItem('mig.keys.session'), isNull);
+    });
+
+    test('writing keys leaves no session index in localStorage', () async {
+      const store = OidcWebStore(storagePrefix: 'mig');
+      _Tab().activate();
+      await store.setMany(session, values: {'k': '1'});
+      expect(web.window.localStorage.getItem('mig.keys.session'), isNull);
+      await store.removeMany(session, keys: {'k'});
+      expect(web.window.localStorage.getItem('mig.keys.session'), isNull);
+    });
 
     test('leaves the shared index alone when sessions live in '
         'localStorage', () async {

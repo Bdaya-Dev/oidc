@@ -100,23 +100,26 @@ void main() {
   });
 
   group('migration of the legacy localStorage session index', () {
-    test('an upgraded open tab keeps the keys it holds and drops the '
-        'shared entry', () async {
+    test('an upgraded open tab keeps the keys it holds, per manager, and drops '
+        'the shared entries on the first read', () async {
       // State written by the previous version: values in this tab's
       // sessionStorage, the index in the shared localStorage, including a
       // key that only a closed tab ever held.
       Tab().activate();
       html.window.sessionStorage
         ..setItem('oidc.session.user', 'u')
-        ..setItem('oidc.m.session.user', 'mu');
+        ..setItem('oidc.m.session.mkey', 'mu')
+        ..setItem('oidc.session.', 'empty key')
+        ..setItem('other.session.foreign', 'f')
+        ..setItem('unrelated', 'x');
       html.window.localStorage
         ..setItem('oidc.keys.session', jsonEncode(['user', 'gone']))
-        ..setItem('oidc.m.keys.session', jsonEncode(['user']));
+        ..setItem('oidc.m.keys.session', jsonEncode(['mkey']));
 
       final store = await newStore();
       expect(await store.getAllKeys(_session), {'user'});
-      expect(await store.getAllKeys(_session, managerId: 'm'), {'user'});
       expect(html.window.localStorage.getItem('oidc.keys.session'), isNull);
+      expect(await store.getAllKeys(_session, managerId: 'm'), {'mkey'});
       expect(html.window.localStorage.getItem('oidc.m.keys.session'), isNull);
     });
 
@@ -149,14 +152,25 @@ void main() {
       html.window.sessionStorage
         ..setItem('oidc.session.old', 'o')
         ..setItem('oidc.session.new', 'n')
-        ..setItem('oidc.keys.session', jsonEncode(['new']));
+        ..setItem('oidc.keys.session', jsonEncode(['new', 'ghost']));
       html.window.localStorage.setItem(
         'oidc.keys.session',
         jsonEncode(['old']),
       );
 
       final store = await newStore();
-      expect(await store.getAllKeys(_session), {'old', 'new'});
+      // `ghost` has no value but was in the tab's own index: it is kept.
+      expect(await store.getAllKeys(_session), {'old', 'new', 'ghost'});
+      expect(html.window.localStorage.getItem('oidc.keys.session'), isNull);
+    });
+
+    test('writing keys leaves no session index in localStorage', () async {
+      Tab().activate();
+      final store = await newStore();
+      await store.setMany(_session, values: {'k': '1'});
+      expect(html.window.localStorage.getItem('oidc.keys.session'), isNull);
+      await store.removeMany(_session, keys: {'k'});
+      expect(html.window.localStorage.getItem('oidc.keys.session'), isNull);
     });
 
     test('does not touch the shared index when sessions live in '
