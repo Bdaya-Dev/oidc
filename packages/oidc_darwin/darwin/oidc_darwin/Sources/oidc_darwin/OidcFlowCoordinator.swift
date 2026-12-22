@@ -310,7 +310,10 @@ final class OidcFlowCoordinator {
 
   /// Ends the flow for Dart now but keeps its session, uncancelled, in the
   /// native slot until the late sheet shows (then the one cancel() is made),
-  /// the session completes, or the backstop runs out.
+  /// the session completes, or the backstop runs out. The backstop is
+  /// `abandonedBackstopMs` counted from the session's start: a session that
+  /// already ran that long (a long flowTimeoutSeconds) is cancelled at once
+  /// instead, like a flow whose sheet was seen.
   private func abandon(
     _ a: Active, result: Result<String?, CoordinatorError>, event: String?
   ) {
