@@ -45,6 +45,11 @@ const String conformanceForceStallModule = String.fromEnvironment(
 /// variant.
 bool _forcedStallUsed = false;
 
+/// How many module attempts this process discarded and ran again
+/// ([shouldRerunModuleOnFreshInstance]). Printed per plan, so a rerun is
+/// never silent.
+int conformanceRerunCount = 0;
+
 /// The Config RP module whose correct outcome is `init()` throwing: the RP
 /// must stop after fetching a discovery document with the wrong `issuer`.
 const discoveryIssuerMismatchModule =
@@ -394,12 +399,101 @@ String describeNativeBrowserEvent(OidcNativeBrowserEvent event) =>
       OidcBrowserOpeningEvent() => 'opening',
       OidcBrowserOpenedEvent() => 'opened',
       OidcBrowserRedirectReceivedEvent() => 'redirectReceived',
-      // On darwin/android this is also what flowTimeoutSeconds produces.
       OidcBrowserFlowCancelledEvent() => 'cancelled',
+      // flowTimeoutSeconds expiry on darwin/android arrives as a failed event
+      // whose raw code is TIMEOUT (and the login throws
+      // OidcFlowTimeoutException).
       final OidcBrowserFlowFailedEvent e =>
         'failed(${e.error.kind.name}: ${e.error.message})',
       OidcBrowserNativeWarningEvent() => 'warning',
     };
+
+/// The hosted OpenID conformance suite.
+const conformanceBaseUrl = 'https://www.certification.openid.net/';
+
+/// A [Dio] for the conformance suite's REST API, authenticated with
+/// [oidcConformanceToken] (and routed through the CORS proxy on web).
+Dio createConformanceDio() {
+  const baseUrl = conformanceBaseUrl;
+
+  final dio = Dio(
+    BaseOptions(
+      baseUrl: baseUrl,
+      headers: {
+        'Authorization': 'Bearer $oidcConformanceToken',
+        'Accept': 'application/json',
+      },
+    ),
+  );
+  if (kIsWeb) {
+    // The suite sends no CORS headers, so a browser has to go through a
+    // CORS-proxying Cloudflare Worker instead of calling it directly. That
+    // worker's calling convention is a single query parameter:
+    // `.../corsproxy/?apiurl=<the FULL target URL, own path and query
+    // included, percent-encoded as one value>`.
+    //
+    // This used to be done by baking a half-finished `apiurl=<bare origin>`
+    // into [BaseOptions.baseUrl] and relying on dio's `RequestOptions.uri`
+    // getter -- a plain `baseUrl + path` STRING CONCATENATION, not URI
+    // resolution (see package:dio's `lib/src/options.dart`) -- to extend
+    // that value as each call's `path` was appended. That only produces a
+    // correct `apiurl` for a `path` with no leading `/` and no query string
+    // of its own: a leading `/` lands right after the baseUrl's already
+    // percent-encoded trailing slash (`%2F`) and decodes to a literal
+    // double slash, and an embedded `?`/`&` -- which every endpoint that
+    // takes its own query parameters has, being built via
+    // `Uri(path: ..., queryParameters: {...})` -- breaks OUT of the
+    // `apiurl` value and starts new top-level query parameters on the
+    // proxy request that the worker has no use for and drops.
+    //
+    // `POST api/plan` (`conformance/api.dart`'s `prepareTestPlanRequest`)
+    // hit both: its path has a leading `/` AND its own `planName`/`variant`
+    // query, so the worker actually proxied to
+    // `https://www.certification.openid.net//api/plan?planName=...` with
+    // `variant` silently dropped. The suite's router does not recognize
+    // that double-slash path as the authenticated REST endpoint and falls
+    // back to its default web handling: a 302 to `login.html`, which the
+    // browser refuses to follow cross-origin (`net::ERR_FAILED`), surfacing
+    // here as "Creating the plan test plan failed with status null".
+    // `api/server`, `api/currentuser` and `api/plan/available` all pass a
+    // bare relative path with no leading slash and no query of its own, so
+    // the same string concatenation happens to land on the right value --
+    // which is exactly why only plan *creation* was failing.
+    //
+    // Fixed by not pre-baking `apiurl` at all: let dio resolve this
+    // request's OWN baseUrl+path+queryParameters first -- against the
+    // suite's bare origin, which carries no dangling query, that
+    // composition is correct for any path, leading slash or embedded query
+    // or not -- then wrap the single resulting absolute URL as the proxy's
+    // `apiurl` value via [Uri.replace], which percent-encodes it correctly
+    // regardless of what it contains.
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          // A retried request (ConformanceRetryInterceptor re-fetches the
+          // already rewritten options) must not be wrapped a second time.
+          if (options.extra['e2eProxied'] == true) {
+            return handler.next(options);
+          }
+          options.extra['e2eProxied'] = true;
+          final target = options.uri;
+          options
+            ..baseUrl = ''
+            ..queryParameters = {}
+            ..path =
+                Uri.parse('https://cors-proxy.bdaya-dev.workers.dev/corsproxy/')
+                    .replace(queryParameters: {'apiurl': target.toString()})
+                    .toString();
+          handler.next(options);
+        },
+      ),
+    );
+  }
+  // Added after the web proxy rewrite so a retry re-dispatches the final
+  // request; see [ConformanceRetryInterceptor].
+  dio.interceptors.add(ConformanceRetryInterceptor(dio: dio));
+  return dio;
+}
 
 /// Smoke path used when no conformance token is supplied: just initialize the
 /// example's default manager.
@@ -466,76 +560,7 @@ Future<void> runOidcConformanceTest(
   await launchApp();
   _testLogger.info('Example app launched and settled.');
 
-  const baseUrl = 'https://www.certification.openid.net/';
-  _testLogger.fine('Conformance base URL: $baseUrl');
-
-  final dio = Dio(
-    BaseOptions(
-      baseUrl: baseUrl,
-      headers: {
-        'Authorization': 'Bearer $oidcConformanceToken',
-        'Accept': 'application/json',
-      },
-    ),
-  );
-  if (kIsWeb) {
-    // The suite sends no CORS headers, so a browser has to go through a
-    // CORS-proxying Cloudflare Worker instead of calling it directly. That
-    // worker's calling convention is a single query parameter:
-    // `.../corsproxy/?apiurl=<the FULL target URL, own path and query
-    // included, percent-encoded as one value>`.
-    //
-    // This used to be done by baking a half-finished `apiurl=<bare origin>`
-    // into [BaseOptions.baseUrl] and relying on dio's `RequestOptions.uri`
-    // getter -- a plain `baseUrl + path` STRING CONCATENATION, not URI
-    // resolution (see package:dio's `lib/src/options.dart`) -- to extend
-    // that value as each call's `path` was appended. That only produces a
-    // correct `apiurl` for a `path` with no leading `/` and no query string
-    // of its own: a leading `/` lands right after the baseUrl's already
-    // percent-encoded trailing slash (`%2F`) and decodes to a literal
-    // double slash, and an embedded `?`/`&` -- which every endpoint that
-    // takes its own query parameters has, being built via
-    // `Uri(path: ..., queryParameters: {...})` -- breaks OUT of the
-    // `apiurl` value and starts new top-level query parameters on the
-    // proxy request that the worker has no use for and drops.
-    //
-    // `POST api/plan` (`conformance/api.dart`'s `prepareTestPlanRequest`)
-    // hit both: its path has a leading `/` AND its own `planName`/`variant`
-    // query, so the worker actually proxied to
-    // `https://www.certification.openid.net//api/plan?planName=...` with
-    // `variant` silently dropped. The suite's router does not recognize
-    // that double-slash path as the authenticated REST endpoint and falls
-    // back to its default web handling: a 302 to `login.html`, which the
-    // browser refuses to follow cross-origin (`net::ERR_FAILED`), surfacing
-    // here as "Creating the plan test plan failed with status null".
-    // `api/server`, `api/currentuser` and `api/plan/available` all pass a
-    // bare relative path with no leading slash and no query of its own, so
-    // the same string concatenation happens to land on the right value --
-    // which is exactly why only plan *creation* was failing.
-    //
-    // Fixed by not pre-baking `apiurl` at all: let dio resolve this
-    // request's OWN baseUrl+path+queryParameters first -- against the
-    // suite's bare origin, which carries no dangling query, that
-    // composition is correct for any path, leading slash or embedded query
-    // or not -- then wrap the single resulting absolute URL as the proxy's
-    // `apiurl` value via [Uri.replace], which percent-encodes it correctly
-    // regardless of what it contains.
-    dio.interceptors.add(
-      InterceptorsWrapper(
-        onRequest: (options, handler) {
-          final target = options.uri;
-          options
-            ..baseUrl = ''
-            ..queryParameters = {}
-            ..path =
-                Uri.parse('https://cors-proxy.bdaya-dev.workers.dev/corsproxy/')
-                    .replace(queryParameters: {'apiurl': target.toString()})
-                    .toString();
-          handler.next(options);
-        },
-      ),
-    );
-  }
+  final dio = createConformanceDio();
   _testLogger
     ..info('Dio client configured for conformance API.')
     ..info('Fetching server diagnostics (api/server)...');
@@ -833,7 +858,7 @@ Future<void> runOidcConformanceTest(
       final webFingerIdentifier = webFingerIdentifierFor(
         moduleName: moduleName,
         alias: conformanceAlias(planName: planName, platform: platform),
-        host: Uri.parse(baseUrl).host,
+        host: Uri.parse(conformanceBaseUrl).host,
       );
       if (webFingerIdentifier != null) {
         logger.info('Resolving issuer via WebFinger: $webFingerIdentifier');
@@ -912,6 +937,9 @@ Future<void> runOidcConformanceTest(
           await sub.cancel();
           app_state.currentManagerRx.$ = app_state.managersRx.$.first;
           app_state.managersRx.update((managers) => managers..remove(manager));
+          // The audit found the harness never disposed a module's manager, so
+          // dispose() and what it tears down were never exercised.
+          await manager.dispose();
           if (!kIsWeb && Platform.isLinux && !Platform.isAndroid) {
             archive.addFile(
               ArchiveFile.bytes(
@@ -943,6 +971,9 @@ Future<void> runOidcConformanceTest(
         );
         app_state.currentManagerRx.$ = app_state.managersRx.$.first;
         app_state.managersRx.update((managers) => managers..remove(manager));
+        // The audit found the harness never disposed a module's manager, so
+        // dispose() and what it tears down were never exercised.
+        await manager.dispose();
         await sub.cancel();
         continue moduleLoop;
       }
@@ -976,12 +1007,15 @@ Future<void> runOidcConformanceTest(
       // that line is the only output that reaches the job log (see
       // describeSuiteLogForFailure, api.dart).
       String? loginError;
+      // What the login threw, for the rerun gate: a stalled browser and a
+      // client error look the same from the suite's side.
+      Object? loginException;
       int? loginStartedAtMs;
       final loginStopwatch = Stopwatch();
       // The native browser layer's own events (oidc_android / oidc_darwin; empty
       // elsewhere), timed from the login start: they show whether the browser
       // opened promptly, and whether the flow ended in a redirect or in
-      // flowTimeoutSeconds' cancel.
+      // flowTimeoutSeconds' timeout.
       //
       // Subscribed for the whole module rather than per attempt: the native
       // event channel and the method reply that completes the login are
@@ -1003,6 +1037,7 @@ Future<void> runOidcConformanceTest(
       Future<OidcUser?> attemptLogin() async {
         browserTimeline.clear();
         loginError = null;
+        loginException = null;
         loginStartedAt = DateTime.now();
         loginStartedAtMs = loginStartedAt.millisecondsSinceEpoch;
         loginStopwatch
@@ -1024,6 +1059,7 @@ Future<void> runOidcConformanceTest(
           // must reject, so record it rather than failing the run here.
           logger.severe('Login flow threw for $moduleName', e, stackTrace);
           loginError = '$e';
+          loginException = e;
           return null;
         } finally {
           loginStopwatch.stop();
@@ -1045,9 +1081,8 @@ Future<void> runOidcConformanceTest(
         _forcedStallUsed = true;
         loginStartedAtMs = DateTime.now().millisecondsSinceEpoch;
         loginStopwatch.reset();
-        loginError =
-            'forced stall (CONFORMANCE_FORCE_STALL_MODULE=$moduleName): the '
-            'browser was never opened';
+        loginException = ConformanceForcedStall(moduleName);
+        loginError = '$loginException';
         print('[e2e] $moduleName -> $loginError');
         authResult = null;
       } else {
@@ -1074,6 +1109,7 @@ Future<void> runOidcConformanceTest(
           attempt: attempt,
           suiteStatus: suiteStatus,
           suiteLog: suiteLog,
+          clientError: loginException,
         )) {
           rerunNote =
               'RERUN: instance $testInstanceId (suite status=$suiteStatus, '
@@ -1087,6 +1123,15 @@ Future<void> runOidcConformanceTest(
             '[e2e] $moduleName -> $rerunNote; running it once more on a '
             'fresh instance',
           );
+          // A rerun must be visible on the run itself, not only in its log.
+          conformanceRerunCount++;
+          print(
+            conformanceRerunAnnotation(
+              moduleName: moduleName,
+              platform: platform,
+              note: rerunNote,
+            ),
+          );
           logger.warning(rerunNote);
           try {
             // Stop the abandoned instance rather than leave it WAITING on the
@@ -1099,6 +1144,9 @@ Future<void> runOidcConformanceTest(
           await sub.cancel();
           app_state.currentManagerRx.$ = app_state.managersRx.$.first;
           app_state.managersRx.update((managers) => managers..remove(manager));
+          // The audit found the harness never disposed a module's manager, so
+          // dispose() and what it tears down were never exercised.
+          await manager.dispose();
           continue;
         }
       }
@@ -1167,11 +1215,66 @@ Future<void> runOidcConformanceTest(
         // on the plan request, which is exactly why this looked wired.
         if (isLogoutConformancePlan(planName)) {
           logger.info('Logout profile: initiating RP-initiated logout...');
+          // The `-other-state` and `-no-state` modules send an end-session
+          // response whose state is foreign or missing. What a correct client
+          // does with it depends on whether it can tell whose response it is;
+          // see [expectedLogoutStateOutcome].
+          final expected = expectedLogoutStateOutcome(
+            moduleName,
+            platform: getPlatformName(),
+          );
           try {
             await manager.logout();
+            if (expected == LogoutStateOutcome.timeout ||
+                expected == LogoutStateOutcome.stateMismatch) {
+              moduleFailures.add(
+                '$moduleName: logout returned although the end-session '
+                'response carried a missing or foreign state; expected '
+                '${expected.name}',
+              );
+            } else if (expected == LogoutStateOutcome.returnsAtOnce) {
+              print(
+                '[e2e] $moduleName logout returned at once, as expected for a '
+                'response without state',
+              );
+            }
             successfulLogouts++;
             logger.info('Logout completed.');
           } catch (e, stackTrace) {
+            switch (expected) {
+              case LogoutStateOutcome.timeout:
+                if (e is OidcFlowTimeoutException) {
+                  print(
+                    '[e2e] $moduleName logout ended with '
+                    'OidcFlowTimeoutException, as expected for a response '
+                    'whose state is missing or foreign',
+                  );
+                } else {
+                  moduleFailures.add(
+                    '$moduleName: expected OidcFlowTimeoutException, got $e',
+                  );
+                }
+              case LogoutStateOutcome.stateMismatch:
+                if (e is OidcException &&
+                    e is! OidcFlowTimeoutException &&
+                    e.message.contains('correct state value')) {
+                  print(
+                    '[e2e] $moduleName logout failed at once with the state '
+                    'mismatch, as expected for a foreign state: ${e.message}',
+                  );
+                } else {
+                  moduleFailures.add(
+                    '$moduleName: expected the state-mismatch OidcException, '
+                    'got $e',
+                  );
+                }
+              case LogoutStateOutcome.returnsAtOnce:
+                moduleFailures.add(
+                  '$moduleName: expected logout to return at once, got $e',
+                );
+              case LogoutStateOutcome.unconstrained:
+                break;
+            }
             // Some logout modules deliberately break the end-session response;
             // record it rather than failing the whole plan here, matching how the
             // login step treats its own negative modules.
@@ -1282,6 +1385,9 @@ Future<void> runOidcConformanceTest(
       await sub.cancel();
       app_state.currentManagerRx.$ = app_state.managersRx.$.first;
       app_state.managersRx.update((managers) => managers..remove(manager));
+      // The audit found the harness never disposed a module's manager, so
+      // dispose() and what it tears down were never exercised.
+      await manager.dispose();
       if (!kIsWeb && Platform.isLinux && !Platform.isAndroid) {
         final strToWrite = logsToWrite.join('\n');
         final data = utf8.encode(strToWrite);
@@ -1304,6 +1410,7 @@ Future<void> runOidcConformanceTest(
   print(
     '[e2e] successful logins: $successfulLogins / ${testPlanModules.length}',
   );
+  print('[e2e] module reruns so far in this process: $conformanceRerunCount');
   expect(
     successfulLogins,
     greaterThan(0),

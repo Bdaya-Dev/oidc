@@ -12,6 +12,7 @@
 library;
 
 import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_platform_interface/src/native_channel_constants.dart';
 
 /// Whether the native session was a standard or ephemeral (incognito) one.
 enum OidcNativeSessionType {
@@ -116,11 +117,66 @@ sealed class OidcNativeBrowserEvent extends OidcEvent {
   const OidcNativeBrowserEvent({
     required super.at,
     this.flowId,
+    this.ownerId,
     super.additionalInfo,
   });
 
   /// Correlates events belonging to one authorize/endSession invocation.
   final String? flowId;
+
+  /// The owner of the flow this event belongs to: the
+  /// `interactionOwnerId` of the manager that started it.
+  ///
+  /// `oidc_android` and `oidc_darwin` set it on the events of
+  /// `nativeBrowserEvents()`, and each `OidcUserManager.events()` stream only
+  /// receives events with its own owner. `null` for a flow started without a
+  /// manager, or when the platform could not attribute the event.
+  final String? ownerId;
+
+  /// A copy of this event attributed to [ownerId].
+  OidcNativeBrowserEvent withOwner(String? ownerId) => switch (this) {
+        OidcBrowserOpeningEvent() => OidcBrowserOpeningEvent(
+            at: at,
+            flowId: flowId,
+            ownerId: ownerId,
+          ),
+        final OidcBrowserOpenedEvent e => OidcBrowserOpenedEvent(
+            at: at,
+            flowId: flowId,
+            ownerId: ownerId,
+            resolvedBrowserPackage: e.resolvedBrowserPackage,
+            sessionType: e.sessionType,
+            captureMode: e.captureMode,
+          ),
+        final OidcBrowserRedirectReceivedEvent e =>
+          OidcBrowserRedirectReceivedEvent(
+            at: at,
+            flowId: flowId,
+            ownerId: ownerId,
+            scheme: e.scheme,
+            host: e.host,
+            hasCode: e.hasCode,
+            hasState: e.hasState,
+            hasError: e.hasError,
+          ),
+        OidcBrowserFlowCancelledEvent() => OidcBrowserFlowCancelledEvent(
+            at: at,
+            flowId: flowId,
+            ownerId: ownerId,
+          ),
+        final OidcBrowserFlowFailedEvent e => OidcBrowserFlowFailedEvent(
+            at: at,
+            flowId: flowId,
+            ownerId: ownerId,
+            error: e.error,
+          ),
+        final OidcBrowserNativeWarningEvent e => OidcBrowserNativeWarningEvent(
+            at: at,
+            flowId: flowId,
+            ownerId: ownerId,
+            code: e.code,
+          ),
+      };
 
   /// Parses a native event map into a typed event. Returns null for an
   /// unrecognized event type (forward-compatibility).
@@ -160,6 +216,22 @@ sealed class OidcNativeBrowserEvent extends OidcEvent {
             (map['error'] as Map?)?.cast<Object?, Object?>() ?? const {},
           ),
         );
+      case 'timeout':
+        // flowTimeoutSeconds expired. The call itself fails with an
+        // OidcFlowTimeoutException; this is its observable counterpart.
+        final afterSeconds = (map['afterSeconds'] as num?)?.toInt();
+        return OidcBrowserFlowFailedEvent(
+          at: at,
+          flowId: flowId,
+          error: OidcNativeError(
+            kind: OidcNativeErrorKind.platformError,
+            message: 'The flow timed out after $afterSeconds seconds.',
+            raw: {
+              'code': OidcNativeErrorCodes.timeout,
+              'afterSeconds': afterSeconds,
+            },
+          ),
+        );
       case 'warning':
         return OidcBrowserNativeWarningEvent(
           at: at,
@@ -175,7 +247,11 @@ sealed class OidcNativeBrowserEvent extends OidcEvent {
 /// The native browser is about to be presented.
 final class OidcBrowserOpeningEvent extends OidcNativeBrowserEvent {
   ///
-  const OidcBrowserOpeningEvent({required super.at, super.flowId});
+  const OidcBrowserOpeningEvent({
+    required super.at,
+    super.flowId,
+    super.ownerId,
+  });
 }
 
 /// The native browser was presented.
@@ -184,6 +260,7 @@ final class OidcBrowserOpenedEvent extends OidcNativeBrowserEvent {
   const OidcBrowserOpenedEvent({
     required super.at,
     super.flowId,
+    super.ownerId,
     this.resolvedBrowserPackage,
     this.sessionType = OidcNativeSessionType.unknown,
     this.captureMode = OidcRedirectCaptureMode.unknown,
@@ -208,6 +285,7 @@ final class OidcBrowserRedirectReceivedEvent extends OidcNativeBrowserEvent {
   const OidcBrowserRedirectReceivedEvent({
     required super.at,
     super.flowId,
+    super.ownerId,
     this.scheme,
     this.host,
     this.hasCode = false,
@@ -234,7 +312,11 @@ final class OidcBrowserRedirectReceivedEvent extends OidcNativeBrowserEvent {
 /// The user dismissed the browser (typed + catchable).
 final class OidcBrowserFlowCancelledEvent extends OidcNativeBrowserEvent {
   ///
-  const OidcBrowserFlowCancelledEvent({required super.at, super.flowId});
+  const OidcBrowserFlowCancelledEvent({
+    required super.at,
+    super.flowId,
+    super.ownerId,
+  });
 }
 
 /// The native flow failed with a structured error.
@@ -244,6 +326,7 @@ final class OidcBrowserFlowFailedEvent extends OidcNativeBrowserEvent {
     required this.error,
     required super.at,
     super.flowId,
+    super.ownerId,
   });
 
   /// The structured native error.
@@ -257,6 +340,7 @@ final class OidcBrowserNativeWarningEvent extends OidcNativeBrowserEvent {
     required this.code,
     required super.at,
     super.flowId,
+    super.ownerId,
   });
 
   /// A stable warning code, e.g. `ADDITIONAL_HEADERS_UNSUPPORTED`,

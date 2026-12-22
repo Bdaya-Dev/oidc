@@ -104,6 +104,18 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
         switch result {
         case .success(let value): completion(.success(value))
         case .failure(.cancelled): completion(.failure(OidcPlugin.cancelledError()))
+        case .failure(.superseded):
+          completion(
+            .failure(
+              PigeonError(
+                code: "SUPERSEDED", message: "A newer native flow replaced this one",
+                details: nil)))
+        case .failure(.timedOut(let seconds)):
+          completion(
+            .failure(
+              PigeonError(
+                code: "TIMEOUT", message: "The flow timed out after \(seconds) seconds",
+                details: nil)))
         case .failure(.startFailed(let message)):
           completion(
             .failure(PigeonError(code: "START_FAILED", message: message, details: nil)))

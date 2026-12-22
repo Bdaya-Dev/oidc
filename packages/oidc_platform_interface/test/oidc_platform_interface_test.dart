@@ -98,6 +98,12 @@ class _UnverifiedOidcPlatform implements OidcPlatform {
 
   @override
   Stream<OidcNativeBrowserEvent> nativeBrowserEvents() => const Stream.empty();
+
+  @override
+  Future<void> cancelInteraction(String ownerId) async {}
+
+  @override
+  Future<void> cancelAllInteractions() async {}
 }
 
 void main() {
@@ -155,6 +161,14 @@ void main() {
       final fake = _FakeOidcPlatform();
       final events = await fake.nativeBrowserEvents().toList();
       expect(events, isEmpty);
+    });
+
+    test(
+        'cancelInteraction / cancelAllInteractions default to no-ops, so '
+        'platforms without a native browser queue need no override', () async {
+      final fake = _FakeOidcPlatform();
+      await expectLater(fake.cancelInteraction('owner'), completes);
+      await expectLater(fake.cancelAllInteractions(), completes);
     });
   });
 

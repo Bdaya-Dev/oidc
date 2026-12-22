@@ -48,20 +48,57 @@ Every manager runs its own startup and its own background work (token refresh, f
 
 You can pass the same `OidcStore` instance to every manager. The `id` keeps their data apart, so there's no need for one store per manager.
 
-### Sign in one at a time on native platforms
+### Starting sign-ins together
 
-On Android, iOS and macOS, only one browser sign-in or sign-out can run at a time. If you start a second while the first is still open, the second cancels the first, and the first returns `null` as if the user had closed the browser. So start them one after another, and wait for each to finish:
+You can start sign-ins and sign-outs from several managers at the same time. What happens depends on the platform. The queue, the modes and `interactiveFlowMaxWait` below apply to Android, iOS and macOS in the default `ASWebAuthenticationSession` mode only. Desktop loopback flows and the web don't queue: each flow opens its own listener, tab or popup.
+
+On Android, iOS and macOS only one sign-in browser is open at a time. By default the second manager waits until the first has finished, then opens its own browser. Neither call is cancelled, so this works:
 
 ```dart
-// Don't: the second login cancels the first.
 await Future.wait([acme.loginAuthorizationCodeFlow(), globex.loginAuthorizationCodeFlow()]);
-
-// Do:
-await acme.loginAuthorizationCodeFlow();
-await globex.loginAuthorizationCodeFlow();
+await Future.wait([acme.logout(), globex.logout()]); // both sessions end at the provider
 ```
 
-The restriction covers interactive browser flows. On desktop, each flow uses its own listener. On web, the default `newPage` mode opens a new tab per flow, but popup mode reuses one named window, so concurrent popup flows collide. Either way, sign-in is easiest to reason about when you run one at a time.
+A manager that starts a new flow while its own earlier flow is still open replaces it, and the earlier call returns `null`, as if the user had closed the browser. Each manager's `events()` stream only carries the browser events of its own flows.
+
+You can change how a manager behaves when another manager's flow holds the browser with `OidcUserManagerSettings.interactiveFlowMode`:
+
+- `queue` (the default) waits for its turn.
+- `reject` throws `OidcInteractionInProgressException` at once.
+- `supersede` ends the other manager's flow, which throws `OidcInteractionSupersededException`, and takes over.
+
+`interactiveFlowMaxWait` limits how long a flow waits in the queue. It stops counting when the flow's turn comes, so a flow that was promoted while the Android app is in the background still waits for the app to come back, whatever the limit says.
+
+On the same platforms, a visible `prompt=none` request never waits and never takes over. If another flow is running or queued, it throws `OidcInteractionInProgressException`.
+
+### Ending a flow from your code
+
+`manager.cancelInteraction()` ends that manager's running or waiting flow. The call that started it returns `null`. Other managers' flows aren't touched. `dispose()` does the same, so disposing a manager mid-sign-in doesn't leave a browser waiting for it.
+
+What gets closed depends on the platform:
+
+- Android, iOS and macOS: the running flow's browser session and any flow waiting in the queue. On Android the Custom Tab or Auth Tab is closed by bringing your app back to the front, so the next queued flow starts without the user closing a stale tab.
+- Linux and Windows (and macOS in `loopbackSystemBrowser` mode): the flow's loopback listener, on a fixed port and on port `0`. The browser tab itself stays open, because the app didn't open it.
+- Web: the flow's popup, tab or hidden iframe.
+
+### Set a timeout
+
+A flow that nobody finishes waits for ever, because there's no way to tell that the user closed the tab. Set `flowTimeoutSeconds` in the platform options so an abandoned flow ends with an `OidcFlowTimeoutException` instead. That is a different outcome from `null`, which means the user cancelled. On Linux and Windows nothing else notices that the tab was closed. The ways out are the timeout, `cancelInteraction()`, `dispose()`, and a new login from the same manager, which replaces its earlier flow on a fixed port and on port `0`. On the web a new login opens a second popup instead of replacing the first, so use `cancelInteraction()` or the timeout there.
+
+### Desktop: several flows on one fixed port
+
+On Windows and Linux, and on macOS in `loopbackSystemBrowser` mode, each flow listens on the redirect URI's port. Give each manager port `0`, as in `http://127.0.0.1:0/callback`, so every flow takes any free port.
+
+If your provider needs exact redirect URIs, managers can share one fixed port. The flows then share one listener, and each redirect goes to the flow whose `state` it carries. A redirect that matches no flow, or has no `state`, is handled like this:
+
+- With exactly one flow waiting, the redirect goes to that flow, which fails at once with "Didn't receive correct state value".
+- With two or more waiting, nobody can tell whose redirect it is, so it is ignored and the page says the sign-in has expired. Those flows end at their own `flowTimeoutSeconds`.
+
+A stale browser tab from an abandoned sign-in is the usual cause of a redirect like this.
+
+### Web
+
+The default `newPage` mode opens a new tab per flow. Popup mode gives every flow its own window name, so concurrent popup flows no longer collide. A popup can't tell whose redirect an unmatched one is, so a redirect with a foreign or missing `state` ends at `flowTimeoutSeconds` rather than failing at once.
 
 ### Web: one `redirect.html` is enough
 
@@ -77,10 +114,6 @@ frontChannelLogoutUri: htmlPageLink.replace(
 ```
 
 A front-channel logout request is handled only by the manager whose `id` matches its `managerId` parameter.
-
-### Desktop: avoid port clashes
-
-On Windows and Linux, each browser flow starts a loopback listener on the redirect URI's port. Give each manager port `0`, as in `http://127.0.0.1:0/callback`, so every flow takes any free port. If your provider needs exact redirect URIs, give each manager its own fixed port and register each one. Two flows that try to listen on the same fixed port at the same time can't both bind it.
 
 ### Mobile: one redirect scheme is fine
 
@@ -150,7 +183,8 @@ Future<void> start() async {
 }
 
 Future<void> signInToBoth() async {
-  // One after the other: a second browser flow would cancel the first.
+  // Starting both together also works: on native the second waits for the
+  // first browser to finish. One after the other keeps the screens simple.
   await acme.loginAuthorizationCodeFlow();
   await globex.loginAuthorizationCodeFlow();
 }
@@ -168,6 +202,10 @@ await personal.loginAuthorizationCodeFlow(
   promptOverride: const [OidcConstants_AuthorizeRequest_Prompt.selectAccount],
 );
 ```
+
+## Try it
+
+The example app's **Multiple managers** page (drawer, then Multiple managers) lets you add managers with a given mode, a short flow timeout or the visible `prompt=none` option, start their logins or logouts together, cancel or dispose one mid-flow, and see the typed error each flow ended with.
 
 ## See also
 

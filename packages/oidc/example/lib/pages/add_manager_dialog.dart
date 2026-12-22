@@ -141,7 +141,10 @@ class _AddManagerDialogState extends State<AddManagerDialog> {
                   controller: _redirectUriController,
                   decoration: const InputDecoration(
                     labelText: 'Redirect URI',
-                    helperText: 'URI to redirect after authentication',
+                    helperText:
+                        'URI to redirect after authentication. On desktop, managers '
+                        'can share one fixed loopback port, e.g. '
+                        'http://localhost:22434/cb',
                   ),
                   validator: (value) {
                     if (value == null || value.isEmpty) {

@@ -93,8 +93,22 @@ final currentManagerRx = SharedValue<OidcUserManager>(value: duendeManager);
 final managersRx = SharedValue<List<OidcUserManager>>(value: [duendeManager]);
 
 const duendeManagerId = 'duende';
-final duendeManager = OidcUserManager.lazy(
-  id: duendeManagerId,
+final duendeManager = createDuendeManager(id: duendeManagerId);
+
+/// A manager for the Duende demo provider. The managers page creates extra
+/// ones with distinct [id]s to show several managers sharing the native
+/// browser: their flows queue ([interactiveFlowMode]), a short
+/// [flowTimeoutSeconds] shows the distinct timeout error, and
+/// [allowVisiblePromptNoneOnNative] opts signInSilent() back into the visible
+/// prompt=none probe.
+OidcUserManager createDuendeManager({
+  required String id,
+  OidcInteractiveFlowMode interactiveFlowMode = OidcInteractiveFlowMode.queue,
+  Duration? interactiveFlowMaxWait,
+  int? flowTimeoutSeconds,
+  bool allowVisiblePromptNoneOnNative = false,
+}) => OidcUserManager.lazy(
+  id: id,
   discoveryDocumentUri: OidcUtils.getOpenIdConfigWellKnownUri(
     Uri.parse(_envOidcIssuer),
   ),
@@ -110,13 +124,36 @@ final duendeManager = OidcUserManager.lazy(
     frontChannelLogoutUri: kIsWeb
         ? _toAbsoluteWebUri(
             'redirect.html',
-            queryParameters: {OidcConstants_Store.managerId: duendeManagerId},
+            queryParameters: {OidcConstants_Store.managerId: id},
           )
         : Uri(
             path: 'redirect.html',
-            queryParameters: {OidcConstants_Store.managerId: duendeManagerId},
+            queryParameters: {OidcConstants_Store.managerId: id},
           ),
     uiLocales: ['ar'],
+    interactiveFlowMode: interactiveFlowMode,
+    interactiveFlowMaxWait: interactiveFlowMaxWait,
+    allowVisiblePromptNoneOnNative: allowVisiblePromptNoneOnNative,
+    options: flowTimeoutSeconds == null
+        ? null
+        : OidcPlatformSpecificOptions(
+            android: OidcNativeOptionsAndroid(
+              flowTimeoutSeconds: flowTimeoutSeconds,
+            ),
+            ios: OidcNativeOptionsApple(flowTimeoutSeconds: flowTimeoutSeconds),
+            macos: OidcNativeOptionsApple(
+              flowTimeoutSeconds: flowTimeoutSeconds,
+            ),
+            linux: OidcPlatformSpecificOptions_Native(
+              flowTimeoutSeconds: flowTimeoutSeconds,
+            ),
+            windows: OidcPlatformSpecificOptions_Native(
+              flowTimeoutSeconds: flowTimeoutSeconds,
+            ),
+            web: OidcPlatformSpecificOptions_Web(
+              flowTimeoutSeconds: flowTimeoutSeconds,
+            ),
+          ),
     refreshBefore: (token) {
       return const Duration(seconds: 5);
     },
@@ -210,16 +247,21 @@ final duendeManager = OidcUserManager.lazy(
 
 ///===========================
 
+/// Points [manager]'s [OidcDefaultStore] at the platform secure storage.
+void useSecureStorage(OidcUserManager manager) {
+  try {
+    (manager.store as OidcDefaultStore).secureStorage =
+        const FlutterSecureStorage();
+  } catch (e) {
+    exampleLogger.severe('Failed to initialize secure storage', e);
+  }
+}
+
 final initMemoizer = AsyncMemoizer<void>();
 Future<void> initApp() {
   return initMemoizer.runOnce(() async {
     // Set up the secure storage for the default store.
-    try {
-      (duendeManager.store as OidcDefaultStore).secureStorage =
-          const FlutterSecureStorage();
-    } catch (e) {
-      exampleLogger.severe('Failed to initialize secure storage', e);
-    }
+    useSecureStorage(duendeManager);
 
     // Follow the active manager's user stream, switching to the new manager's
     // stream whenever the active manager changes (replaces rxdart's switchMap).

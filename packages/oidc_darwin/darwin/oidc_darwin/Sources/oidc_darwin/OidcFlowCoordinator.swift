@@ -16,7 +16,14 @@ import Foundation
 // shares it and nothing is keyed by manager.
 
 enum CoordinatorError: Error {
+  /// cancelApple() or teardown: Dart maps it to a null result.
   case cancelled
+  /// A newer request replaced this one. The Dart coordinator never sends a
+  /// second request while one is pending, so this is a safety net; it is kept
+  /// apart from `cancelled` so it never reads as "the user closed the sheet".
+  case superseded
+  /// flowTimeoutSeconds expired (seconds).
+  case timedOut(Int)
   case startFailed(String)
   case platform(NSError)
 }
@@ -107,6 +114,8 @@ final class OidcFlowCoordinator {
     // deferred until the presence poll has seen the sheet.
     var cancelPending = false
     var cancelRequestedAt: TimeInterval = 0
+    // What the reply says once the cancel happens (the first reason wins).
+    var cancelReason: CoordinatorError?
     var presenceTimer: Cancellable?
     init(
       flowId: String, req: FlowRequest, handle: SessionHandle,
@@ -196,11 +205,11 @@ final class OidcFlowCoordinator {
     if let old = queued {
       queued = nil
       events.emit("cancelled", flowId: old.flowId, [:])
-      old.req.reply(.failure(.cancelled))
+      old.req.reply(.failure(.superseded))
     }
     // Supersede the live session (single system sheet). Its sheet is dismissed
     // by cancel(), so it settles before replying.
-    if let a = active { cancelActive(a) }
+    if let a = active { cancelActive(a, reason: .superseded) }
     if settling != nil || active != nil {
       queued = Queued(flowId: id, req: req)
       events.emit("warning", flowId: id, ["code": "waitingForDismissal"])
@@ -217,7 +226,7 @@ final class OidcFlowCoordinator {
       events.emit("cancelled", flowId: q.flowId, [:])
       q.req.reply(.failure(.cancelled))
     }
-    if let a = active { cancelActive(a) }
+    if let a = active { cancelActive(a, reason: .cancelled) }
   }
 
   func teardown() {
@@ -241,7 +250,8 @@ final class OidcFlowCoordinator {
   }
 
   /// Cancels the live session now, or once its sheet has appeared (iOS).
-  private func cancelActive(_ a: Active) {
+  private func cancelActive(_ a: Active, reason: CoordinatorError) {
+    if a.cancelReason == nil { a.cancelReason = reason }
     // Only ephemeral sessions are probe-observable from the start. A standard
     // session first shows the system consent alert, which the probe cannot see,
     // so its cancel is never deferred.
@@ -258,7 +268,7 @@ final class OidcFlowCoordinator {
   private func cancelNow(_ a: Active) {
     a.handle.cancel()
     events.emit("cancelled", flowId: a.flowId, [:])
-    retire(a, result: .failure(.cancelled))
+    retire(a, result: .failure(a.cancelReason ?? .cancelled))
   }
 
   // MARK: start
@@ -324,7 +334,7 @@ final class OidcFlowCoordinator {
         a.sawSheet = true
         self.events.emit(
           "warning", flowId: a.flowId, ["code": "sheetSeen", "class": first.className])
-        if a.cancelPending { self.cancelActive(a) }
+        if a.cancelPending { self.cancelNow(a) }
         return
       }
       if a.cancelPending {
@@ -425,7 +435,9 @@ final class OidcFlowCoordinator {
     guard let a = active, a.flowId == id else { return }
     flowTimer = nil
     events.emit("timeout", flowId: id, ["afterSeconds": sec])
-    // Not deferred: this is the bound, so it must always end the flow.
-    cancelNow(a)
+    // Not deferred: this is the bound, so it must always end the flow. It
+    // replies TIMEOUT, not USER_CANCELLED, so Dart can tell the two apart.
+    a.handle.cancel()
+    retire(a, result: .failure(.timedOut(sec)))
   }
 }

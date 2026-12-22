@@ -271,6 +271,111 @@ class OidcPluginOptionsTest {
     }
 
     @Test
+    fun `cancel dismisses an Auth Tab the same way`() {
+        val componentPlugin = OidcPlugin()
+        val componentActivity =
+            Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        val binding = mock(ActivityPluginBinding::class.java)
+        `when`(binding.activity).thenReturn(componentActivity)
+        componentPlugin.onAttachedToActivity(binding)
+        val results = mutableListOf<Result<String?>>()
+        componentPlugin.authorize(
+            "https://op.example.com/authorize",
+            "com.example.app://callback",
+            "com.example.app",
+            emptyMap(),
+        ) { results.add(it) }
+        // Drain whatever the Auth Tab launch started.
+        while (shadowOf(componentActivity).nextStartedActivity != null) { /* drain */ }
+
+        componentPlugin.cancel()
+
+        assertEquals(1, results.size)
+        val started = shadowOf(componentActivity).nextStartedActivity
+        assertNotNull(started, "the host must be re-launched to pop the Auth Tab")
+        assertEquals(componentActivity.javaClass.name, started.component?.className)
+        assertTrue(started.flags and android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP != 0)
+    }
+
+    @Test
+    fun `a dismissed Auth Tab's late cancel does not end the next flow`() {
+        // `await cancelInteraction(); await login();` on a ComponentActivity
+        // host. Cancel pops the first Auth Tab, which then reports
+        // RESULT_CANCELED, possibly after the second flow started. That result
+        // belongs to the first flow.
+        val componentPlugin = OidcPlugin()
+        val componentActivity =
+            Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        val binding = mock(ActivityPluginBinding::class.java)
+        `when`(binding.activity).thenReturn(componentActivity)
+        componentPlugin.onAttachedToActivity(binding)
+        fun start(results: MutableList<Result<String?>>) = componentPlugin.authorize(
+            "https://op.example.com/authorize",
+            "com.example.app://callback",
+            "com.example.app",
+            emptyMap(),
+        ) { results.add(it) }
+
+        val first = mutableListOf<Result<String?>>()
+        start(first)
+        val requestCode = shadowOf(componentActivity).nextStartedActivityForResult.requestCode
+        componentPlugin.cancel()
+        assertEquals(1, first.size)
+
+        val second = mutableListOf<Result<String?>>()
+        start(second)
+        // The dismissed tab's result lands after the second flow started.
+        componentActivity.activityResultRegistry.dispatchResult(
+            requestCode,
+            Activity.RESULT_CANCELED,
+            null,
+        )
+        assertTrue(second.isEmpty(), "the first flow's late cancel must not end the second flow")
+
+        // The second tab's own result still ends the second flow.
+        componentActivity.activityResultRegistry.dispatchResult(
+            requestCode,
+            Activity.RESULT_CANCELED,
+            null,
+        )
+        assertEquals(1, second.size)
+    }
+
+    @Test
+    fun `an Auth Tab launch that throws fails the flow once and leaves later logins working`() {
+        val failing = Robolectric.buildActivity(FailingAuthTabActivity::class.java).setup().get()
+        val componentPlugin = OidcPlugin()
+        val binding = mock(ActivityPluginBinding::class.java)
+        `when`(binding.activity).thenReturn(failing)
+        componentPlugin.onAttachedToActivity(binding)
+        fun start(results: MutableList<Result<String?>>) = componentPlugin.authorize(
+            "https://op.example.com/authorize",
+            "com.example.app://callback",
+            "com.example.app",
+            emptyMap(),
+        ) { results.add(it) }
+
+        val first = mutableListOf<Result<String?>>()
+        failing.failNextLaunch = true
+        start(first)
+        assertEquals(1, first.size, "the call must end exactly once")
+        assertEquals("START_FAILED", (first.single().exceptionOrNull() as? FlutterError)?.code)
+
+        // A launch that never opened a tab must not leave an id in front of
+        // the next login's own result.
+        val second = mutableListOf<Result<String?>>()
+        start(second)
+        val requestCode = shadowOf(failing).nextStartedActivityForResult.requestCode
+        failing.activityResultRegistry.dispatchResult(
+            requestCode,
+            Activity.RESULT_OK,
+            android.content.Intent().setData(Uri.parse("com.example.app://callback?code=c")),
+        )
+        assertEquals(1, second.size, "the next login's result must not be dropped")
+        assertEquals("com.example.app://callback?code=c", second.single().getOrNull())
+    }
+
+    @Test
     fun `defaults produce a bare intent, so an unset option changes nothing`() {
         val intent = launchWith(emptyMap())
         assertEquals(-1, intent.getIntExtra(CustomTabsIntent.EXTRA_COLOR_SCHEME, -1))
@@ -279,5 +384,22 @@ class OidcPluginOptionsTest {
             -1,
             intent.getIntExtra(CustomTabsIntent.EXTRA_INITIAL_ACTIVITY_HEIGHT_PX, -1),
         )
+    }
+}
+
+/** A host whose next activity-for-result launch throws, like a missing browser. */
+class FailingAuthTabActivity : ComponentActivity() {
+    var failNextLaunch = false
+
+    override fun startActivityForResult(
+        intent: android.content.Intent,
+        requestCode: Int,
+        options: android.os.Bundle?,
+    ) {
+        if (failNextLaunch) {
+            failNextLaunch = false
+            throw android.content.ActivityNotFoundException("no browser")
+        }
+        super.startActivityForResult(intent, requestCode, options)
     }
 }

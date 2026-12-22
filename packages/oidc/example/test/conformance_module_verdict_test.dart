@@ -2,6 +2,7 @@
 library;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:oidc/oidc.dart';
 
 import '../integration_test/conformance/api.dart';
 
@@ -137,12 +138,46 @@ void main() {
       int attempt = 1,
       String? status = 'WAITING',
       List<Map<String, dynamic>>? log,
+      Object? clientError,
     }) => shouldRerunModuleOnFreshInstance(
       loggedIn: loggedIn,
       attempt: attempt,
       suiteStatus: status,
       suiteLog: log ?? noAuthorize,
+      clientError: clientError,
     );
+
+    test('e2e-gap-audit defect 7: a client that threw a real error is never '
+        'rerun, even when the suite saw no authorization request', () {
+      expect(
+        rerun(
+          clientError: const OidcException(
+            'Native authorize failed (START_FAILED): system sheet was not '
+            'presented',
+          ),
+        ),
+        isFalse,
+      );
+      expect(rerun(clientError: StateError('boom')), isFalse);
+    });
+
+    test("the stall's own signatures still rerun: no error, the flow "
+        'timeout, and the forced stall', () {
+      expect(rerun(), isTrue);
+      expect(rerun(clientError: const OidcFlowTimeoutException()), isTrue);
+      expect(rerun(clientError: const ConformanceForcedStall('m')), isTrue);
+    });
+
+    test('a rerun is announced as a GitHub warning annotation, one line', () {
+      final line = conformanceRerunAnnotation(
+        moduleName: 'oidcc-client-test',
+        platform: 'ios',
+        note: 'no request\nreached 50% of the suite',
+      );
+      expect(line, startsWith('::warning title=conformance-rerun (ios)::'));
+      expect(line, contains('oidcc-client-test: no request%0Areached 50%25'));
+      expect(line, isNot(contains('\n')));
+    });
 
     test('reruns once when the instance is still WAITING and no '
         'authorization request ever arrived', () {
