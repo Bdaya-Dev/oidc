@@ -840,38 +840,19 @@ jobs:
           # (cancel, dismiss and the queued hand-over), which depend on how the
           # system treats background activity starts and Custom Tab relaunches.
           #
-          # EXPERIMENT (temporary): the API 35 leg dies after ~2.5 minutes at a
-          # test boundary ("androidx.test.services was killed ... usually due to
-          # low memory", then `device offline`; runs 50825435090, 50860707225).
-          # The logcat shows no lmkd kill and no system_server crash. Four
-          # variants run side by side to separate AVD RAM from Android 15's
-          # cached-app freezer; the winner stays and the rest are removed.
+          # 3 GB of RAM and a 6 GB disk (the sizes patrol's own CI uses) are
+          # required here: with the AVD's default RAM this leg died after ~2.5
+          # minutes at a test boundary ("Couldn't find a binder published by
+          # androidx.test.services ... usually due to low memory", then the
+          # device went offline). A 4-way experiment on run 50919486325 showed
+          # default RAM failing with and without Android 15's cached-app
+          # freezer disabled, and 3 GB passing with and without it.
           - shard: basic
             api-level: 35
             arch: x86_64
             target: google_apis
-            variant: control
-          - shard: basic
-            api-level: 35
-            arch: x86_64
-            target: google_apis
-            variant: ram
             ram: 3072M
             disk: 6G
-          - shard: basic
-            api-level: 35
-            arch: x86_64
-            target: google_apis
-            variant: ram-nofreezer
-            ram: 3072M
-            disk: 6G
-            freezer_off: "1"
-          - shard: basic
-            api-level: 35
-            arch: x86_64
-            target: google_apis
-            variant: nofreezer
-            freezer_off: "1"
     defaults:
       run:
         working-directory: packages/oidc/example
@@ -1066,15 +1047,6 @@ jobs:
           # --verbose: patrol forwards NO test stdout without it, so neither the
           # test names nor the "Total: N" summary reach the job log.
           # `set -eo pipefail` is set above, so tee preserves patrol's exit code.
-          # Android 15's cached-app freezer can freeze the instrumentation
-          # services process between tests; the orchestrator then reports
-          # "Couldn't find a binder published by androidx.test.services".
-          if [ "${FREEZER_OFF:-}" = "1" ]; then
-            echo "--- disabling the cached-app freezer ---"
-            adb -s "$EMU_ID" shell device_config put activity_manager_native_boot use_freezer false
-            adb -s "$EMU_ID" shell settings put global cached_apps_freezer disabled
-            adb -s "$EMU_ID" shell dumpsys activity settings | grep -i freezer || echo "(no freezer lines in dumpsys)"
-          fi
           echo "--- emulator memory ---"
           adb -s "$EMU_ID" shell 'grep -E "MemTotal|MemAvailable" /proc/meminfo'
           # Capture the status rather than letting `set -e` abort here: the
@@ -1173,7 +1145,6 @@ jobs:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           CONFORMANCE_SHARD: ${{ matrix.shard }}
           API_LEVEL: ${{ matrix.api-level }}
-          FREEZER_OFF: ${{ matrix.freezer_off }}
         with:
           working-directory: packages/oidc/example
           api-level: ${{ matrix.api-level }}
@@ -1215,7 +1186,7 @@ jobs:
         if: always() && steps.scrub_1.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: android-${{ matrix.shard }}-api${{ matrix.api-level }}${{ matrix.variant && format('-{0}', matrix.variant) || '' }}-diagnostics
+          name: android-${{ matrix.shard }}-api${{ matrix.api-level }}-diagnostics
           path: |
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
@@ -1231,7 +1202,7 @@ jobs:
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
         with:
-          name: android-${{ matrix.shard }}-api${{ matrix.api-level }}${{ matrix.variant && format('-{0}', matrix.variant) || '' }}-integration-coverage
+          name: android-${{ matrix.shard }}-api${{ matrix.api-level }}-integration-coverage
           path: packages/oidc/example/coverage/android-${{ matrix.shard }}-api${{ matrix.api-level }}-coverage.info
           include-hidden-files: true
           if-no-files-found: error
