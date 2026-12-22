@@ -933,6 +933,21 @@ jobs:
       # ~/.gradle/wrapper. Maven Central answers 429 when the shared runner
       # IPs hit it too often (runs 50671596287, 50677926981, 51002660574), so
       # a leg that restores an exact-key hit must download (almost) nothing.
+      # The Flutter engine's embedding jars (io.flutter:flutter_embedding_*) are
+      # resolved into modules-2 by the engine revision, which the Gradle files
+      # do not mention: a Flutter bump changes it with no Gradle file changing,
+      # so the key needs it too or a stale entry restores and the new jars
+      # download from the network again.
+      - name: Read the Flutter engine revision
+        id: flutter-engine
+        shell: bash
+        run: |
+          rev="$(tr -d '[:space:]' < "$FLUTTER_ROOT/bin/internal/engine.version")"
+          if [ -z "$rev" ]; then
+            echo "::error::no Flutter engine revision found in $FLUTTER_ROOT/bin/internal/engine.version"
+            exit 1
+          fi
+          echo "revision=${rev:0:12}" >> "$GITHUB_OUTPUT"
       - name: Restore Android dependency caches
         id: android-deps-cache
         uses: actions/cache/restore@v6
@@ -941,9 +956,9 @@ jobs:
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
             ~/.m2/repository
-          key: android-deps-v3-${{ runner.os }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml') }}
+          key: android-deps-v4-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml') }}
           restore-keys: |
-            android-deps-v3-${{ runner.os }}-
+            android-deps-v4-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-
       - name: "[Deps] Count restored artifacts"
         run: |
           echo "DEPS_BEFORE=$(find "$HOME/.gradle/caches/modules-2/files-2.1" "$HOME/.m2/repository" -type f 2>/dev/null | wc -l)" >> "$GITHUB_ENV"
