@@ -26,13 +26,10 @@ android {
     namespace 'com.bdayadev.oidc.example'
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
-                compileOptions {
-                    sourceCompatibility JavaVersion.VERSION_17
-                    targetCompatibility JavaVersion.VERSION_17
-                }
-                kotlinOptions {
-                        jvmTarget = JavaVersion.VERSION_17.toString()
-                }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
 
     defaultConfig {
         applicationId "com.bdayadev.oidc.example"
@@ -64,6 +61,13 @@ android {
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig signingConfigs.debug
         }
+    }
+}
+
+// Replaces android { kotlinOptions }, which AGP 9 / KGP 2.4 no longer accept.
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
 }
 

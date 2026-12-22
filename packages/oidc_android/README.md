@@ -10,6 +10,12 @@ It opens the authorization and end-session URLs in an Auth Tab (falling back to 
 
 Set `minSdkVersion` to 23 or higher in `android/app/build.gradle`. This package depends on `androidx.browser:browser:1.10.0`, which declares `minSdk 23`, and a lower value fails the manifest merge. Upgrading from `oidc_android` 1.0.1 or earlier? Its floor was 21, so this is the one change that can break your build.
 
+### Android Gradle Plugin, Gradle and Kotlin
+
+The plugin takes the build tools from your app, so it has no floor of its own beyond Flutter 3.44 (see the SDK constraint in `pubspec.yaml`). It builds on Android Gradle Plugin 8.x and 9.x. The test suite and example run on AGP 9.3.1, Gradle 9.5.0 and Kotlin 2.4.20, and the example builds with `android.builtInKotlin` set to both `true` and `false`.
+
+Flutter 3.50 itself requires AGP 9.1.1, Gradle 9.3.1 and, when your app applies the Kotlin Gradle Plugin, Kotlin 2.4.10. That is a requirement of your Flutter version, not of this package; see Flutter's [Android build tool minimums](https://docs.flutter.dev/release/breaking-changes/android-build-tool-minimum-versions) guide. On Flutter 3.44 to 3.47 you can stay on AGP 8.11.1 and Gradle 8.14.
+
 ### Redirect scheme
 
 The package ships its own redirect receiver, `OidcRedirectActivity`. You don't add an `<intent-filter>` to `MainActivity` or change its `launchMode` or `taskAffinity`. You only tell the receiver which scheme to catch, with a manifest placeholder in `android/app/build.gradle`:
