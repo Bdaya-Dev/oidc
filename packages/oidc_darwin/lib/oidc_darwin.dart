@@ -334,8 +334,10 @@ class OidcDarwin extends OidcPlatform {
     try {
       server = await serverCompleter.future;
     } on SocketException catch (e, st) {
+      final h = originalRedirectUri.host;
       throw OidcException(
-        'Could not bind the loopback redirect listener on 127.0.0.1:'
+        'Could not bind the loopback redirect listener on '
+        '${h.contains(':') ? '[$h]' : h}:'
         '${originalRedirectUri.port}; is another app using that port?',
         internalException: e,
         internalStackTrace: st,

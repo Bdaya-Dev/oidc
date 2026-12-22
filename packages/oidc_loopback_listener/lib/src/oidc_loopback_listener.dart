@@ -71,8 +71,12 @@ class OidcLoopbackListener {
   /// IPv6 (or with the `::1` port taken) is served over IPv4 alone. Requests
   /// on either socket reach the same flows, state routing included.
   ///
-  /// A loopback IP literal (`127.0.0.1`, `::1`) binds only that family, as RFC
-  /// 8252 section 8.3 recommends. Anything else that is not a loopback address
+  /// A loopback IP literal binds exactly that address and nothing else, as RFC
+  /// 8252 section 8.3 recommends: `::1` on IPv6, and on IPv4 any `127.x.y.z`
+  /// (`127.0.0.2` is served on `127.0.0.2`, not on `127.0.0.1`). Linux and
+  /// Windows answer on all of `127.0.0.0/8`; macOS only assigns `127.0.0.1`,
+  /// so `127.0.0.2` there needs an alias (`sudo ifconfig lo0 alias 127.0.0.2`)
+  /// or the bind fails. Anything else that is not a loopback address
   /// (`::`, `0.0.0.0`, a LAN address) is ignored and treated like null, which
   /// binds `127.0.0.1` only: the listener is never reachable from other hosts.
   ///
