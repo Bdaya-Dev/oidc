@@ -540,9 +540,13 @@ Future<List<int>?> publishCertificationPackage({
 Future<Map<String, dynamic>> getTestSummary({
   required Dio dio,
   required String instanceId,
+  bool pollOwnsRetries = false,
 }) async {
   final uri = Uri(path: 'api/info/$instanceId');
-  final response = await dio.getUri<Map<String, dynamic>>(uri);
+  final response = await dio.getUri<Map<String, dynamic>>(
+    uri,
+    options: pollOwnsRetries ? conformancePollOptions : null,
+  );
   return response.data ?? {};
 }
 
@@ -682,6 +686,18 @@ Duration conformanceRetryBackoff(
   Duration initialDelay = const Duration(seconds: 1),
 }) => initialDelay * (1 << (retry - 1));
 
+/// [Options.extra] key that marks a request whose caller owns the retries
+/// (see [retryTransientConformancePollErrors]). [ConformanceRetryInterceptor]
+/// leaves such a request alone, so one failed read is not retried by two
+/// layers (3 x 3 attempts) with their delays multiplied.
+const conformancePollOwnsRetriesKey = 'e2ePollOwnsRetries';
+
+/// Request options for a poll read whose retries are handled by
+/// [retryTransientConformancePollErrors].
+final conformancePollOptions = Options(
+  extra: {conformancePollOwnsRetriesKey: true},
+);
+
 /// Dio interceptor that repeats a request whose failure
 /// [isRetryableConformanceTransportError] calls transient, up to
 /// [maxAttempts] attempts in total, logging each retry as an `[e2e] retry`
@@ -712,7 +728,8 @@ class ConformanceRetryInterceptor extends Interceptor {
   ) async {
     final options = err.requestOptions;
     final attempt = (options.extra[_attemptKey] as int?) ?? 1;
-    if (attempt >= maxAttempts ||
+    if (options.extra[conformancePollOwnsRetriesKey] == true ||
+        attempt >= maxAttempts ||
         options.data is FormData ||
         !isRetryableConformanceTransportError(err, method: options.method)) {
       return handler.next(err);
@@ -786,7 +803,11 @@ Future<Map<String, dynamic>> _pollSummaryTolerant({
 }) async {
   try {
     return await retryTransientConformancePollErrors(
-      () => getTestSummary(dio: dio, instanceId: instanceId),
+      () => getTestSummary(
+        dio: dio,
+        instanceId: instanceId,
+        pollOwnsRetries: true,
+      ),
     );
   } on Object catch (e) {
     return {
@@ -875,10 +896,12 @@ Uri testLogUri({required String instanceId, int? since}) => Uri(
 Future<List<Map<String, dynamic>>> fetchTestLogs({
   required Dio dio,
   required String instanceId,
+  bool pollOwnsRetries = false,
 }) async {
   try {
     final response = await dio.getUri<List<dynamic>>(
       testLogUri(instanceId: instanceId),
+      options: pollOwnsRetries ? conformancePollOptions : null,
     );
     return (response.data ?? []).cast<Map<String, dynamic>>();
   } on Object {
@@ -1141,7 +1164,11 @@ Future<bool> waitForSuiteLogEntry({
     List<Map<String, dynamic>> logs;
     try {
       logs = await retryTransientConformancePollErrors(
-        () => fetchTestLogs(dio: dio, instanceId: instanceId),
+        () => fetchTestLogs(
+          dio: dio,
+          instanceId: instanceId,
+          pollOwnsRetries: true,
+        ),
       );
     } on Object {
       logs = const [];

@@ -282,6 +282,19 @@ void main() {
       expect(logs, isEmpty);
     });
 
+    test(
+      'leaves a poll request to the poll helper, which owns retries',
+      () async {
+        final dio = build([DioExceptionType.connectionError, 200]);
+        await expectLater(
+          dio.get<dynamic>('api/info/x', options: conformancePollOptions),
+          throwsA(isA<DioException>()),
+        );
+        expect(adapterOf(dio).calls, 1);
+        expect(logs, isEmpty);
+      },
+    );
+
     test('does not retry a FormData upload', () async {
       final dio = build([DioExceptionType.connectionError, 200]);
       await expectLater(
