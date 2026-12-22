@@ -15,8 +15,8 @@ PATH may be a file, a directory (walked recursively, hidden files included) or
 a glob. The token is read from the OIDC_CONFORMANCE_TOKEN environment variable
 and is NEVER printed; output is counts and file names only.
 
-Redaction (rewrites files in place; .gz files are decompressed and recompressed;
-.zip files are checked but not rewritten):
+Redaction (rewrites files in place; gzip data is decompressed and recompressed;
+zip files and embedded blobs are checked but not rewritten):
   * `-Pdart-defines=<anything>`                  -> `-Pdart-defines=[REDACTED]`
   * `OIDC_CONFORMANCE_TOKEN=<value>`             -> `OIDC_CONFORMANCE_TOKEN=[REDACTED]`
   * base64 of `OIDC_CONFORMANCE_TOKEN=` (any alignment) and what follows it
@@ -27,6 +27,9 @@ Guard (always runs, exit 1 on any finding):
   * the literal `OIDC_CONFORMANCE_TOKEN=` is followed by anything other than
     the mask;
   * the base64 of `OIDC_CONFORMANCE_TOKEN=` is present.
+The guard looks inside gzip data, zip entries (also nested) and long base64
+blobs in text files, up to MAX_DEPTH levels. A blob it cannot redact (a zip
+embedded in an HTML report) fails the guard instead.
 """
 
 from __future__ import annotations
@@ -69,9 +72,13 @@ def token_needles(token: bytes) -> list[bytes]:
     needles = [token]
     for data in (token, NAME + b"=" + token):
         needles.extend(b64_stable_middles(data))
-    quoted = urllib.parse.quote(token.decode("utf-8", "ignore"), safe="").encode()
+    text = token.decode("utf-8", "ignore")
+    quoted = urllib.parse.quote(text, safe="").encode()
     if quoted != token:
         needles.append(quoted)
+        needles.append(re.sub(rb"%[0-9A-F]{2}", lambda m: m.group().lower(), quoted))
+    if b"/" in token:
+        needles.append(token.replace(b"/", bytes([92, 47])))  # JSON-escaped slash
     return [n for n in dict.fromkeys(needles) if n]
 
 
@@ -128,31 +135,58 @@ def read(path: str) -> bytes:
         return f.read()
 
 
-def scan_file(path: str, needles: list[bytes]) -> dict[str, int]:
-    raw = read(path)
-    found = findings_in(raw, needles)
-    if path.endswith(".gz"):
+GZIP_MAGIC = bytes([0x1F, 0x8B])
+ZIP_MAGIC = b"PK" + bytes([3, 4])
+MAX_DEPTH = 5
+# A long run of base64 inside a text file (e.g. Playwright's HTML report embeds
+# `data:application/zip;base64,...`). Decoded and scanned like any other file.
+B64_BLOB = re.compile(rb"[A-Za-z0-9+/]{120,}={0,2}")
+
+
+def children_of(data: bytes) -> list[bytes]:
+    """Payloads hidden inside `data`: gzip, zip entries and base64 blobs."""
+    out: list[bytes] = []
+    if data.startswith(GZIP_MAGIC):
         try:
-            for k, v in findings_in(gzip.decompress(raw), needles).items():
-                found[k] = found.get(k, 0) + v
+            out.append(gzip.decompress(data))
         except (OSError, EOFError):
             pass
-    if path.endswith(".zip") or raw[:2] == b"PK":
+    if data.startswith(ZIP_MAGIC):
         try:
-            with zipfile.ZipFile(io.BytesIO(raw)) as z:
-                for info in z.infolist():
-                    for k, v in findings_in(z.read(info), needles).items():
-                        found[k] = found.get(k, 0) + v
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                out.extend(z.read(i) for i in z.infolist())
         except (zipfile.BadZipFile, NotImplementedError, RuntimeError):
             pass
+    if bytes([0]) not in data[:4096]:  # looks like text: look for embedded base64
+        for m in B64_BLOB.finditer(data):
+            blob = m.group()
+            try:
+                decoded = base64.b64decode(blob + b"=" * (-len(blob) % 4))
+            except ValueError:
+                continue
+            if len(decoded) >= 64:
+                out.append(decoded)
+    return out
+
+
+def scan_data(data: bytes, needles: list[bytes], depth: int = 0) -> dict[str, int]:
+    found = findings_in(data, needles)
+    if depth < MAX_DEPTH:
+        for child in children_of(data):
+            for k, v in scan_data(child, needles, depth + 1).items():
+                found[k] = found.get(k, 0) + v
     return found
+
+
+def scan_file(path: str, needles: list[bytes]) -> dict[str, int]:
+    return scan_data(read(path), needles)
 
 
 def redact_file(path: str, needles: list[bytes]) -> bool:
     raw = read(path)
-    if path.endswith(".zip"):
+    if raw.startswith(ZIP_MAGIC):
         return False
-    if path.endswith(".gz"):
+    if raw.startswith(GZIP_MAGIC):
         try:
             inner = gzip.decompress(raw)
         except (OSError, EOFError):

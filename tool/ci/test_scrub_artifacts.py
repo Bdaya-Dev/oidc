@@ -1,22 +1,32 @@
 """Self-test for scrub_artifacts.py. Uses a made-up token, never a real one.
 
 Run: python3 -m unittest tool/ci/test_scrub_artifacts.py
+Each test must fail when the behavior it covers is broken:
+tool/ci/mutation_check_scrub.py breaks the script on purpose, one behavior at
+a time, and requires this suite to go red for every mutant.
 """
 
 import base64
 import gzip
+import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.parse
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "scrub_artifacts.py")
-FAKE = "tok_" + "Qx7/Zp+9Lm2Rt0aVb3Nc5Hd8Fg1Jk4Ws6Ye+Uo/Iq" * 2 + "=="
+# Contains "/", "+" and "=" so the percent-encoded and JSON-escaped forms differ
+# from the raw one.
+FAKE = ("tok_" + "Qx7/Zp+9Lm2Rt0aVb3Nc5Hd8Fg1Jk4Ws6Ye+Uo/Iq" * 2 + "==")
+NAME = "OIDC_CONFORMANCE_TOKEN"
 
 
-def run(path: str, *extra: str, token: str = FAKE):
+def run(path, *extra, token=FAKE):
     env = dict(os.environ, OIDC_CONFORMANCE_TOKEN=token)
     return subprocess.run(
         [sys.executable, SCRIPT, *extra, path],
@@ -24,76 +34,177 @@ def run(path: str, *extra: str, token: str = FAKE):
     )
 
 
-def b64(s: str) -> str:
-    return base64.b64encode(s.encode()).decode()
+def b64(data):
+    if isinstance(data, str):
+        data = data.encode()
+    return base64.b64encode(data).decode()
+
+
+def make_zip(members):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in members.items():
+            z.writestr(name, data)
+    return buf.getvalue()
 
 
 class ScrubTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
 
-    def write(self, name: str, data: bytes) -> str:
+    def write(self, name, data):
         p = os.path.join(self.dir, name)
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "wb") as f:
-            f.write(data)
+            f.write(data if isinstance(data, bytes) else data.encode())
         return p
 
-    def content(self, p: str) -> bytes:
+    def content(self, p):
         with open(p, "rb") as f:
             return f.read()
 
+    def assertGuardFails(self, p, **kw):
+        r = run(p, "--check-only", **kw)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn(FAKE, r.stdout + r.stderr)
+
+    def assertGuardPasses(self, p, **kw):
+        r = run(p, "--check-only", **kw)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    # --- redaction of the forms seen in real logs -------------------------
+
     def test_redacts_every_form_and_guard_passes(self):
-        entry = b64(f"OIDC_CONFORMANCE_TOKEN={FAKE}")
+        entry = b64(f"{NAME}={FAKE}")
         other = b64("CI=true")
         text = (
             f"$ ./gradlew assembleDebug -Pdart-defines={other},{entry},{other}\n"
-            f"flutter run --dart-define=OIDC_CONFORMANCE_TOKEN={FAKE}\n"
+            f"flutter run --dart-define={NAME}={FAKE}\n"
             f"raw {FAKE} again\n"
-            f"embedded x{b64(FAKE)}y and OIDC_CONFORMANCE_TOKEN=\n"
+            f"embedded x{b64(FAKE)}y and {NAME}=\n"
         )
-        p = self.write("sub/patrol.log", text.encode())
+        p = self.write("sub/patrol.log", text)
         r = run(self.dir)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = self.content(p).decode()
         for needle in (FAKE, entry, b64(FAKE), "T0lEQ19DT05GT1JNQU5DRV9UT0tFTj0"):
             self.assertNotIn(needle, out)
         self.assertIn("-Pdart-defines=[REDACTED]", out)
+        self.assertIn(f"{NAME}=[REDACTED]", out)
         self.assertNotIn(FAKE, r.stdout + r.stderr)
 
-    def test_base64_at_every_alignment(self):
-        for pad in ("", "a", "ab"):
-            entry = b64(pad + f"OIDC_CONFORMANCE_TOKEN={FAKE}")
-            p = self.write(f"a{len(pad)}.log", f"x {entry} y".encode())
-            self.assertEqual(run(p).returncode, 0)
-            self.assertNotIn(FAKE.encode(), self.content(p))
-            self.assertNotIn(b"T0lEQ19", self.content(p))
+    # --- alignment: each of the three base64 alignments, on its own -------
+
+    def test_token_base64_at_each_alignment_is_found(self):
+        # The token alone (no variable name beside it), shifted by 0, 1 and 2
+        # bytes. Only the token's own base64 needles can catch these.
+        for pad in (0, 1, 2):
+            with self.subTest(pad=pad):
+                encoded = b64(b"x" * pad + FAKE.encode() + b"tail")
+                p = self.write(f"tok{pad}.log", f"before {encoded} after")
+                self.assertGuardFails(p)
+
+    def test_token_base64_at_each_alignment_is_redacted(self):
+        for pad in (0, 1, 2):
+            with self.subTest(pad=pad):
+                encoded = b64(b"x" * pad + FAKE.encode() + b"tail")
+                p = self.write(f"red{pad}.log", f"before {encoded} after")
+                self.assertEqual(run(p).returncode, 0)
+                self.assertGuardPasses(p)
+                self.assertNotIn(encoded.encode(), self.content(p))
+
+    def test_name_base64_at_each_alignment_is_found(self):
+        # The variable name's base64 alone, with the token env empty: the guard
+        # must not depend on knowing the token.
+        for pad in (0, 1, 2):
+            with self.subTest(pad=pad):
+                encoded = b64(b"x" * pad + f"{NAME}=".encode() + b"tail")
+                p = self.write(f"name{pad}.log", f"a {encoded} b")
+                self.assertGuardFails(p, token="")
+
+    # --- other encodings --------------------------------------------------
+
+    def test_percent_encoded_in_both_cases_and_json_escaped_slash(self):
+        upper = urllib.parse.quote(FAKE, safe="")
+        variants = {
+            "upper": upper,
+            "lower": re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), upper),
+            "json": FAKE.replace("/", chr(92) + "/"),
+        }
+        for label, text in variants.items():
+            with self.subTest(form=label):
+                p = self.write(f"{label}.log", f"x {text} y")
+                self.assertGuardFails(p)
+
+    def test_name_followed_by_a_value_fails_even_without_a_token(self):
+        p = self.write("y.log", f"{NAME}=somethingelse")
+        self.assertGuardFails(p, token="")
+
+    # --- containers: gzip, zip, base64 blobs in text ----------------------
 
     def test_gzip_is_redacted_and_still_valid(self):
         p = self.write("runner.log.gz", gzip.compress(f"a {FAKE} b".encode()))
         self.assertEqual(run(p).returncode, 0)
         self.assertNotIn(FAKE.encode(), gzip.decompress(self.content(p)))
 
-    def test_guard_fails_when_redaction_is_skipped(self):
-        p = self.write("x.log", f"leak {FAKE}".encode())
-        r = run(p, "--check-only")
-        self.assertEqual(r.returncode, 1)
-        self.assertNotIn(FAKE, r.stdout + r.stderr)
+    def test_gzip_without_a_gz_suffix_is_inspected(self):
+        p = self.write("runner.dat", gzip.compress(f"a {FAKE} b".encode()))
+        self.assertGuardFails(p)
 
-    def test_guard_fails_on_name_with_value_even_without_token_env(self):
-        p = self.write("y.log", b"OIDC_CONFORMANCE_TOKEN=somethingelse")
-        r = run(p, "--check-only", token="")
-        self.assertEqual(r.returncode, 1)
+    def test_token_inside_a_zip_fails_the_guard(self):
+        p = self.write("logs.zip", make_zip({"a.txt": f"x {FAKE} y"}))
+        self.assertGuardFails(p)
+        # redaction cannot rewrite a zip, so the normal mode fails too
+        self.assertEqual(run(p).returncode, 1)
+
+    def test_clean_zip_passes(self):
+        p = self.write("clean.zip", make_zip({"a.txt": "nothing here"}))
+        self.assertGuardPasses(p)
+
+    def test_gzip_inside_a_zip_is_inspected(self):
+        inner = gzip.compress(f"x {FAKE} y".encode())
+        p = self.write("nested.zip", make_zip({"a.log.gz": inner}))
+        self.assertGuardFails(p)
+
+    def test_zip_embedded_as_base64_in_html_is_inspected(self):
+        # Playwright's HTML report embeds its trace data as
+        # data:application/zip;base64,... (D1).
+        blob = b64(make_zip({"report.json": f"secret {FAKE}"}))
+        html = f'<html><script>var d="data:application/zip;base64,{blob}";</script></html>'
+        p = self.write("playwright-report/index.html", html)
+        self.assertGuardFails(p)
+
+    def test_clean_zip_embedded_in_html_passes(self):
+        blob = b64(make_zip({"report.json": "just test names " * 40}))
+        html = f'<html><script>var d="data:application/zip;base64,{blob}";</script></html>'
+        p = self.write("playwright-report/index.html", html)
+        self.assertGuardPasses(p)
+
+    def test_gzip_embedded_as_base64_in_html_is_inspected(self):
+        blob = b64(gzip.compress(f"{os.urandom(48).hex()} payload {FAKE}".encode()))
+        p = self.write("r.html", f"<pre>{blob}</pre>")
+        self.assertGuardFails(p)
+
+    def test_base64_blob_nested_two_levels_is_inspected(self):
+        inner = b64(make_zip({"a": f"x {FAKE}"}))
+        outer = b64(make_zip({"b.txt": f"data:application/zip;base64,{inner}"}))
+        p = self.write("deep.html", f"<i>{outer}</i>")
+        self.assertGuardFails(p)
+
+    # --- plain files ------------------------------------------------------
+
+    def test_guard_fails_when_redaction_is_skipped(self):
+        p = self.write("x.log", f"leak {FAKE}")
+        self.assertGuardFails(p)
 
     def test_clean_file_passes_and_is_untouched(self):
-        body = b"nothing to see; OIDC_CONFORMANCE_TOKEN=[REDACTED]\n"
+        body = f"nothing to see; {NAME}=[REDACTED]\n".encode()
         p = self.write("z.log", body)
-        self.assertEqual(run(p, "--check-only").returncode, 0)
+        self.assertGuardPasses(p)
         self.assertEqual(self.content(p), body)
 
-    def test_binary_file_with_token_fails_the_guard(self):
+    def test_binary_file_with_token_is_redacted(self):
         p = self.write("shot.png", b"\x89PNG\r\n" + FAKE.encode() + b"\x00\x01")
-        # Redaction rewrites bytes in place, then the guard passes.
         self.assertEqual(run(p).returncode, 0)
         self.assertNotIn(FAKE.encode(), self.content(p))
 

@@ -1,0 +1,91 @@
+"""Proves test_scrub_artifacts.py is load-bearing.
+
+Breaks scrub_artifacts.py on purpose, one behavior at a time, in a temporary
+copy, and requires the test suite to go red for every mutant. A mutant that
+leaves the suite green means a test that cannot fail (D3 in the #529 review).
+
+Run: python3 tool/ci/mutation_check_scrub.py
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# (label, exact text in scrub_artifacts.py, replacement)
+MUTANTS = [
+    ("only one base64 alignment", "for k in range(3):", "for k in range(1):"),
+    ("zip entries are not scanned",
+     "    if data.startswith(ZIP_MAGIC):\n        try:\n            with zipfile",
+     "    if False:\n        try:\n            with zipfile"),
+    ("gzip data is not scanned",
+     "    if data.startswith(GZIP_MAGIC):\n        try:\n            out.append",
+     "    if False:\n        try:\n            out.append"),
+    ("embedded base64 blobs are not decoded",
+     "    if bytes([0]) not in data[:4096]:", "    if False:"),
+    ("nested containers are not followed", "if depth < MAX_DEPTH:", "if depth < 0:"),
+    ("blobs shorter than the real ones are skipped", "{120,}", "{100000,}"),
+    ("lowercase percent-encoding is not searched",
+     "        needles.append(re.sub(", "        pass  # needles.append(re.sub("),
+    ("JSON-escaped slashes are not searched",
+     "        needles.append(token.replace(b\"/\", bytes([92, 47])))",
+     "        pass"),
+    ("base64 of the variable name is not flagged",
+     "n = sum(data.count(b) for b in NAME_B64)", "n = 0"),
+    ("NAME=<non-mask> is not flagged",
+     "n = len(LITERAL_BAD.findall(data))", "n = 0"),
+    ("-Pdart-defines is not redacted",
+     "data = DEFINES.sub(b\"-Pdart-defines=\" + MASK, data)", "pass"),
+    ("the raw token is not replaced",
+     "    for needle in needles:\n        data = data.replace(needle, MASK)",
+     "    for needle in []:\n        data = data.replace(needle, MASK)"),
+    ("gzip is not recompressed after redaction",
+     "    if raw.startswith(GZIP_MAGIC):\n        try:\n            inner",
+     "    if False:\n        try:\n            inner"),
+]
+
+
+def run_tests(workdir):
+    return subprocess.run(
+        [sys.executable, "-m", "unittest", "test_scrub_artifacts.py"],
+        cwd=workdir, capture_output=True, text=True,
+    ).returncode
+
+
+def main():
+    source = open(os.path.join(HERE, "scrub_artifacts.py"), encoding="utf-8").read()
+    survivors = []
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copy(os.path.join(HERE, "test_scrub_artifacts.py"), tmp)
+        script = os.path.join(tmp, "scrub_artifacts.py")
+
+        with open(script, "w", encoding="utf-8", newline="") as f:
+            f.write(source)
+        if run_tests(tmp) != 0:
+            print("the unmutated suite is not green; fix that first")
+            return 2
+
+        for label, old, new in MUTANTS:
+            if source.count(old) < 1:
+                print(f"STALE   {label}: the text to mutate is gone")
+                survivors.append(label)
+                continue
+            with open(script, "w", encoding="utf-8", newline="") as f:
+                f.write(source.replace(old, new, 1))
+            if run_tests(tmp) == 0:
+                print(f"SURVIVED {label}")
+                survivors.append(label)
+            else:
+                print(f"killed   {label}")
+    if survivors:
+        print(f"{len(survivors)} mutant(s) survived or went stale")
+        return 1
+    print(f"all {len(MUTANTS)} mutants killed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
