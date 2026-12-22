@@ -42,9 +42,16 @@ end
 
 post_install do |installer|
   installer.pods_project.targets.each do |target|
-    # Also lifts pods that declare less than iOS 15 (patrol_plus says 13)
-    # to the platform above: podhelper drops their own target so they inherit
-    # the Pods project's (Flutter 3.47 and 3.50).
     flutter_additional_ios_build_settings(target)
+
+    # Lift pods that declare less than iOS 15 (patrol_plus says 13): Xcode 27
+    # refuses to build them. Flutter 3.47+'s podhelper already does this, but
+    # 3.41's (the workspace minimum) only lifts pods below iOS 13.
+    target.build_configurations.each do |config|
+      target_version = config.build_settings['IPHONEOS_DEPLOYMENT_TARGET']
+      if target_version && target_version.to_f < 15.0
+        config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
+      end
+    end
   end
 end
