@@ -787,6 +787,14 @@ void main() {
         await first.dispose();
         expect(capturedState, isNotNull);
 
+        // The flow's PKCE verifier is stored apart from the state; it must not
+        // outlive the flow either.
+        await store.setStateCodeVerifier(
+          state: capturedState!,
+          codeVerifier: 'verifier-507',
+        );
+        expect(await store.getStateCodeVerifier(capturedState!), isNotNull);
+
         // The redirect page loads: init() surfaces the error once...
         final second = _make(
           client: client,
@@ -799,6 +807,7 @@ void main() {
         // ...and removed it with its state, so nothing is left to throw again.
         expect(await store.getStateResponseData(capturedState!), isNull);
         expect(await store.getStateData(capturedState!), isNull);
+        expect(await store.getStateCodeVerifier(capturedState!), isNull);
         final third = _make(client: client, store: store, settings: settings());
         await third.init();
         expect(third.currentUser, isNull);
