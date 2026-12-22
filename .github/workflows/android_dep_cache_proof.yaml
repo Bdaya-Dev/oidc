@@ -1,5 +1,5 @@
 # TEMPORARY experiment, never merged: proves the Android dependency cache.
-# Push 1 is cold (the basic legs resolve and save), push 2 must restore on every
+# (Warm run.) Push 1 is cold (the basic legs resolve and save), push 2 must restore on every
 # leg and download nothing. Runs only on pushes to exp/** that touch this file.
 name: Android dep cache proof
 
