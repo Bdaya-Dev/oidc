@@ -1903,9 +1903,14 @@ jobs:
           # tool/run_tallied.sh fails the step unless each file's run provably
           # completed. `flutter test` exits 0 when it is killed, so its status
           # alone let a stuck run pass (run 51112676229). The minimums are the
-          # tests each file declares: app_test runs 13 (most skip on macOS), or
-          # its one smoke test when the conformance token is absent (Dependabot).
-          if [ -n "$OIDC_CONFORMANCE_TOKEN" ]; then APP_MIN=13; else APP_MIN=1; fi
+          # tests each file registers: with the conformance token, app_test has
+          # 14 (most skip on macOS) and desktop_shared_port_test 4; without it
+          # (Dependabot, forks) each registers a single smoke/placeholder test.
+          if [ -n "$OIDC_CONFORMANCE_TOKEN" ]; then
+            APP_MIN=14 SHARED_MIN=4
+          else
+            APP_MIN=1 SHARED_MIN=1
+          fi
           REPORTS=build/test-reports
 
           # Work around flaky desktop integration test runs when executing
@@ -1927,7 +1932,7 @@ jobs:
           # Several managers sharing one fixed loopback port, through the
           # opt-in OidcAppleNavigationMode.loopbackSystemBrowser (the default
           # mode never touches the loopback listener).
-          bash tool/run_tallied.sh json 4 "$REPORTS/macos-shared-port.json" -- \
+          bash tool/run_tallied.sh json "$SHARED_MIN" "$REPORTS/macos-shared-port.json" -- \
             flutter test integration_test/desktop_shared_port_test.dart \
             --coverage --branch-coverage --coverage-package "^(oidc|jose_plus|x509_plus|crypto_keys_plus)" \
             -d macos --coverage-path coverage/macos-shared-port-coverage.info \
