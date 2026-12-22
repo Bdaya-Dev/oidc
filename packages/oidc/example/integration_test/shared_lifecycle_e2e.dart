@@ -20,6 +20,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
 import 'package:oidc_example/app_state.dart' as app_state;
@@ -549,6 +550,112 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           ? LifecycleOutcome.passed(name, 'B signed in, verdict $v')
           : LifecycleOutcome.failed(name, problems.join('; '));
     });
+
+    // L9 (#518): a flow cancelled before its browser sheet is up, on the iOS
+    // path where the cancel cap runs out first. The debug-only test hook sets
+    // the cap to 0, so the cancel lands before the sheet and the sheet shows
+    // up late. The next flow must still sign in. The scenario fails unless A's
+    // native events prove the path was taken (the cap expired, the late sheet
+    // was seen).
+    await scenario(
+      'cancel before the sheet is up, then the next flow signs in',
+      () async {
+        const name =
+            'cancel before the sheet is up, then the next flow signs in';
+        if (platform != 'ios') {
+          return const LifecycleOutcome.skipped(
+            name,
+            'only iOS observes sheets and has the late-sheet path',
+          );
+        }
+        const hooks = MethodChannel('dev.bdaya.oidc_darwin/test_hooks');
+        try {
+          await hooks.invokeMethod<void>('setDeferredCancelMaxMs', 0);
+        } on MissingPluginException {
+          return const LifecycleOutcome.failed(
+            name,
+            'test hook missing: the iOS host is not a debug build',
+          );
+        }
+        try {
+          final (a, override) = await holdOpenManager(
+            'lifecycle-early-cancel-a',
+            options: conformanceOptionsWithFlowTimeout(120),
+          );
+          final live = await readyInstance();
+          final b = await newManager('lifecycle-early-cancel-b', live.issuer);
+          final codes = <String>[];
+          final subs = [
+            for (final m in [a, b])
+              m.events().listen((e) {
+                if (e is OidcBrowserNativeWarningEvent) {
+                  codes.add('${e.flowId}:${e.code}');
+                }
+              }),
+          ];
+          eventSubs.addAll(subs);
+          final opened = Completer<void>();
+          eventSubs.add(
+            a.events().listen((e) {
+              if (e is OidcBrowserOpenedEvent && !opened.isCompleted) {
+                opened.complete();
+              }
+            }),
+          );
+          final aLogin = a.loginAuthorizationCodeFlow(
+            discoveryDocumentOverride: override,
+          );
+          unawaited(aLogin.then<OidcUser?>((_) => null, onError: (_) => null));
+          final problems = <String>[];
+          // Cancel as soon as A's session was started: its sheet is not up yet.
+          try {
+            await opened.future.timeout(const Duration(seconds: 60));
+          } on TimeoutException {
+            problems.add('A never reported its browser as opened');
+          }
+          await a.cancelInteraction();
+          OidcUser? aUser;
+          try {
+            aUser = await aLogin.timeout(_promptBound);
+          } on Object catch (e) {
+            problems.add('A threw $e instead of returning null');
+          }
+          if (aUser != null) problems.add('A still logged in');
+          OidcUser? bUser;
+          try {
+            bUser = await b.loginAuthorizationCodeFlow().timeout(_flowBound);
+          } on Object catch (e) {
+            problems.add('NEXT FLOW: the next flow did not sign in: $e');
+          }
+          if (bUser == null) problems.add('NEXT FLOW: got no user');
+          if (plan.logsOut && bUser != null) {
+            await b.logout().timeout(_flowBound);
+          }
+          final v = await verdictOf(live.id);
+          if (!accepted(v)) problems.add('next instance verdict $v');
+          print('[lifecycle] L9 native warning events: $codes');
+          bool saw(String code) => codes.any((c) => c.endsWith(':$code'));
+          if (!saw('deferredCancelExpired')) {
+            problems.add(
+              'LATE PATH: the cancel cap did not expire before the sheet: '
+              '$codes',
+            );
+          }
+          if (!saw('sheetSeen')) {
+            problems.add('LATE PATH: the late sheet was never seen: $codes');
+          }
+          return problems.isEmpty
+              ? LifecycleOutcome.passed(
+                  name,
+                  'late path reached, next flow signed in, '
+                  'verdict $v, events $codes',
+                )
+              : LifecycleOutcome.failed(name, problems.join('; '));
+        } finally {
+          await hooks.invokeMethod<void>('setDeferredCancelMaxMs');
+        }
+      },
+    );
   } finally {
     for (final sub in eventSubs) {
       await sub.cancel();

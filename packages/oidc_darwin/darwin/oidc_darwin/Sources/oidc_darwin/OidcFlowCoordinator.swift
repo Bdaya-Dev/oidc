@@ -164,7 +164,7 @@ final class OidcFlowCoordinator {
   private let probe: PresentationProbe
   private let scheduler: Scheduler
   private let events: EventSink
-  private let config: CoordinatorConfig
+  private var config: CoordinatorConfig
 
   private var counter = 0
   private var active: Active?
@@ -227,6 +227,12 @@ final class OidcFlowCoordinator {
       q.req.reply(.failure(.cancelled))
     }
     if let a = active { cancelActive(a, reason: .cancelled) }
+  }
+
+  /// Test-only knob (the debug channel in OidcPlugin): a cap of 0 makes any
+  /// cancel that lands before the sheet is seen expire at the first poll.
+  func setDeferredCancelMaxMsForTesting(_ ms: Int?) {
+    config.deferredCancelMaxMs = ms ?? CoordinatorConfig.default.deferredCancelMaxMs
   }
 
   func teardown() {
