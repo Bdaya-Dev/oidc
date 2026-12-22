@@ -86,9 +86,11 @@ jobs:
   # step has its own bound, and tool/ci/run_vm_tests.sh bounds every package.
   # History: run 37486189186's unit_core (beta) hung 85+ minutes after a
   # "Connection reset by peer" on a package's VM-service websocket, and run
-  # 50746971837 hit its 10-minute bound the same way, because melos's exec
-  # wrapper never returned after every package had finished. Running the
-  # packages through a plain per-package-timeout loop removes that wrapper.
+  # 50746971837 hit its 10-minute bound the same way. The `dart test` process
+  # itself never exited: the suite that failed to load left its isolate
+  # running. tool/ci/run_vm_tests.sh now runs `dart --no-dds test`, which
+  # removes the cause of the dropped websocket (see the comment there), and
+  # bounds each package with its own timeout.
   unit_core:
     name: unit_core (${{ matrix.sdk }}, ${{ matrix.group }})
     runs-on: ubuntu-latest
@@ -147,10 +149,9 @@ jobs:
       - name: "[Verify step] Artifact scrubber self-test"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: python3 -m unittest tool/ci/test_scrub_artifacts.py
-      # A plain loop with a per-package `timeout`, not `melos exec`: a dropped
-      # VM-service websocket used to leave melos's exec wrapper hanging until
-      # the step bound after every package had finished, hiding the other
-      # results. The script records every package's exit code and fails at the
+      # A plain loop with a per-package `timeout`, not `melos exec`: a package
+      # whose `dart test` never exits used to hold the whole step until its
+      # bound, hiding the other results. The script records every package's exit code and fails at the
       # end naming the packages that failed. It also prints per-package wall
       # time and the peak memory over the run.
       - name: "[Verify step] Test Dart packages [VM]"
