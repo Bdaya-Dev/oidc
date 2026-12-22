@@ -31,6 +31,9 @@ workspace:
   - packages/oidc_windows
 dev_dependencies:
   melos: ^7.1.1
+  # For the self-tests of the repository's CI tools in tool/ci/, run from the
+  # root with `dart test tool/ci`.
+  test: ^1.25.2
 
 dependency_overrides:
   matcher: 0.12.18
