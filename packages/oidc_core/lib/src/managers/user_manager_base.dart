@@ -1130,8 +1130,13 @@ abstract class OidcUserManagerBase {
     required OidcProviderMetadata metadata,
     required Map<String, dynamic> prep,
   }) async {
+    // Only the authorization step is inside this `try`: RFC 9207 `iss` is a
+    // parameter of AUTHORIZATION responses (including their error responses),
+    // so the mix-up check in the `catch` must never see an error from the
+    // token endpoint, whose responses carry no `iss`.
+    final OidcAuthorizeResponse? response;
     try {
-      final response = await (settings.hooks?.authorization).execute(
+      response = await (settings.hooks?.authorization).execute(
         defaultExecution: (request) {
           return getAuthorizationResponse(
             request.metadata,
@@ -1146,20 +1151,6 @@ abstract class OidcUserManagerBase {
           options: options,
           preparationResult: prep,
         ),
-      );
-      if (response == null) {
-        return null;
-      }
-      final state = response.state;
-
-      //since we already have a response, remove it from the store.
-      if (state != null) {
-        await store.setStateResponseData(state: state, stateData: null);
-      }
-      return await handleSuccessfulAuthResponse(
-        response: response,
-        grantType: grantType,
-        metadata: metadata,
       );
     } on OidcException catch (e) {
       //failed to authorize.
@@ -1203,6 +1194,22 @@ abstract class OidcUserManagerBase {
       }
       rethrow;
     }
+    if (response == null) {
+      return null;
+    }
+    final state = response.state;
+
+    //since we already have a response, remove it from the store.
+    if (state != null) {
+      await store.setStateResponseData(state: state, stateData: null);
+    }
+    // The token exchange happens outside the try above, so a token endpoint
+    // error propagates unchanged.
+    return handleSuccessfulAuthResponse(
+      response: response,
+      grantType: grantType,
+      metadata: metadata,
+    );
   }
 
   /// Logs the user in with the Hybrid flow (OpenID Connect Core §3.3).
