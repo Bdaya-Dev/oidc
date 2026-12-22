@@ -304,7 +304,7 @@ parts:
       - libjsoncpp-dev
 ```
 
-You also need a keyring service: `gnome-keyring` on GNOME, `ksecretsservice` on KDE, or a lightweight provider such as [secret-service](https://github.com/yousefvand/secret-service).
+You also need a keyring service: `gnome-keyring` on GNOME, `ksecretsservice` on KDE, or a lightweight provider such as [secret-service](https://github.com/yousefvand/secret-service). On a headless machine the keyring also has to exist before the app starts; the [store page](oidc_default_store.md) has a recipe that seeds one.
 
 Windows needs no extra setup.
 

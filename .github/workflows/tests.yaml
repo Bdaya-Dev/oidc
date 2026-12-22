@@ -1815,25 +1815,24 @@ jobs:
           # Linux talks to the Secret Service over D-Bus (libsecret) and throws
           # instead of falling back to plaintext. A CI runner has no session bus
           # or keyring, so run everything inside a private D-Bus session (under
-          # the virtual display) with gnome-keyring started and unlocked.
+          # the virtual display) with gnome-keyring running and unlocked.
           #
-          # gnome-keyring 50 (Ubuntu 26.04) no longer creates a keyring by itself:
-          # the first write opens a GCR "choose a password" dialog, and with no
-          # display and nobody to answer it, libsecret fails with "Object does not
-          # exist at path /org/freedesktop/secrets/collection/login". So the
-          # script below answers the dialog by pressing Return (empty password,
-          # then confirm "store unencrypted") while a probe write creates the keyring.
+          # gnome-keyring 50 (Ubuntu 26.04) does not create a keyring on --unlock:
+          # the first write opens a graphical "choose a password" prompt, which
+          # cannot work on a headless runner (libsecret then fails with "Object
+          # does not exist at path /org/freedesktop/secrets/collection/login").
+          # So seed an unencrypted login keyring and mark it the default before
+          # the daemon starts; the daemon then loads it and needs no prompt.
           cat > "$RUNNER_TEMP/run_patrol_in_keyring.sh" <<'KEYRING_EOF'
           set -eo pipefail
+          mkdir -p ~/.local/share/keyrings
+          chmod 700 ~/.local/share/keyrings
+          printf '[keyring]\ndisplay-name=login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' > ~/.local/share/keyrings/login.keyring
+          printf login > ~/.local/share/keyrings/default
+          chmod 600 ~/.local/share/keyrings/login.keyring ~/.local/share/keyrings/default
           eval "$(printf '' | gnome-keyring-daemon --unlock --components=secrets)"
           export GNOME_KEYRING_CONTROL SSH_AUTH_SOCK
-          printf 'ci-probe' | timeout 60 secret-tool store --label=oidc-ci-probe oidc-ci probe &
-          store_pid=$!
-          while kill -0 "$store_pid" 2>/dev/null; do
-            sleep 1
-            xdotool key Return || true
-          done
-          wait "$store_pid"
+          printf 'ci-probe' | timeout 30 secret-tool store --label=oidc-ci-probe oidc-ci probe
           test "$(secret-tool lookup oidc-ci probe)" = ci-probe
           echo "Secret Service reachable: tokens will be stored with OidcDefaultStore.secure()"
           exec patrol_plus test \

@@ -58,7 +58,18 @@ Other constructor options (all three constructors):
     ```
 
     The legacy keychain is still encrypted and per-app, but it doesn't give you the data protection class guarantees. Prefer the default for a signed release build.
-- **Linux**: needs `libsecret` and a running, unlocked keyring daemon such as `gnome-keyring`. A headless machine has neither, so start a D-Bus session and unlock the keyring first (the example's CI job does exactly this).
+- **Linux**: needs `libsecret` and a running, unlocked keyring daemon such as `gnome-keyring`, with a default keyring that already exists. A desktop session sets that up at login. On a headless machine (CI, a container, a server) nothing does, and `gnome-keyring` 50 won't create one for you: unlocking an absent keyring does nothing, and the first write opens a graphical password prompt that can't be answered. Seed an unencrypted login keyring before starting the daemon, inside a D-Bus session:
+
+    ```sh
+    mkdir -p ~/.local/share/keyrings && chmod 700 ~/.local/share/keyrings
+    printf '[keyring]\ndisplay-name=login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' > ~/.local/share/keyrings/login.keyring
+    printf login > ~/.local/share/keyrings/default
+    chmod 600 ~/.local/share/keyrings/*
+    eval "$(printf '' | gnome-keyring-daemon --unlock --components=secrets)"
+    export GNOME_KEYRING_CONTROL
+    ```
+
+    Run that and your app under `dbus-run-session`. The keyring file is unencrypted, so the Secret Service only protects tokens from other users and processes, not from anyone who can read that home directory. The example's CI job uses this recipe.
 - **Windows**: no extra setup.
 
 ### Web
