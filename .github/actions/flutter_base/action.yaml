@@ -21,8 +21,8 @@ runs:
     # jobs, floating "stable" for the unit jobs) cost 3.9 GB. >=3.41 is
     # required: the SwiftPM (FlutterFramework) plugin layout in oidc_darwin
     # needs Flutter 3.41+ / Dart 3.11+. To bump it, change STABLE_FLUTTER_VERSION
-    # here and the flutter-version in pana.yaml, deploy_firebase.yaml and
-    # firebase_preview.yaml; tool/ci/check_flutter_pin.sh fails if they differ.
+    # here and the flutter-version in pana.yaml, deploy_firebase.yaml,
+    # firebase_preview.yaml and release-*.yml; tool/ci/check_flutter_pin.py fails if they differ.
     - name: Resolve Flutter version
       id: flutter_version
       shell: bash

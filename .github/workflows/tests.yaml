@@ -146,7 +146,13 @@ jobs:
           fi
       - name: "[Verify step] One stable Flutter version everywhere"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: bash tool/ci/check_flutter_pin.sh
+        run: python3 tool/ci/check_flutter_pin.py
+      # Applies 24 regressions to a copy (a stale pin, a new .yml without a
+      # version, a default set back to 3.47.6, ...) and requires the guard to
+      # fail on each, so the guard cannot quietly stop guarding.
+      - name: "[Verify step] Flutter pin guard mutation check"
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: python3 tool/ci/mutation_check_flutter_pin.py
       - name: "[Verify step] Artifact scrubber self-test"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: python3 -m unittest tool/ci/test_scrub_artifacts.py
