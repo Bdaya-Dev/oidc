@@ -1,5 +1,5 @@
 ---
-description: "Which OpenID Connect RP conformance profiles oidc is certified for, and what `main` passes in the conformance suite."
+description: "Which OpenID Connect RP conformance profiles oidc is certified for, and what main passes in the conformance suite."
 ---
 
 # Certification and conformance results
