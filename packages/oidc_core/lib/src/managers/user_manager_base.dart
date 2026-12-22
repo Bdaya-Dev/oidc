@@ -5741,15 +5741,42 @@ abstract class OidcUserManagerBase {
             // removed with its state, so it cannot make every later init()
             // throw until clearUnusedStates() ages it out. The success path
             // gets the same cleanup from handleSuccessfulAuthResponse.
-            await store.setStateResponseData(
-              state: entry.key,
-              stateData: null,
+            //
+            // A storage failure here must not replace the original error, and
+            // the state key (the one the stale sweep enumerates) goes last so
+            // a failed delete leaves something to retry from.
+            var dependentsRemoved = true;
+            Future<void> cleanUp(Future<void> Function() step) async {
+              try {
+                await step();
+              } on Object catch (cleanupError, cleanupStack) {
+                dependentsRemoved = false;
+                logger.warning(
+                  'Failed to clean up the stored authorization response for '
+                  'state ${entry.key}; it is left for the stale-state sweep.',
+                  cleanupError,
+                  cleanupStack,
+                );
+              }
+            }
+
+            await cleanUp(
+              () => store.setStateResponseData(
+                state: entry.key,
+                stateData: null,
+              ),
             );
-            await store.setStateData(state: entry.key, stateData: null);
-            await store.setStateCodeVerifier(
-              state: entry.key,
-              codeVerifier: null,
+            await cleanUp(
+              () => store.setStateCodeVerifier(
+                state: entry.key,
+                codeVerifier: null,
+              ),
             );
+            if (dependentsRemoved) {
+              await cleanUp(
+                () => store.setStateData(state: entry.key, stateData: null),
+              );
+            }
             rethrow;
           }
 

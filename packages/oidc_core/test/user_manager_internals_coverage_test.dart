@@ -179,6 +179,24 @@ _M _make({
       OidcUserManagerSettings(redirectUri: Uri.parse('com.example.app://cb')),
 )..onEndSessionOverride = onEndSession;
 
+/// A store whose [OidcStoreNamespace.secureTokens] removals fail while
+/// [failSecureRemove] is set: a locked keychain at cleanup time.
+class _SecureRemoveFailingStore extends OidcMemoryStore {
+  bool failSecureRemove = false;
+
+  @override
+  Future<void> removeMany(
+    OidcStoreNamespace namespace, {
+    required Set<String> keys,
+    String? managerId,
+  }) async {
+    if (failSecureRemove && namespace == OidcStoreNamespace.secureTokens) {
+      throw StateError('the keychain is locked');
+    }
+    return super.removeMany(namespace, keys: keys, managerId: managerId);
+  }
+}
+
 void main() {
   group('validateAndSaveUser + UserInfo', () {
     test('a matching-sub UserInfo response is merged into the user', () async {
@@ -812,6 +830,75 @@ void main() {
         await third.init();
         expect(third.currentUser, isNull);
         await third.dispose();
+      },
+    );
+  });
+
+  group('loadStateResult cleanup failures (#507 follow-ups)', () {
+    test(
+      'a failing cleanup delete keeps the original error and leaves the '
+      'state key in place so the cleanup stays retryable',
+      () async {
+        final store = _SecureRemoveFailingStore();
+        String? capturedState;
+        final client = MockClient((req) async => http.Response('{}', 404));
+        OidcUserManagerSettings settings() => OidcUserManagerSettings(
+          redirectUri: Uri.parse('com.example.app://cb'),
+          userInfoSettings: const OidcUserInfoSettings(
+            sendUserInfoRequest: false,
+          ),
+        );
+        final first = _make(
+          client: client,
+          store: store,
+          settings: settings(),
+          onAuthorize: (request) async {
+            capturedState = request.state;
+            await store.setStateResponseData(
+              state: request.state!,
+              stateData: Uri.parse('com.example.app://cb')
+                  .replace(
+                    queryParameters: {
+                      'error': 'temporarily_unavailable',
+                      'state': request.state,
+                      'iss': _issuer,
+                    },
+                  )
+                  .toString(),
+            );
+            return null;
+          },
+        );
+        await first.init();
+        await first.loginAuthorizationCodeFlow();
+        await first.dispose();
+        await store.setStateCodeVerifier(
+          state: capturedState!,
+          codeVerifier: 'verifier-507',
+        );
+
+        store.failSecureRemove = true;
+        final second = _make(
+          client: client,
+          store: store,
+          settings: settings(),
+        );
+        await expectLater(
+          second.init(),
+          throwsA(
+            isA<OidcException>().having(
+              (e) => e.errorResponse?.error,
+              'error',
+              'temporarily_unavailable',
+            ),
+          ),
+        );
+        await second.dispose();
+
+        // The verifier delete failed, so the state key (which the stale sweep
+        // enumerates) must still be there to retry from.
+        expect(await store.getStateData(capturedState!), isNotNull);
+        expect(await store.getStateResponseData(capturedState!), isNull);
       },
     );
   });
