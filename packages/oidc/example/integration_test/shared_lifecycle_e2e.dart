@@ -641,8 +641,23 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
               '$codes',
             );
           }
-          if (!saw('sheetSeen')) {
-            problems.add('LATE PATH: the late sheet was never seen: $codes');
+          // The late sheet must be A's own: B's sheet also emits sheetSeen, so
+          // match on the flow id of the flow whose cap expired.
+          final expired = codes.firstWhere(
+            (c) => c.endsWith(':deferredCancelExpired'),
+            orElse: () => '',
+          );
+          if (expired.isNotEmpty) {
+            final aFlowId = expired.substring(
+              0,
+              expired.length - ':deferredCancelExpired'.length,
+            );
+            if (!codes.contains('$aFlowId:sheetSeen')) {
+              problems.add(
+                'LATE PATH: the late sheet of flow $aFlowId was never seen: '
+                '$codes',
+              );
+            }
           }
           return problems.isEmpty
               ? LifecycleOutcome.passed(
