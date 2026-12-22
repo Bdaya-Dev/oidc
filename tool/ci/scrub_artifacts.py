@@ -9,7 +9,10 @@ argument, base64-encoded inside Gradle's `-Pdart-defines=<b64>,<b64>` (each
 entry is base64 of `NAME=VALUE`), and echoed by whatever prints the command.
 
 Usage:
-  scrub_artifacts.py [--check-only] PATH...
+  scrub_artifacts.py [--check-only] [--allow-empty] PATH...
+
+A path list that matches no file fails unless --allow-empty is given (for steps
+whose upload tolerates missing files).
 
 PATH may be a file, a directory (walked recursively, hidden files included) or
 a glob. The token is read from the OIDC_CONFORMANCE_TOKEN environment variable
@@ -141,6 +144,8 @@ def read(path: str) -> bytes:
 GZIP_MAGIC = bytes([0x1F, 0x8B])
 ZIP_MAGIC = b"PK" + bytes([3, 4])
 MAX_DEPTH = 5
+# Findings that mean "could not look", not "found a secret".
+UNSCANNABLE = {"unreadable-archive", "depth-limit-exceeded"}
 # A long run of base64 inside a text file (e.g. Playwright's HTML report embeds
 # `data:application/zip;base64,...`). Decoded and scanned like any other file.
 B64_BLOB = re.compile(rb"[A-Za-z0-9+/]{120,}={0,2}")
@@ -222,9 +227,10 @@ def redact_file(path: str, needles: list[bytes]) -> bool:
 
 def main(argv: list[str]) -> int:
     check_only = "--check-only" in argv
-    paths = [a for a in argv if a != "--check-only"]
+    allow_empty = "--allow-empty" in argv
+    paths = [a for a in argv if a not in ("--check-only", "--allow-empty")]
     if not paths:
-        print("usage: scrub_artifacts.py [--check-only] PATH...", file=sys.stderr)
+        print("usage: scrub_artifacts.py [--check-only] [--allow-empty] PATH...", file=sys.stderr)
         return 2
     token = os.environ.get("OIDC_CONFORMANCE_TOKEN", "").encode()
     needles = token_needles(token) if token else []
@@ -232,6 +238,12 @@ def main(argv: list[str]) -> int:
         print("scrub: OIDC_CONFORMANCE_TOKEN not set; only name-based checks apply")
 
     files = expand(paths)
+    if not files and not allow_empty:
+        # Fail closed: a path list that matches nothing usually means the file
+        # moved, and the upload next to it would then ship what was never
+        # scrubbed. Steps whose upload tolerates missing files pass --allow-empty.
+        print(f"::error::scrub: no files matched {paths}")
+        return 1
     redacted = 0
     if not check_only:
         for f in files:
@@ -242,7 +254,12 @@ def main(argv: list[str]) -> int:
         found = scan_file(f, needles)
         if found:
             bad += 1
-            print(f"::error::scrub: {f} still contains secret material: {found}")
+            secret = {k: v for k, v in found.items() if k not in UNSCANNABLE}
+            if secret:
+                print(f"::error::scrub: {f} still contains secret material: {secret}")
+            unscannable = {k: v for k, v in found.items() if k in UNSCANNABLE}
+            if unscannable:
+                print(f"::error::scrub: {f} could not be fully scanned: {unscannable}")
     print(f"scrub: scanned {len(files)} file(s), redacted {redacted}, "
           f"{bad} with findings, token checked: {'yes' if token else 'no'}")
     return 1 if bad else 0

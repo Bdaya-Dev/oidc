@@ -1183,6 +1183,7 @@ jobs:
         if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/patrol-android.log
@@ -1542,6 +1543,7 @@ jobs:
         if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             ${{ runner.temp }}/simlog/*.log.gz
@@ -1819,6 +1821,7 @@ jobs:
         if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/patrol-web.log
@@ -1840,6 +1843,7 @@ jobs:
         id: scrub_6
         uses: ./.github/actions/scrub_artifacts
         with:
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/coverage/web-coverage.info
@@ -2017,6 +2021,7 @@ jobs:
         id: scrub_9
         uses: ./.github/actions/scrub_artifacts
         with:
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/client-logs/final.zip

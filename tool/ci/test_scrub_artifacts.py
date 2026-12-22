@@ -226,6 +226,50 @@ class ScrubTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("depth-limit-exceeded", r.stdout + r.stderr)
 
+    def nested_zip(self, levels):
+        data = make_zip({"leaf.txt": "nothing secret here"})
+        for _ in range(levels - 1):
+            data = make_zip({"inner.zip": data})
+        return data
+
+    def test_nesting_of_exactly_the_cap_passes(self):
+        # scrub_artifacts.MAX_DEPTH is 5: five nested zips put the leaf at depth 5.
+        self.assertGuardPasses(self.write("cap.zip", self.nested_zip(5)))
+
+    def test_nesting_one_past_the_cap_fails(self):
+        p = self.write("cap1.zip", self.nested_zip(6))
+        r = run(p, "--check-only")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("depth-limit-exceeded", r.stdout + r.stderr)
+
+    def test_truncated_gzip_fails_the_guard(self):
+        whole = gzip.compress(os.urandom(64).hex().encode() * 8)
+        p = self.write("cut.dat", whole[:-12])
+        r = run(p, "--check-only")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unreadable-archive", r.stdout + r.stderr)
+
+    def test_unscannable_findings_are_not_called_secret_material(self):
+        p = self.write("bad3.zip", b"PK" + bytes([3, 4]) + b"junk" * 20)
+        out = run(p, "--check-only")
+        text = out.stdout + out.stderr
+        self.assertIn("could not be fully scanned", text)
+        self.assertNotIn("secret material", text)
+
+    def test_a_real_secret_still_says_secret_material(self):
+        p = self.write("leak.log", f"x {FAKE}")
+        out = run(p, "--check-only")
+        self.assertIn("secret material", out.stdout + out.stderr)
+
+    def test_a_path_list_matching_nothing_fails(self):
+        r = run(os.path.join(self.dir, "missing", "*.log"))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no files matched", r.stdout + r.stderr)
+
+    def test_a_path_list_matching_nothing_passes_with_allow_empty(self):
+        r = run(os.path.join(self.dir, "missing", "*.log"), "--allow-empty")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_nesting_within_the_cap_passes(self):
         data = make_zip({"leaf.txt": "nothing secret here"})
         for _ in range(3):

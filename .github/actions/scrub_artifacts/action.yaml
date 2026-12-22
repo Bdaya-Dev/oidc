@@ -8,6 +8,10 @@ inputs:
   paths:
     description: "Files, directories or globs to scrub, one per line (workspace-relative or absolute)."
     required: true
+  allow-empty:
+    description: "Pass true when the upload that follows tolerates missing files (if-no-files-found: warn); otherwise a path list that matches nothing fails."
+    required: false
+    default: "false"
   token:
     description: "The conformance token (pass secrets.OIDC_CONFORMANCE_TOKEN). May be empty on fork PRs."
     required: false
@@ -22,6 +26,7 @@ runs:
       env:
         OIDC_CONFORMANCE_TOKEN: ${{ inputs.token }}
         SCRUB_PATHS: ${{ inputs.paths }}
+        ALLOW_EMPTY: ${{ inputs.allow-empty }}
       run: |
         set -eo pipefail
         PY="$(command -v python3 || command -v python)"
@@ -29,4 +34,8 @@ runs:
         while IFS= read -r line; do
           [ -n "$line" ] && paths+=("$line")
         done <<< "$SCRUB_PATHS"
-        "$PY" "$GITHUB_WORKSPACE/tool/ci/scrub_artifacts.py" "${paths[@]}"
+        flags=()
+        if [ "$ALLOW_EMPTY" = "true" ]; then
+          flags+=(--allow-empty)
+        fi
+        "$PY" "$GITHUB_WORKSPACE/tool/ci/scrub_artifacts.py" "${flags[@]}" "${paths[@]}"
