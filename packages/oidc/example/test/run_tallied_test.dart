@@ -1,6 +1,6 @@
 // Kills a test command mid-run under tool/run_tallied.sh and checks that the
-// step fails. The fake commands copy the behaviour that let PR #549's macos job
-// go green: `flutter test` exits 0 when it gets SIGTERM.
+// step fails. The fake commands copy the behaviour that let a macos job go
+// green in run 51112676229: `flutter test` exits 0 when it gets SIGTERM.
 @TestOn('vm && !windows')
 @Timeout(Duration(minutes: 3))
 library;
@@ -107,13 +107,13 @@ void main() {
     await _tmp.delete(recursive: true);
   });
 
-  for (final kind in ['flutter', 'patrol']) {
+  for (final kind in ['json', 'patrol']) {
     group(kind, () {
       late String fake;
       setUp(() async {
         fake = await _writeScript(
           'fake_$kind',
-          kind == 'flutter' ? _fakeFlutter : _fakePatrol,
+          kind == 'json' ? _fakeFlutter : _fakePatrol,
         );
       });
 

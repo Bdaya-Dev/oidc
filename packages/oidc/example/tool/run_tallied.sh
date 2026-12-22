@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Runs one test command and fails unless the run provably completed.
 #
-#   tool/run_tallied.sh flutter <min-tests> <report.json> -- flutter test <args>
-#   tool/run_tallied.sh patrol  <min-tests> <output.log>  -- patrol_plus test <args>
+#   tool/run_tallied.sh json   <min-tests> <report.json> -- flutter test <args>
+#   tool/run_tallied.sh patrol <min-tests> <output.log>  -- patrol_plus test <args>
 #
-# flutter: appends `--file-reporter json:<report.json>` and checks it with
-#   tool/flutter_test_tally.dart (a "done" event, every started test finished).
+# json: appends `--file-reporter json:<report.json>` and checks it with
+#   tool/test_json_tally.dart (a "done" event, every started test finished).
+#   Any runner that writes package:test's JSON reporter works.
 # patrol: tees the output to <output.log> and checks it with
 #   tool/patrol_tally.dart (a complete summary whose buckets add up).
 #
@@ -18,7 +19,7 @@
 set -uo pipefail
 
 if [ "$#" -lt 5 ] || [ "$4" != "--" ]; then
-  echo "usage: $0 flutter|patrol <min-tests> <report> -- <command...>" >&2
+  echo "usage: $0 json|patrol <min-tests> <report> -- <command...>" >&2
   exit 64
 fi
 kind="$1"
@@ -27,7 +28,6 @@ report="$3"
 shift 4
 
 here="$(cd "$(dirname "$0")" && pwd)"
-dart_bin="${RUN_TALLIED_DART:-dart}"
 
 interrupted=""
 trap 'interrupted=1' TERM INT HUP
@@ -36,10 +36,10 @@ mkdir -p "$(dirname "$report")"
 rm -f "$report"
 
 case "$kind" in
-  flutter)
+  json)
     "$@" --file-reporter "json:$report"
     rc=$?
-    tally="$here/flutter_test_tally.dart"
+    tally="$here/test_json_tally.dart"
     ;;
   patrol)
     "$@" 2>&1 | tee "$report"
@@ -47,7 +47,7 @@ case "$kind" in
     tally="$here/patrol_tally.dart"
     ;;
   *)
-    echo "unknown kind '$kind' (expected flutter or patrol)" >&2
+    echo "unknown kind '$kind' (expected json or patrol)" >&2
     exit 64
     ;;
 esac
@@ -57,7 +57,7 @@ if [ -n "$interrupted" ]; then
   exit 143
 fi
 
-"$dart_bin" run "$tally" "$report" --minimum-tests "$min"
+dart run "$tally" "$report" --minimum-tests "$min"
 tally_rc=$?
 
 if [ -n "$interrupted" ]; then

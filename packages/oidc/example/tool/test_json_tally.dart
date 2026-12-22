@@ -1,20 +1,20 @@
-// Checks that a `flutter test` run actually finished, from the JSON events it
-// wrote with `--file-reporter json:<path>`, and fails the job when it did not.
+// Checks that a test run actually finished, from the JSON events
+// `flutter test` (or `dart test`) wrote with `--file-reporter json:<path>`, and
+// fails the job when it did not.
 //
 // WHY THIS EXISTS
 //
 // `flutter test` exits 0 when it is sent SIGTERM mid-run. Measured with
 // Flutter 3.47.6 on macOS: a two-test file whose second test was still running
-// when the tool got SIGTERM printed "Some tests failed." and then exited 0. The
-// macos job's integration step trusted that status. In PR #549 a stuck
-// app_test.dart was killed and the step, and the job, went green.
+// got SIGTERM, and the tool exited 0. In CI run 51112676229 a stuck macos
+// app_test.dart was killed this way and its step went green.
 //
-// The json reporter writes a final `{"type":"done","success":...}` event only
-// when the run completes, and a `testDone` for every test it started. A killed
-// run has neither, whatever exit status the tool returns.
+// A completed run ends with `{"type":"done","success":true}` and has a
+// `testDone` for every test it started. A killed run has no `done` event, or
+// one with `"success":false`, whatever exit status the tool returns.
 //
 // Usage (CI):
-//   dart run tool/flutter_test_tally.dart <json-file> --minimum-tests <n>
+//   dart run tool/test_json_tally.dart <json-file> --minimum-tests <n>
 // Exits 1 and prints `::error::` annotations when the run did not complete.
 
 import 'dart:convert';
@@ -164,7 +164,7 @@ String formatFindings(FlutterTestTallyResult result) {
 void main(List<String> args) {
   if (args.isEmpty) {
     stderr.writeln(
-      'usage: dart run tool/flutter_test_tally.dart <json-file> '
+      'usage: dart run tool/test_json_tally.dart <json-file> '
       '[--minimum-tests <n>]',
     );
     exit(64);

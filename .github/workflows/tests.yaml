@@ -517,7 +517,7 @@ jobs:
           echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
       - name: "[Verify step] Test oidc_web [Chrome]"
         timeout-minutes: 10
-        run: melos run test:oidc_web:chrome
+        run: melos run test:oidc_web:chrome:ci
 
   # dart2wasm leg. Every other web job compiles tests with dart2js, which
   # hides wasm-only breakage: a conditional import on a legacy
@@ -586,7 +586,7 @@ jobs:
             echo "::group::$pkg"
             # run_tallied.sh: `flutter test` exits 0 when killed; see the macos job.
             (cd "packages/$pkg" && bash "$GITHUB_WORKSPACE/packages/oidc/example/tool/run_tallied.sh" \
-              flutter 1 build/test-reports/wasm.json -- flutter test --platform chrome --wasm)
+              json 1 build/test-reports/wasm.json -- flutter test --platform chrome --wasm)
             echo "::endgroup::"
           done
 
@@ -619,7 +619,7 @@ jobs:
       - name: Remove dart_test.yaml Files
         run: melos run remove_dart_test_yaml
       - name: "[Verify step] Test Flutter packages"
-        run: melos run test:flutter
+        run: melos run test:flutter:ci
       - name: "[Verify step] Test the example's unit tests"
         # melos `test:flutter` filters `ignore: ["*example*"]` (pubspec.yaml),
         # and the only other thing CI runs out of packages/oidc/example is
@@ -632,7 +632,7 @@ jobs:
         # re-verified cheaply after the fact.
         working-directory: packages/oidc/example
         # run_tallied.sh: `flutter test` exits 0 when killed; see the macos job.
-        run: bash tool/run_tallied.sh flutter 1 build/test-reports/unit.json -- flutter test
+        run: bash tool/run_tallied.sh json 1 build/test-reports/unit.json -- flutter test
       - name: "[Coverage] Flatten Flutter package coverage for upload"
         if: ${{ matrix.sdk == 'stable' }}
         run: |
@@ -1220,9 +1220,8 @@ jobs:
     # Self-hosted Mac (label bdaya-mac) for pushes and same-repo PRs only.
     # Fork PRs never reach it: their head repo differs, so they fall back to
     # the hosted image. The same guard is on `ios`; `macos` stays hosted (see
-    # that job). Never switch
-    # this workflow to pull_request_target, which would hand fork code the
-    # self-hosted runner. The runner runs one job at a time; its job-completed
+    # that job). Never switch this workflow to pull_request_target, which
+    # would hand fork code the self-hosted runner. The runner runs one job at a time; its job-completed
     # hook deletes the workspace, CI DerivedData and CI simulators, and its
     # job-started hook refuses to run below 19 GB free (a job uses up to about
     # 4 GB while it runs, and the machine keeps at least 15 GB).
@@ -1895,7 +1894,7 @@ jobs:
     # Hosted only, unlike ios and darwin-coordinator. This job runs the
     # example as a real desktop app whose sign-in opens the machine's default
     # browser, which can't come up while the self-hosted Mac's screen is
-    # locked (PR #549: every login timed out once the display slept).
+    # locked (run 51112676229: every login timed out once the display slept).
     runs-on: macos-latest
     timeout-minutes: 60
     # Deliberately NOT sharded, unlike android/ios/linux/windows -- two
@@ -1940,22 +1939,22 @@ jobs:
         run: |
           # tool/run_tallied.sh fails the step unless each file's run provably
           # completed. `flutter test` exits 0 when it is killed, so its status
-          # alone let a stuck run pass (PR #549). The minimums are the tests
-          # each file declares: app_test runs 13 (most skip on macOS), or its
-          # one smoke test when the conformance token is absent (Dependabot).
+          # alone let a stuck run pass (run 51112676229). The minimums are the
+          # tests each file declares: app_test runs 13 (most skip on macOS), or
+          # its one smoke test when the conformance token is absent (Dependabot).
           if [ -n "$OIDC_CONFORMANCE_TOKEN" ]; then APP_MIN=13; else APP_MIN=1; fi
           REPORTS=build/test-reports
 
           # Work around flaky desktop integration test runs when executing
           # multiple test entrypoints in a single `flutter test integration_test`.
-          bash tool/run_tallied.sh flutter "$APP_MIN" "$REPORTS/macos-app.json" -- \
+          bash tool/run_tallied.sh json "$APP_MIN" "$REPORTS/macos-app.json" -- \
             flutter test integration_test/app_test.dart \
             --coverage --branch-coverage --coverage-package "^(oidc|jose_plus|x509_plus|crypto_keys_plus)" \
             -d macos --coverage-path coverage/macos-app-coverage.info \
             --dart-define=CI=true --dart-define=OIDC_CONFORMANCE_TOKEN=${{env.OIDC_CONFORMANCE_TOKEN}} \
             -r expanded
 
-          bash tool/run_tallied.sh flutter 3 "$REPORTS/macos-offline.json" -- \
+          bash tool/run_tallied.sh json 3 "$REPORTS/macos-offline.json" -- \
             flutter test integration_test/offline_mode_test.dart \
             --coverage --branch-coverage --coverage-package "^(oidc|jose_plus|x509_plus|crypto_keys_plus)" \
             -d macos --coverage-path coverage/macos-offline-coverage.info \
@@ -1965,7 +1964,7 @@ jobs:
           # Several managers sharing one fixed loopback port, through the
           # opt-in OidcAppleNavigationMode.loopbackSystemBrowser (the default
           # mode never touches the loopback listener).
-          bash tool/run_tallied.sh flutter 4 "$REPORTS/macos-shared-port.json" -- \
+          bash tool/run_tallied.sh json 4 "$REPORTS/macos-shared-port.json" -- \
             flutter test integration_test/desktop_shared_port_test.dart \
             --coverage --branch-coverage --coverage-package "^(oidc|jose_plus|x509_plus|crypto_keys_plus)" \
             -d macos --coverage-path coverage/macos-shared-port-coverage.info \

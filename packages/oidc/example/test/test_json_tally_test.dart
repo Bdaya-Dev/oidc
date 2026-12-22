@@ -5,7 +5,7 @@ library;
 
 import 'package:flutter_test/flutter_test.dart';
 
-import '../tool/flutter_test_tally.dart';
+import '../tool/test_json_tally.dart';
 
 // Event shapes as `flutter test --file-reporter json:<path>` writes them
 // (Flutter 3.47.6). The hidden "loading" test is how the runner reports
