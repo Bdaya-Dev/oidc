@@ -1,7 +1,7 @@
 name: pointycastle_plus
 # 4.0.1 = pointycastle 4.0.0 (as published on pub.dev) + bcgit/pc-dart#264,
 # the same change upstream proposed as its own 4.0.1. See NOTICE.
-version: 4.0.1
+version: 4.0.2
 description: >-
   Maintained fork of pointycastle (Bouncy Castle's Dart port of cryptographic
   algorithms and primitives) that is wasm-ready. Used by the oidc packages.
