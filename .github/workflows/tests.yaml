@@ -1316,7 +1316,11 @@ jobs:
     # CONFORMANCE_FORCE_STALL_MODULE dart-define (workflow_dispatch input
     # ios_force_stall_module, empty by default) forces one such stall to
     # prove the path end to end.
-    runs-on: macos-26
+    #
+    # Self-hosted Mac for pushes and same-repo PRs; fork PRs stay on the
+    # hosted image (see darwin-coordinator). With one runner instance the two
+    # shards run one after the other there.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","bdaya-mac"]') || 'macos-26' }}
     timeout-minutes: 60
     env:
       # workflow_dispatch input; push/PR runs never pay for heavy diagnostics.
@@ -1338,8 +1342,11 @@ jobs:
         # The macos-26 image ships several Xcode versions side by side; its
         # default is 26.5. The patrol#15 XCUITest terminate flake is markedly
         # less frequent on 26.6, so select it explicitly when present.
+        # Hosted image only: the self-hosted Mac keeps its default Xcode.
         run: |
-          if [ -d /Applications/Xcode_26.6.app ]; then
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            echo "Self-hosted runner: using its default Xcode."
+          elif [ -d /Applications/Xcode_26.6.app ]; then
             sudo xcode-select -s /Applications/Xcode_26.6.app
           else
             echo "::warning::Xcode 26.6 not found; available Xcodes:"
@@ -1367,10 +1374,24 @@ jobs:
         # the step exits -- the job's later "Wait for Simulator" step is the
         # actual synchronization point (see that step for why it uses
         # `bootstatus -b`, not a `simctl list | grep Booted` poll).
+        #
+        # On the self-hosted Mac the job never touches the owner's own
+        # simulators: it creates a throwaway iPhone on the newest installed
+        # iOS runtime, named ci-<runner name>__..., which the runner's
+        # job-completed hook deletes.
         run: |
-          SIM_JSON="$(xcrun simctl list devices available --json)"
-          RUNTIME_KEY="$(echo "$SIM_JSON" | jq -r '.devices | to_entries[] | select(.key|test("SimRuntime.iOS")) | select([.value[]|select(.name|startswith("iPhone"))]|length>0) | .key' | head -n 1)"
-          UDID="$(echo "$SIM_JSON" | jq -r --arg rt "$RUNTIME_KEY" '.devices[$rt][] | select(.name|startswith("iPhone")) | .udid' | head -n 1)"
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            RUNTIME_JSON="$(xcrun simctl list runtimes available --json | jq -c '[.runtimes[] | select(.platform == "iOS" and .isAvailable)] | sort_by(.version | split(".") | map(tonumber)) | last')"
+            RUNTIME_KEY="$(echo "$RUNTIME_JSON" | jq -r '.identifier // empty')"
+            : "${RUNTIME_KEY:?No available iOS simulator runtime found}"
+            # Prefer the plain iPhone 17; else the first (newest) iPhone type listed.
+            DEVICE_TYPE="$(echo "$RUNTIME_JSON" | jq -r '[.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | (map(select(.name == "iPhone 17")) + .[0:1]) | first | .identifier')"
+            UDID="$(xcrun simctl create "ci-${RUNNER_NAME}__${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.shard }}" "$DEVICE_TYPE" "$RUNTIME_KEY")"
+          else
+            SIM_JSON="$(xcrun simctl list devices available --json)"
+            RUNTIME_KEY="$(echo "$SIM_JSON" | jq -r '.devices | to_entries[] | select(.key|test("SimRuntime.iOS")) | select([.value[]|select(.name|startswith("iPhone"))]|length>0) | .key' | head -n 1)"
+            UDID="$(echo "$SIM_JSON" | jq -r --arg rt "$RUNTIME_KEY" '.devices[$rt][] | select(.name|startswith("iPhone")) | .udid' | head -n 1)"
+          fi
           OS_VER="$(echo "$RUNTIME_KEY" | sed -E 's/.*SimRuntime\.iOS-([0-9]+)-([0-9]+).*/\1.\2/')"
           : "${UDID:?No available iPhone simulator found}"
           : "${OS_VER:?Could not parse simulator OS version}"
@@ -1465,7 +1486,8 @@ jobs:
           fi
       - name: Integration Tests (Patrol)
         run: |
-          export PATH="$PATH:$HOME/.pub-cache/bin"
+          # PUB_CACHE: the self-hosted runner keeps its own pub cache.
+          export PATH="$PATH:${PUB_CACHE:-$HOME/.pub-cache}/bin"
           # Maps this job's shard label to the CONFORMANCE_SHARD tag set
           # patrol_test/app_test.dart understands (a comma-separated set of
           # its _knownShards tags) -- see the job comment above for the
