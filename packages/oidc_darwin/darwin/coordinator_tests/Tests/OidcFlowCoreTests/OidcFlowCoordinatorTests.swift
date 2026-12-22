@@ -391,12 +391,28 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertNil(r.log.index("reply:A:ok:app://cb?code=1"))
   }
 
+  // A long flowTimeoutSeconds already ran past the backstop: the timeout cancels
+  // at once, as before, and the next sign-in is not held up another minute.
+  func testTimeoutPastTheBackstopCancelsAtOnceAndNextFlowStartsWithinASecond() {
+    let r = Rig()
+    r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 90)])
+    r.clock.advance(89_900)
+    r.request("B")  // supersede: A's cancel is deferred (no sheet seen)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 0)
+    r.clock.advance(200)  // A's flow timeout fires at 90 s
+    XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 1)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1, "cancelled at once, not abandoned")
+    XCTAssertEqual(r.events.warnings("abandonedAwaitingSheet"), 0)
+    r.clock.advance(1000)
+    XCTAssertNotNil(r.factory.last("B"), "the next flow starts within about 1 s")
+  }
+
   func testBackstopCancelsAndReleasesWhenNoSheetEverShows() {
     let r = Rig()
     r.request("A")
     r.request("B")
     r.clock.advance(2100)
-    r.clock.advance(59_000)
+    r.clock.advance(57_000)  // the 60 s backstop counts from the session's start
     XCTAssertNil(r.factory.last("B"))
     r.clock.advance(2000)
     XCTAssertEqual(r.events.warnings("abandonedBackstop"), 1)

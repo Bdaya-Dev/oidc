@@ -98,7 +98,8 @@ struct CoordinatorConfig {
   /// only runs after a cancel was requested, so it never ends a live login.
   var deferredCancelMaxMs = 2000
   /// Backstop for an abandoned session (see `Abandoned`): how long the
-  /// coordinator keeps the native slot for a sheet that never showed. It only
+  /// coordinator keeps the native slot for a sheet that never showed, counted
+  /// from the session's start (not from the cancel or timeout). It only
   /// guards against a leak; the normal exits are the late sheet or the
   /// session's own completion. A sheet slower than this appears uncancelled.
   var abandonedBackstopMs = 60_000
@@ -317,10 +318,20 @@ final class OidcFlowCoordinator {
     a.presenceTimer?.cancel()
     cancelFlowTimer()
     if let event = event { events.emit(event, flowId: a.flowId, [:]) }
+    // The backstop counts from the session's start, not from now: a flow that
+    // already ran past it (a long flowTimeoutSeconds) is cancelled at once, as
+    // before, so the next sign-in is not held up another minute.
+    let ranMs = Int((scheduler.now() - a.startedAt) * 1000)
+    let remainingMs = config.abandonedBackstopMs - ranMs
+    if remainingMs <= 0 {
+      a.handle.cancel()
+      retire(a, result: result)
+      return
+    }
     let ab = Abandoned(a, result)
     abandoned = ab
     events.emit("warning", flowId: a.flowId, ["code": "abandonedAwaitingSheet"])
-    ab.backstop = scheduler.after(ms: config.abandonedBackstopMs) { [weak self, weak ab] in
+    ab.backstop = scheduler.after(ms: remainingMs) { [weak self, weak ab] in
       guard let self = self, let ab = ab, self.abandoned === ab else { return }
       self.events.emit(
         "warning", flowId: ab.a.flowId,

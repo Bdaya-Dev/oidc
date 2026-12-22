@@ -594,15 +594,26 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
               }),
           ];
           eventSubs.addAll(subs);
+          final opened = Completer<void>();
+          eventSubs.add(
+            a.events().listen((e) {
+              if (e is OidcBrowserOpenedEvent && !opened.isCompleted) {
+                opened.complete();
+              }
+            }),
+          );
           final aLogin = a.loginAuthorizationCodeFlow(
             discoveryDocumentOverride: override,
           );
           unawaited(aLogin.then<OidcUser?>((_) => null, onError: (_) => null));
-          // Long enough for the request to reach the native side, short
-          // enough that the sheet is not up yet.
-          await Future<void>.delayed(const Duration(milliseconds: 150));
-          await a.cancelInteraction();
           final problems = <String>[];
+          // Cancel as soon as A's session was started: its sheet is not up yet.
+          try {
+            await opened.future.timeout(const Duration(seconds: 60));
+          } on TimeoutException {
+            problems.add('A never reported its browser as opened');
+          }
+          await a.cancelInteraction();
           OidcUser? aUser;
           try {
             aUser = await aLogin.timeout(_promptBound);
@@ -614,9 +625,9 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           try {
             bUser = await b.loginAuthorizationCodeFlow().timeout(_flowBound);
           } on Object catch (e) {
-            problems.add('the next flow did not sign in: $e');
+            problems.add('NEXT FLOW: the next flow did not sign in: $e');
           }
-          if (bUser == null) problems.add('the next flow got no user');
+          if (bUser == null) problems.add('NEXT FLOW: got no user');
           if (plan.logsOut && bUser != null) {
             await b.logout().timeout(_flowBound);
           }
@@ -626,11 +637,11 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           bool saw(String code) => codes.any((c) => c.endsWith(':$code'));
           if (!saw('deferredCancelExpired') || !saw('abandonedAwaitingSheet')) {
             problems.add(
-              'late path not reached (no abandoned session): $codes',
+              'LATE PATH: late path not reached (no abandoned session): $codes',
             );
           } else if (!saw('lateSheetCancelled')) {
             problems.add(
-              'late path not reached: the abandoned session never saw its '
+              'LATE PATH: late path not reached: the abandoned session never saw its '
               'sheet (released by completion or backstop): $codes',
             );
           }
