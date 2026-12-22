@@ -6,7 +6,7 @@
 [![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
 [![License: MIT][license_badge]][license_link]
 
-An [OpenID Connect relying party][spec_link] for Flutter: sign users in with the system browser, keep their session, and refresh tokens for you. Version 0.12.0 is [OpenID certified](https://openid.net/developers/certified-openid-connect-implementations/) for the Basic RP profile. Later versions are not certified; they are tested against the same conformance suite in CI.
+An [OpenID Connect relying party][spec_link] for Flutter: sign users in with the system browser, keep their session, and refresh tokens for you. Version 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the OpenID Connect™ protocol ([listing](https://openid.net/developers/certified-openid-connect-implementations/)). Newer versions aren't certified, but CI runs every change through the OpenID conformance suite.
 
 ## Install
 

@@ -1,5 +1,5 @@
 ---
-description: "Which OpenID Connect RP conformance profiles oidc is certified for, and what the latest version passes in the conformance suite."
+description: "Which OpenID Connect RP conformance profiles oidc is certified for, and what `main` passes in the conformance suite."
 ---
 
 # Certification and conformance results
@@ -26,9 +26,9 @@ oidc 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the
 
 "Not listed" means the OpenID Foundation page shows no such profile for oidc 0.12.0. It does not mean the profile fails.
 
-Each count is the suite's verdict for one test module. A **warning** is a result the suite flags for attention, and **review** means a person has to read the log, which an unattended CI run can't do. Certification accepts both. It rejects failed and interrupted modules, and none appear. The one skipped module, in Basic and Config, tests an unsigned ID token.
+Each count is the suite's verdict for one test module. A **warning** is a result the suite flags for attention, and **review** means a person has to read the log, which an unattended CI run can't do. Certification accepts both. It rejects failed and interrupted modules, and none appear. The one skipped module, in Basic, Form Post Basic and Config, tests an unsigned ID token.
 
-Source: the [latest CI run](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain). Results are the same on every platform where a plan runs.
+Source: the [latest passing CI run on `main`](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain+is%3Asuccess). Results are the same on every platform where a plan runs.
 
 ## Why some profiles are not run
 
