@@ -942,12 +942,40 @@ jobs:
         id: flutter-engine
         shell: bash
         run: |
-          rev="$(tr -d '[:space:]' < "$FLUTTER_ROOT/bin/internal/engine.version")"
+          file="$FLUTTER_ROOT/bin/internal/engine.version"
+          rev=""
+          # Read only if the file exists, so a missing file reaches the error
+          # below instead of ending the step through set -e with no message.
+          if [ -r "$file" ]; then
+            rev="$(tr -d '[:space:]' < "$file")"
+          fi
           if [ -z "$rev" ]; then
-            echo "::error::no Flutter engine revision found in $FLUTTER_ROOT/bin/internal/engine.version"
+            echo "::error::no Flutter engine revision found in $file"
             exit 1
           fi
           echo "revision=${rev:0:12}" >> "$GITHUB_OUTPUT"
+      # The versions of the Flutter plugins the example resolves (patrol_plus,
+      # url_launcher_android, ...) decide which Android artifacts Gradle
+      # downloads, and a pubspec.lock change moves them without touching any
+      # Gradle file. Hash each plugin's name and path (the pub cache path carries
+      # the version); date_created and the other fields change on every
+      # `flutter pub get`, so they stay out.
+      - name: Hash the resolved Flutter plugin versions
+        id: flutter-plugins
+        shell: bash
+        working-directory: packages/oidc/example
+        run: |
+          file=".flutter-plugins-dependencies"
+          if [ ! -r "$file" ]; then
+            echo "::error::$file not found in packages/oidc/example; flutter pub get did not run"
+            exit 1
+          fi
+          entries="$(jq -r '.plugins.android[] | "\(.name) \(.path)"' "$file" | sort)"
+          if [ -z "$entries" ]; then
+            echo "::error::$file lists no Android plugins; cannot key the cache on their versions"
+            exit 1
+          fi
+          echo "hash=$(printf '%s\n' "$entries" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - name: Restore Android dependency caches
         id: android-deps-cache
         uses: actions/cache/restore@v6
@@ -956,12 +984,18 @@ jobs:
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
             ~/.m2/repository
-          key: android-deps-v4-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml') }}
+          key: android-deps-v5-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml') }}
           restore-keys: |
-            android-deps-v4-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-
+            android-deps-v5-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-
       - name: "[Deps] Count restored artifacts"
         run: |
-          echo "DEPS_BEFORE=$(find "$HOME/.gradle/caches/modules-2/files-2.1" "$HOME/.m2/repository" -type f 2>/dev/null | wc -l)" >> "$GITHUB_ENV"
+          count=0
+          for dir in "$HOME/.gradle/caches/modules-2/files-2.1" "$HOME/.m2/repository"; do
+            if [ -d "$dir" ]; then
+              count=$((count + $(find "$dir" -type f | wc -l)))
+            fi
+          done
+          echo "DEPS_BEFORE=$count" >> "$GITHUB_ENV"
           echo "exact cache hit: ${{ steps.android-deps-cache.outputs.cache-hit }}"
       # Native (Kotlin/Robolectric) tests for the oidc_android plugin, covering
       # the redirect-capture path the Dart suite cannot reach: it mocks the
@@ -1173,7 +1207,14 @@ jobs:
       - name: "[Deps] Count downloaded artifacts"
         if: always()
         run: |
-          after="$(find "$HOME/.gradle/caches/modules-2/files-2.1" "$HOME/.m2/repository" -type f 2>/dev/null | wc -l)"
+          # A missing directory (the job failed before the first download) counts
+          # as zero instead of failing this always() step.
+          after=0
+          for dir in "$HOME/.gradle/caches/modules-2/files-2.1" "$HOME/.m2/repository"; do
+            if [ -d "$dir" ]; then
+              after=$((after + $(find "$dir" -type f | wc -l)))
+            fi
+          done
           echo "dependency files before the build: ${DEPS_BEFORE:-?}, after: $after, newly downloaded: $((after - ${DEPS_BEFORE:-0}))"
       # Save at the END of the job: the androidTest and test-services
       # dependencies are only resolved by connectedDebugAndroidTest, so an
