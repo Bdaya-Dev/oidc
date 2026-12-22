@@ -1,0 +1,179 @@
+# The macOS desktop integration job (conformance, offline and shared-port
+# suites), shared by tests.yaml's `macos` job and the nightly native-sheet run
+# in macos-native-nightly.yaml.
+#
+# Which browser the sign-ins use depends on the runner, not on an input, so a
+# caller can't pair the self-hosted Mac with the default browser by mistake:
+#
+# * Self-hosted Mac (`runner.environment == 'self-hosted'`): the loopback flow,
+#   each authorization URL opened in a pinned, headless Chrome for Testing with
+#   a throwaway profile (CONFORMANCE_BROWSER=devtools:...). The Mac's default
+#   browser is the owner's personal Brave, and ASWebAuthenticationSession hands
+#   its sheet to the default browser, so the native sheet never runs there.
+#   Headless Chrome also doesn't need an unlocked screen; the native sheet
+#   timed out on every login once the screen locked (run 51112676229).
+# * Hosted runners (fork PRs, the nightly): ASWebAuthenticationSession, the
+#   macOS default (CONFORMANCE_BROWSER=native). Safari is the default browser
+#   there.
+#
+# Not sharded: see the history in tests.yaml's `macos` job.
+name: macOS integration
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: JSON for runs-on, e.g. '"macos-latest"' or a label array.
+        type: string
+        required: true
+
+env:
+  # Chrome for Testing pinned for the self-hosted Mac; bump on purpose.
+  CFT_VERSION: "159.0.8154.112"
+  CFT_DEVTOOLS_PORT: "9333"
+
+defaults:
+  run:
+    shell: bash -leo pipefail {0}
+
+jobs:
+  macos:
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: packages/oidc/example
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+      - name: Set up Environment
+        uses: ./.github/actions/integration_test_base
+      - name: Run flutter precache
+        run: flutter precache -v
+
+      - name: Choose the sign-in browser
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" != "self-hosted" ]; then
+            echo "Hosted runner: ASWebAuthenticationSession with the default browser (Safari)."
+            echo "CONFORMANCE_BROWSER=native" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          # The app under test is a GUI app: it needs the runner in the
+          # logged-in user's GUI (Aqua) session.
+          session="$(launchctl managername)"
+          if [ "$session" != "Aqua" ]; then
+            echo "::error::Self-hosted runner is in the '$session' launchd session, not Aqua; the macOS app can't start."
+            exit 1
+          fi
+          tc="${RUNNER_TOOL_CACHE:?}/chrome-for-testing/$CFT_VERSION"
+          bin="$tc/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          if [ ! -x "$bin" ]; then
+            rm -rf "$tc" && mkdir -p "$tc"
+            curl -fsSL --retry 3 -o "$tc/cft.zip" \
+              "https://storage.googleapis.com/chrome-for-testing-public/$CFT_VERSION/mac-arm64/chrome-mac-arm64.zip"
+            (cd "$tc" && unzip -q cft.zip && rm cft.zip)
+          fi
+          profile="$RUNNER_TEMP/cft-profile"
+          rm -rf "$profile" && mkdir -p "$profile"
+          nohup "$bin" --headless=new \
+            --remote-debugging-address=127.0.0.1 --remote-debugging-port="$CFT_DEVTOOLS_PORT" \
+            --user-data-dir="$profile" --no-first-run --no-default-browser-check \
+            --disable-background-networking --disable-sync about:blank \
+            > "$RUNNER_TEMP/cft.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/cft.pid"
+          endpoint="http://127.0.0.1:$CFT_DEVTOOLS_PORT"
+          for _ in $(seq 1 60); do
+            curl -fs "$endpoint/json/version" -o "$RUNNER_TEMP/cft-version.json" && break
+            sleep 0.5
+          done
+          # Gate on the endpoint's JSON, not on log text: it must be the pinned
+          # Chrome for Testing build.
+          python3 - "$RUNNER_TEMP/cft-version.json" "$CFT_VERSION" <<'PY'
+          import json, sys
+          path, want = sys.argv[1], sys.argv[2]
+          try:
+              got = json.load(open(path)).get("Browser", "")
+          except (OSError, ValueError) as e:
+              sys.exit(f"::error::Chrome for Testing did not answer on its DevTools endpoint: {e}")
+          if got != f"Chrome/{want}":
+              sys.exit(f"::error::DevTools endpoint reports {got!r}, expected Chrome/{want}")
+          print(f"CI-owned browser up: {got}")
+          PY
+          echo "CONFORMANCE_BROWSER=devtools:$endpoint" >> "$GITHUB_ENV"
+
+      - name: Integration Tests
+        run: |
+          # tool/run_tallied.sh fails the step unless each file's run provably
+          # completed. `flutter test` exits 0 when it is killed, so its status
+          # alone let a stuck run pass (run 51112676229). The minimums are the
+          # tests each file registers: with the conformance token, app_test has
+          # 14 and desktop_shared_port_test 4; without it (Dependabot, forks)
+          # each registers a single smoke/placeholder test.
+          if [ -n "$OIDC_CONFORMANCE_TOKEN" ]; then
+            APP_MIN=14 SHARED_MIN=4
+          else
+            APP_MIN=1 SHARED_MIN=1
+          fi
+          # The harness refuses an unset or unusable CONFORMANCE_BROWSER in CI,
+          # and on the self-hosted Mac it must be the CI-owned browser.
+          case "$RUNNER_ENVIRONMENT:${CONFORMANCE_BROWSER:-}" in
+            self-hosted:devtools:*|github-hosted:native) ;;
+            *)
+              echo "::error::CONFORMANCE_BROWSER='${CONFORMANCE_BROWSER:-}' is not allowed on a $RUNNER_ENVIRONMENT runner."
+              exit 1
+              ;;
+          esac
+          REPORTS=build/test-reports
+          DEFINES=(--dart-define=CI=true
+            "--dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN"
+            "--dart-define=CONFORMANCE_BROWSER=$CONFORMANCE_BROWSER")
+          COVERAGE=(--coverage --branch-coverage
+            --coverage-package "^(oidc|jose_plus|x509_plus|crypto_keys_plus)")
+
+          # One `flutter test` per entrypoint: running several in a single
+          # `flutter test integration_test` was flaky on desktop.
+          bash tool/run_tallied.sh json "$APP_MIN" "$REPORTS/macos-app.json" -- \
+            flutter test integration_test/app_test.dart "${COVERAGE[@]}" \
+            -d macos --coverage-path coverage/macos-app-coverage.info \
+            "${DEFINES[@]}" -r expanded
+
+          bash tool/run_tallied.sh json 3 "$REPORTS/macos-offline.json" -- \
+            flutter test integration_test/offline_mode_test.dart "${COVERAGE[@]}" \
+            -d macos --coverage-path coverage/macos-offline-coverage.info \
+            "${DEFINES[@]}" -r expanded
+
+          # Several managers sharing one fixed loopback port, through the
+          # opt-in OidcAppleNavigationMode.loopbackSystemBrowser with an
+          # in-test HTTP stand-in for the browser.
+          bash tool/run_tallied.sh json "$SHARED_MIN" "$REPORTS/macos-shared-port.json" -- \
+            flutter test integration_test/desktop_shared_port_test.dart "${COVERAGE[@]}" \
+            -d macos --coverage-path coverage/macos-shared-port-coverage.info \
+            "${DEFINES[@]}" -r expanded
+        env:
+          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+
+      - name: Stop the CI-owned browser and drop its profile
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          if [ -f "$RUNNER_TEMP/cft.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/cft.pid")" 2>/dev/null || true
+          fi
+          pkill -f -- "--user-data-dir=$RUNNER_TEMP/cft-profile" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/cft-profile" "$RUNNER_TEMP/cft.pid" "$RUNNER_TEMP/cft.log" "$RUNNER_TEMP/cft-version.json"
+          # The example app's sandbox preferences hold this run's test tokens.
+          defaults delete "$HOME/Library/Containers/com.example.myplugin.example/Data/Library/Preferences/com.example.myplugin.example" 2>/dev/null || true
+
+      - name: "[Security] Scrub secrets before: Upload Coverage Report"
+        id: scrub_7
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/coverage/macos-*-coverage.info
+      - name: Upload Coverage Report
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-integration-coverage
+          path: packages/oidc/example/coverage/macos-*-coverage.info
+          include-hidden-files: true
+          if-no-files-found: error

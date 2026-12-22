@@ -35,6 +35,10 @@ dev_dependencies:
     sdk: flutter
   integration_test:
     sdk: flutter
+  # The macOS harness swaps in a host API that refuses the native sign-in sheet
+  # when the run uses the CI-owned browser (integration_test/conformance/
+  # devtools_browser.dart).
+  oidc_darwin: ^1.1.3
   # patrol_plus: published fork of Patrol (pub.dev) that adds desktop
   # (linux/windows) test backends and a Playwright-based web runner. The
   # matching CLI, patrol_cli_plus, is activated globally in CI. Web tests run
