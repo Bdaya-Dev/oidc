@@ -606,6 +606,7 @@ class OidcPluginRedirectTest {
         minimize()
 
         plugin.engagementCallback.onSessionEnded(false, android.os.Bundle())
+        idleFor(0)
 
         assertEquals("USER_CANCELLED", cancelledCode(results.single()))
     }
@@ -616,7 +617,134 @@ class OidcPluginRedirectTest {
         val results = startAuthorize()
 
         plugin.engagementCallback.onSessionEnded(false, android.os.Bundle())
+        idleFor(0)
 
         assertTrue(results.isEmpty())
+    }
+
+    private fun startWith(options: Map<String, Any?>): MutableList<Result<String?>> {
+        val results = mutableListOf<Result<String?>>()
+        plugin.authorize(
+            "https://op.example.com/authorize?client_id=c&state=s",
+            "com.example.app://callback",
+            "com.example.app",
+            options,
+        ) { results.add(it) }
+        return results
+    }
+
+    private fun mockSession() = androidx.browser.customtabs.CustomTabsSession
+        .createMockSessionForTesting(android.content.ComponentName("pkg", "pkg.Cls"))
+
+    @Test
+    fun `a session end reported off the main thread ends the flow on the main thread once`() {
+        bindSession()
+        val results = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume()
+        minimize()
+
+        // Chrome delivers this on a binder thread.
+        val worker = Thread {
+            plugin.engagementCallback.onSessionEnded(false, android.os.Bundle())
+            plugin.engagementCallback.onSessionEnded(false, android.os.Bundle())
+        }
+        worker.start()
+        worker.join()
+        assertTrue(results.isEmpty(), "the flow must not be touched from the binder thread")
+        idleFor(0)
+
+        assertEquals(1, results.size, "the Dart reply is sent once")
+        assertEquals("USER_CANCELLED", cancelledCode(results.single()))
+    }
+
+    @Test
+    fun `a Custom Tab option the builder rejects ends the flow with START_FAILED`() {
+        val results = startWith(
+            mapOf("partialCustomTabs" to mapOf("toolbarCornerRadiusDp" to 99)),
+        )
+
+        assertEquals("START_FAILED", cancelledCode(results.single()))
+    }
+
+    @Test
+    fun `a builder failure in the deferred launch ends the flow instead of crashing`() {
+        var connection: androidx.browser.customtabs.CustomTabsServiceConnection? = null
+        plugin.startBind = { _, c -> connection = c; true }
+        val results = startWith(
+            mapOf("partialCustomTabs" to mapOf("toolbarCornerRadiusDp" to 99)),
+        )
+        assertTrue(results.isEmpty(), "the launch waits for the connection")
+
+        plugin.onTabsSession(mockSession())
+
+        assertEquals("START_FAILED", cancelledCode(results.single()))
+        assertNotNull(connection)
+    }
+
+    @Test
+    fun `the first Custom Tab opens as soon as the service connects`() {
+        plugin.startBind = { _, _ -> true }
+        startAuthorize()
+        assertNull(shadowOf(activity).nextStartedActivity, "waiting for the connection")
+
+        plugin.onTabsSession(mockSession())
+
+        assertNotNull(shadowOf(activity).nextStartedActivity, "the tab opens on connect")
+        assertNotNull(plugin.tabsSession)
+    }
+
+    @Test
+    fun `the first Custom Tab opens without a session when the service never connects`() {
+        plugin.startBind = { _, _ -> true }
+        val results = startAuthorize()
+        idleFor(400)
+        assertNull(shadowOf(activity).nextStartedActivity, "still inside the wait")
+
+        idleFor(200)
+
+        assertNotNull(shadowOf(activity).nextStartedActivity, "the wait is bounded")
+        assertNull(plugin.tabsSession)
+        assertTrue(results.isEmpty())
+    }
+
+    @Test
+    fun `the first Custom Tab opens at once when the bind does not start`() {
+        plugin.startBind = { _, _ -> false }
+
+        startAuthorize()
+
+        assertNotNull(shadowOf(activity).nextStartedActivity)
+        assertNull(plugin.tabsSession)
+    }
+
+    @Test
+    fun `a flow replaced while the bind is pending does not open the old tab`() {
+        plugin.startBind = { _, _ -> true }
+        val first = startAuthorize()
+        plugin.cancel()
+        assertEquals(1, first.size)
+
+        plugin.onTabsSession(mockSession())
+
+        var browser: Intent? = shadowOf(activity).nextStartedActivity
+        while (browser != null && browser.action != Intent.ACTION_VIEW) {
+            browser = shadowOf(activity).nextStartedActivity // skip the dismiss relaunch
+        }
+        assertNull(browser, "the cancelled flow opens no browser")
+    }
+
+    @Test
+    fun `a host stopped again inside the grace window is not cancelled by the old check`() {
+        bindSession()
+        val results = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume() // schedules the check
+        idleFor(300)
+        host.pause().stop() // a browser covers the host again
+
+        idleFor(5000)
+
+        assertTrue(results.isEmpty(), "the later resume decides, not the old check")
     }
 }

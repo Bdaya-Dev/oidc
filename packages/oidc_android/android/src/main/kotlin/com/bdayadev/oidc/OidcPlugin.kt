@@ -99,7 +99,9 @@ class OidcPlugin :
     // usage reporting, so it narrows the gap rather than closing it.
     internal val engagementCallback = object : EngagementSignalsCallback {
         override fun onSessionEnded(didUserInteract: Boolean, extras: Bundle) {
-            if (tabMinimized) finishWithCancel()
+            // Delivered on a binder thread; the flow state and the Pigeon reply
+            // belong to the main thread, and a second reply would throw.
+            mainHandler.post { if (tabMinimized) finishWithCancel() }
         }
     }
 
@@ -111,6 +113,14 @@ class OidcPlugin :
     internal var tabsSession: CustomTabsSession? = null
     private var tabsConnection: CustomTabsServiceConnection? = null
     private var launchWhenBound: (() -> Unit)? = null
+
+    // Starts the service bind; false when it did not start. A seam so tests can
+    // drive the connection without a browser.
+    internal var startBind: (Activity, CustomTabsServiceConnection) -> Boolean =
+        { host, connection ->
+            val pkg = CustomTabsClient.getPackageName(host, null)
+            pkg != null && CustomTabsClient.bindCustomTabsService(host, pkg, connection)
+        }
 
     private val newIntentListener = PluginRegistry.NewIntentListener { intent ->
         if (intent.getBooleanExtra(EXTRA_DISMISS, false)) relaunchSeen = true
@@ -186,33 +196,18 @@ class OidcPlugin :
     /** Starts binding the Custom Tabs service. False when nothing was started. */
     private fun bindCustomTabsSession(host: Activity): Boolean {
         if (tabsConnection != null) return true
-        val pkg = CustomTabsClient.getPackageName(host, null) ?: return false
         val connection = object : CustomTabsServiceConnection() {
             override fun onCustomTabsServiceConnected(
                 name: android.content.ComponentName,
                 client: CustomTabsClient,
-            ) {
-                val session = client.newSession(customTabsCallback)
-                tabsSession = session
-                try {
-                    session?.setEngagementSignalsCallback(
-                        { it.run() },
-                        engagementCallback,
-                        Bundle.EMPTY,
-                    )
-                } catch (_: RuntimeException) {
-                    // Older browsers lack the API; the grace window still applies.
-                } catch (_: android.os.RemoteException) {
-                }
-                launchWhenBound?.invoke()
-            }
+            ) = onTabsSession(client.newSession(customTabsCallback))
 
-            override fun onServiceDisconnected(name: android.content.ComponentName) {
+            override fun onServiceDisconnected(name: android.content.ComponentName?) {
                 tabsSession = null
             }
         }
         val started = try {
-            CustomTabsClient.bindCustomTabsService(host, pkg, connection)
+            startBind(host, connection)
         } catch (_: RuntimeException) {
             false
         }
@@ -226,6 +221,21 @@ class OidcPlugin :
         }
         tabsConnection = connection
         return true
+    }
+
+    internal fun onTabsSession(session: CustomTabsSession?) {
+        tabsSession = session
+        try {
+            session?.setEngagementSignalsCallback(
+                { it.run() },
+                engagementCallback,
+                Bundle.EMPTY,
+            )
+        } catch (_: RuntimeException) {
+            // Older browsers lack the API; the grace window still applies.
+        } catch (_: android.os.RemoteException) {
+        }
+        launchWhenBound?.invoke()
     }
 
     private fun unbindCustomTabsSession() {
@@ -283,7 +293,7 @@ class OidcPlugin :
             // change, across a binder (#510). Give the report time to arrive.
             val expected = flowId
             mainHandler.postDelayed({
-                if (pendingCallback != null && flowId == expected && !tabMinimized) {
+                if (pendingCallback != null && flowId == expected && !tabMinimized && !hostLeft) {
                     finishWithCancel()
                 }
             }, MINIMIZE_GRACE_MS)
@@ -555,7 +565,17 @@ class OidcPlugin :
                 launched = true
                 launchWhenBound = null
                 if (pendingCallback != null && flowId == expected) {
-                    launchCustomTab(host, url, ephemeral, options)
+                    // The host may have changed while the bind was pending.
+                    val current = activity
+                    if (current == null) {
+                        finishPending(
+                            Result.failure(
+                                FlutterError("NO_ACTIVITY", "Plugin is not attached to an Activity", null),
+                            ),
+                        )
+                    } else {
+                        launchCustomTab(current, url, ephemeral, options)
+                    }
                 }
             }
         }
@@ -574,13 +594,25 @@ class OidcPlugin :
         ephemeral: Boolean,
         options: Map<String, Any?>,
     ) {
-        val session = tabsSession
-        val builder = CustomTabsIntent.Builder(session)
-            .setEphemeralBrowsingEnabled(ephemeral)
-        applyCustomTabsOptions(builder, options)
-        val intent = builder.build()
-        applyRawIntentExtras(intent.intent, options)
-        intent.launchUrl(host, Uri.parse(url))
+        try {
+            val session = tabsSession
+            val builder = CustomTabsIntent.Builder(session)
+                .setEphemeralBrowsingEnabled(ephemeral)
+            applyCustomTabsOptions(builder, options)
+            val intent = builder.build()
+            applyRawIntentExtras(intent.intent, options)
+            intent.launchUrl(host, Uri.parse(url))
+        } catch (e: RuntimeException) {
+            // A builder rejecting an option, or no browser to start. This can
+            // run from a posted task, where a throw would crash the app.
+            emit("failed", mapOf("error" to mapOf("kind" to "startFailed")))
+            finishPending(
+                Result.failure(
+                    FlutterError("START_FAILED", "The Custom Tab could not be launched: ${e.message}", null),
+                ),
+            )
+            return
+        }
         emit(
             "opened",
             mapOf(
