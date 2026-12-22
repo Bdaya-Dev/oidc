@@ -114,6 +114,15 @@ class OidcPlugin :
     private var tabsConnection: CustomTabsServiceConnection? = null
     private var launchWhenBound: (() -> Unit)? = null
 
+    // Whether the tab of the flow in flight was launched with a session. A
+    // session that connects after the launch does not cover that tab, so it
+    // cannot report its minimize; the resume then has nothing to wait for.
+    private var tabHasSession = false
+
+    // Counts host resumes, so a grace check only acts for the resume that
+    // scheduled it.
+    private var resumeGeneration = 0
+
     // Starts the service bind; false when it did not start. A seam so tests can
     // drive the connection without a browser.
     internal var startBind: (Activity, CustomTabsServiceConnection) -> Boolean =
@@ -283,8 +292,8 @@ class OidcPlugin :
             // A minimized tab is still open, floating over the host: the user
             // has not closed it, so the flow stays alive for its redirect.
             if (tabMinimized) return
-            if (tabsSession == null) {
-                // No session means no minimize report can ever arrive.
+            if (!tabHasSession) {
+                // No session on this tab means no minimize report can ever arrive.
                 finishWithCancel()
                 return
             }
@@ -292,8 +301,11 @@ class OidcPlugin :
             // host first, and Chrome reports onMinimized only after the window
             // change, across a binder (#510). Give the report time to arrive.
             val expected = flowId
+            val generation = ++resumeGeneration
             mainHandler.postDelayed({
-                if (pendingCallback != null && flowId == expected && !tabMinimized && !hostLeft) {
+                if (pendingCallback != null && flowId == expected &&
+                    generation == resumeGeneration && !tabMinimized && !hostLeft
+                ) {
                     finishWithCancel()
                 }
             }, MINIMIZE_GRACE_MS)
@@ -403,6 +415,7 @@ class OidcPlugin :
         pendingCallback = callback
         expectedRedirect = redirectUri?.let(Uri::parse)
         redirectHandled = false
+        tabHasSession = false
         flowId = (++flowCounter).toString()
         // Must be set before the browser opens so OidcRedirectActivity can
         // reach this instance.
@@ -560,10 +573,12 @@ class OidcPlugin :
         }
         val expected = flowId
         var launched = false
-        val launch = {
-            if (!launched) {
+        val launch = object : () -> Unit {
+            override fun invoke() {
+                if (launched) return
                 launched = true
-                launchWhenBound = null
+                // Another flow may have registered its own hook by now.
+                if (launchWhenBound === this) launchWhenBound = null
                 if (pendingCallback != null && flowId == expected) {
                     // The host may have changed while the bind was pending.
                     val current = activity
@@ -596,6 +611,7 @@ class OidcPlugin :
     ) {
         try {
             val session = tabsSession
+            tabHasSession = session != null
             val builder = CustomTabsIntent.Builder(session)
                 .setEphemeralBrowsingEnabled(ephemeral)
             applyCustomTabsOptions(builder, options)

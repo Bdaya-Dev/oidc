@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Looper
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.PluginRegistry
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -58,6 +59,12 @@ class OidcPluginRedirectTest {
             null
         }.`when`(binding).addOnNewIntentListener(org.mockito.Mockito.any())
         plugin.onAttachedToActivity(binding)
+    }
+
+    /** The plugin tracks its flow in a static; a pending one must not outlive its test. */
+    @After
+    fun tearDown() {
+        plugin.cancel()
     }
 
     /**
@@ -746,5 +753,65 @@ class OidcPluginRedirectTest {
         idleFor(5000)
 
         assertTrue(results.isEmpty(), "the later resume decides, not the old check")
+    }
+
+    private fun browserLaunched(): Boolean {
+        var intent: Intent? = shadowOf(activity).nextStartedActivity
+        while (intent != null) {
+            if (intent.action == Intent.ACTION_VIEW) return true
+            intent = shadowOf(activity).nextStartedActivity
+        }
+        return false
+    }
+
+    @Test
+    fun `a session that connects after the tab opened does not delay a closed-tab cancel`() {
+        plugin.startBind = { _, _ -> true }
+        val results = startAuthorize()
+        idleFor(600) // the wait ran out: the tab opened without a session
+        plugin.onTabsSession(mockSession()) // connects too late to cover that tab
+
+        host.pause().stop()
+        host.restart().start().resume() // the user closed the tab
+
+        assertEquals(
+            "USER_CANCELLED",
+            cancelledCode(results.single()),
+            "no report can come from a tab without a session, so no grace wait",
+        )
+    }
+
+    @Test
+    fun `an earlier grace check does not cancel during a later resume's window`() {
+        bindSession()
+        val results = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume() // check 1 due at 1000
+        idleFor(600)
+        host.pause().stop()
+        host.restart().start().resume() // check 2 due at 1600
+
+        idleFor(500) // 1100: check 1 fires inside resume 2's window
+        assertTrue(results.isEmpty(), "check 1 belongs to the earlier resume")
+        minimize() // the report for resume 2 arrives in its window
+        idleFor(5000)
+
+        assertTrue(results.isEmpty(), "the minimized tab is still open")
+    }
+
+    @Test
+    fun `a bind timer from an earlier flow does not drop the next flow's hook`() {
+        plugin.startBind = { _, _ -> true }
+        val first = startAuthorize()
+        idleFor(300)
+        plugin.cancel()
+        assertEquals(1, first.size)
+        startAuthorize() // flow B waits for the connection until 800
+        idleFor(250) // 550: flow A's timer fires
+        browserLaunched() // drop the dismiss relaunch and anything earlier
+
+        plugin.onTabsSession(mockSession()) // the connection arrives for B
+
+        assertTrue(browserLaunched(), "B's hook must still be registered")
     }
 }
