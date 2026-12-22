@@ -976,6 +976,74 @@ jobs:
             exit 1
           fi
           echo "hash=$(printf '%s\n' "$entries" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      # `ndkVersion = flutter.ndkVersion` (28.2.13676358 on Flutter 3.50) is not
+      # on the runner image, which carries 27.3, 29.0 and 30.0. Left alone, AGP
+      # downloads the NDK (several hundred MB) in the middle of project
+      # configuration and unzips it without checking it: a truncated download
+      # failed jobs 157969677336 and 157836677891 with "Error on ZipFile unknown
+      # archive" / "Failed to install ndk;28.2.13676358". A newer preinstalled
+      # NDK is not a drop-in (the version is Flutter's pinned minimum for the
+      # plugins' native code). So install exactly this version first, from a
+      # cache or with sdkmanager, which verifies the archive checksum and stops
+      # with a clear error. There is no retry: a failed download fails the step.
+      - name: Read the NDK version Flutter wants
+        id: ndk
+        shell: bash
+        run: |
+          file="$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt"
+          version=""
+          if [ -r "$file" ]; then
+            version="$(sed -n 's/.*val ndkVersion: String = "\([0-9.]*\)".*/\1/p' "$file" | head -1)"
+          fi
+          if [ -z "$version" ]; then
+            echo "::error::could not read the default ndkVersion from $file"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dir=$ANDROID_HOME/ndk/$version" >> "$GITHUB_OUTPUT"
+      - name: Restore the NDK
+        id: ndk-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.ndk.outputs.dir }}
+          key: android-ndk-${{ runner.os }}-${{ steps.ndk.outputs.version }}
+      - name: Install the NDK (cache miss only)
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          NDK_VERSION: ${{ steps.ndk.outputs.version }}
+        run: |
+          set -eo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then
+            sdkmanager="$(command -v sdkmanager || true)"
+          fi
+          if [ -z "$sdkmanager" ]; then
+            echo "::error::sdkmanager not found under $ANDROID_HOME/cmdline-tools"
+            exit 1
+          fi
+          "$sdkmanager" --install "ndk;$NDK_VERSION"
+      - name: Check the NDK
+        shell: bash
+        env:
+          NDK_DIR: ${{ steps.ndk.outputs.dir }}
+          NDK_VERSION: ${{ steps.ndk.outputs.version }}
+        run: |
+          if ! grep -q "Pkg.Revision *= *$NDK_VERSION" "$NDK_DIR/source.properties" 2>/dev/null; then
+            echo "::error::$NDK_DIR is not NDK $NDK_VERSION (missing or wrong source.properties)"
+            exit 1
+          fi
+          echo "NDK $NDK_VERSION present, $(du -sm "$NDK_DIR" | cut -f1) MB unpacked"
+      # Saved right after the check, on main by the basic leg only (like the
+      # other Android caches), so a later test failure does not lose it. The repo
+      # cache is over its 10 GB limit until #545 frees the extra Flutter SDK
+      # entries; PR runs only restore.
+      - name: Save the NDK
+        if: steps.ndk-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.ndk.outputs.dir }}
+          key: android-ndk-${{ runner.os }}-${{ steps.ndk.outputs.version }}
       - name: Restore Android dependency caches
         id: android-deps-cache
         uses: actions/cache/restore@v6
