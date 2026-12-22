@@ -60,6 +60,33 @@ class _ScriptedAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+/// Records each request's `extra` and answers 200 with [body] as JSON.
+class _RecordingAdapter implements HttpClientAdapter {
+  _RecordingAdapter(this.seen, this.body);
+
+  final List<Map<String, dynamic>> seen;
+  final Object body;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    seen.add(Map<String, dynamic>.of(options.extra));
+    return ResponseBody.fromString(
+      body as String,
+      200,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
 void main() {
   group('isRetryableConformanceTransportError', () {
     for (final type in [
@@ -163,6 +190,36 @@ void main() {
           isTrue,
         );
       }
+    });
+  });
+
+  group('poll helpers mark their reads as owning the retries', () {
+    // Pins the call-site wiring: if a helper stopped passing
+    // `pollOwnsRetries: true`, two retry layers would wrap the same read.
+    Dio recording(List<Map<String, dynamic>> seen, Object body) {
+      final dio = Dio(BaseOptions(baseUrl: 'https://suite.test/'))
+        ..httpClientAdapter = _RecordingAdapter(seen, body);
+      return dio;
+    }
+
+    test('pollConformanceModuleVerdict', () async {
+      final seen = <Map<String, dynamic>>[];
+      final dio = recording(seen, '{"status":"FINISHED","result":"PASSED"}');
+      await pollConformanceModuleVerdict(dio: dio, instanceId: 'i');
+      expect(seen, isNotEmpty);
+      expect(seen.every((e) => e[conformancePollOwnsRetriesKey] == true), true);
+    });
+
+    test('waitForSuiteLogEntry', () async {
+      final seen = <Map<String, dynamic>>[];
+      final dio = recording(seen, '[{"msg":"x"}]');
+      await waitForSuiteLogEntry(
+        dio: dio,
+        instanceId: 'i',
+        matches: (_) => true,
+      );
+      expect(seen, isNotEmpty);
+      expect(seen.every((e) => e[conformancePollOwnsRetriesKey] == true), true);
     });
   });
 

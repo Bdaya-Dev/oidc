@@ -891,6 +891,12 @@ Uri testLogUri({required String instanceId, int? since}) => Uri(
 /// request -- is fetched and thrown away. When a module ends with no user the
 /// client can only report "no user"; this is the other half of that story.
 ///
+/// A failed read returns an empty list rather than throwing, so a retry
+/// wrapper around it never sees an error. With [pollOwnsRetries] the request
+/// is also skipped by [ConformanceRetryInterceptor], which means a failed read
+/// in [waitForSuiteLogEntry] is not retried at all: the next poll tick is the
+/// retry.
+///
 /// Never throws: it runs on the failure path, where an exception would replace
 /// the diagnosis with a second failure.
 Future<List<Map<String, dynamic>>> fetchTestLogs({
