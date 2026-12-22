@@ -6,14 +6,38 @@ inputs:
     description: "Flutter channel to use"
     default: "stable"
   flutter-version:
-    description: "Flutter version to use"
-    # >=3.41 required: the SwiftPM (FlutterFramework) plugin layout in
-    # oidc_darwin needs Flutter 3.41+ / Dart 3.11+.
-    default: "3.47.6"
+    description: >-
+      Flutter version to use. Empty means: the repository's one stable version
+      (STABLE_FLUTTER_VERSION below) on the stable channel, and the channel's
+      newest build on any other channel.
+    default: ""
 
 runs:
   using: "composite"
   steps:
+    # The one stable Flutter version every job uses. Each (channel, version,
+    # arch, hash) is a separate 1.7-2.2 GB cache entry and the repository
+    # shares a 10 GB cache budget, so a second pin (3.47.6 for the integration
+    # jobs, floating "stable" for the unit jobs) cost 3.9 GB. >=3.41 is
+    # required: the SwiftPM (FlutterFramework) plugin layout in oidc_darwin
+    # needs Flutter 3.41+ / Dart 3.11+. To bump it, change STABLE_FLUTTER_VERSION
+    # here and the flutter-version in pana.yaml, deploy_firebase.yaml and
+    # firebase_preview.yaml; tool/ci/check_flutter_pin.sh fails if they differ.
+    - name: Resolve Flutter version
+      id: flutter_version
+      shell: bash
+      env:
+        STABLE_FLUTTER_VERSION: "3.50.4"
+        REQUESTED_VERSION: ${{ inputs.flutter-version }}
+        CHANNEL: ${{ inputs.channel }}
+      run: |
+        version="$REQUESTED_VERSION"
+        if [ -z "$version" ] && [ "$CHANNEL" = "stable" ]; then
+          version="$STABLE_FLUTTER_VERSION"
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "Flutter $CHANNEL ${version:-<newest>}"
+
     # Resolve the exact (channel, version, arch, hash) this run will use,
     # and the cache coordinates subosito/flutter-action would itself use for
     # them, WITHOUT installing anything yet. `dry-run: true` short-circuits
@@ -27,7 +51,7 @@ runs:
       uses: subosito/flutter-action@v2
       with:
         channel: ${{ inputs.channel }}
-        flutter-version: ${{ inputs.flutter-version }}
+        flutter-version: ${{ steps.flutter_version.outputs.version }}
         cache: false
         pub-cache: "false"
         dry-run: true
@@ -83,8 +107,12 @@ runs:
         echo "FLUTTER_SDK_CACHE_PATH=${{ steps.flutter_sdk_info.outputs.CACHE-PATH }}" >> "$GITHUB_ENV"
         echo "FLUTTER_SDK_CACHE_KEY=${{ steps.flutter_sdk_info.outputs.CACHE-KEY }}" >> "$GITHUB_ENV"
 
+    # Not on macOS: its SDK entry is 2.2 GB and rarely restored (few macOS
+    # jobs, and PR runs only restore), so it cost more cache budget than the
+    # ~1 minute it saves. The Linux and Windows SDKs stay cached.
     - name: Restore Flutter SDK cache
       id: flutter_sdk_cache
+      if: ${{ runner.os != 'macOS' }}
       uses: actions/cache/restore@v6
       with:
         path: ${{ env.FLUTTER_SDK_CACHE_PATH }}
@@ -115,7 +143,7 @@ runs:
         cache: false
         pub-cache: "false"
         channel: ${{ inputs.channel }}
-        flutter-version: ${{ inputs.flutter-version }}
+        flutter-version: ${{ steps.flutter_version.outputs.version }}
 
     # Save, split from restore above (actions/cache/save, not the combined
     # actions/cache action), and gated to pushes on main only: every other
@@ -140,7 +168,7 @@ runs:
     # restore and actions/cache/save are plain `main`-only actions with no
     # `post:` step).
     - name: Save Flutter SDK cache
-      if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.flutter_sdk_cache.outputs.cache-hit != 'true' }}
+      if: ${{ runner.os != 'macOS' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.flutter_sdk_cache.outputs.cache-hit != 'true' }}
       uses: actions/cache/save@v6
       with:
         path: ${{ env.FLUTTER_SDK_CACHE_PATH }}

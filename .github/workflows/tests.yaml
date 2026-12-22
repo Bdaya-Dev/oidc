@@ -144,6 +144,9 @@ jobs:
             echo "::error::unit_core groups are out of date: add the new/removed package to the matrix and ALL_VM_GROUPS"
             exit 1
           fi
+      - name: "[Verify step] One stable Flutter version everywhere"
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: bash tool/ci/check_flutter_pin.sh
       - name: "[Verify step] Artifact scrubber self-test"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: python3 -m unittest tool/ci/test_scrub_artifacts.py
