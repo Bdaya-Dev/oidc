@@ -47,6 +47,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:patrol_plus/patrol.dart';
 
+import '../integration_test/e2e_events/recorder.dart';
 import '../integration_test/shared_e2e.dart';
 import '../integration_test/shared_lifecycle_e2e.dart';
 
@@ -117,6 +118,7 @@ void _registerPlan(
 
 void main() {
   ensureLoggingConfigured();
+  e2eHarness = 'patrol';
 
   if (_requestedShardSet != null &&
       _requestedShardSet!.any((tag) => !_knownShards.contains(tag))) {

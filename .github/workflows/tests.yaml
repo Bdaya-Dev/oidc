@@ -1172,6 +1172,39 @@ jobs:
       # Same role as the iOS diagnostics artifact: the patrol log, the full
       # logcat (where the Dart exception and stack live) and gradle's own
       # per-test report, kept whether the run passed or not.
+      # The harness's structured event files (integration_test/e2e_events/).
+      # Collected and uploaded only, for now; the gate that reads them comes
+      # next.
+      - name: Collect E2E events
+        if: always()
+        working-directory: packages/oidc/example
+        run: |
+          set -euo pipefail
+          # MainActivityTest copies each Dart test's event file into
+          # TestStorage, and Gradle pulls TestStorage into this directory.
+          src=build/app/outputs/connected_android_test_additional_output
+          mkdir -p e2e-events
+          if [ -d "$src" ]; then
+            find "$src" -path '*/oidc_e2e/*.jsonl' -exec cp {} e2e-events/ \;
+          else
+            echo "no TestStorage output at $src"
+          fi
+          ls -l e2e-events
+      - name: "[Security] Scrub secrets before: Upload E2E events"
+        id: scrub_events_android
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/e2e-events
+      - name: Upload E2E events
+        if: always() && steps.scrub_events_android.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-events-android-${{ matrix.shard }}-api${{ matrix.api-level }}
+          path: packages/oidc/example/e2e-events
+          if-no-files-found: warn
       - name: "[Security] Scrub secrets before: Upload Android diagnostics"
         id: scrub_1
         if: always()
@@ -1916,6 +1949,38 @@ jobs:
             -r expanded
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+      # The harness's structured event files (integration_test/e2e_events/).
+      # Collected and uploaded only, for now; the gate that reads them comes
+      # next.
+      - name: Collect E2E events
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Directory.systemTemp of the sandboxed app is its container's tmp.
+          src="$HOME/Library/Containers/com.example.myplugin.example/Data/tmp/oidc_e2e"
+          mkdir -p e2e-events
+          if [ -d "$src" ]; then
+            find "$src" -maxdepth 1 -name '*.jsonl' -exec cp {} e2e-events/ \;
+          else
+            echo "no event directory at $src"
+          fi
+          ls -l e2e-events
+      - name: "[Security] Scrub secrets before: Upload E2E events"
+        id: scrub_events_macos
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/e2e-events
+      - name: Upload E2E events
+        if: always() && steps.scrub_events_macos.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-events-macos
+          path: packages/oidc/example/e2e-events
+          if-no-files-found: warn
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_7
         uses: ./.github/actions/scrub_artifacts
@@ -1993,6 +2058,38 @@ jobs:
             --dart-define=CONFORMANCE_SHARD=${{ matrix.shard }} \
             --dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN
           cp coverage/patrol_lcov.info "coverage/linux-${{ matrix.shard }}-coverage.info"
+      # The harness's structured event files (integration_test/e2e_events/).
+      # Collected and uploaded only, for now; the gate that reads them comes
+      # next.
+      - name: Collect E2E events
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Directory.systemTemp is $TMPDIR, or /tmp when it is unset.
+          src="${TMPDIR:-/tmp}/oidc_e2e"
+          mkdir -p e2e-events
+          if [ -d "$src" ]; then
+            find "$src" -maxdepth 1 -name '*.jsonl' -exec cp {} e2e-events/ \;
+          else
+            echo "no event directory at $src"
+          fi
+          ls -l e2e-events
+      - name: "[Security] Scrub secrets before: Upload E2E events"
+        id: scrub_events_linux
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/e2e-events
+      - name: Upload E2E events
+        if: always() && steps.scrub_events_linux.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-events-linux-${{ matrix.shard }}
+          path: packages/oidc/example/e2e-events
+          if-no-files-found: warn
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_8
         uses: ./.github/actions/scrub_artifacts
@@ -2071,6 +2168,39 @@ jobs:
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
         shell: bash
+      # The harness's structured event files (integration_test/e2e_events/).
+      # Collected and uploaded only, for now; the gate that reads them comes
+      # next.
+      - name: Collect E2E events
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Directory.systemTemp on Windows is GetTempPath(), which .NET also
+          # returns here.
+          $src = Join-Path ([IO.Path]::GetTempPath()) 'oidc_e2e'
+          New-Item -ItemType Directory -Force e2e-events | Out-Null
+          if (Test-Path $src) {
+            Get-ChildItem -Path $src -Filter '*.jsonl' | Copy-Item -Destination e2e-events
+          } else {
+            Write-Output "no event directory at $src"
+          }
+          Get-ChildItem e2e-events
+      - name: "[Security] Scrub secrets before: Upload E2E events"
+        id: scrub_events_windows
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/e2e-events
+      - name: Upload E2E events
+        if: always() && steps.scrub_events_windows.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-events-windows-${{ matrix.shard }}
+          path: packages/oidc/example/e2e-events
+          if-no-files-found: warn
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_10
         uses: ./.github/actions/scrub_artifacts

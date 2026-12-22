@@ -1,6 +1,7 @@
 package com.bdayadev.oidc.example;
 
 import androidx.test.platform.app.InstrumentationRegistry;
+import java.io.IOException;
 import io.flutter.embedding.android.FlutterFragmentActivity;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -42,9 +43,15 @@ public class MainActivityTest {
     }
 
     @Test
-    public void runDartTest() {
+    public void runDartTest() throws IOException {
         PatrolJUnitRunner instrumentation =
                 (PatrolJUnitRunner) InstrumentationRegistry.getInstrumentation();
-        instrumentation.runDartTest(dartTestName);
+        try {
+            instrumentation.runDartTest(dartTestName);
+        } finally {
+            // Runs before the orchestrator's clearPackageData wipes the app's
+            // cache, which is where the Dart side wrote them.
+            E2eEventsExport.copyToTestStorage(instrumentation.getTargetContext());
+        }
     }
 }

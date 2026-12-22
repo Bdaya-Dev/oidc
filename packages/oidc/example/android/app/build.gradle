@@ -45,6 +45,11 @@ android {
         // PatrolJUnitRunner; the stock runner would throw ClassCastException.
         testInstrumentationRunner "pl.leancode.patrol.PatrolJUnitRunner"
         testInstrumentationRunnerArguments clearPackageData: "true"
+        // androidx.test's TestStorage writes through the test services app,
+        // whose storage clearPackageData leaves alone, and Gradle pulls what it
+        // holds into build/app/outputs/connected_android_test_additional_output/.
+        // MainActivityTest uses it to export the E2E harness's event files.
+        testInstrumentationRunnerArguments useTestStorageService: "true"
         // Scheme of this app's redirect_uri, see getPlatformRedirectUri() in
         // integration_test/helpers.dart. Supplies the plugin's redirect receiver,
         // which is the capture path on browsers without Auth Tab support.
@@ -71,6 +76,8 @@ dependencies {
     // 1.5.1 or newer: 1.5.0 cannot handle whitespace in test names, and this
     // suite uses names such as "OIDC Conformance Test".
     androidTestUtil "androidx.test:orchestrator:1.5.1"
+    androidTestUtil "androidx.test.services:test-services:1.5.0"
+    androidTestImplementation "androidx.test.services:storage:1.5.0"
 }
 
 flutter {
