@@ -306,6 +306,8 @@ class OidcDarwin extends OidcPlatform {
     final listener = OidcLoopbackListener(
       path: originalRedirectUri.path,
       port: originalRedirectUri.port,
+      // `localhost` is served on both IPv4 and IPv6; an IP literal on itself.
+      host: originalRedirectUri.host,
       successfulPageResponse: appleOptions.successfulPageResponse,
       methodMismatchResponse: appleOptions.methodMismatchResponse,
       notFoundResponse: appleOptions.notFoundResponse,

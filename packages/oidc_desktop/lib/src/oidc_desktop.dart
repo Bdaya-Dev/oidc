@@ -46,6 +46,8 @@ mixin OidcDesktop on OidcPlatform {
     final listener = OidcLoopbackListener(
       path: originalRedirectUri.path,
       port: originalRedirectUri.port,
+      // `localhost` is served on both IPv4 and IPv6; an IP literal on itself.
+      host: originalRedirectUri.host,
       successfulPageResponse: platformOpts.successfulPageResponse,
       methodMismatchResponse: platformOpts.methodMismatchResponse,
       notFoundResponse: platformOpts.notFoundResponse,

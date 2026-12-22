@@ -23,7 +23,7 @@ dart pub global activate --source path packages/oidc_cli
 ## Quickstart
 
 ```sh
-# Sign in. Opens your browser and listens on http://127.0.0.1:3000.
+# Sign in. Opens your browser and listens on http://localhost:3000.
 oidc login interactive --issuer https://issuer.example.com --client-id your-client-id
 
 # Check who is signed in.
@@ -36,7 +36,7 @@ oidc token get
 oidc logout
 ```
 
-Register `http://127.0.0.1:3000` as a redirect URI for the client at your provider first, or pass another port with `--redirect-port`. The CLI uses the loopback IP address rather than `localhost`, so a redirect URI registered as `http://localhost:3000` no longer matches. Register the `127.0.0.1` form.
+Register `http://localhost:3000` as a redirect URI for the client at your provider first, or pass another port with `--redirect-port`.
 
 The session lives in plaintext in `~/.oidc_cli/store.json`, so treat that file like a password.
 

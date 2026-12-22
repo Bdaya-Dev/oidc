@@ -55,6 +55,8 @@ class CliUserManager extends OidcUserManagerBase {
     final listener = OidcLoopbackListener(
       path: originalRedirectUri.path,
       port: originalRedirectUri.port,
+      // `localhost` is served on both IPv4 and IPv6; an IP literal on itself.
+      host: originalRedirectUri.host,
       state: requestParameters['state']?.toString(),
     );
     final serverCompleter = Completer<HttpServer>();

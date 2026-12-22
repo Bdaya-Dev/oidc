@@ -60,9 +60,7 @@ abstract class OidcBaseCommand extends Command<int> {
       clientCredentials: clientCredentials,
       store: store,
       settings: OidcUserManagerSettings(
-        // The loopback IP literal, not `localhost` (RFC 8252 section 8.3):
-        // the listener binds IPv4 only, and `localhost` can resolve to ::1.
-        redirectUri: Uri.parse('http://127.0.0.1:$port'),
+        redirectUri: Uri.parse('http://localhost:$port'),
         scope: scopes,
       ),
     );

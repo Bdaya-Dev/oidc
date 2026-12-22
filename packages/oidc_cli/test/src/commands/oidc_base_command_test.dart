@@ -114,30 +114,6 @@ void main() {
         expect(manager!.isWeb, isFalse);
       },
     );
-
-    test(
-      'uses the 127.0.0.1 loopback literal as the redirect URI, matching the '
-      'IPv4-only listener (RFC 8252 section 8.3)',
-      () async {
-        final command = _TestCommand(logger: logger);
-        final store = FileOidcStore.fromPath(storePath, logger: logger);
-
-        final manager = await command.getManager(
-          store: store,
-          configOverride: {
-            'issuer': 'https://op.example.com',
-            'clientId': 'public-client',
-            'scopes': ['openid'],
-            'port': 4321,
-          },
-        );
-
-        expect(
-          manager!.settings.redirectUri,
-          Uri.parse('http://127.0.0.1:4321'),
-        );
-      },
-    );
   });
 
   group('getAccessTokenFromStoredSession', () {
