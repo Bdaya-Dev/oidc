@@ -1,8 +1,11 @@
 // Patrol entrypoint for the #503 chain tests (end-session chained into
 // authorize on real ASWebAuthenticationSession sheets). Runs in the iOS CI job
-// only: CHAIN_503=true is passed there, and everywhere else patrol_test/ is
-// executed (android, linux, windows) the tests are skipped because the plugin
-// under test is the Darwin one.
+// only: CHAIN_503=true is passed there. Everywhere else patrol_test/ is run
+// (android, linux, windows, and the iOS heavy shard) the scenarios are NOT
+// registered as skipped: the patrol desktop backend requests each test by name
+// and waits 10 minutes for a result a skipped test never reports. One
+// placeholder test passes at once instead (same pattern as
+// desktop_shared_port_test.dart).
 //
 // CI runs the ephemeral sessions (prefersEphemeralWebBrowserSession = true).
 // iOS shows the "<app> Wants to Use <host> to Sign In" consent alert only for
@@ -20,12 +23,15 @@ import '../integration_test/shared_chain_503.dart';
 const _enabled = bool.fromEnvironment('CHAIN_503');
 
 void main() {
+  if (!(_enabled && Platform.isIOS)) {
+    patrolTest('#503 chain tests: not run on this platform or shard', (
+      $,
+    ) async {
+      // Nothing to do: see the file comment.
+    });
+    return;
+  }
   registerChain503Tests((name, body, timeout) {
-    patrolTest(
-      name,
-      skip: !(_enabled && Platform.isIOS),
-      timeout: Timeout(timeout),
-      ($) async => body(),
-    );
+    patrolTest(name, timeout: Timeout(timeout), ($) async => body());
   });
 }
