@@ -1338,9 +1338,11 @@ abstract class OidcUserManagerBase {
     OidcPlatformSpecificOptions? options,
   }) async {
     ensureInit();
-    if (responseType.contains(
-      OidcConstants_AuthorizationEndpoint_ResponseType.token,
-    )) {
+    // A response type may arrive space-delimited in a single element
+    // (`['id_token token']`), so classify the effective set of values.
+    if (responseType
+        .expand((e) => e.split(' '))
+        .contains(OidcConstants_AuthorizationEndpoint_ResponseType.token)) {
       logger.warning(
         'loginImplicitFlow requested response type "${responseType.join(' ')}" '
         'which returns an access token in the front channel. RFC 9700 §2.1.2 '
