@@ -1524,8 +1524,13 @@ jobs:
             --runner-log "$D/runner.log" --launch-log "$D/launches.log" \
             --host-load "$D/host-load.log" | tee "$D/metrics.txt" || true
           # Conformance lines only, so the job log answers the common question
-          # without downloading the artifact.
-          grep -E 'flutter: .*(\[e2e\]|Suite verdict|Login flow threw)' \
+          # without downloading the artifact. SEVERE lines carry the cause a
+          # test failure leaves out: OidcException's message prints only the
+          # server's error code, so a failed discovery fetch shows up as
+          # "error: null" while the logged record names the transport error
+          # (run 51015850732: ClientException "Connection closed before full
+          # header was received", 130s after the GET started).
+          grep -E 'flutter: .*(\[e2e\]|Suite verdict|Login flow threw|\[SEVERE\])' \
             "$D/runner.log" | cut -c1-400 || true
           gzip -9 "$D"/*.log || true
       # Per-shard name: this job is sharded 2 ways (see the job comment
