@@ -4,6 +4,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:oidc/oidc.dart';
 import 'package:oidc_darwin/oidc_darwin.dart';
+import 'package:url_launcher_platform_interface/link.dart';
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 
 import 'browser.dart';
 
@@ -89,43 +91,102 @@ class NativeSheetForbiddenHostApi extends OidcAppleHostApi {
   Future<void> cancelApple() async {}
 }
 
+/// A url_launcher backend that refuses to open anything.
+///
+/// oidc_darwin's loopback mode falls back to url_launcher (the default
+/// browser) when a manager has no `launchUrl`, so while sign-ins must go to the
+/// CI-owned browser this replaces it: such a manager fails at once instead of
+/// opening the default browser.
+@visibleForTesting
+class DefaultBrowserForbiddenUrlLauncher extends UrlLauncherPlatform {
+  static Never _refuse(String url) => throw StateError(
+    'conformance: something tried to open $url with url_launcher, i.e. the '
+    "machine's default browser. This run uses the CI-owned browser "
+    '(CONFORMANCE_BROWSER=$conformanceBrowser); pass a launchUrl.',
+  );
+
+  @override
+  LinkDelegate? get linkDelegate => null;
+
+  @override
+  Future<bool> canLaunch(String url) async => _refuse(url);
+
+  @override
+  Future<bool> launch(
+    String url, {
+    required bool useSafariVC,
+    required bool useWebView,
+    required bool enableJavaScript,
+    required bool enableDomStorage,
+    required bool universalLinksOnly,
+    required Map<String, String> headers,
+    String? webOnlyWindowName,
+  }) async => _refuse(url);
+
+  @override
+  Future<bool> launchUrl(String url, LaunchOptions options) async =>
+      _refuse(url);
+}
+
+/// Replaces both routes to the default browser on macOS:
+/// `ASWebAuthenticationSession` (through [NativeSheetForbiddenHostApi]) and
+/// url_launcher (through [DefaultBrowserForbiddenUrlLauncher]).
+@visibleForTesting
+void installDefaultBrowserGuards() {
+  OidcPlatform.instance = OidcDarwin(hostApi: NativeSheetForbiddenHostApi());
+  UrlLauncherPlatform.instance = DefaultBrowserForbiddenUrlLauncher();
+}
+
+Future<Map<String, dynamic>?> _fetchDevtoolsVersion(Uri url) async {
+  final res = await Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 10),
+      receiveTimeout: const Duration(seconds: 10),
+    ),
+  ).getUri<Map<String, dynamic>>(url);
+  return res.data;
+}
+
 /// Checks, before any sign-in, that this run can't open the default browser.
 ///
-/// On macOS with the CI-owned browser it installs [NativeSheetForbiddenHostApi],
+/// On macOS with the CI-owned browser it calls [installDefaultBrowserGuards],
 /// asserts that [macosOptions] (the conformance managers' macOS options) select
 /// the loopback mode with a `launchUrl`, and checks that the DevTools endpoint
 /// answers. Anything else on macOS in CI is refused by
 /// [ConformanceBrowser.parse] when [conformanceBrowser] is first read. Other
-/// platforms are untouched.
+/// platforms are untouched. [isMacOS], [browser] and [fetchVersion] are
+/// injectable for tests.
 Future<void> conformanceBrowserPreflight({
   required OidcNativeOptionsApple macosOptions,
+  @visibleForTesting bool? isMacOS,
+  @visibleForTesting ConformanceBrowser? browser,
+  @visibleForTesting
+  Future<Map<String, dynamic>?> Function(Uri url)? fetchVersion,
 }) async {
-  if (kIsWeb || !Platform.isMacOS) {
+  if (!(isMacOS ?? (!kIsWeb && Platform.isMacOS))) {
     return;
   }
-  final browser = conformanceBrowser;
+  final chosen = browser ?? conformanceBrowser;
   // ignore: avoid_print
-  print('[conformance] macOS browser: $browser');
-  if (!browser.usesDevtools) {
+  print('[conformance] macOS browser: $chosen');
+  final devtools = chosen.devtools;
+  if (devtools == null) {
     return;
   }
-  OidcPlatform.instance = OidcDarwin(hostApi: NativeSheetForbiddenHostApi());
+  installDefaultBrowserGuards();
   if (macosOptions.navigationMode !=
           OidcAppleNavigationMode.loopbackSystemBrowser ||
       macosOptions.launchUrl == null) {
     throw StateError(
-      'conformance: CONFORMANCE_BROWSER=$browser but the macOS options use '
+      'conformance: CONFORMANCE_BROWSER=$chosen but the macOS options use '
       'navigationMode=${macosOptions.navigationMode} '
       '(launchUrl ${macosOptions.launchUrl == null ? 'unset' : 'set'}); a '
       'sign-in would open the default browser.',
     );
   }
-  final version = await Dio().get<Map<String, dynamic>>(
-    browser.devtools!.resolve('/json/version').toString(),
+  final version = await (fetchVersion ?? _fetchDevtoolsVersion)(
+    devtools.resolve('/json/version'),
   );
   // ignore: avoid_print
-  print(
-    '[conformance] CI-owned browser at ${browser.devtools}: '
-    '${version.data?['Browser']}',
-  );
+  print('[conformance] CI-owned browser at $devtools: ${version?['Browser']}');
 }

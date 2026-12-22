@@ -28,8 +28,11 @@ on:
         required: true
 
 env:
-  # Chrome for Testing pinned for the self-hosted Mac; bump on purpose.
+  # Chrome for Testing pinned for the self-hosted Mac; bump both together on
+  # purpose. The SHA-256 is of the mac-arm64 zip, checked on download and on
+  # every reuse of the cached copy.
   CFT_VERSION: "159.0.8154.112"
+  CFT_SHA256: "5e17989f49537c43cc79c976d395f59fdae24d3e5c819922fd7ead662d9ad743"
   CFT_DEVTOOLS_PORT: "9333"
 
 defaults:
@@ -65,13 +68,39 @@ jobs:
             echo "::error::Self-hosted runner is in the '$session' launchd session, not Aqua; the macOS app can't start."
             exit 1
           fi
+          # The zip is cached; the browser is unpacked fresh into this job's
+          # temp dir, so what runs is always the verified zip's content.
           tc="${RUNNER_TOOL_CACHE:?}/chrome-for-testing/$CFT_VERSION"
-          bin="$tc/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
-          if [ ! -x "$bin" ]; then
+          zip="$tc/cft.zip"
+          if [ ! -f "$zip" ]; then
             rm -rf "$tc" && mkdir -p "$tc"
-            curl -fsSL --retry 3 -o "$tc/cft.zip" \
+            curl -fsSL --retry 3 -o "$zip.part" \
               "https://storage.googleapis.com/chrome-for-testing-public/$CFT_VERSION/mac-arm64/chrome-mac-arm64.zip"
-            (cd "$tc" && unzip -q cft.zip && rm cft.zip)
+            mv "$zip.part" "$zip"
+          fi
+          if ! echo "$CFT_SHA256  $zip" | shasum -a 256 -c --status; then
+            echo "::error::Chrome for Testing zip at $zip does not match the pinned SHA-256; refusing to run it."
+            exit 1
+          fi
+          cft_dir="$RUNNER_TEMP/cft"
+          rm -rf "$cft_dir" && mkdir -p "$cft_dir"
+          unzip -q "$zip" -d "$cft_dir"
+          bin="$cft_dir/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          # Nothing else may own the DevTools port, or the checks below could
+          # pass against someone else's browser.
+          if ! python3 - "$CFT_DEVTOOLS_PORT" <<'PY'
+          import socket, sys
+          s = socket.socket()
+          try:
+              s.bind(("127.0.0.1", int(sys.argv[1])))
+          except OSError as e:
+              sys.exit(f"port {sys.argv[1]} is taken: {e}")
+          finally:
+              s.close()
+          PY
+          then
+            echo "::error::127.0.0.1:$CFT_DEVTOOLS_PORT is already in use; refusing to start Chrome for Testing."
+            exit 1
           fi
           profile="$RUNNER_TEMP/cft-profile"
           rm -rf "$profile" && mkdir -p "$profile"
@@ -155,13 +184,44 @@ jobs:
       - name: Stop the CI-owned browser and drop its profile
         if: always() && runner.environment == 'self-hosted'
         run: |
+          set -u
+          profile="$RUNNER_TEMP/cft-profile"
+          # Kill the recorded PID only if it is still that browser: its
+          # command line must carry this job's profile dir, so a reused PID
+          # is never hit.
           if [ -f "$RUNNER_TEMP/cft.pid" ]; then
-            kill "$(cat "$RUNNER_TEMP/cft.pid")" 2>/dev/null || true
+            pid="$(cat "$RUNNER_TEMP/cft.pid")"
+            cmd="$(ps -p "$pid" -o command= 2>/dev/null)" || cmd=""
+            case "$cmd" in
+              *"--user-data-dir=$profile"*)
+                # A kill that fails because the browser already exited is
+                # fine; one that leaves it running is not.
+                if ! kill "$pid" && ps -p "$pid" > /dev/null; then
+                  echo "::error::could not stop Chrome for Testing (pid $pid)"
+                  exit 1
+                fi
+                ;;
+            esac
           fi
-          pkill -f -- "--user-data-dir=$RUNNER_TEMP/cft-profile" 2>/dev/null || true
-          rm -rf "$RUNNER_TEMP/cft-profile" "$RUNNER_TEMP/cft.pid" "$RUNNER_TEMP/cft.log" "$RUNNER_TEMP/cft-version.json"
-          # The example app's sandbox preferences hold this run's test tokens.
-          defaults delete "$HOME/Library/Containers/com.example.myplugin.example/Data/Library/Preferences/com.example.myplugin.example" 2>/dev/null || true
+          # Its helper processes carry the same profile dir. pkill exits 1
+          # when nothing matched, which is fine; anything else is an error.
+          rc=0
+          pkill -f -- "--user-data-dir=$profile" || rc=$?
+          if [ "$rc" -gt 1 ]; then
+            echo "::error::pkill failed ($rc)"
+            exit 1
+          fi
+          rm -rf "$profile" "$RUNNER_TEMP/cft" "$RUNNER_TEMP/cft.pid" "$RUNNER_TEMP/cft.log" "$RUNNER_TEMP/cft-version.json"
+          # The example app's sandbox preferences hold this run's test tokens;
+          # a failed delete must fail the step.
+          domain="$HOME/Library/Containers/com.example.myplugin.example/Data/Library/Preferences/com.example.myplugin.example"
+          if defaults read "$domain" > /dev/null 2>&1; then
+            defaults delete "$domain"
+          fi
+          if defaults read "$domain" > /dev/null 2>&1; then
+            echo "::error::the example app's preferences are still present after deleting them"
+            exit 1
+          fi
 
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_7

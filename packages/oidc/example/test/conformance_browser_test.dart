@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 
 import '../integration_test/conformance/api.dart';
 import '../integration_test/conformance/browser.dart';
@@ -240,6 +241,109 @@ void main() {
         stub.requests.where((r) => r.contains('/json/close/')),
         hasLength(1),
       );
+    });
+  });
+
+  group('conformanceBrowserPreflight', () {
+    late OidcPlatform savedPlatform;
+    late UrlLauncherPlatform savedLauncher;
+    setUp(() {
+      savedPlatform = OidcPlatform.instance;
+      savedLauncher = UrlLauncherPlatform.instance;
+    });
+    tearDown(() {
+      OidcPlatform.instance = savedPlatform;
+      UrlLauncherPlatform.instance = savedLauncher;
+    });
+
+    final loopback = conformancePlatformOptionsFor(devtools).macos;
+    Future<Map<String, dynamic>?> fakeVersion(Uri url) async {
+      expect(url, Uri.parse('http://127.0.0.1:9333/json/version'));
+      return {'Browser': 'Chrome/159.0.8154.112'};
+    }
+
+    test(
+      'installs both default-browser guards before the first sign-in',
+      () async {
+        await conformanceBrowserPreflight(
+          macosOptions: loopback,
+          isMacOS: true,
+          browser: devtools,
+          fetchVersion: fakeVersion,
+        );
+        expect(
+          UrlLauncherPlatform.instance,
+          isA<DefaultBrowserForbiddenUrlLauncher>(),
+        );
+        await expectLater(
+          UrlLauncherPlatform.instance.canLaunch('https://op.example'),
+          throwsStateError,
+        );
+        // The installed platform refuses the native sheet: an end-session that
+        // would open ASWebAuthenticationSession fails instead.
+        await expectLater(
+          OidcPlatform.instance.getEndSessionResponse(
+            OidcProviderMetadata.fromJson(const {
+              'issuer': 'https://op.example',
+              'end_session_endpoint': 'https://op.example/end',
+            }),
+            OidcEndSessionRequest(
+              postLogoutRedirectUri: Uri.parse('com.example.app://logout'),
+            ),
+            const OidcPlatformSpecificOptions(),
+            const {},
+          ),
+          throwsStateError,
+        );
+      },
+    );
+
+    test('refuses loopback options without a launchUrl, which would fall back '
+        'to url_launcher', () async {
+      await expectLater(
+        conformanceBrowserPreflight(
+          macosOptions: const OidcNativeOptionsApple(
+            navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
+          ),
+          isMacOS: true,
+          browser: devtools,
+          fetchVersion: fakeVersion,
+        ),
+        throwsStateError,
+      );
+    });
+
+    test(
+      'refuses native-sheet options while the CI-owned browser is in use',
+      () async {
+        await expectLater(
+          conformanceBrowserPreflight(
+            macosOptions: conformancePlatformOptionsFor(
+              ConformanceBrowser.native,
+            ).macos,
+            isMacOS: true,
+            browser: devtools,
+            fetchVersion: fakeVersion,
+          ),
+          throwsStateError,
+        );
+      },
+    );
+
+    test('changes nothing off macOS or with the native sheet', () async {
+      for (final (isMacOS, browser) in [
+        (false, devtools),
+        (true, ConformanceBrowser.native),
+      ]) {
+        await conformanceBrowserPreflight(
+          macosOptions: loopback,
+          isMacOS: isMacOS,
+          browser: browser,
+          fetchVersion: (_) async => fail('must not contact a browser'),
+        );
+        expect(UrlLauncherPlatform.instance, same(savedLauncher));
+        expect(OidcPlatform.instance, same(savedPlatform));
+      }
     });
   });
 

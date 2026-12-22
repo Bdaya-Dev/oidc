@@ -49,8 +49,12 @@ jobs:
           if [ -n "$number" ]; then
             gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
           else
-            gh label create nightly-macos-native --repo "$GITHUB_REPOSITORY" \
-              --color B60205 --description "Nightly macOS native-sheet run" 2>/dev/null || true
+            has_label="$(gh label list --repo "$GITHUB_REPOSITORY" --search nightly-macos-native \
+              --json name --jq 'map(select(.name == "nightly-macos-native")) | length')"
+            if [ "$has_label" = "0" ]; then
+              gh label create nightly-macos-native --repo "$GITHUB_REPOSITORY" \
+                --color B60205 --description "Nightly macOS native-sheet run"
+            fi
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
               --label nightly-macos-native --body "$body"
           fi
