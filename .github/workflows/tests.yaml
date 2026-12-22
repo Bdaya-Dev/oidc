@@ -1326,8 +1326,12 @@ jobs:
           # its _knownShards tags) -- see the job comment above for the
           # 2-way, time-balanced split and why it's 2 shards, not 4.
           case "${{ matrix.shard }}" in
-            heavy) CONFORMANCE_SHARD_VALUE="hybrid,implicit" ;;
-            light) CONFORMANCE_SHARD_VALUE="basic,rest" ;;
+            heavy) CONFORMANCE_SHARD_VALUE="hybrid,implicit"; CHAIN_503_VALUE=false ;;
+            # The #503 chain test (patrol_test/chain_503_test.dart) runs in the
+            # light shard only: it needs no conformance server and that shard
+            # is the shorter one. It uses ephemeral sessions, which show no
+            # consent alert, so nothing has to tap Continue.
+            light) CONFORMANCE_SHARD_VALUE="basic,rest"; CHAIN_503_VALUE=true ;;
             *)
               echo "::error::unknown matrix.shard '${{ matrix.shard }}' - expected heavy or light"
               exit 1
@@ -1350,6 +1354,7 @@ jobs:
             --dart-define=CI=true \
             --dart-define=CONFORMANCE_SHARD="$CONFORMANCE_SHARD_VALUE" \
             --dart-define=CONFORMANCE_FORCE_STALL_MODULE="${IOS_FORCE_STALL_MODULE:-}" \
+            --dart-define=CHAIN_503="$CHAIN_503_VALUE" \
             --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN}
           cp coverage/patrol_lcov.info "coverage/ios-${{ matrix.shard }}-coverage.info"
         working-directory: packages/oidc/example
