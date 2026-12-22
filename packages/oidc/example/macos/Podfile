@@ -36,10 +36,17 @@ end
 
 post_install do |installer|
   installer.pods_project.targets.each do |target|
-    # Also lifts pods that declare less than macOS 12 to the platform above:
-    # podhelper drops their own target so they inherit the Pods project's
-    # (Flutter 3.47 and 3.50).
     flutter_additional_macos_build_settings(target)
+
+    # Lift pods that declare less than macOS 12: Xcode 27 refuses to build
+    # them. Flutter 3.47+'s podhelper already does this, but 3.41's (the
+    # workspace minimum) only lifts pods below 10.15.
+    target.build_configurations.each do |config|
+      target_version = config.build_settings['MACOSX_DEPLOYMENT_TARGET']
+      if target_version && Gem::Version.new(target_version) < Gem::Version.new('12.0')
+        config.build_settings['MACOSX_DEPLOYMENT_TARGET'] = '12.0'
+      end
+    end
 
     next unless target.respond_to?(:source_build_phase)
 
