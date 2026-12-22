@@ -147,6 +147,9 @@ jobs:
       - name: "[Verify step] Artifact scrubber self-test"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: python3 -m unittest tool/ci/test_scrub_artifacts.py
+      - name: "[Verify step] CI tool self-tests"
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: dart test tool/ci
       # A plain loop with a per-package `timeout`, not `melos exec`: a dropped
       # VM-service websocket used to leave melos's exec wrapper hanging until
       # the step bound after every package had finished, hiding the other
@@ -733,76 +736,37 @@ jobs:
           dart pub global activate remove_from_coverage
           dart pub global run combine_coverage --repo-path="$REPO_PATH"
           dart pub global run remove_from_coverage:remove_from_coverage -f coverage/lcov.info -r '\.g\.dart$' -r 'oidc_cli/lib/src/version\.dart$'
-      # Structural guard added alongside the mv/rm fix above: catches this
-      # exact failure mode (and anything similar) directly, instead of
-      # relying only on the package-specific guards below, which can pass
-      # even with duplicate/phantom entries polluting the file (as they did
-      # on run 37476666335 -- the Flutter-package guard below matched fine
-      # because the CORRECT entries were also present, just alongside 115
-      # duplicates it never looked for).
-      - name: "[Coverage] Assert no duplicate or phantom SF entries"
-        run: |
-          set -e
-          total=$(grep -c '^SF:' coverage/lcov.info || true)
-          total=${total:-0}
-          unique=$(grep '^SF:' coverage/lcov.info | sort -u | wc -l | tr -d ' ')
-          echo "guard: SF total=$total unique=$unique"
-          if [ "$total" -ne "$unique" ]; then
-            echo "::error::coverage/lcov.info has $((total - unique)) duplicate SF: line(s) out of $total - a source file's coverage was recorded more than once (a stale intermediate coverage artifact leaking into the merge?)"
-            echo "guard: duplicated SF: entries:"
-            grep '^SF:' coverage/lcov.info | sort | uniq -c | awk '$1>1 {print}' | head -20
-            exit 1
-          fi
-          missing=0
-          while IFS= read -r sf; do
-            p="${sf#SF:}"
-            p="${p#/}"
-            if [ -z "$p" ] || [ ! -f "$p" ]; then
-              echo "::error::coverage/lcov.info references a path that doesn't exist in this checkout: $sf"
-              missing=1
-            fi
-          done < <(grep '^SF:' coverage/lcov.info | sort -u)
-          if [ "$missing" -ne 0 ]; then
-            exit 1
-          fi
-          echo "guard: all $total SF: entries are unique and point to real files in the checkout"
-      - name: "[Coverage] Assert Flutter package coverage survived"
-        # Regression guard, unchanged from the original job. `flutter test
-        # --coverage` writes coverage/lcov.info directly; running
-        # format_coverage over that directory finds no VM hitmap .json,
-        # exits 0, and truncates the file to 0 bytes. That silently dropped
-        # every Flutter package's unit coverage from the upload with no
-        # failing step. Fail loudly if it ever comes back.
-        run: |
-          wc -c coverage/lcov.info || true
-          echo "guard: first 10 SF entries:"
-          grep -o -m 10 'SF:[^[:cntrl:]]*' coverage/lcov.info || true
-          missing=0
-          for p in oidc oidc_default_store oidc_platform_interface oidc_desktop; do
-            n=$(grep -c "packages/$p/lib/" coverage/lcov.info || true)
-            n=${n:-0}
-            echo "guard: packages/$p/lib/ -> $n match(es)"
-            if [ "$n" -eq 0 ]; then
-              echo "::error::no unit coverage recorded for packages/$p - Flutter coverage is being discarded again"
-              missing=1
-            fi
-          done
-          if [ "$missing" -ne 0 ]; then
-            exit 1
-          fi
-          echo "guard: all four Flutter packages present in the combined lcov"
-      - name: "[Coverage] Assert oidc_web_core browser coverage survived"
-        # main + stable only, unchanged from the original job.
-        if: ${{ github.event_name != 'pull_request' }}
-        run: |
-          n=$(grep -c "packages/oidc_web_core/lib/" coverage/lcov.info || true)
-          n=${n:-0}
-          echo "guard: packages/oidc_web_core/lib/ -> $n match(es)"
-          if [ "$n" -eq 0 ]; then
-            echo "::error::no browser coverage for oidc_web_core - the per-file oidc_web_core coverage step is being discarded"
-            exit 1
-          fi
-          echo "guard: oidc_web_core browser coverage present in the combined lcov"
+      # One parse of the combined tracefile (tool/ci/lcov_guard.dart), checked
+      # three ways:
+      #
+      # * --no-duplicates --check-paths: every source file appears in one
+      #   record and exists in the checkout. Run 37476666335 had 254 SF:
+      #   records for 139 files and 11 phantom /coverage/... paths, from a stale
+      #   flat copy that combine_coverage read alongside the restored one (see
+      #   the restore step above). A check for the packages alone passed on
+      #   that run, because the correct records were there too.
+      # * --require-package for the four Flutter packages: `flutter test
+      #   --coverage` writes coverage/lcov.info directly, and running
+      #   format_coverage over that directory once truncated it to 0 bytes,
+      #   which dropped every Flutter package's unit coverage with no failing
+      #   step.
+      # * --require-package oidc_web_core on main pushes only, where the
+      #   per-file browser coverage job runs.
+      #
+      # Only SF: records count. The grep this replaces matched
+      # "packages/<pkg>/lib/" anywhere in the file, and hid a missing file
+      # behind `|| true`.
+      - name: "[Coverage] Check the combined unit coverage"
+        run: >-
+          dart run tool/ci/lcov_guard.dart
+          --no-duplicates
+          --check-paths
+          --require-package oidc
+          --require-package oidc_default_store
+          --require-package oidc_platform_interface
+          --require-package oidc_desktop
+          ${{ github.event_name != 'pull_request' && '--require-package oidc_web_core' || '' }}
+          coverage/lcov.info
       - name: Upload Unit Test Coverage Report
         uses: actions/upload-artifact@v7
         with:
@@ -2174,45 +2138,31 @@ jobs:
         # the macOS prefix to this job's workspace prefix so the combine
         # relativizes every record uniformly.
         run: |
-          set -e
-          find packages/oidc/example/coverage -type f -name "*.info"             -exec sed -i "s|^SF:/Users/runner/work/oidc/oidc/|SF:$REPO_PATH/|" {} +
-          # `|| true` inside the substitution: in the healthy zero-remaining
-          # case grep exits 1 (no matching lines), and under this workflow's
-          # pipefail+errexit shell that would fail the step; awk's stdout
-          # ("0") is captured either way.
-          remaining=$(grep -rhc '^SF:/Users/' packages/oidc/example/coverage --include='*.info' | awk '{s+=$1} END {print s+0}' || true)
-          echo "macOS-absolute SF entries remaining after normalization: $remaining"
-      # A platform that stops running tests emits an empty lcov, and nothing else
-      # catches that: `if-no-files-found: error` only asserts the file exists, and
-      # codecov.yml disables every status (`patch: false`, `project: false`). The
-      # sibling guard below covers unit_tests' packages but not these.
+          set -euo pipefail
+          find packages/oidc/example/coverage -type f -name "*.info" \
+            -exec sed -i "s|^SF:/Users/runner/work/oidc/oidc/|SF:$REPO_PATH/|" {} +
+      # Checks every integration tracefile the combine step is about to read
+      # (tool/ci/lcov_guard.dart). The unit tracefile was already checked in
+      # unit_tests_coverage.
       #
-      # An empty lcov is not a coverage regression, it is proof the platform ran
-      # nothing, so fail and name it.
-      - name: "[Coverage] Assert every integration coverage is non-empty"
+      # * at least one record per file. A platform that stops running tests
+      #   emits an empty lcov, and nothing else catches that:
+      #   `if-no-files-found: error` only asserts the file exists, and
+      #   codecov.yml disables every status (`patch: false`, `project: false`).
+      #   An empty lcov is proof the platform ran nothing, so it fails here and
+      #   is named.
+      # * every file parses as lcov and ends its last record, so a truncated
+      #   download fails instead of combining a partial file.
+      # * no SF: path still starts with /Users/ after the rewrite above. That
+      #   count used to be printed and never checked.
+      # * no file at all fails too (nullglob leaves the list empty, and the
+      #   guard rejects an empty list).
+      - name: "[Coverage] Check every coverage file before combining"
         run: |
-          missing=0
-          found=0
-          for f in packages/oidc/example/coverage/*-coverage.info; do
-            [ -e "$f" ] || continue
-            found=$((found + 1))
-            bytes=$(wc -c < "$f")
-            sf=$(grep -c '^SF:' "$f" || true)
-            sf=${sf:-0}
-            echo "guard: $(basename "$f") -> ${bytes} bytes, ${sf} SF record(s)"
-            if [ "$sf" -eq 0 ]; then
-              echo "::error::$(basename "$f") has zero source records - that platform executed no tests."
-              missing=1
-            fi
-          done
-          if [ "$found" -eq 0 ]; then
-            echo "::error::no *-coverage.info found at all - every integration job failed to produce coverage"
-            missing=1
-          fi
-          if [ "$missing" -ne 0 ]; then
-            exit 1
-          fi
-          echo "guard: all ${found} integration coverage file(s) carry real source records"
+          set -euo pipefail
+          shopt -s nullglob
+          files=(packages/oidc/example/coverage/*-coverage.info)
+          dart run tool/ci/lcov_guard.dart --forbid-prefix /Users/ "${files[@]}"
       - name: Combine Coverage Results
         env:
           REPO_PATH: ${{ github.workspace }}
