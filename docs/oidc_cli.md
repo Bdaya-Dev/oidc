@@ -36,7 +36,7 @@ oidc token get
 oidc logout
 ```
 
-Register `http://localhost:3000` (or the port you pass with `--redirect-port`) as a redirect URI for the client at your provider first.
+Register `http://127.0.0.1:3000` (or the port you pass with `--redirect-port`) as a redirect URI for the client at your provider first.
 
 ## Configuration
 
@@ -84,7 +84,7 @@ oidc login interactive --issuer <issuer> --client-id <clientId> [options]
 
 The CLI prints an authorization URL and tries to open it in your default browser (`rundll32` on Windows, `open` on macOS, `xdg-open` on Linux). If that fails, copy the URL into a browser yourself.
 
-The redirect URI is `http://localhost:<port>`. With `--redirect-port 0` the OS picks a free port, but many providers only accept redirect URIs registered exactly, so check yours before using it.
+The redirect URI is `http://127.0.0.1:<port>`, the loopback IP literal that RFC 8252 recommends over `localhost`. A client registered with `http://localhost:<port>` has to be updated. With `--redirect-port 0` the OS picks a free port, but many providers only accept redirect URIs registered exactly, so check yours before using it.
 
 #### `login password`
 
@@ -236,7 +236,7 @@ Session data is stored as extra top-level keys named `<namespace>/<key>`. Tokens
 !!! tip "Common fixes"
     - Browser didn't open: copy the printed URL into a browser.
     - Port already in use: pick another with `--redirect-port`.
-    - Redirect rejected: make sure `http://localhost:<port>` is registered with your provider.
+    - Redirect rejected: make sure `http://127.0.0.1:<port>` is registered with your provider.
     - "No active session": run `oidc login` first, and check that you use the same store (`--store` or `OIDC_CLI_STORE`).
 
 ---
