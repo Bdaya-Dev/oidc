@@ -2131,13 +2131,15 @@ abstract class OidcUserManagerBase {
         state: receivedStateKey,
         stateData: null,
       );
-      await store.setStateData(state: receivedStateKey, stateData: null);
       // #324 item 20: drop the secureTokens `code_verifier` for this state too,
       // so the secret does not outlive the flow that consumed it.
       await store.setStateCodeVerifier(
         state: receivedStateKey,
         codeVerifier: null,
       );
+      // Last: the stale-state sweep enumerates state keys, so a failed delete
+      // above leaves this one behind and the cleanup stays retryable.
+      await store.setStateData(state: receivedStateKey, stateData: null);
     }
   }
 

@@ -903,6 +903,58 @@ void main() {
     );
   });
 
+  group('authorization-code flow cleanup order', () {
+    test(
+      'a failing verifier delete leaves the state key for the stale sweep',
+      () async {
+        final store = _SecureRemoveFailingStore();
+        String? capturedState;
+        final client = MockClient((req) async {
+          if (req.url.path.endsWith('/token')) {
+            return http.Response(
+              jsonEncode({
+                'access_token': 'at',
+                'token_type': 'Bearer',
+                'id_token': _signIdToken(),
+              }),
+              200,
+              headers: const {'content-type': 'application/json'},
+            );
+          }
+          return http.Response('{}', 404);
+        });
+        final manager = _make(
+          client: client,
+          store: store,
+          settings: OidcUserManagerSettings(
+            redirectUri: Uri.parse('com.example.app://cb'),
+            userInfoSettings: const OidcUserInfoSettings(
+              sendUserInfoRequest: false,
+            ),
+          ),
+          onAuthorize: (request) async {
+            capturedState = request.state;
+            return OidcAuthorizeResponse.fromJson({
+              'code': 'c',
+              'state': request.state,
+            });
+          },
+        );
+        await manager.init();
+        store.failSecureRemove = true;
+
+        await manager.loginAuthorizationCodeFlow().then<void>(
+          (_) {},
+          onError: (Object _) {},
+        );
+
+        expect(capturedState, isNotNull);
+        expect(await store.getStateData(capturedState!), isNotNull);
+        await manager.dispose();
+      },
+    );
+  });
+
   group('loadLogoutRequests', () {
     test('a stored front-channel logout request is consumed on init', () async {
       final store = OidcMemoryStore();
