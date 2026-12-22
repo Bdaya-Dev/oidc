@@ -1016,10 +1016,13 @@ jobs:
           export PATH="$PATH:$HOME/.pub-cache/bin"
 
           echo "ADB devices before:"
-          adb devices -l || true
+          timeout -k 2 10 adb devices -l || true
 
           # Wait for a device to be 'device' (boot completed)
-          adb wait-for-device
+          if ! timeout -k 2 120 adb wait-for-device; then
+            echo "::error::no adb device appeared within 120s"
+            exit 1
+          fi
 
           # Pick the first Android device id
           EMU_ID="$(adb devices | while read -r serial state _; do if [ "$state" = "device" ]; then echo "$serial"; break; fi; done)"
@@ -1037,9 +1040,10 @@ jobs:
           # and "browser present but redirect not captured" are different defects
           # with different fixes.
           echo "--- browser packages on the emulator (pre-install) ---"
-          adb -s "$EMU_ID" shell pm list packages | grep -iE 'chrome|browser|webview|firefox' || echo "NO browser/chrome/webview package matched"
+          timeout -k 2 10 adb -s "$EMU_ID" shell pm list packages > "$RUNNER_TEMP/packages.txt" 2>/dev/null < /dev/null || true
+          grep -iE 'chrome|browser|webview|firefox' "$RUNNER_TEMP/packages.txt" || echo "NO browser/chrome/webview package matched"
           echo "--- what resolves an https VIEW intent ---"
-          adb -s "$EMU_ID" shell 'cmd package resolve-activity --brief -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d https://example.com' || true
+          timeout -k 2 10 adb -s "$EMU_ID" shell 'cmd package resolve-activity --brief -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d https://example.com' || true
           echo "--- end pre-install diagnostics ---"
 
           # A first-run device shows Chrome's welcome/ToS gate, and a Custom Tab
@@ -1050,7 +1054,7 @@ jobs:
           # line and discards element 0.
           # Ref: chromium.org/developers/how-tos/run-chromium-with-flags
           echo "--- suppressing Chrome first-run ---"
-          adb -s "$EMU_ID" root >/dev/null 2>&1 || true
+          timeout -k 2 20 adb -s "$EMU_ID" root >/dev/null 2>&1 || true
           # `adb root` restarts adbd, so the device goes offline for a moment.
           # Without a wait, the next adb command runs against an offline device;
           # the meminfo read below, which `set -e` does not forgive, failed 2 of
@@ -1058,9 +1062,19 @@ jobs:
           # round trip instead of `adb wait-for-device`: it proves adbd serves
           # commands again, and it cannot return before adbd has gone down. A
           # device that never returns stops the run here with a clear error.
+          # The 90 s limit is wall-clock ($SECONDS), not a try count: a hung
+          # `adb shell` is cut off after 10 s per try, so the poll ends by about
+          # 100 s however the tries behave.
           adbd_back=0
-          for _ in $(seq 1 90); do
-            if [ "$(timeout 10 adb -s "$EMU_ID" shell getprop sys.boot_completed 2>/dev/null | tr -d '[:space:]')" = "1" ]; then
+          deadline=$((SECONDS + 90))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            # Output goes to a file, not a pipe: a hung adb child that outlives
+            # `timeout` would otherwise keep a pipe open and block the read.
+            : > "$RUNNER_TEMP/boot_completed.txt"
+            if ! timeout -k 2 10 adb -s "$EMU_ID" shell getprop sys.boot_completed > "$RUNNER_TEMP/boot_completed.txt" 2>/dev/null < /dev/null; then
+              : # offline or hung: the file stays empty and the loop tries again
+            fi
+            if [ "$(tr -d '[:space:]' < "$RUNNER_TEMP/boot_completed.txt")" = "1" ]; then
               adbd_back=1
               break
             fi
@@ -1070,9 +1084,9 @@ jobs:
             echo "::error::$EMU_ID did not answer adb shell within 90s after adb root"
             exit 1
           fi
-          adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line' || true
-          adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
-          adb -s "$EMU_ID" shell 'cat /data/local/tmp/chrome-command-line' || true
+          timeout -k 2 10 adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line' || true
+          timeout -k 2 10 adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
+          timeout -k 2 10 adb -s "$EMU_ID" shell 'cat /data/local/tmp/chrome-command-line' || true
           echo "--- end Chrome first-run suppression ---"
           # Runs every patrol_test/*_test.dart (conformance + e2e + offline) on
           # the emulator and collects Dart coverage via the VM service.
@@ -1081,7 +1095,7 @@ jobs:
           # `set -eo pipefail` is set above, so tee preserves patrol's exit code.
           echo "--- emulator memory ---"
           # Diagnostic only: a failed read must not abort the run before patrol.
-          if ! adb -s "$EMU_ID" shell 'grep -E "MemTotal|MemAvailable" /proc/meminfo'; then
+          if ! timeout -k 2 10 adb -s "$EMU_ID" shell 'grep -E "MemTotal|MemAvailable" /proc/meminfo'; then
             echo "could not read /proc/meminfo from $EMU_ID"
           fi
           # Capture the status rather than letting `set -e` abort here: the
@@ -1093,10 +1107,10 @@ jobs:
           # a failure is diagnosable from this job's log and its artifact.
           # -G enlarges the ring buffer: the 256 KB default rolls over within
           # a conformance plan.
-          if ! adb -s "$EMU_ID" logcat -G 16M; then
+          if ! timeout -k 2 10 adb -s "$EMU_ID" logcat -G 16M; then
             echo "::warning::could not enlarge the logcat buffer; early lines may be lost"
           fi
-          if ! adb -s "$EMU_ID" logcat -c; then
+          if ! timeout -k 2 10 adb -s "$EMU_ID" logcat -c; then
             echo "::warning::could not clear logcat; earlier lines stay in the file"
           fi
           # Stream logcat to the file while patrol runs, not dump it afterwards:
@@ -1106,6 +1120,15 @@ jobs:
           # reads this same file.
           adb -s "$EMU_ID" logcat -v threadtime > logcat-android.txt 2>&1 &
           LOGCAT_PID=$!
+          # A cancelled or timed-out script must stop the stream before the
+          # scrub step reads the file.
+          stop_logcat() {
+            if [ -n "${LOGCAT_PID:-}" ]; then
+              kill "$LOGCAT_PID" 2>/dev/null
+            fi
+          }
+          trap stop_logcat EXIT
+          trap 'stop_logcat; exit 143' INT TERM
           set +e
           patrol_plus test \
             --coverage \
@@ -1123,6 +1146,13 @@ jobs:
           sleep 2
           kill "$LOGCAT_PID" 2>/dev/null
           wait "$LOGCAT_PID" 2>/dev/null
+          LOGCAT_PID=""
+          # If the device is still reachable, dump the ring buffer too: it
+          # recovers the lines the stream missed when it died mid-run. A second
+          # file, so the stream's own file is left as it was written.
+          if ! timeout -k 2 60 adb -s "$EMU_ID" logcat -d -v threadtime > logcat-android-dump.txt 2>/dev/null; then
+            echo "::warning::could not dump the logcat ring buffer after patrol"
+          fi
           set -e
           echo "patrol exit status: $PATROL_RC"
           if [ "$PATROL_RC" -ne 0 ]; then
@@ -1233,6 +1263,7 @@ jobs:
           paths: |
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
+            packages/oidc/example/logcat-android-dump.txt
             packages/oidc/example/build/app/reports/androidTests/**/*.html
       - name: Upload Android diagnostics
         if: always() && steps.scrub_1.outcome == 'success'
@@ -1242,6 +1273,7 @@ jobs:
           path: |
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
+            packages/oidc/example/logcat-android-dump.txt
             packages/oidc/example/build/app/reports/androidTests/**/*.html
           if-no-files-found: warn
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
