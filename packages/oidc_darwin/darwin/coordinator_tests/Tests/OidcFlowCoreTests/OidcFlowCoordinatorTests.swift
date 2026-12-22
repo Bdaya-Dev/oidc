@@ -59,6 +59,13 @@ final class FakeHandle: SessionHandle {
   var completed = false
   var onComplete: ((Result<URL?, NSError>) -> Void)!
   var onStart: ((FakeHandle) -> Void)?
+  // A realistic session (#518): a sheet shows up whenever the system gets to
+  // it, even after a cancel() that landed before it was on screen (#504). Only
+  // the FIRST cancel() on a session can dismiss its sheet; later ones are
+  // no-ops (Apple: "Calling cancel() on an already canceled session has no
+  // effect"). A sheet that appears after the first cancel therefore stays.
+  weak var probe: FakeProbe?
+  var sheet: Sheet?
   init(name: String, log: Log) {
     self.name = name
     self.log = log
@@ -72,6 +79,18 @@ final class FakeHandle: SessionHandle {
   func cancel() {
     cancelCount += 1
     log.add("cancel:\(name)")
+    if cancelCount == 1, let s = sheet {
+      sheet = nil
+      probe?.presented.removeAll { $0 === s }
+    }
+  }
+  /// The system presents this session's sheet now.
+  @discardableResult
+  func present() -> Sheet {
+    let s = Sheet()
+    sheet = s
+    probe?.presented.append(s)
+    return s
   }
   func complete(_ r: Result<URL?, NSError>) {
     completed = true
@@ -83,6 +102,7 @@ final class FakeFactory: SessionFactory {
   var handles: [FakeHandle] = []
   var startResults: [Bool] = []
   var onStart: ((FakeHandle) -> Void)?
+  weak var probe: FakeProbe?
   let log: Log
   init(log: Log) { self.log = log }
   func make(_ req: FlowRequest, onComplete: @escaping (Result<URL?, NSError>) -> Void)
@@ -92,6 +112,7 @@ final class FakeFactory: SessionFactory {
     if !startResults.isEmpty { h.startResult = startResults.removeFirst() }
     h.onComplete = onComplete
     h.onStart = onStart
+    h.probe = probe
     handles.append(h)
     return h
   }
@@ -121,6 +142,7 @@ final class Rig {
   var replies: [String: Int] = [:]
   init(config: CoordinatorConfig = .default) {
     factory = FakeFactory(log: log)
+    factory.probe = probe
     coordinator = OidcFlowCoordinator(
       factory: factory, probe: probe, scheduler: clock, events: events, config: config)
   }
@@ -278,71 +300,173 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     r.clock.advance(2100)
     XCTAssertNotNil(r.log.index("reply:A:superseded"))
     XCTAssertEqual(r.events.warnings("deferredCancelExpired"), 1)
+    // A keeps the native slot, so B waits; the backstop releases it.
     r.clock.advance(400)
+    XCTAssertNil(r.factory.last("B"))
+    r.clock.advance(60_000)
+    XCTAssertEqual(r.events.warnings("abandonedBackstop"), 1)
     XCTAssertNotNil(r.factory.last("B"))
   }
 
-  // #518: the deferred cancel gives up after 2 s, but the sheet can show up
-  // later. It is cancelled again when it does, so it cannot block the next flow.
-  func testLateSheetAfterDeferredCancelExpiryIsCancelledAgain() {
+  // MARK: #518 abandoned session (cancel pending until the late sheet shows)
+
+  func testFakeModelsTheTwoCancelRules() {
+    let r = Rig()
+    r.request("A")
+    let a = r.factory.last("A")!
+    a.cancel()  // before the sheet is up: does not stop it
+    let late = a.present()
+    XCTAssertTrue(r.probe.presented.contains { $0 === late }, "the late sheet shows")
+    a.cancel()  // second cancel: no effect
+    XCTAssertTrue(r.probe.presented.contains { $0 === late }, "and it stays")
+    let r2 = Rig()
+    r2.request("A")
+    let a2 = r2.factory.last("A")!
+    a2.present()
+    a2.cancel()  // first cancel on a presented sheet dismisses it
+    XCTAssertTrue(r2.probe.presented.isEmpty)
+  }
+
+  func testCapExpiresWithNoSheetKeepsSessionUncancelledAndNextFlowQueued() {
     let r = Rig()
     r.request("A")
     r.request("B")
     r.clock.advance(2100)
     XCTAssertEqual(r.events.warnings("deferredCancelExpired"), 1)
-    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
-    XCTAssertNotNil(r.factory.last("B"), "B started while A's sheet was still missing")
+    XCTAssertEqual(r.events.warnings("abandonedAwaitingSheet"), 1)
+    XCTAssertNotNil(r.log.index("reply:A:superseded"), "Dart still gets its reply")
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 0, "no cancel yet")
     r.clock.advance(5000)
-    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1, "nothing to cancel yet")
-    r.probe.presented = [Sheet()]
-    r.clock.advance(60)
-    XCTAssertEqual(r.factory.last("A")!.cancelCount, 2)
-    XCTAssertEqual(r.events.warnings("lateSheetCancelled"), 1)
-    r.clock.advance(500)
-    XCTAssertEqual(r.factory.last("A")!.cancelCount, 2, "cancelled once per sheet")
-    XCTAssertEqual(r.factory.last("B")!.cancelCount, 0, "B itself is left alone")
+    XCTAssertNil(r.factory.last("B"), "A keeps the native slot")
+    XCTAssertEqual(r.replies["A"], 1)
   }
 
-  func testLateSheetAfterFlowTimeoutIsCancelledAgain() {
-    let r = Rig()
-    r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 1)])
-    r.clock.advance(1100)
-    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
-    r.clock.advance(3000)
-    r.probe.presented = [Sheet()]
-    r.clock.advance(60)
-    XCTAssertEqual(r.factory.last("A")!.cancelCount, 2)
-  }
-
-  func testLateSheetWatchExpires() {
-    let r = Rig()
-    r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 1)])
-    r.clock.advance(1100)
-    r.clock.advance(61_000)
-    XCTAssertEqual(r.clock.pendingTimers, 0)
-    r.probe.presented = [Sheet()]
-    r.clock.advance(500)
-    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
-  }
-
-  // A flow whose sheet was seen needs no watch.
-  func testFlowWithSeenSheetIsNotWatched() {
+  func testLateSheetGetsExactlyOneCancelThenQueuedFlowStarts() {
     let r = Rig()
     r.request("A")
-    r.probe.presented = [Sheet()]
-    r.clock.advance(100)
-    r.coordinator.cancelCurrent()
-    r.probe.presented = []
+    r.request("B")
+    r.clock.advance(7000)
+    let a = r.factory.last("A")!
+    a.present()  // the late sheet
+    r.clock.advance(60)
+    XCTAssertEqual(a.cancelCount, 1, "exactly one cancel")
+    XCTAssertEqual(r.events.warnings("lateSheetCancelled"), 1)
+    XCTAssertTrue(r.probe.presented.isEmpty, "the late sheet is gone")
     r.clock.advance(1000)
+    XCTAssertEqual(a.cancelCount, 1)
+    let b = r.factory.last("B")
+    XCTAssertNotNil(b, "B starts once the sheet left")
+    XCTAssertEqual(b!.cancelCount, 0, "B is untouched")
+    XCTAssertEqual(r.replies["A"], 1)
+  }
+
+  func testFlowTimeoutBeforeSheetAlsoWaitsForTheLateSheet() {
+    let r = Rig()
+    r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 1)])
+    r.request("B")
+    r.clock.advance(1100)
+    XCTAssertEqual(r.replies["A"], 1)
+    let a = r.factory.last("A")!
+    XCTAssertEqual(a.cancelCount, 0)
+    XCTAssertNil(r.factory.last("B"))
+    a.present()
+    r.clock.advance(60)
+    XCTAssertEqual(a.cancelCount, 1)
+    r.clock.advance(1000)
+    XCTAssertNotNil(r.factory.last("B"))
+  }
+
+  func testAbandonedSessionsCompletionReleasesTheSlotWithoutACancel() {
+    let r = Rig()
+    r.request("A")
+    r.request("B")
+    r.clock.advance(2100)
+    let a = r.factory.last("A")!
+    a.complete(Rig.redirect)  // its own completion; the redirect is ignored
+    XCTAssertEqual(r.events.warnings("abandonedCompleted"), 1)
+    r.clock.advance(500)
+    XCTAssertEqual(a.cancelCount, 0)
+    XCTAssertNotNil(r.factory.last("B"))
+    XCTAssertEqual(r.replies["A"], 1)
+    XCTAssertNil(r.log.index("reply:A:ok:app://cb?code=1"))
+  }
+
+  func testBackstopCancelsAndReleasesWhenNoSheetEverShows() {
+    let r = Rig()
+    r.request("A")
+    r.request("B")
+    r.clock.advance(2100)
+    r.clock.advance(59_000)
+    XCTAssertNil(r.factory.last("B"))
+    r.clock.advance(2000)
+    XCTAssertEqual(r.events.warnings("abandonedBackstop"), 1)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
+    XCTAssertNotNil(r.factory.last("B"))
+  }
+
+  // A's late sheet and B's own sheet: B starts only after A's sheet is gone, so
+  // a sheet seen while A is abandoned can only be A's, and B's later sheet
+  // never triggers another cancel on A.
+  func testAttributionWithAbandonedAAndQueuedB() {
+    let r = Rig()
+    r.request("A")
+    r.request("B")
+    r.clock.advance(2100)
+    let a = r.factory.last("A")!
+    a.present()
+    r.clock.advance(1500)
+    let b = r.factory.last("B")!
+    XCTAssertEqual(a.cancelCount, 1)
+    b.present()
+    r.clock.advance(500)
+    XCTAssertEqual(b.cancelCount, 0, "B's own sheet is not cancelled")
+    XCTAssertEqual(a.cancelCount, 1, "A is not cancelled again")
+    XCTAssertEqual(r.probe.presented.count, 1)
+  }
+
+  func testCapZeroAbandonsAtOnce() {
+    let r = Rig()
+    r.coordinator.setDeferredCancelMaxMsForTesting(0)
+    r.request("A")
+    r.request("B")
+    XCTAssertEqual(r.events.warnings("deferredCancelExpired"), 1)
+    XCTAssertNotNil(r.log.index("reply:A:superseded"))
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 0)
+    r.factory.last("A")!.present()
+    r.clock.advance(60)
+    XCTAssertEqual(r.events.warnings("lateSheetCancelled"), 1)
+  }
+
+  func testCancelCurrentDoesNotTouchAnAbandonedSession() {
+    let r = Rig()
+    r.request("A")
+    r.request("B")
+    r.clock.advance(2100)
+    r.coordinator.cancelCurrent()  // cancels queued B only
+    XCTAssertNotNil(r.log.index("reply:B:cancelled"))
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 0)
+  }
+
+  func testTeardownCancelsAnAbandonedSessionOnce() {
+    let r = Rig()
+    r.request("A")
+    r.request("B")
+    r.clock.advance(2100)
+    r.coordinator.teardown()
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
+    XCTAssertEqual(r.replies["B"], 1)
     XCTAssertEqual(r.clock.pendingTimers, 0)
   }
 
-  func testTeardownStopsLateSheetWatch() {
+  // A flow whose sheet was seen is cancelled at once, never abandoned.
+  func testSeenSheetIsNeverAbandoned() {
     let r = Rig()
-    r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 1)])
-    r.clock.advance(1100)
-    r.coordinator.teardown()
-    XCTAssertEqual(r.clock.pendingTimers, 0)
+    r.request("A")
+    r.factory.last("A")!.present()
+    r.clock.advance(100)
+    r.request("B")
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
+    XCTAssertEqual(r.events.warnings("abandonedAwaitingSheet"), 0)
   }
 
   func testS8ThirdRequestCancelsQueuedImmediately() {
@@ -445,8 +569,8 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     r.clock.advance(200)
     XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 1)
     XCTAssertEqual(r.factory.handles.count, 1)
-    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
-    r.clock.advance(500)
+    // The sheet was never seen: the session is kept for its one real cancel.
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 0)
     XCTAssertNotNil(r.log.index("reply:A:timeout"))
     XCTAssertEqual(r.replies["A"], 1)
     r.clock.advance(10_000)
@@ -462,7 +586,8 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertEqual(r.factory.last("A")!.cancelCount, 0)
     r.clock.advance(1100)
     XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 1)
-    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 0, "abandoned, cancel pending")
+    XCTAssertEqual(r.replies["A"], 1)
   }
 
   func testB1NonEphemeralSupersedeCancelsAtOnce() {
@@ -515,7 +640,7 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertEqual(r.factory.handles.count, 2)
     r.clock.advance(1100)  // B's flow timer must still be armed
     XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 1)
-    XCTAssertEqual(r.factory.last("B")!.cancelCount, 1)
+    XCTAssertEqual(r.factory.last("B")!.cancelCount, 0, "abandoned, cancel pending")
     XCTAssertEqual(r.replies["B"], 1)
   }
 
@@ -661,6 +786,7 @@ final class OidcFlowCoordinatorTests: XCTestCase {
       r.probe.presented = []
       r.coordinator.cancelCurrent()
       r.clock.advance(15_000)
+      r.clock.advance(120_000)  // an abandoned session is released by its backstop
       for n in names {
         XCTAssertEqual(r.replies[n, default: 0], 1, "\(n) replies, seed \(seed)")
       }

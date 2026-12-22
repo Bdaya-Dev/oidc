@@ -20,6 +20,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
 import 'package:oidc_example/app_state.dart' as app_state;
@@ -550,57 +551,99 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           : LifecycleOutcome.failed(name, problems.join('; '));
     });
 
-    // L9: a flow cancelled right after it started, before its browser sheet is
-    // up. On iOS the sheet of such a flow can still appear later and block the
-    // next sign-in, so the next flow must sign in all the same.
+    // L9 (#518): a flow cancelled before its browser sheet is up, on the iOS
+    // path where the cancel cap runs out first. The test-only hook sets the
+    // cap to 0, so the flow is ended for Dart at once, its session is kept
+    // uncancelled, and the one real cancel() is made when the late sheet shows.
+    // The next flow queues behind it and must still sign in. The scenario fails
+    // unless A's native events prove that path was taken.
     await scenario(
       'cancel before the sheet is up, then the next flow signs in',
       () async {
         const name =
             'cancel before the sheet is up, then the next flow signs in';
-        if (!nativeQueue) {
+        if (platform != 'ios') {
           return const LifecycleOutcome.skipped(
             name,
-            'only the native browser queue presents a sheet',
+            'only iOS observes sheets and has the late-sheet path',
           );
         }
-        final (a, override) = await holdOpenManager(
-          'lifecycle-early-cancel-a',
-          options: conformanceOptionsWithFlowTimeout(120),
-        );
-        final live = await readyInstance();
-        final b = await newManager('lifecycle-early-cancel-b', live.issuer);
-        final aLogin = a.loginAuthorizationCodeFlow(
-          discoveryDocumentOverride: override,
-        );
-        unawaited(aLogin.then<OidcUser?>((_) => null, onError: (_) => null));
-        // Long enough for the request to reach the native side, short enough
-        // that the sheet is not up yet.
-        await Future<void>.delayed(const Duration(milliseconds: 150));
-        await a.cancelInteraction();
-        final problems = <String>[];
-        OidcUser? aUser;
+        const hooks = MethodChannel('dev.bdaya.oidc_darwin/test_hooks');
         try {
-          aUser = await aLogin.timeout(_flowBound);
-        } on Object catch (e) {
-          problems.add('A threw $e instead of returning null');
+          await hooks.invokeMethod<void>('setDeferredCancelMaxMs', 0);
+        } on MissingPluginException {
+          return const LifecycleOutcome.failed(
+            name,
+            'test hook missing: the iOS host is not a debug build',
+          );
         }
-        if (aUser != null) problems.add('A still logged in');
-        OidcUser? bUser;
         try {
-          bUser = await b.loginAuthorizationCodeFlow().timeout(_flowBound);
-        } on Object catch (e) {
-          problems.add('the next flow did not sign in: $e');
+          final (a, override) = await holdOpenManager(
+            'lifecycle-early-cancel-a',
+            options: conformanceOptionsWithFlowTimeout(120),
+          );
+          final live = await readyInstance();
+          final b = await newManager('lifecycle-early-cancel-b', live.issuer);
+          final codes = <String>[];
+          final subs = [
+            for (final m in [a, b])
+              m.events().listen((e) {
+                if (e is OidcBrowserNativeWarningEvent) {
+                  codes.add('${e.flowId}:${e.code}');
+                }
+              }),
+          ];
+          eventSubs.addAll(subs);
+          final aLogin = a.loginAuthorizationCodeFlow(
+            discoveryDocumentOverride: override,
+          );
+          unawaited(aLogin.then<OidcUser?>((_) => null, onError: (_) => null));
+          // Long enough for the request to reach the native side, short
+          // enough that the sheet is not up yet.
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          await a.cancelInteraction();
+          final problems = <String>[];
+          OidcUser? aUser;
+          try {
+            aUser = await aLogin.timeout(_promptBound);
+          } on Object catch (e) {
+            problems.add('A threw $e instead of returning null');
+          }
+          if (aUser != null) problems.add('A still logged in');
+          OidcUser? bUser;
+          try {
+            bUser = await b.loginAuthorizationCodeFlow().timeout(_flowBound);
+          } on Object catch (e) {
+            problems.add('the next flow did not sign in: $e');
+          }
+          if (bUser == null) problems.add('the next flow got no user');
+          if (plan.logsOut && bUser != null) {
+            await b.logout().timeout(_flowBound);
+          }
+          final v = await verdictOf(live.id);
+          if (!accepted(v)) problems.add('next instance verdict $v');
+          print('[lifecycle] L9 native warning events: $codes');
+          bool saw(String code) => codes.any((c) => c.endsWith(':$code'));
+          if (!saw('deferredCancelExpired') || !saw('abandonedAwaitingSheet')) {
+            problems.add(
+              'late path not reached (no abandoned session): $codes',
+            );
+          } else if (!saw('lateSheetCancelled')) {
+            problems.add(
+              'late path not reached: the abandoned session never saw its '
+              'sheet (released by completion or backstop): $codes',
+            );
+          }
+          return problems.isEmpty
+              ? LifecycleOutcome.passed(
+                  name,
+                  'late sheet cancelled once, next flow signed in, '
+                  'verdict $v, events $codes',
+                )
+              : LifecycleOutcome.failed(name, problems.join('; '));
+        } finally {
+          await hooks.invokeMethod<void>('setDeferredCancelMaxMs');
         }
-        if (bUser == null) problems.add('the next flow got no user');
-        if (plan.logsOut && bUser != null) {
-          await b.logout().timeout(_flowBound);
-        }
-        final v = await verdictOf(live.id);
-        if (!accepted(v)) problems.add('next instance verdict $v');
-        return problems.isEmpty
-            ? LifecycleOutcome.passed(name, 'next flow signed in, verdict $v')
-            : LifecycleOutcome.failed(name, problems.join('; '));
       },
     );
   } finally {

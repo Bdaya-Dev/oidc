@@ -97,10 +97,11 @@ struct CoordinatorConfig {
   /// Upper bound for a cancel that was deferred until the sheet appears. It
   /// only runs after a cancel was requested, so it never ends a live login.
   var deferredCancelMaxMs = 2000
-  /// How long a flow that was ended by this coordinator before its sheet was
-  /// seen (cancel cap, flow timeout) is still watched for a late sheet. CI
-  /// simulators have shown sheets taking up to 35 s to appear.
-  var lateSheetWatchMs = 60_000
+  /// Backstop for an abandoned session (see `Abandoned`): how long the
+  /// coordinator keeps the native slot for a sheet that never showed. It only
+  /// guards against a leak; the normal exits are the late sheet or the
+  /// session's own completion. A sheet slower than this appears uncancelled.
+  var abandonedBackstopMs = 60_000
   static let `default` = CoordinatorConfig()
 }
 
@@ -159,20 +160,21 @@ final class OidcFlowCoordinator {
     }
   }
 
-  // A flow the coordinator ended before its sheet was ever seen. The session may
-  // still present its sheet later; that sheet is cancelled again when it shows,
-  // otherwise it stays up and blocks the next flow (#518).
-  private final class Ghost {
-    let flowId: String
-    let handle: SessionHandle
-    let baseline: PresentedSnapshot
-    let expiresAt: TimeInterval
-    var cancelledSheets: [WeakRef] = []
-    init(from a: Active, expiresAt: TimeInterval) {
-      flowId = a.flowId
-      handle = a.handle
-      baseline = a.baseline
-      self.expiresAt = expiresAt
+  // A flow that was ended (cancel cap, flow timeout) before its sheet was seen.
+  // Dart already has its reply, but the native session is NOT cancelled yet and
+  // keeps the slot, so the next flow stays queued. cancel() on a session whose
+  // sheet is not up does not stop the sheet (#504), and a second cancel() on an
+  // already cancelled session has no effect (Apple), so the one real cancel is
+  // made when the late sheet is seen. With one session live, any new sheet is
+  // its own (#518).
+  private final class Abandoned {
+    let a: Active
+    let result: Result<String?, CoordinatorError>
+    var poll: Cancellable?
+    var backstop: Cancellable?
+    init(_ a: Active, _ result: Result<String?, CoordinatorError>) {
+      self.a = a
+      self.result = result
     }
   }
 
@@ -185,15 +187,14 @@ final class OidcFlowCoordinator {
   private let probe: PresentationProbe
   private let scheduler: Scheduler
   private let events: EventSink
-  private let config: CoordinatorConfig
+  private var config: CoordinatorConfig
 
   private var counter = 0
   private var active: Active?
   private var settling: Settling?
   private var queued: Queued?
   private var flowTimer: (id: String, timer: Cancellable)?
-  private var ghosts: [Ghost] = []
-  private var ghostTimer: Cancellable?
+  private var abandoned: Abandoned?
 
   init(
     factory: SessionFactory, probe: PresentationProbe, scheduler: Scheduler,
@@ -233,7 +234,7 @@ final class OidcFlowCoordinator {
     // Supersede the live session (single system sheet). Its sheet is dismissed
     // by cancel(), so it settles before replying.
     if let a = active { cancelActive(a, reason: .superseded) }
-    if settling != nil || active != nil {
+    if settling != nil || active != nil || abandoned != nil {
       queued = Queued(flowId: id, req: req)
       events.emit("warning", flowId: id, ["code": "waitingForDismissal"])
       return
@@ -270,9 +271,18 @@ final class OidcFlowCoordinator {
       s.tick?.cancel()
       s.req.reply(s.result)
     }
-    ghostTimer?.cancel()
-    ghostTimer = nil
-    ghosts = []
+    if let ab = abandoned {
+      abandoned = nil
+      ab.poll?.cancel()
+      ab.backstop?.cancel()
+      ab.a.handle.cancel()
+    }
+  }
+
+  /// Test-only knob (see the debug channel in OidcPlugin): 0 forces the
+  /// abandoned path for any cancel that lands before the sheet is seen.
+  func setDeferredCancelMaxMsForTesting(_ ms: Int?) {
+    config.deferredCancelMaxMs = ms ?? CoordinatorConfig.default.deferredCancelMaxMs
   }
 
   /// Cancels the live session now, or once its sheet has appeared (iOS).
@@ -282,6 +292,12 @@ final class OidcFlowCoordinator {
     // session first shows the system consent alert, which the probe cannot see,
     // so its cancel is never deferred.
     if probe.isActive && !a.sawSheet && a.req.preferEphemeral {
+      if config.deferredCancelMaxMs <= 0 {
+        events.emit(
+          "warning", flowId: a.flowId, ["code": "deferredCancelExpired", "waitedMs": 0])
+        abandon(a, result: .failure(a.cancelReason ?? .cancelled), event: "cancelled")
+        return
+      }
       if !a.cancelPending {
         a.cancelPending = true
         a.cancelRequestedAt = scheduler.now()
@@ -291,49 +307,69 @@ final class OidcFlowCoordinator {
     cancelNow(a)
   }
 
+  /// Ends the flow for Dart now but keeps its session, uncancelled, in the
+  /// native slot until the late sheet shows (then the one cancel() is made),
+  /// the session completes, or the backstop runs out.
+  private func abandon(
+    _ a: Active, result: Result<String?, CoordinatorError>, event: String?
+  ) {
+    active = nil
+    a.presenceTimer?.cancel()
+    cancelFlowTimer()
+    if let event = event { events.emit(event, flowId: a.flowId, [:]) }
+    let ab = Abandoned(a, result)
+    abandoned = ab
+    events.emit("warning", flowId: a.flowId, ["code": "abandonedAwaitingSheet"])
+    ab.backstop = scheduler.after(ms: config.abandonedBackstopMs) { [weak self, weak ab] in
+      guard let self = self, let ab = ab, self.abandoned === ab else { return }
+      self.events.emit(
+        "warning", flowId: ab.a.flowId,
+        ["code": "abandonedBackstop", "waitedMs": self.config.abandonedBackstopMs])
+      self.releaseAbandoned(ab)
+      ab.a.handle.cancel()
+    }
+    pollAbandoned(ab)
+    a.req.reply(result)  // Dart's Future completes; the next flow stays queued
+  }
+
+  private func pollAbandoned(_ ab: Abandoned) {
+    ab.poll = scheduler.after(ms: config.presencePollMs) { [weak self, weak ab] in
+      guard let self = self, let ab = ab, self.abandoned === ab else { return }
+      if let first = self.probe.snapshot().added(relativeTo: ab.a.baseline).first {
+        ab.a.sawSheet = true
+        self.events.emit(
+          "warning", flowId: ab.a.flowId,
+          ["code": "lateSheetCancelled", "class": first.className])
+        // Release first: a completion delivered inside cancel() must not find
+        // the session still abandoned.
+        self.releaseAbandoned(ab)
+        ab.a.handle.cancel()  // the first and only cancel of this session
+        return
+      }
+      self.pollAbandoned(ab)
+    }
+  }
+
+  /// Hands the slot back through the settle gate, which waits for the sheet to
+  /// leave before the queued flow starts. Dart already has its reply.
+  private func releaseAbandoned(_ ab: Abandoned) {
+    guard abandoned === ab else { return }
+    abandoned = nil
+    ab.poll?.cancel()
+    ab.backstop?.cancel()
+    let s = Settling(from: ab.a, result: ab.result, settleStart: scheduler.now())
+    settling = s
+    if !probe.isActive {
+      finishSettling()
+    } else {
+      scheduleTick(s, ms: 0)
+    }
+  }
+
   private func cancelNow(_ a: Active) {
     a.handle.cancel()
     events.emit("cancelled", flowId: a.flowId, [:])
-    watchForLateSheet(a)
     retire(a, result: .failure(a.cancelReason ?? .cancelled))
-  }
-
-  // MARK: late sheet (iOS only)
-
-  private func watchForLateSheet(_ a: Active) {
-    guard probe.isActive, !a.sawSheet else { return }
-    let expiry = scheduler.now() + Double(config.lateSheetWatchMs) / 1000
-    ghosts.append(Ghost(from: a, expiresAt: expiry))
-    if ghostTimer == nil { scheduleGhostPoll() }
-  }
-
-  private func scheduleGhostPoll() {
-    ghostTimer = scheduler.after(ms: config.presencePollMs) { [weak self] in
-      self?.pollGhosts()
-    }
-  }
-
-  private func pollGhosts() {
-    ghostTimer = nil
-    let now = scheduler.now()
-    ghosts.removeAll { $0.expiresAt <= now }
-    if ghosts.isEmpty { return }
-    let snap = probe.snapshot()
-    // The probe cannot tell whose sheet it is when a newer flow is live. A
-    // cancel on a session that does not own the sheet does nothing, so every
-    // sheet that appears is cancelled once through each watched session.
-    for g in ghosts {
-      for r in snap.added(relativeTo: g.baseline) {
-        guard let o = r.object, !g.cancelledSheets.contains(where: { $0.object === o }) else {
-          continue
-        }
-        g.cancelledSheets.append(r)
-        events.emit(
-          "warning", flowId: g.flowId, ["code": "lateSheetCancelled", "class": r.className])
-        g.handle.cancel()
-      }
-    }
-    scheduleGhostPoll()
   }
 
   // MARK: start
@@ -407,7 +443,7 @@ final class OidcFlowCoordinator {
         if waitedMs >= self.config.deferredCancelMaxMs {
           self.events.emit(
             "warning", flowId: a.flowId, ["code": "deferredCancelExpired", "waitedMs": waitedMs])
-          self.cancelNow(a)
+          self.abandon(a, result: .failure(a.cancelReason ?? .cancelled), event: "cancelled")
           return
         }
       }
@@ -418,6 +454,13 @@ final class OidcFlowCoordinator {
   // MARK: completion and settle gate
 
   private func completed(_ id: String, _ r: Result<URL?, NSError>) {
+    if let ab = abandoned, ab.a.flowId == id {
+      // The abandoned session ended by itself. Its result (even a redirect) is
+      // not wanted: Dart already has its reply.
+      events.emit("warning", flowId: id, ["code": "abandonedCompleted"])
+      releaseAbandoned(ab)
+      return
+    }
     guard let a = active, a.flowId == id else { return }
     events.emitCompletion(flowId: id, r)
     switch r {
@@ -489,7 +532,7 @@ final class OidcFlowCoordinator {
   }
 
   private func pumpQueue() {
-    guard settling == nil, active == nil, let q = queued else { return }
+    guard settling == nil, active == nil, abandoned == nil, let q = queued else { return }
     queued = nil
     begin(q.flowId, q.req)
   }
@@ -502,8 +545,12 @@ final class OidcFlowCoordinator {
     events.emit("timeout", flowId: id, ["afterSeconds": sec])
     // Not deferred: this is the bound, so it must always end the flow. It
     // replies TIMEOUT, not USER_CANCELLED, so Dart can tell the two apart.
+    if probe.isActive && !a.sawSheet && a.req.preferEphemeral {
+      // The sheet may still come: keep the session for its one real cancel.
+      abandon(a, result: .failure(.timedOut(sec)), event: nil)
+      return
+    }
     a.handle.cancel()
-    watchForLateSheet(a)
     retire(a, result: .failure(.timedOut(sec)))
   }
 }
