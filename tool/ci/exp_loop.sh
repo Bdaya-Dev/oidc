@@ -8,9 +8,11 @@ n=$1; variant=$2; shift 2
 root="$(pwd)"
 out="${EXP_OUT:-/tmp/exp}"
 mkdir -p "$out"
+vm=()
 case "$variant" in
   cov) args=(--coverage=coverage/vm) ;;
   cov-j1) args=(--coverage=coverage/vm --concurrency=1) ;;
+  cov-nodds) vm=(--no-dds); args=(--coverage=coverage/vm) ;;
   nocov) args=() ;;
   *) echo "unknown variant $variant" >&2; exit 2 ;;
 esac
@@ -19,7 +21,7 @@ for i in $(seq 1 "$n"); do
   for pkg in "$@"; do
     log="$out/${variant}_${pkg}_${i}.log"
     start=$(date +%s)
-    ( cd "$root/packages/$pkg" && rm -rf coverage && exec dart test "${args[@]}" --chain-stack-traces -r expanded ) >"$log" 2>&1 &
+    ( cd "$root/packages/$pkg" && rm -rf coverage && exec dart "${vm[@]}" test "${args[@]}" --chain-stack-traces -r expanded ) >"$log" 2>&1 &
     pid=$!
     summary_at=""
     hang=0

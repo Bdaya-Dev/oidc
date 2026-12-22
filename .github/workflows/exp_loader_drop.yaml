@@ -19,13 +19,13 @@ jobs:
   repeat:
     name: ${{ matrix.variant }} rep ${{ matrix.rep }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        variant: [cov, cov-j1, nocov]
-        rep: [1, 2, 3, 4]
+        variant: [cov, cov-nodds]
+        rep: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/flutter_base
@@ -45,7 +45,7 @@ jobs:
       - name: Repeat VM tests
         run: |
           set +e
-          bash tool/ci/exp_loop.sh 3 ${{ matrix.variant }} oidc_core pointycastle_plus oidc_cli
+          bash tool/ci/exp_loop.sh 4 ${{ matrix.variant }} oidc_core pointycastle_plus oidc_cli jose_plus
           echo "--- socket summary"; ss -s
           grep RESULT /tmp/exp/summary.txt
           exit 0
