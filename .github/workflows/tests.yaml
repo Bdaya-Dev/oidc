@@ -1038,6 +1038,13 @@ jobs:
           # Ref: chromium.org/developers/how-tos/run-chromium-with-flags
           echo "--- suppressing Chrome first-run ---"
           adb -s "$EMU_ID" root >/dev/null 2>&1 || true
+          # `adb root` restarts adbd, so the device goes offline for a moment.
+          # Without this wait, the next adb command can run against an offline
+          # device; the meminfo read below, which `set -e` does not forgive,
+          # then failed 2 of 6 stock jobs in run 51081704049 before any test ran.
+          if ! timeout 90 adb -s "$EMU_ID" wait-for-device; then
+            echo "::warning::$EMU_ID did not come back after adb root within 90s"
+          fi
           adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line' || true
           adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
           adb -s "$EMU_ID" shell 'cat /data/local/tmp/chrome-command-line' || true
@@ -1048,7 +1055,10 @@ jobs:
           # test names nor the "Total: N" summary reach the job log.
           # `set -eo pipefail` is set above, so tee preserves patrol's exit code.
           echo "--- emulator memory ---"
-          adb -s "$EMU_ID" shell 'grep -E "MemTotal|MemAvailable" /proc/meminfo'
+          # Diagnostic only: a failed read must not abort the run before patrol.
+          if ! adb -s "$EMU_ID" shell 'grep -E "MemTotal|MemAvailable" /proc/meminfo'; then
+            echo "could not read /proc/meminfo from $EMU_ID"
+          fi
           # Capture the status rather than letting `set -e` abort here: the
           # diagnostics below matter most when the run failed. Honoured at the end.
           # Patrol's Android runner reports a failed Dart test as just
