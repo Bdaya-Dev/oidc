@@ -932,7 +932,7 @@ jobs:
       # ~/.m2/repository (Robolectric's android-all-instrumented jar) and
       # ~/.gradle/wrapper. Maven Central answers 429 when the shared runner
       # IPs hit it too often (runs 50671596287, 50677926981, 51002660574), so
-      # a leg that restores this entry must not download anything.
+      # a leg that restores an exact-key hit must download (almost) nothing.
       - name: Restore Android dependency caches
         id: android-deps-cache
         uses: actions/cache/restore@v6
@@ -941,9 +941,9 @@ jobs:
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
             ~/.m2/repository
-          key: android-deps-v2-${{ runner.os }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml') }}
+          key: android-deps-v3-${{ runner.os }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml') }}
           restore-keys: |
-            android-deps-v2-${{ runner.os }}-
+            android-deps-v3-${{ runner.os }}-
       - name: "[Deps] Count restored artifacts"
         run: |
           echo "DEPS_BEFORE=$(find "$HOME/.gradle/caches/modules-2/files-2.1" "$HOME/.m2/repository" -type f 2>/dev/null | wc -l)" >> "$GITHUB_ENV"
@@ -961,25 +961,6 @@ jobs:
           flutter build apk --config-only
           cd android
           ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests
-      # On a cache miss, resolve the dependencies of the whole job (the app, its
-      # androidTest APK and the Robolectric jar above) before saving, so the
-      # entry is complete even if a later emulator test fails. Saved only from
-      # main and only by the basic shard: PR-scoped saves are not shared with
-      # other PRs and they push main's large Flutter caches out of the
-      # repository quota. PR runs restore main's entry.
-      - name: Pre-resolve Android dependencies (cache miss only)
-        if: steps.android-deps-cache.outputs.cache-hit != 'true'
-        working-directory: packages/oidc/example/android
-        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --console=plain
-      - name: Save Android dependency caches
-        if: steps.android-deps-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/wrapper
-            ~/.m2/repository
-          key: ${{ steps.android-deps-cache.outputs.cache-primary-key }}
       - name: AVD cache
         uses: actions/cache@v6
         id: avd-cache
@@ -1179,6 +1160,32 @@ jobs:
         run: |
           after="$(find "$HOME/.gradle/caches/modules-2/files-2.1" "$HOME/.m2/repository" -type f 2>/dev/null | wc -l)"
           echo "dependency files before the build: ${DEPS_BEFORE:-?}, after: $after, newly downloaded: $((after - ${DEPS_BEFORE:-0}))"
+      # Save at the END of the job: the androidTest and test-services
+      # dependencies are only resolved by connectedDebugAndroidTest, so an
+      # earlier save (run 51043682795: 1662 restored, 185 more downloaded) is
+      # incomplete. Gradle prints "Starting N tests on <device>" only after it
+      # has resolved everything, which marks a complete set even when a test
+      # then fails. Saved only from main and only by the basic shard: PR-scoped
+      # saves are not shared with other PRs and push main's large Flutter caches
+      # out of the repository quota. PR runs restore main's entry.
+      - name: "[Deps] Is the dependency set complete?"
+        id: deps-complete
+        if: always() && steps.android-deps-cache.outputs.cache-hit != 'true'
+        run: |
+          if grep -q "tests on emulator" patrol-android.log 2>/dev/null; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "the run never reached test execution; not saving a partial dependency set"
+          fi
+      - name: Save Android dependency caches
+        if: always() && steps.deps-complete.outputs.complete == 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: ${{ steps.android-deps-cache.outputs.cache-primary-key }}
       # Diagnostics only, same reasoning as the iOS job: moved off the normal
       # path and gated on failure so it no longer costs anything when the run
       # is healthy.
