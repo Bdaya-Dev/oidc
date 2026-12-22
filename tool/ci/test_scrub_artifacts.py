@@ -191,6 +191,47 @@ class ScrubTest(unittest.TestCase):
         p = self.write("deep.html", f"<i>{outer}</i>")
         self.assertGuardFails(p)
 
+    # --- what the scanner cannot read must fail, not pass ------------------
+
+    def test_corrupt_zip_fails_the_guard(self):
+        p = self.write("bad.zip", b"PK" + bytes([3, 4]) + b"not really a zip archive" * 4)
+        self.assertGuardFails(p)
+
+    def test_corrupt_gzip_fails_the_guard(self):
+        p = self.write("bad.dat", bytes([0x1F, 0x8B]) + b"not gzip data" * 4)
+        self.assertGuardFails(p)
+
+    def test_zip_with_an_unsupported_compression_method_fails_the_guard(self):
+        raw = bytearray(make_zip({"a.txt": f"x {FAKE}"}))
+        # method field: local header offset 8, central directory entry offset 10
+        local = raw.index(b"PK" + bytes([3, 4]))
+        raw[local + 8:local + 10] = (99).to_bytes(2, "little")
+        central = raw.index(b"PK" + bytes([1, 2]))
+        raw[central + 10:central + 12] = (99).to_bytes(2, "little")
+        p = self.write("odd.zip", bytes(raw))
+        self.assertGuardFails(p)
+
+    def test_unreadable_archive_is_reported_by_name(self):
+        p = self.write("bad2.zip", b"PK" + bytes([3, 4]) + b"junk" * 20)
+        r = run(p, "--check-only")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unreadable-archive", r.stdout + r.stderr)
+
+    def test_nesting_deeper_than_the_depth_cap_fails_the_guard(self):
+        data = make_zip({"leaf.txt": "nothing secret here"})
+        for _ in range(8):
+            data = make_zip({"inner.zip": data})
+        p = self.write("deep.zip", data)
+        r = run(p, "--check-only")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("depth-limit-exceeded", r.stdout + r.stderr)
+
+    def test_nesting_within_the_cap_passes(self):
+        data = make_zip({"leaf.txt": "nothing secret here"})
+        for _ in range(3):
+            data = make_zip({"inner.zip": data})
+        self.assertGuardPasses(self.write("shallow.zip", data))
+
     # --- plain files ------------------------------------------------------
 
     def test_guard_fails_when_redaction_is_skipped(self):

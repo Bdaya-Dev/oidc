@@ -29,7 +29,9 @@ Guard (always runs, exit 1 on any finding):
   * the base64 of `OIDC_CONFORMANCE_TOKEN=` is present.
 The guard looks inside gzip data, zip entries (also nested) and long base64
 blobs in text files, up to MAX_DEPTH levels. A blob it cannot redact (a zip
-embedded in an HTML report) fails the guard instead.
+embedded in an HTML report) fails the guard instead, and so does anything it
+cannot read: a corrupt, encrypted or unsupported archive ("unreadable-archive")
+or containers still nested below MAX_DEPTH ("depth-limit-exceeded").
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ import re
 import sys
 import urllib.parse
 import zipfile
+import zlib
 
 NAME = b"OIDC_CONFORMANCE_TOKEN"
 MASK = b"[REDACTED]"
@@ -143,20 +146,26 @@ MAX_DEPTH = 5
 B64_BLOB = re.compile(rb"[A-Za-z0-9+/]{120,}={0,2}")
 
 
-def children_of(data: bytes) -> list[bytes]:
-    """Payloads hidden inside `data`: gzip, zip entries and base64 blobs."""
+def children_of(data: bytes, found: dict[str, int]) -> list[bytes]:
+    """Payloads hidden inside `data`: gzip, zip entries and base64 blobs.
+
+    A gzip or zip that cannot be read is recorded in `found` as
+    "unreadable-archive" instead of being skipped: a scanner that ignores what
+    it cannot open lets a token through inside a corrupt, encrypted or
+    unsupported archive.
+    """
     out: list[bytes] = []
     if data.startswith(GZIP_MAGIC):
         try:
             out.append(gzip.decompress(data))
-        except (OSError, EOFError):
-            pass
+        except (OSError, EOFError, zlib.error):
+            found["unreadable-archive"] = found.get("unreadable-archive", 0) + 1
     if data.startswith(ZIP_MAGIC):
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as z:
                 out.extend(z.read(i) for i in z.infolist())
-        except (zipfile.BadZipFile, NotImplementedError, RuntimeError):
-            pass
+        except (zipfile.BadZipFile, NotImplementedError, RuntimeError, zlib.error, EOFError):
+            found["unreadable-archive"] = found.get("unreadable-archive", 0) + 1
     if bytes([0]) not in data[:4096]:  # looks like text: look for embedded base64
         for m in B64_BLOB.finditer(data):
             blob = m.group()
@@ -171,10 +180,16 @@ def children_of(data: bytes) -> list[bytes]:
 
 def scan_data(data: bytes, needles: list[bytes], depth: int = 0) -> dict[str, int]:
     found = findings_in(data, needles)
-    if depth < MAX_DEPTH:
-        for child in children_of(data):
-            for k, v in scan_data(child, needles, depth + 1).items():
-                found[k] = found.get(k, 0) + v
+    children = children_of(data, found)
+    if depth >= MAX_DEPTH:
+        # Containers still nested below the depth cap are unscanned: fail
+        # instead of passing what was not looked at.
+        if children:
+            found["depth-limit-exceeded"] = found.get("depth-limit-exceeded", 0) + len(children)
+        return found
+    for child in children:
+        for k, v in scan_data(child, needles, depth + 1).items():
+            found[k] = found.get(k, 0) + v
     return found
 
 
