@@ -71,8 +71,14 @@ class OidcLoopbackListener {
   /// IPv6 (or with the `::1` port taken) is served over IPv4 alone. Requests
   /// on either socket reach the same flows, state routing included.
   ///
-  /// An IP literal (`127.0.0.1`, `::1`) binds only that address, as RFC 8252
-  /// section 8.3 recommends. Null keeps the historical behavior: IPv4 only.
+  /// A loopback IP literal (`127.0.0.1`, `::1`) binds only that family, as RFC
+  /// 8252 section 8.3 recommends. Anything else that is not a loopback address
+  /// (`::`, `0.0.0.0`, a LAN address) is ignored and treated like null, which
+  /// binds `127.0.0.1` only: the listener is never reachable from other hosts.
+  ///
+  /// Flows sharing a fixed [port] share one server. A flow that names a family
+  /// the server doesn't have yet adds it; if that bind fails, the flow fails
+  /// at once with a [SocketException].
   final String? host;
 
   /// The `state` value this flow expects in its authorization response.
@@ -139,6 +145,7 @@ class OidcLoopbackListener {
       final HttpServer server;
       try {
         server = await shared.bound;
+        await shared.ensure(_Want.of(host));
       } catch (e, st) {
         // Callers await serverCompleter before they ever look at the returned
         // future, so without this they would wait on a bind that already
@@ -229,39 +236,59 @@ class _Flow {
   }
 }
 
+/// The loopback families a flow's redirect host needs.
+///
+/// Only loopback addresses are ever bound. A host that is not a loopback
+/// address (`::`, `0.0.0.0`, a LAN address, an unparseable name) is treated
+/// like no host at all: `127.0.0.1`. Honoring it would expose the listener on
+/// other interfaces.
+class _Want {
+  const _Want(
+    this.host, {
+    required this.ipv4,
+    required this.ipv6,
+    this.ipv6Optional = false,
+  });
+
+  factory _Want.of(String? host) {
+    final h = host ?? '';
+    if (h.toLowerCase() == 'localhost') {
+      return _Want(h, ipv4: true, ipv6: true, ipv6Optional: true);
+    }
+    final address = InternetAddress.tryParse(h);
+    if (address != null &&
+        address.isLoopback &&
+        address.type == InternetAddressType.IPv6) {
+      return _Want(h, ipv4: false, ipv6: true);
+    }
+    return _Want(h, ipv4: true, ipv6: false);
+  }
+
+  final String host;
+  final bool ipv4;
+  final bool ipv6;
+
+  /// The IPv6 socket is best effort (the `localhost` case).
+  final bool ipv6Optional;
+}
+
 /// A bound loopback server plus the flows it serves.
 class _SharedServer {
   _SharedServer(this.port, {this.registered = true, String? host}) {
     final after = OidcLoopbackListener._closing[port] ?? Future<void>.value();
-    final ipv6Literal =
-        host != null &&
-        InternetAddress.tryParse(host)?.type == InternetAddressType.IPv6;
-    final dualStack = host?.toLowerCase() == 'localhost';
+    final first = _Want.of(host);
     bound = after
         .then(
           (_) => HttpServer.bind(
-            ipv6Literal ? InternetAddress(host) : InternetAddress.loopbackIPv4,
+            first.ipv4
+                ? InternetAddress.loopbackIPv4
+                : InternetAddress.loopbackIPv6,
             port,
+            v6Only: !first.ipv4,
           ),
         )
-        .then((server) async {
-          _attach(server);
-          if (dualStack) {
-            // Same port on ::1 (a port 0 flow takes the one the OS chose).
-            // Not having IPv6, or having the port taken there, is not an
-            // error: the browser then reaches us over IPv4.
-            try {
-              _attach(
-                await HttpServer.bind(
-                  InternetAddress.loopbackIPv6,
-                  server.port,
-                  v6Only: true,
-                ),
-              );
-            } on SocketException {
-              // IPv6 unavailable.
-            }
-          }
+        .then((server) {
+          _attach(server, ipv4: first.ipv4);
           return server;
         });
     // A failed bind must not poison later flows on this port, and must not be
@@ -278,7 +305,85 @@ class _SharedServer {
   final bool registered;
   final List<HttpServer> _sockets = [];
 
-  void _attach(HttpServer server) {
+  bool _has4 = false;
+  bool _has6 = false;
+  bool _triedOptional6 = false;
+  Future<void> _ensureChain = Future<void>.value();
+
+  /// Makes sure every loopback family [want] needs is bound on [port], once
+  /// [bound] has the first socket. A flow that joins a shared port can name a
+  /// different family than the flow that created the server.
+  ///
+  /// A required family that cannot be bound throws a [SocketException]; the
+  /// IPv6 half of `localhost` is best effort and never throws.
+  Future<void> ensure(_Want want) {
+    final run = _ensureChain.then((_) async {
+      final actualPort = (await bound).port;
+      if (want.ipv4 && !_has4) {
+        _attach(
+          await _bindOrExplain(InternetAddress.loopbackIPv4, actualPort, want),
+          ipv4: true,
+        );
+      }
+      if (want.ipv6 && !_has6) {
+        if (want.ipv6Optional) {
+          if (!_triedOptional6) {
+            _triedOptional6 = true;
+            try {
+              _attach(
+                await HttpServer.bind(
+                  InternetAddress.loopbackIPv6,
+                  actualPort,
+                  v6Only: true,
+                ),
+                ipv4: false,
+              );
+            } catch (_) {
+              // No IPv6, or the port is taken there: the browser reaches us
+              // over IPv4.
+            }
+          }
+        } else {
+          _attach(
+            await _bindOrExplain(
+              InternetAddress.loopbackIPv6,
+              actualPort,
+              want,
+            ),
+            ipv4: false,
+          );
+        }
+      }
+    });
+    _ensureChain = run.then<void>((_) {}, onError: (Object _) {});
+    return run;
+  }
+
+  Future<HttpServer> _bindOrExplain(
+    InternetAddress address,
+    int actualPort,
+    _Want want,
+  ) async {
+    try {
+      return await HttpServer.bind(address, actualPort, v6Only: true);
+    } on SocketException catch (e) {
+      throw SocketException(
+        'This flow redirects to ${want.host} on port $actualPort, but the '
+        'listener already serving that port could not also bind '
+        '${address.address}: ${e.message}',
+        osError: e.osError,
+        address: address,
+        port: actualPort,
+      );
+    }
+  }
+
+  void _attach(HttpServer server, {required bool ipv4}) {
+    if (ipv4) {
+      _has4 = true;
+    } else {
+      _has6 = true;
+    }
     _sockets.add(server);
     server.listen(
       _handle,
@@ -313,7 +418,11 @@ class _SharedServer {
     if (flows.isEmpty) {
       _unregister();
       final closed = bound.then<void>(
-        (_) => Future.wait(_sockets.map((s) => s.close(force: true))),
+        (_) => Future.wait(
+          _sockets.map(
+            (s) => s.close(force: true).then<void>((_) {}, onError: (_) {}),
+          ),
+        ),
         onError: (Object _) {},
       );
       OidcLoopbackListener._closing[port] = closed;

@@ -27,13 +27,20 @@ Future<int> _freePort() async {
   return p;
 }
 
-Future<Future<Uri?>> _start(int port, {String? host, String? state}) async {
+Future<Future<Uri?>> _start(
+  int port, {
+  String? host,
+  String? state,
+  String? ownerId,
+  Duration? timeout,
+}) async {
   final c = Completer<HttpServer>();
   final f = OidcLoopbackListener(
     port: port,
     host: host,
     state: state,
-  ).listenForSingleResponse(serverCompleter: c);
+    ownerId: ownerId,
+  ).listenForSingleResponse(serverCompleter: c, timeout: timeout);
   unawaited(f.then<void>((_) {}, onError: (_) {}));
   await c.future;
   return f;
@@ -162,6 +169,141 @@ void main() {
       expect(await _isListening(InternetAddress.loopbackIPv4, port), isFalse);
       await http.get(Uri.parse('http://[::1]:$port/?code=c'));
       await f;
+    });
+  });
+
+  group('only loopback addresses are ever bound', () {
+    for (final host in ['::', '0.0.0.0', '[::]', 'example.test']) {
+      test('host $host falls back to 127.0.0.1 only', () async {
+        final port = await _freePort();
+        final f = await _start(port, host: host);
+        expect(await _isListening(InternetAddress.loopbackIPv4, port), isTrue);
+        if (ipv6) {
+          expect(
+            await _isListening(InternetAddress.loopbackIPv6, port),
+            isFalse,
+          );
+        }
+        await http.get(Uri.parse('http://127.0.0.1:$port/?code=c'));
+        await f;
+      });
+    }
+
+    test('a LAN address is not bound either', () async {
+      final lan = <InternetAddress>[];
+      for (final i in await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+      )) {
+        lan.addAll(i.addresses.where((a) => !a.isLoopback));
+      }
+      if (lan.isEmpty) {
+        markTestSkipped('no non-loopback IPv4 address on this machine');
+        return;
+      }
+      final port = await _freePort();
+      final f = await _start(port, host: lan.first.address);
+      expect(await _isListening(lan.first, port), isFalse);
+      expect(await _isListening(InternetAddress.loopbackIPv4, port), isTrue);
+      await http.get(Uri.parse('http://127.0.0.1:$port/?code=c'));
+      await f;
+    });
+  });
+
+  group('flows with different hosts on one shared port', () {
+    test('[::1] flow first, then a 127.0.0.1 flow: both complete', () async {
+      if (!ipv6) {
+        markTestSkipped('no IPv6 loopback on this machine');
+        return;
+      }
+      final port = await _freePort();
+      final a = await _start(port, host: '::1', state: 'A');
+      final b = await _start(port, host: '127.0.0.1', state: 'B');
+      await http.get(Uri.parse('http://127.0.0.1:$port/?state=B&code=bb'));
+      await http.get(Uri.parse('http://[::1]:$port/?state=A&code=aa'));
+      expect((await a)!.queryParameters['code'], 'aa');
+      expect((await b)!.queryParameters['code'], 'bb');
+    });
+
+    test('127.0.0.1 flow first, then a [::1] flow: both complete', () async {
+      if (!ipv6) {
+        markTestSkipped('no IPv6 loopback on this machine');
+        return;
+      }
+      final port = await _freePort();
+      final a = await _start(port, host: '127.0.0.1', state: 'A');
+      final b = await _start(port, host: '::1', state: 'B');
+      await http.get(Uri.parse('http://[::1]:$port/?state=B&code=bb'));
+      await http.get(Uri.parse('http://127.0.0.1:$port/?state=A&code=aa'));
+      expect((await a)!.queryParameters['code'], 'aa');
+      expect((await b)!.queryParameters['code'], 'bb');
+    });
+
+    test('a joining flow whose family cannot be bound fails fast', () async {
+      if (!ipv6) {
+        markTestSkipped('no IPv6 loopback on this machine');
+        return;
+      }
+      final port = await _freePort();
+      final a = await _start(port, host: '127.0.0.1', state: 'A');
+      final blocker = await ServerSocket.bind(
+        InternetAddress.loopbackIPv6,
+        port,
+        v6Only: true,
+      );
+      addTearDown(blocker.close);
+      await expectLater(
+        OidcLoopbackListener(
+          port: port,
+          host: '::1',
+          state: 'B',
+        ).listenForSingleResponse(),
+        throwsA(
+          isA<SocketException>().having(
+            (e) => e.message,
+            'message',
+            contains('could not also bind'),
+          ),
+        ),
+      );
+      // The first flow is unharmed.
+      await http.get(Uri.parse('http://127.0.0.1:$port/?state=A&code=aa'));
+      expect((await a)!.queryParameters['code'], 'aa');
+    });
+  });
+
+  group('both sockets are released when a flow ends without a response', () {
+    Future<void> expectReleased(int port) async {
+      expect(await _isListening(InternetAddress.loopbackIPv4, port), isFalse);
+      if (ipv6) {
+        expect(await _isListening(InternetAddress.loopbackIPv6, port), isFalse);
+      }
+    }
+
+    test('timeout', () async {
+      final port = await _freePort();
+      final f = await _start(
+        port,
+        host: 'localhost',
+        timeout: const Duration(milliseconds: 200),
+      );
+      await expectLater(f, throwsA(isA<TimeoutException>()));
+      await expectReleased(port);
+    });
+
+    test('cancelOwner', () async {
+      final port = await _freePort();
+      final f = await _start(port, host: 'localhost', ownerId: 'o');
+      expect(OidcLoopbackListener.cancelOwner('o'), 1);
+      expect(await f, isNull);
+      await expectReleased(port);
+    });
+
+    test('cancelAll', () async {
+      final port = await _freePort();
+      final f = await _start(port, host: 'localhost');
+      expect(OidcLoopbackListener.cancelAll(), greaterThanOrEqualTo(1));
+      expect(await f, isNull);
+      await expectReleased(port);
     });
   });
 }
