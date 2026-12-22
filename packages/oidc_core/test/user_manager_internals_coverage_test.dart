@@ -927,6 +927,83 @@ void main() {
         await manager.dispose();
       },
     );
+
+    test(
+      'a token-exchange error (invalid_grant) does not forget the user',
+      () async {
+        final client = MockClient((req) async {
+          if (req.url.path.endsWith('/token')) {
+            return http.Response(
+              jsonEncode({'error': 'invalid_grant'}),
+              400,
+              headers: const {'content-type': 'application/json'},
+            );
+          }
+          return http.Response('{}', 404);
+        });
+        final manager = _make(
+          client: client,
+          settings: OidcUserManagerSettings(
+            redirectUri: Uri.parse('com.example.app://cb'),
+            userInfoSettings: const OidcUserInfoSettings(
+              sendUserInfoRequest: false,
+            ),
+          ),
+          onAuthorize: (request) async => OidcAuthorizeResponse.fromJson({
+            'code': 'c',
+            'state': request.state,
+          }),
+        );
+        await manager.init();
+        final seeded = await _seedUser();
+        manager.seed(seeded);
+
+        final result = await manager.reAuthorizeUserTest();
+        expect(result, isNull);
+        expect(manager.currentUser, same(seeded));
+        await manager.dispose();
+      },
+    );
+
+    test(
+      'an authorization error does not forget a newer user that signed in '
+      'while the check was in flight',
+      () async {
+        final gate = Completer<void>();
+        final client = MockClient((req) async => http.Response('{}', 404));
+        late _M manager;
+        manager = _make(
+          client: client,
+          settings: OidcUserManagerSettings(
+            redirectUri: Uri.parse('com.example.app://cb'),
+            userInfoSettings: const OidcUserInfoSettings(
+              sendUserInfoRequest: false,
+            ),
+          ),
+          onAuthorize: (request) async {
+            await gate.future;
+            throw OidcException.serverError(
+              errorResponse: OidcErrorResponse.fromJson({
+                'error': 'login_required',
+                'state': ?request.state,
+              }),
+            );
+          },
+        );
+        await manager.init();
+        manager.seed(await _seedUser());
+
+        final pending = manager.reAuthorizeUserTest();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        final newer = await _seedUser(subject: 'user-2');
+        manager.seed(newer);
+        gate.complete();
+
+        expect(await pending, isNull);
+        expect(manager.currentUser, same(newer));
+        await manager.dispose();
+      },
+    );
   });
 
   group('createUserFromToken issuer-swap guard', () {

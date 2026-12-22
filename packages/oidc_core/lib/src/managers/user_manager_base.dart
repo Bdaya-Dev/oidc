@@ -6460,6 +6460,9 @@ abstract class OidcUserManagerBase {
   @Deprecated('use signInSilent')
   @protected
   Future<OidcUser?> reAuthorizeUser() async {
+    // The user this check was started for. The prompt=none round trip can take
+    // a while, and a different session may be signed in by the time it fails.
+    final startedFor = currentUser;
     try {
       final user = await loginAuthorizationCodeFlow(
         promptOverride: ['none'],
@@ -6473,7 +6476,15 @@ abstract class OidcUserManagerBase {
       return user;
     } on OidcException catch (e) {
       if (e.errorResponse != null) {
-        if (!settings.supportOfflineAuth) {
+        // Only an error the authorization endpoint itself returned (it arrives
+        // on the redirect, so no HTTP request/response is attached) says the OP
+        // session is gone. A token-endpoint error such as `invalid_grant` for
+        // the code exchange does not, and must not sign the user out.
+        final fromAuthorizationEndpoint =
+            e.rawRequest == null && e.rawResponse == null;
+        if (fromAuthorizationEndpoint &&
+            !settings.supportOfflineAuth &&
+            identical(currentUser, startedFor)) {
           await forgetUser();
         }
         return null;
