@@ -813,13 +813,15 @@ jobs:
   android:
     runs-on: ubuntu-latest
     # Bound for a stuck emulator: without one, a hung leg ran for GitHub's
-    # 6-hour default (both basic legs on #543 sat about 3 hours before they
+    # 6-hour default (both basic legs on #543 sat about 5 hours before they
     # were cancelled, and main's API 35 leg did the same). Green legs take 9 to
     # 16 minutes in total (runs 50760802032, 50940249540, 51061815579; the
     # slowest is hybrid at 16, a cold-cache run took 10 to 13), and the
-    # emulator step 4 to 9. 45 minutes is 2.8x the slowest green leg and covers
-    # two 15-minute emulator boot timeouts plus a normal test run.
-    timeout-minutes: 45
+    # emulator step 4 to 9. The two step caps below add up to 45 (20 + 25) and
+    # job setup runs before them, so the job cap is 55: a stuck step then fails
+    # with its own timeout message instead of the job being cancelled first.
+    # That is 3.4x the slowest green leg.
+    timeout-minutes: 55
     # Sharded 4 ways (not 2, like ios -- see that job's comment): this job
     # runs on ubuntu-latest, drawing from GitHub's large general-purpose
     # concurrent-job pool (20-60 depending on plan), not the much smaller
@@ -1050,11 +1052,23 @@ jobs:
           echo "--- suppressing Chrome first-run ---"
           adb -s "$EMU_ID" root >/dev/null 2>&1 || true
           # `adb root` restarts adbd, so the device goes offline for a moment.
-          # Without this wait, the next adb command can run against an offline
-          # device; the meminfo read below, which `set -e` does not forgive,
-          # then failed 2 of 6 stock jobs in run 51081704049 before any test ran.
-          if ! timeout 90 adb -s "$EMU_ID" wait-for-device; then
-            echo "::warning::$EMU_ID did not come back after adb root within 90s"
+          # Without a wait, the next adb command runs against an offline device;
+          # the meminfo read below, which `set -e` does not forgive, failed 2 of
+          # 6 stock jobs in run 51081704049 before any test ran. Poll a shell
+          # round trip instead of `adb wait-for-device`: it proves adbd serves
+          # commands again, and it cannot return before adbd has gone down. A
+          # device that never returns stops the run here with a clear error.
+          adbd_back=0
+          for _ in $(seq 1 90); do
+            if [ "$(timeout 10 adb -s "$EMU_ID" shell getprop sys.boot_completed 2>/dev/null | tr -d '[:space:]')" = "1" ]; then
+              adbd_back=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$adbd_back" -ne 1 ]; then
+            echo "::error::$EMU_ID did not answer adb shell within 90s after adb root"
+            exit 1
           fi
           adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line' || true
           adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
@@ -1082,7 +1096,16 @@ jobs:
           if ! adb -s "$EMU_ID" logcat -G 16M; then
             echo "::warning::could not enlarge the logcat buffer; early lines may be lost"
           fi
-          adb -s "$EMU_ID" logcat -c
+          if ! adb -s "$EMU_ID" logcat -c; then
+            echo "::warning::could not clear logcat; earlier lines stay in the file"
+          fi
+          # Stream logcat to the file while patrol runs, not dump it afterwards:
+          # a leg that hangs or hits its step timeout never reaches a dump, and
+          # its artifact then had no logcat at all (the #543 basic 35 artifact
+          # held only patrol-android.log). The scrub step before the upload
+          # reads this same file.
+          adb -s "$EMU_ID" logcat -v threadtime > logcat-android.txt 2>&1 &
+          LOGCAT_PID=$!
           set +e
           patrol_plus test \
             --coverage \
@@ -1095,7 +1118,11 @@ jobs:
             --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN} \
             2>&1 | tee patrol-android.log
           PATROL_RC=${PIPESTATUS[0]}
-          adb -s "$EMU_ID" logcat -d -v threadtime > logcat-android.txt
+          # Let the stream drain the last lines, then stop it and wait so the
+          # file is flushed before anything reads it.
+          sleep 2
+          kill "$LOGCAT_PID" 2>/dev/null
+          wait "$LOGCAT_PID" 2>/dev/null
           set -e
           echo "patrol exit status: $PATROL_RC"
           if [ "$PATROL_RC" -ne 0 ]; then
