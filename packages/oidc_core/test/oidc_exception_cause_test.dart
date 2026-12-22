@@ -213,6 +213,18 @@ void main() {
       expect('extra: {k: v}'.allMatches(e.toString()), hasLength(1));
     });
 
+    test('keeps the own format of an OidcException subclass cause', () {
+      // OidcFlowTimeoutException has its own toString(); with the same (empty)
+      // extra as the wrapper it must still print as itself, not be re-rendered
+      // in the standard format, which drops its type name and timeout.
+      final e = OidcInteractionRequiredException.from(
+        const OidcFlowTimeoutException(timeout: Duration(seconds: 5)),
+        message: 'outer',
+      );
+      expect(e.toString(), contains('cause: OidcFlowTimeoutException: '));
+      expect(e.toString(), contains('(after 0:00:05.000000)'));
+    });
+
     test('keeps an OidcException cause extra that differs', () {
       const inner = OidcException('inner', extra: {'k': 'v'});
       const e = OidcException('outer', internalException: inner);
