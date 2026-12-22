@@ -1,0 +1,63 @@
+# EXPERIMENT ONLY (exp/** branches): repeat the unit_core VM test packages to
+# measure the `dart test --coverage` loader websocket drop rate per variant.
+name: exp loader drop
+
+on:
+  push:
+    branches:
+      - "exp/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash -leo pipefail {0}
+
+jobs:
+  repeat:
+    name: ${{ matrix.variant }} rep ${{ matrix.rep }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        variant: [cov, cov-j1, nocov]
+        rep: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/flutter_base
+        with:
+          channel: stable
+          flutter-version: ""
+      - name: Diagnostics
+        run: |
+          nproc; ulimit -n; dart --version
+          cat /proc/sys/net/ipv4/ip_local_port_range
+          sysctl net.ipv4.tcp_tw_reuse net.core.somaxconn net.ipv4.tcp_fin_timeout net.ipv4.tcp_timestamps || true
+          awk '/test:|test_core:|coverage:|vm_service:/{p=$1} /version:/{if(p){print p, $2; p=""}}' pubspec.lock
+      - name: Start loopback SYN/FIN/RST capture
+        run: |
+          sudo apt-get install -y -qq tcpdump >/dev/null 2>&1 || true
+          sudo sh -c "nohup tcpdump -i lo -nn -tttt -l 'tcp[tcpflags] & (tcp-syn|tcp-fin|tcp-rst) != 0' > /tmp/lo_flags.txt 2>/tmp/tcpdump.err &"
+      - name: Repeat VM tests
+        run: |
+          set +e
+          bash tool/ci/exp_loop.sh 3 ${{ matrix.variant }} oidc_core pointycastle_plus oidc_cli
+          echo "--- socket summary"; ss -s
+          grep RESULT /tmp/exp/summary.txt
+          exit 0
+      - name: Collect
+        if: always()
+        run: |
+          sudo pkill tcpdump || true
+          sleep 1
+          sudo cp /tmp/lo_flags.txt /tmp/exp/ || true
+          sudo chmod -R a+r /tmp/exp || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: exp-${{ matrix.variant }}-${{ matrix.rep }}
+          path: /tmp/exp
