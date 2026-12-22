@@ -1042,6 +1042,36 @@ jobs:
           adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
           adb -s "$EMU_ID" shell 'cat /data/local/tmp/chrome-command-line' || true
           echo "--- end Chrome first-run suppression ---"
+
+          # Keep 128 KiB blocks free in the guest kernel, or adb drops the device.
+          # adbd talks to the host over virtio-vsock, and these images' guest
+          # kernels build every outgoing vsock packet in one linear buffer: a
+          # 64 KiB payload needs a 128 KiB (order-5) kmalloc. When guest memory
+          # is fragmented that allocation fails without a log line, adbd's write
+          # fails, adbd shuts the transport down, and the host sees "device
+          # offline", then "device 'emulator-5554' not found" and a dead test
+          # orchestrator. A kretprobe on virtio_transport_alloc_skb caught it
+          # returning NULL in adbd's write thread 8 ms before adbd's SHUTDOWN
+          # (run 51154501195). The big guest-to-host writes are mostly the
+          # coverage report, which is why coverage made the drop frequent.
+          # Upstream Linux has since moved large vsock packets to paged buffers
+          # (Will Deacon's 2025 vsock series); until the system images carry
+          # that, proactive compaction and a bigger free reserve keep order-5
+          # blocks available.
+          tuned=""
+          for _ in $(seq 1 30); do
+            tuned="$(timeout -k 2 20 adb -s "$EMU_ID" shell 'echo 100 > /proc/sys/vm/compaction_proactiveness && echo 131072 > /proc/sys/vm/min_free_kbytes && echo 1 > /proc/sys/vm/compact_memory && cat /proc/sys/vm/compaction_proactiveness /proc/sys/vm/min_free_kbytes' 2>/dev/null < /dev/null | tr -d '\r' | tr '\n' ' ' || true)"
+            if [ "$tuned" = "100 131072 " ]; then
+              break
+            fi
+            sleep 2
+          done
+          if [ "$tuned" != "100 131072 " ]; then
+            echo "::error::could not tune guest memory compaction (got '$tuned'); the adb transport would drop under fragmentation"
+            exit 1
+          fi
+          echo "guest vm: compaction_proactiveness=100 min_free_kbytes=131072"
+          timeout -k 2 10 adb -s "$EMU_ID" shell 'uname -r; cat /proc/buddyinfo' < /dev/null || true
           # Runs every patrol_test/*_test.dart (conformance + e2e + offline) on
           # the emulator and collects Dart coverage via the VM service.
           # --verbose: patrol forwards NO test stdout without it, so neither the
