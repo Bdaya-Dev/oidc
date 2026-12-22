@@ -812,6 +812,14 @@ jobs:
   # integration tests
   android:
     runs-on: ubuntu-latest
+    # Bound for a stuck emulator: without one, a hung leg ran for GitHub's
+    # 6-hour default (both basic legs on #543 sat about 3 hours before they
+    # were cancelled, and main's API 35 leg did the same). Green legs take 9 to
+    # 16 minutes in total (runs 50760802032, 50940249540, 51061815579; the
+    # slowest is hybrid at 16, a cold-cache run took 10 to 13), and the
+    # emulator step 4 to 9. 45 minutes is 2.8x the slowest green leg and covers
+    # two 15-minute emulator boot timeouts plus a normal test run.
+    timeout-minutes: 45
     # Sharded 4 ways (not 2, like ios -- see that job's comment): this job
     # runs on ubuntu-latest, drawing from GitHub's large general-purpose
     # concurrent-job pool (20-60 depending on plan), not the much smaller
@@ -975,6 +983,9 @@ jobs:
 
       - name: create AVD and generate snapshot for caching
         if: steps.avd-cache.outputs.cache-hit != 'true'
+        # Boot has its own 15-minute timeout (emulator-boot-timeout); this
+        # bounds the step around it.
+        timeout-minutes: 20
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api-level }}
@@ -1150,6 +1161,10 @@ jobs:
           EOF
           chmod +x android_emulator_ci.sh
       - name: Run Android Emulator and Integration Tests
+        # 4 to 9 minutes when green (boot included); 25 is 2.8x the slowest.
+        # A step timeout also lets the `if: always()` diagnostics steps run, so
+        # the artifact still carries the patrol log and logcat of a hung leg.
+        timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
