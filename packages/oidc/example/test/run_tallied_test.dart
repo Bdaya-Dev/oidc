@@ -5,7 +5,6 @@
 @Timeout(Duration(minutes: 3))
 library;
 
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -123,14 +122,16 @@ void main() {
         expect(code, 0, reason: out);
       });
 
-      test('fails when the test process is killed mid-run and exits 0',
-          () async {
-        final process = await _start(kind, fake, 'hang');
-        Process.killPid(await _waitForPid());
-        final (code, out) = await _finish(process);
-        expect(code, isNot(0), reason: out);
-        expect(out, contains('did not complete'));
-      });
+      test(
+        'fails when the test process is killed mid-run and exits 0',
+        () async {
+          final process = await _start(kind, fake, 'hang');
+          Process.killPid(await _waitForPid());
+          final (code, out) = await _finish(process);
+          expect(code, isNot(0), reason: out);
+          expect(out, contains('did not complete'));
+        },
+      );
 
       test('fails when the step itself is sent SIGTERM', () async {
         final process = await _start(kind, fake, 'hang');

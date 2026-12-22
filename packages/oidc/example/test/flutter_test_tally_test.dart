@@ -1,3 +1,5 @@
+// JSON fixtures are split across adjacent string literals on purpose.
+// ignore_for_file: missing_whitespace_between_adjacent_strings
 @TestOn('vm')
 library;
 
@@ -73,15 +75,17 @@ void main() {
       expect(result.errors.join('\n'), contains('success=false'));
     });
 
-    test('enforces the minimum, so a run that executed nothing cannot pass',
-        () {
-      final result = reconcileFlutterTestJson(
-        '$_loading$_doneOk',
-        minimumTests: 3,
-      );
-      expect(result.completed, 0);
-      expect(result.errors.join('\n'), contains('expected at least 3'));
-    });
+    test(
+      'enforces the minimum, so a run that executed nothing cannot pass',
+      () {
+        final result = reconcileFlutterTestJson(
+          '$_loading$_doneOk',
+          minimumTests: 3,
+        );
+        expect(result.completed, 0);
+        expect(result.errors.join('\n'), contains('expected at least 3'));
+      },
+    );
 
     test('an empty report fails', () {
       final result = reconcileFlutterTestJson('', minimumTests: 1);

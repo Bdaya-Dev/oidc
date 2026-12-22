@@ -133,6 +133,26 @@ String _normalizeName(String raw, {required bool hasFileToken}) {
   return name;
 }
 
+(int, int, int, int)? _lastDesktopResults(List<String> lines) {
+  final pattern = RegExp(
+    r'Results:\s*([0-9]+) passed, ([0-9]+) failed, ([0-9]+) skipped '
+    r'\(([0-9]+) total\)',
+  );
+  (int, int, int, int)? found;
+  for (final line in lines) {
+    final m = pattern.firstMatch(line.replaceAll(_ansi, ''));
+    if (m != null) {
+      found = (
+        int.parse(m.group(1)!),
+        int.parse(m.group(2)!),
+        int.parse(m.group(3)!),
+        int.parse(m.group(4)!),
+      );
+    }
+  }
+  return found;
+}
+
 int? _lastCount(List<String> lines, String label) {
   final pattern = RegExp('$label:\\s*([0-9]+)');
   int? found;
@@ -192,10 +212,22 @@ PatrolTallyResult reconcilePatrolTally(
     }
   }
 
-  final total = _lastCount(lines, 'Total');
-  final successful = _lastCount(lines, 'Successful');
-  final failed = _lastCount(lines, 'Failed');
-  final skipped = _lastCount(lines, 'Skipped');
+  var total = _lastCount(lines, 'Total');
+  var successful = _lastCount(lines, 'Successful');
+  var failed = _lastCount(lines, 'Failed');
+  var skipped = _lastCount(lines, 'Skipped');
+
+  // The desktop backends (linux, windows) print one line instead of the
+  // block: "Results: 6 passed, 0 failed, 0 skipped (6 total)".
+  if (total == null ||
+      successful == null ||
+      failed == null ||
+      skipped == null) {
+    final results = _lastDesktopResults(lines);
+    if (results != null) {
+      (successful, failed, skipped, total) = results;
+    }
+  }
 
   final result = PatrolTallyResult(
     total: total,

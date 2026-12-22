@@ -180,6 +180,37 @@ Test summary:
     });
   });
 
+  group('desktop summary line', () {
+    // patrol's linux and windows backends print one "Results:" line instead
+    // of the Total/Successful/Failed/Skipped block (windows job, run
+    // 51127986345).
+    const desktopRun = '''
+   ✓ offline_mode_test emits warning after repeated refresh failures
+Results: 6 passed, 0 failed, 0 skipped (6 total)
+✓ Completed executing app with entrypoint test_bundle.dart for windows
+''';
+
+    test('accepts a desktop run whose counts add up', () {
+      final result = reconcilePatrolTally(desktopRun, minimumTests: 4);
+      expect(result.errors, isEmpty, reason: result.errors.join('\n'));
+      expect(result.total, 6);
+      expect(result.successful, 6);
+    });
+
+    test('still enforces the minimum on a desktop run', () {
+      final result = reconcilePatrolTally(desktopRun, minimumTests: 7);
+      expect(result.errors.join('\n'), contains('expected at least 7'));
+    });
+
+    test('rejects a desktop run killed before its Results line', () {
+      final result = reconcilePatrolTally(
+        '   ✓ offline_mode_test enters offline mode after refresh failure\n',
+        minimumTests: 4,
+      );
+      expect(result.errors.join('\n'), contains('summary'));
+    });
+  });
+
   group('formatFindings', () {
     test('emits a GitHub Actions error annotation per finding', () {
       final result = reconcilePatrolTally(_webJobLoss, minimumTests: 13);

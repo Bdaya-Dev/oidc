@@ -130,8 +130,10 @@ FlutterTestTallyResult reconcileFlutterTestJson(
       '${unparsable > 0 ? ' $unparsable line(s) were cut off.' : ''}',
     );
   } else if (success != true) {
-    result.errors.add('flutter test reported success=$success in its "done" '
-        'event.');
+    result.errors.add(
+      'flutter test reported success=$success in its "done" '
+      'event.',
+    );
   }
   if (unfinished.isNotEmpty) {
     result.errors.add(
