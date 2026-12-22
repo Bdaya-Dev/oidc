@@ -748,6 +748,74 @@ void main() {
     );
   });
 
+  group('loadStateResult (stored error response, #507)', () {
+    test(
+      'an error redirect is consumed once; the next init succeeds',
+      () async {
+        final store = OidcMemoryStore();
+        String? capturedState;
+        final client = MockClient((req) async => http.Response('{}', 404));
+        OidcUserManagerSettings settings() => OidcUserManagerSettings(
+          redirectUri: Uri.parse('com.example.app://cb'),
+          userInfoSettings: const OidcUserInfoSettings(
+            sendUserInfoRequest: false,
+          ),
+        );
+        final first = _make(
+          client: client,
+          store: store,
+          settings: settings(),
+          onAuthorize: (request) async {
+            capturedState = request.state;
+            await store.setStateResponseData(
+              state: request.state!,
+              stateData: Uri.parse('com.example.app://cb')
+                  .replace(
+                    queryParameters: {
+                      'error': 'temporarily_unavailable',
+                      'state': request.state,
+                      'iss': _issuer,
+                    },
+                  )
+                  .toString(),
+            );
+            return null;
+          },
+        );
+        await first.init();
+        await first.loginAuthorizationCodeFlow();
+        await first.dispose();
+        expect(capturedState, isNotNull);
+
+        // The flow's PKCE verifier is stored apart from the state; it must not
+        // outlive the flow either.
+        await store.setStateCodeVerifier(
+          state: capturedState!,
+          codeVerifier: 'verifier-507',
+        );
+        expect(await store.getStateCodeVerifier(capturedState!), isNotNull);
+
+        // The redirect page loads: init() surfaces the error once...
+        final second = _make(
+          client: client,
+          store: store,
+          settings: settings(),
+        );
+        await expectLater(second.init(), throwsA(isA<OidcException>()));
+        await second.dispose();
+
+        // ...and removed it with its state, so nothing is left to throw again.
+        expect(await store.getStateResponseData(capturedState!), isNull);
+        expect(await store.getStateData(capturedState!), isNull);
+        expect(await store.getStateCodeVerifier(capturedState!), isNull);
+        final third = _make(client: client, store: store, settings: settings());
+        await third.init();
+        expect(third.currentUser, isNull);
+        await third.dispose();
+      },
+    );
+  });
+
   group('loadLogoutRequests', () {
     test('a stored front-channel logout request is consumed on init', () async {
       final store = OidcMemoryStore();
