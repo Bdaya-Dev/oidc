@@ -96,6 +96,46 @@ void main() {
     );
   });
 
+  test('a truncated token response names the FormatException and quotes '
+      'none of the body', () async {
+    // A connection dropped mid-body leaves a token response that jsonDecode
+    // cannot finish.
+    const body =
+        '{"access_token":"at-secret-value","refresh_token":"rt-secret-va';
+    final client = MockClient(
+      (req) async => http.Response(
+        body,
+        200,
+        headers: const {'content-type': 'application/json'},
+      ),
+    );
+    Object? thrown;
+    try {
+      await OidcEndpoints.token(
+        tokenEndpoint: Uri.parse('https://op.example.com/token'),
+        credentials: const OidcClientAuthentication.none(clientId: 'c1'),
+        request: OidcTokenRequest.authorizationCode(
+          code: 'auth-code',
+          clientId: 'c1',
+        ),
+        client: client,
+      );
+    } on Object catch (e) {
+      thrown = e;
+    }
+    expect(thrown, isA<OidcException>());
+    final text = thrown.toString();
+    expect(text, contains('cause: FormatException: '));
+    for (final fragment in [
+      'at-secret-value',
+      'rt-secret-va',
+      'access_token',
+      'refresh_token',
+    ]) {
+      expect(text, isNot(contains(fragment)), reason: fragment);
+    }
+  });
+
   group('toString()', () {
     test('appends the cause after the existing fields', () {
       final e = OidcException(
@@ -126,6 +166,60 @@ void main() {
       expect(
         e.toString(),
         endsWith('cause: FormatException: Unexpected end of input'),
+      );
+    });
+
+    test('does not quote the invalid value of an ArgumentError cause', () {
+      final e = OidcException(
+        'm',
+        internalException: ArgumentError.value(
+          'eyJhbGciOiJSUzI1NiJ9.secret-refresh-token',
+          'refresh_token',
+          'is malformed',
+        ),
+      );
+      expect(e.toString(), isNot(contains('secret-refresh-token')));
+      expect(
+        e.toString(),
+        endsWith('cause: ArgumentError (refresh_token): is malformed'),
+      );
+    });
+
+    test('does not quote the invalid value of a RangeError cause', () {
+      final e = OidcException(
+        'm',
+        internalException: RangeError.value(
+          987654321,
+          'expires_in',
+          'is out of range',
+        ),
+      );
+      expect(e.toString(), isNot(contains('987654321')));
+      expect(
+        e.toString(),
+        endsWith('cause: RangeError (expires_in): is out of range'),
+      );
+    });
+
+    test('prints extra once when the cause is an OidcException carrying '
+        'the same extra', () {
+      const inner = OidcException('inner', extra: {'k': 'v'});
+      final e = OidcInteractionRequiredException.from(inner, message: 'outer');
+      expect(
+        e.toString(),
+        'OidcInteractionRequiredException: outer, extra: {k: v}, '
+        'error: null, cause: OidcException: inner, error: null',
+      );
+      expect('extra: {k: v}'.allMatches(e.toString()), hasLength(1));
+    });
+
+    test('keeps an OidcException cause extra that differs', () {
+      const inner = OidcException('inner', extra: {'k': 'v'});
+      const e = OidcException('outer', internalException: inner);
+      expect(
+        e.toString(),
+        'OidcException: outer, extra: {}, error: null, '
+        'cause: OidcException: inner, extra: {k: v}, error: null',
       );
     });
 
