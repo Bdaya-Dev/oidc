@@ -636,13 +636,13 @@ bool isTransientConformancePollError(Object error) {
 /// [DioExceptionType.connectionTimeout], [DioExceptionType.receiveTimeout]
 /// (no response arrived at all) and a response of 502, 503 or 504.
 ///
-/// A request that is not idempotent (anything but GET, HEAD, PUT, DELETE,
-/// OPTIONS: in practice POST, which creates plans and module instances and
-/// starts runners) is retried ONLY on [DioExceptionType.connectionError] and
-/// [DioExceptionType.connectionTimeout]. A lost 502/504 or a receive timeout
-/// on a POST may follow a request the suite already acted on, and repeating it
-/// would leave an orphan plan or instance. Pass the request's [method] to get
-/// that rule; without it the idempotent rule applies.
+/// Only a request the suite can safely see twice is retried: GET, HEAD,
+/// DELETE and OPTIONS. POST creates plans and module instances and starts
+/// runners, and PUT replaces state, so both are treated as non-idempotent and
+/// are never retried here. A `connectionError` ("Connection closed before full
+/// header was received") can follow a request the suite already acted on, and
+/// repeating it would leave an orphan plan or instance. Pass the request's
+/// [method] to get that rule; without it the idempotent rule applies.
 ///
 /// Never retried: any 4xx, any other 5xx (a 500 carries the suite's own
 /// complaint, which the callers print), a cancel, a bad certificate, an
@@ -653,19 +653,20 @@ bool isRetryableConformanceTransportError(Object error, {String? method}) {
     return false;
   }
   final idempotent = switch (method?.toUpperCase()) {
-    null || 'GET' || 'HEAD' || 'PUT' || 'DELETE' || 'OPTIONS' => true,
+    null || 'GET' || 'HEAD' || 'DELETE' || 'OPTIONS' => true,
     _ => false,
   };
+  if (!idempotent) {
+    return false;
+  }
   switch (error.type) {
     case DioExceptionType.connectionError:
     case DioExceptionType.connectionTimeout:
-      return true;
     case DioExceptionType.receiveTimeout:
-      return idempotent;
+      return true;
     case DioExceptionType.badResponse:
       final statusCode = error.response?.statusCode;
-      return idempotent &&
-          (statusCode == 502 || statusCode == 503 || statusCode == 504);
+      return statusCode == 502 || statusCode == 503 || statusCode == 504;
     case DioExceptionType.sendTimeout:
     case DioExceptionType.cancel:
     case DioExceptionType.badCertificate:

@@ -115,16 +115,22 @@ void main() {
     });
   });
 
-  group('non-idempotent requests (POST)', () {
-    test('retries connectionError and connectionTimeout', () {
-      for (final type in [
-        DioExceptionType.connectionError,
-        DioExceptionType.connectionTimeout,
-      ]) {
-        expect(
-          isRetryableConformanceTransportError(_dioError(type), method: 'POST'),
-          isTrue,
-        );
+  group('non-idempotent requests (POST, PUT)', () {
+    test('does not retry connectionError or connectionTimeout', () {
+      for (final method in ['POST', 'PUT']) {
+        for (final type in [
+          DioExceptionType.connectionError,
+          DioExceptionType.connectionTimeout,
+        ]) {
+          expect(
+            isRetryableConformanceTransportError(
+              _dioError(type),
+              method: method,
+            ),
+            isFalse,
+            reason: '$method on $type',
+          );
+        }
       }
     });
 
@@ -256,11 +262,24 @@ void main() {
       expect(logs, isEmpty);
     });
 
-    test('retries a POST after a connection error', () async {
+    test('does not retry a POST after a connection error', () async {
       final dio = build([DioExceptionType.connectionError, 200]);
-      final response = await dio.post<dynamic>('api/plan');
-      expect(response.statusCode, 200);
-      expect(adapterOf(dio).calls, 2);
+      await expectLater(
+        dio.post<dynamic>('api/plan'),
+        throwsA(isA<DioException>()),
+      );
+      expect(adapterOf(dio).calls, 1);
+      expect(logs, isEmpty);
+    });
+
+    test('does not retry a PUT after a connection timeout', () async {
+      final dio = build([DioExceptionType.connectionTimeout, 200]);
+      await expectLater(
+        dio.put<dynamic>('api/plan/x'),
+        throwsA(isA<DioException>()),
+      );
+      expect(adapterOf(dio).calls, 1);
+      expect(logs, isEmpty);
     });
 
     test('does not retry a FormData upload', () async {
