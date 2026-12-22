@@ -1,0 +1,53 @@
+# TEMPORARY experiment, never merged: does the oidc example build for iOS on
+# Flutter 3.50.4 against Bdaya-Dev/patrol master (git dependencies), where
+# patrol_plus declares both the `patrol_plus` and the `patrol-plus` SwiftPM
+# product? One macOS job. Runs only on pushes to exp/** that touch this file.
+name: exp iOS against fork master
+
+on:
+  push:
+    branches:
+      - "exp/**"
+    paths:
+      - ".github/workflows/exp_ios_fork_master.yaml"
+
+jobs:
+  ios-build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+      - name: Select Xcode 26.6
+        run: |
+          if [ -d /Applications/Xcode_26.6.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.6.app
+          fi
+          xcodebuild -version
+      - name: Set up Environment
+        uses: ./.github/actions/integration_test_base
+      - name: Point patrol at the fork's master (git dependencies)
+        run: |
+          python3 - <<'PY'
+          import re
+          p = "pubspec.yaml"
+          s = open(p, encoding="utf-8").read()
+          git = lambda path: (
+              "    git:\n"
+              "      url: https://github.com/Bdaya-Dev/patrol.git\n"
+              "      ref: master\n"
+              f"      path: packages/{path}\n"
+          )
+          add = "  patrol_plus:\n" + git("patrol_plus") \
+              + "  patrol_log_plus:\n" + git("patrol_log_plus") \
+              + "  patrol_finders_plus:\n" + git("patrol_finders_plus")
+          assert "dependency_overrides:\n" in s
+          s = s.replace("dependency_overrides:\n", "dependency_overrides:\n" + add, 1)
+          open(p, "w", encoding="utf-8").write(s)
+          PY
+          git diff --stat pubspec.yaml
+          flutter pub get
+          grep -A3 "patrol_plus" pubspec.lock | head -12
+      - name: Build the example for the iOS simulator
+        working-directory: packages/oidc/example
+        run: flutter build ios --simulator --debug --no-codesign -v 2>&1 | tail -60
