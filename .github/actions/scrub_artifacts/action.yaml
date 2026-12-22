@@ -1,0 +1,32 @@
+name: "Scrub secrets from artifact files"
+description: >-
+  Redacts OIDC_CONFORMANCE_TOKEN (raw, base64, -Pdart-defines) from the given
+  files and fails the job if any trace is left. Put this immediately before an
+  upload-artifact step and gate that upload on this step's success.
+
+inputs:
+  paths:
+    description: "Files, directories or globs to scrub, one per line (workspace-relative or absolute)."
+    required: true
+  token:
+    description: "The conformance token (pass secrets.OIDC_CONFORMANCE_TOKEN). May be empty on fork PRs."
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: "[Security] Redact and check artifact files"
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        OIDC_CONFORMANCE_TOKEN: ${{ inputs.token }}
+        SCRUB_PATHS: ${{ inputs.paths }}
+      run: |
+        set -eo pipefail
+        PY="$(command -v python3 || command -v python)"
+        paths=()
+        while IFS= read -r line; do
+          [ -n "$line" ] && paths+=("$line")
+        done <<< "$SCRUB_PATHS"
+        "$PY" "$GITHUB_WORKSPACE/tool/ci/scrub_artifacts.py" "${paths[@]}"
