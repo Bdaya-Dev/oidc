@@ -135,12 +135,12 @@ String _normalizeName(String raw, {required bool hasFileToken}) {
 
 (int, int, int, int)? _lastDesktopResults(List<String> lines) {
   final pattern = RegExp(
-    r'Results:\s*([0-9]+) passed, ([0-9]+) failed, ([0-9]+) skipped '
-    r'\(([0-9]+) total\)',
+    r'^Results:\s*([0-9]+) passed, ([0-9]+) failed, ([0-9]+) skipped '
+    r'\(([0-9]+) total\)\s*$',
   );
   (int, int, int, int)? found;
   for (final line in lines) {
-    final m = pattern.firstMatch(line.replaceAll(_ansi, ''));
+    final m = pattern.firstMatch(line.replaceAll(_ansi, '').trim());
     if (m != null) {
       found = (
         int.parse(m.group(1)!),
@@ -153,11 +153,14 @@ String _normalizeName(String raw, {required bool hasFileToken}) {
   return found;
 }
 
+/// The last `<emoji> <label>: <n>` summary line. Anchored to the whole line, and
+/// never a line patrol forwarded from the app (`[app] ...` under --verbose), so
+/// app output that happens to print "Total: 3" can't pose as the summary.
 int? _lastCount(List<String> lines, String label) {
-  final pattern = RegExp('$label:\\s*([0-9]+)');
+  final pattern = RegExp('^(?!\\[)(?:\\S+\\s+)?$label:\\s*([0-9]+)\\s*\$');
   int? found;
   for (final line in lines) {
-    final match = pattern.firstMatch(line);
+    final match = pattern.firstMatch(line.replaceAll(_ansi, '').trim());
     if (match != null) {
       found = int.parse(match.group(1)!);
     }
@@ -249,6 +252,13 @@ PatrolTallyResult reconcilePatrolTally(
       'must not be read as success.',
     );
     return result;
+  }
+
+  if (failed > 0) {
+    result.errors.add(
+      'patrol reported $failed failed test(s). Treated as a FAILURE here even '
+      'if patrol exited 0.',
+    );
   }
 
   if (total < minimumTests) {
