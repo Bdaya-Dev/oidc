@@ -459,26 +459,47 @@ class OidcPluginRedirectTest {
     }
 
     // Chrome 124+ can minimize an ordinary Custom Tab into a floating window,
-    // which resumes the host while the tab stays open (#510). The browser says
-    // so through CustomTabsCallback.onMinimized.
+    // which leaves the host in front while the tab is still open (#510). The
+    // browser says so through CustomTabsCallback.onMinimized, but only after
+    // the host has resumed: picture-in-picture is entered in two phases, and
+    // the report crosses a binder. So a resume waits for the report when a
+    // Custom Tabs session is bound.
+
+    private fun bindSession() {
+        plugin.tabsSession = androidx.browser.customtabs.CustomTabsSession
+            .createMockSessionForTesting(android.content.ComponentName("pkg", "pkg.Cls"))
+    }
+
+    private fun idleFor(ms: Long) =
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+
+    private fun minimize() = plugin.customTabsCallback.onMinimized(android.os.Bundle())
+
+    private fun cancelledCode(r: Result<String?>) = (r.exceptionOrNull() as? FlutterError)?.code
 
     @Test
-    fun `a minimized Custom Tab keeps the flow alive when the host resumes`() {
+    fun `a minimize reported after the host resumes keeps the flow alive`() {
+        bindSession()
         val results = startAuthorize()
         host.pause().stop() // the Custom Tab covers the host
 
-        plugin.customTabsCallback.onMinimized(android.os.Bundle())
-        host.restart().start().resume() // the floating tab leaves the host in front
+        host.restart().start().resume() // PiP phase one: the host resumes first
+        assertTrue(results.isEmpty(), "the flow waits for the report")
+        idleFor(300)
+        minimize() // PiP phase two: Chrome reports it
+        idleFor(5000)
 
         assertTrue(results.isEmpty(), "a minimized tab is still open, not closed")
     }
 
     @Test
     fun `a redirect finished in the minimized tab still reaches the flow`() {
+        bindSession()
         val results = startAuthorize()
         host.pause().stop()
-        plugin.customTabsCallback.onMinimized(android.os.Bundle())
         host.restart().start().resume()
+        minimize()
+        idleFor(5000)
 
         assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c")))
 
@@ -486,46 +507,116 @@ class OidcPluginRedirectTest {
     }
 
     @Test
-    fun `closing the tab after it was expanded again still ends the flow`() {
+    fun `a closed tab ends the flow once the grace window passes`() {
+        bindSession()
         val results = startAuthorize()
         host.pause().stop()
-        plugin.customTabsCallback.onMinimized(android.os.Bundle())
+        host.restart().start().resume() // closed, and no minimize report follows
+
+        idleFor(500)
+        assertTrue(results.isEmpty(), "still inside the window")
+        idleFor(1000)
+
+        assertEquals(1, results.size)
+        assertEquals("USER_CANCELLED", cancelledCode(results.single()))
+    }
+
+    @Test
+    fun `a redirect inside the grace window wins over the closed-tab check`() {
+        bindSession()
+        val results = startAuthorize()
+        host.pause().stop()
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c")))
+        deliverRelaunch()
         host.restart().start().resume()
+        idleFor(5000)
+
+        assertEquals("com.example.app://callback?code=c", results.single().getOrNull())
+    }
+
+    @Test
+    fun `a flow started inside the grace window is not cancelled by the old check`() {
+        bindSession()
+        val first = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume() // schedules the check for the first flow
+        OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=a"))
+        assertEquals(1, first.size)
+
+        val second = startAuthorize()
+        idleFor(5000)
+
+        assertTrue(second.isEmpty(), "the old flow's check must not end the new flow")
+    }
+
+    @Test
+    fun `closing the tab after it was expanded again still ends the flow`() {
+        bindSession()
+        val results = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume()
+        minimize()
+        idleFor(5000)
 
         plugin.customTabsCallback.onUnminimized(android.os.Bundle())
         host.pause().stop() // the expanded tab covers the host again
         host.restart().start().resume() // the user closed it
+        idleFor(5000)
 
-        assertEquals("USER_CANCELLED", (results.single().exceptionOrNull() as? FlutterError)?.code)
+        assertEquals("USER_CANCELLED", cancelledCode(results.single()))
     }
 
     @Test
-    fun `a minimized report with no flow in flight does not outlive the next flow`() {
-        plugin.customTabsCallback.onMinimized(android.os.Bundle())
+    fun `a minimize report with no flow in flight does not outlive the next flow`() {
+        bindSession()
+        minimize()
         val results = startAuthorize()
         host.pause().stop()
         host.restart().start().resume()
+        idleFor(5000)
 
-        assertEquals("USER_CANCELLED", (results.single().exceptionOrNull() as? FlutterError)?.code)
+        assertEquals("USER_CANCELLED", cancelledCode(results.single()))
     }
 
     @Test
     fun `a flow that ended while minimized does not shield the next flow`() {
+        bindSession()
         val first = startAuthorize()
         host.pause().stop()
-        plugin.customTabsCallback.onMinimized(android.os.Bundle())
         host.restart().start().resume()
+        minimize()
         plugin.cancel() // the app ends the flow itself
         assertEquals(1, first.size)
         deliverRelaunch()
-        host.pause().stop()
-        host.restart().start().resume()
 
         val second = startAuthorize()
         host.pause().stop()
         host.restart().start().resume() // closed, not minimized
+        idleFor(5000)
 
-        assertEquals("USER_CANCELLED", (second.single().exceptionOrNull() as? FlutterError)?.code)
+        assertEquals("USER_CANCELLED", cancelledCode(second.single()))
+    }
+
+    @Test
+    fun `closing a minimized tab from its floating window ends the flow when Chrome reports it`() {
+        bindSession()
+        val results = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume()
+        minimize()
+
+        plugin.engagementCallback.onSessionEnded(false, android.os.Bundle())
+
+        assertEquals("USER_CANCELLED", cancelledCode(results.single()))
+    }
+
+    @Test
+    fun `a session end without a minimize does not end the flow`() {
+        bindSession()
+        val results = startAuthorize()
+
+        plugin.engagementCallback.onSessionEnded(false, android.os.Bundle())
+
+        assertTrue(results.isEmpty())
     }
 }
-
