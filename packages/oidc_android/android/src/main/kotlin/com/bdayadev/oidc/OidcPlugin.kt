@@ -11,7 +11,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsCallback
+import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.browser.customtabs.CustomTabsServiceConnection
+import androidx.browser.customtabs.CustomTabsSession
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -70,6 +74,30 @@ class OidcPlugin :
     // silently blocks (Android 10+ background starts) never arrives here and
     // leaves [hostLeft] set: a later real resume still ends the flow it should.
     private var relaunchSeen = false
+
+    // True while the browser reports (through [customTabsCallback]) that the
+    // Custom Tab is minimized to a floating window (Chrome 124+). The host
+    // resumes then although the tab is still open, so the resume is not a
+    // closed tab (#510). Cleared when the flow ends or the tab is expanded.
+    private var tabMinimized = false
+
+    internal val customTabsCallback = object : CustomTabsCallback() {
+        override fun onMinimized(extras: Bundle) {
+            // Only a tab of the flow in flight; a stale tab's report is not ours.
+            if (pendingCallback != null) tabMinimized = true
+        }
+
+        override fun onUnminimized(extras: Bundle) {
+            tabMinimized = false
+        }
+    }
+
+    // A Custom Tabs session bound for [customTabsCallback]; null when no
+    // browser offers the service, or before it has connected. Then the tab is
+    // launched without one and minimizing is indistinguishable from a return.
+    private var tabsSession: CustomTabsSession? = null
+    private var tabsPackage: String? = null
+    private var tabsConnection: CustomTabsServiceConnection? = null
 
     private val newIntentListener = PluginRegistry.NewIntentListener { intent ->
         if (intent.getBooleanExtra(EXTRA_DISMISS, false)) relaunchSeen = true
@@ -140,6 +168,45 @@ class OidcPlugin :
         binding.removeOnNewIntentListener(newIntentListener)
         binding.addOnNewIntentListener(newIntentListener)
         registerAuthTabLauncher(binding.activity)
+        bindCustomTabsSession(binding.activity)
+    }
+
+    private fun bindCustomTabsSession(host: Activity) {
+        unbindCustomTabsSession()
+        val pkg = CustomTabsClient.getPackageName(host, null) ?: return
+        val connection = object : CustomTabsServiceConnection() {
+            override fun onCustomTabsServiceConnected(
+                name: android.content.ComponentName,
+                client: CustomTabsClient,
+            ) {
+                tabsSession = client.newSession(customTabsCallback)
+            }
+
+            override fun onServiceDisconnected(name: android.content.ComponentName) {
+                tabsSession = null
+            }
+        }
+        try {
+            if (CustomTabsClient.bindCustomTabsService(host, pkg, connection)) {
+                tabsPackage = pkg
+                tabsConnection = connection
+            }
+        } catch (_: RuntimeException) {
+            // No session: minimizing falls back to reading as a return.
+        }
+    }
+
+    private fun unbindCustomTabsSession() {
+        val connection = tabsConnection
+        tabsConnection = null
+        tabsSession = null
+        tabsPackage = null
+        if (connection != null) {
+            try {
+                activity?.unbindService(connection)
+            } catch (_: RuntimeException) {
+            }
+        }
     }
 
     /**
@@ -171,6 +238,9 @@ class OidcPlugin :
             }
             if (!hostLeft) return
             hostLeft = false
+            // A minimized tab is still open, floating over the host: the user
+            // has not closed it, so the flow stays alive for its redirect.
+            if (tabMinimized) return
             finishWithCancel()
         }
 
@@ -205,6 +275,7 @@ class OidcPlugin :
     override fun onDetachedFromActivity() = detachActivity()
 
     private fun detachActivity() {
+        unbindCustomTabsSession()
         authLauncher?.unregister()
         authLauncher = null
         activity?.application?.unregisterActivityLifecycleCallbacks(hostWatch)
@@ -428,10 +499,13 @@ class OidcPlugin :
         ephemeral: Boolean,
         options: Map<String, Any?>,
     ) {
-        val builder = CustomTabsIntent.Builder()
+        val session = tabsSession
+        val builder = CustomTabsIntent.Builder(session)
             .setEphemeralBrowsingEnabled(ephemeral)
         applyCustomTabsOptions(builder, options)
         val intent = builder.build()
+        // The session belongs to one browser; launch into that one.
+        if (session != null) tabsPackage?.let(intent.intent::setPackage)
         applyRawIntentExtras(intent.intent, options)
         intent.launchUrl(host, Uri.parse(url))
         emit(
@@ -718,6 +792,7 @@ class OidcPlugin :
     }
 
     private fun cleanup() {
+        tabMinimized = false
         pendingCallback = null
         expectedRedirect = null
         if (activeInstance === this) activeInstance = null
