@@ -554,5 +554,5 @@ class ObjectIdentifier {
 // Throw when There OID name is unknown.
 // For example, be defined unique extension.
 class UnknownOIDNameError extends StateError {
-  UnknownOIDNameError(String message) : super(message);
+  UnknownOIDNameError(super.message);
 }

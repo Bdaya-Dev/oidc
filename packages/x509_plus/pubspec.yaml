@@ -14,7 +14,7 @@ environment:
   sdk: ">=3.5.0 <4.0.0"
 
 dependencies:
-  asn1lib: ^1.0.0
+  asn1lib: ^1.5.0
   collection: ^1.14.13
   crypto_keys_plus: ^1.0.0
 
