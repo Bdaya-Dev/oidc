@@ -22,6 +22,7 @@ class OidcAuthorizeState extends OidcState {
     required this.extraTokenHeaders,
     required this.options,
     this.maxAge,
+    this.responseMode,
     super.id,
     super.createdAt,
     super.data,
@@ -70,6 +71,12 @@ class OidcAuthorizeState extends OidcState {
   /// as integer seconds via [OidcDurationSecondsConverter].
   @JsonKey(name: OidcConstants_AuthParameters.maxAge)
   Duration? maxAge;
+
+  /// The `response_mode` the authorization request asked for, persisted so a
+  /// redirect resumed after the round-trip can be held to it: when it asked
+  /// for JARM, a redirect without a `response` JWT is refused.
+  @JsonKey(name: OidcConstants_AuthParameters.responseMode)
+  String? responseMode;
 
   @override
   Map<String, dynamic> toJson() => _$OidcAuthorizeStateToJson(this);
