@@ -1,0 +1,288 @@
+# The macOS desktop integration job (conformance, offline and shared-port
+# suites), shared by tests.yaml's `macos` job and the nightly native-sheet run
+# in macos-native-nightly.yaml.
+#
+# Which browser the sign-ins use depends on the runner, not on an input, so a
+# caller can't pair the self-hosted Mac with the default browser by mistake:
+#
+# * Self-hosted Mac (`runner.environment == 'self-hosted'`): the loopback flow,
+#   each authorization URL opened in a pinned, headless Chrome for Testing with
+#   a throwaway profile (CONFORMANCE_BROWSER=devtools:...). The Mac's default
+#   browser is the owner's personal Brave, and ASWebAuthenticationSession hands
+#   its sheet to the default browser, so the native sheet never runs there.
+#   Headless Chrome also doesn't need an unlocked screen; the native sheet
+#   timed out on every login once the screen locked (run 51112676229).
+# * Hosted runners (fork PRs, the nightly): ASWebAuthenticationSession, the
+#   macOS default (CONFORMANCE_BROWSER=native). Safari is the default browser
+#   there.
+#
+# Not sharded: see the history in tests.yaml's `macos` job.
+name: macOS integration
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: JSON for runs-on, e.g. '"macos-latest"' or a label array.
+        type: string
+        required: true
+
+env:
+  # Chrome for Testing pinned for the self-hosted Mac; bump both together on
+  # purpose. The SHA-256 is of the mac-arm64 zip, checked on download and on
+  # every reuse of the cached copy.
+  CFT_VERSION: "159.0.8154.112"
+  CFT_SHA256: "5e17989f49537c43cc79c976d395f59fdae24d3e5c819922fd7ead662d9ad743"
+  CFT_DEVTOOLS_PORT: "9333"
+
+jobs:
+  macos:
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        # Non-login (`bash --noprofile --norc -eo pipefail`): on the
+        # self-hosted Mac a login shell would source the owner's profile.
+        shell: bash
+        working-directory: packages/oidc/example
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+      - name: Set up Environment
+        uses: ./.github/actions/integration_test_base
+      - name: Run flutter precache
+        run: flutter precache -v
+
+      - name: Choose the sign-in browser
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" != "self-hosted" ]; then
+            echo "Hosted runner: ASWebAuthenticationSession with the default browser (Safari)."
+            echo "CONFORMANCE_BROWSER=native" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          # The app under test is a GUI app: it needs the runner in the
+          # logged-in user's GUI (Aqua) session.
+          session="$(launchctl managername)"
+          if [ "$session" != "Aqua" ]; then
+            echo "::error::Self-hosted runner is in the '$session' launchd session, not Aqua; the macOS app can't start."
+            exit 1
+          fi
+          # The zip is cached; the browser is unpacked fresh into this job's
+          # temp dir, so what runs is always the verified zip's content.
+          tc="${RUNNER_TOOL_CACHE:?}/chrome-for-testing/$CFT_VERSION"
+          zip="$tc/cft.zip"
+          if [ ! -f "$zip" ]; then
+            rm -rf "$tc" && mkdir -p "$tc"
+            curl -fsSL --retry 3 -o "$zip.part" \
+              "https://storage.googleapis.com/chrome-for-testing-public/$CFT_VERSION/mac-arm64/chrome-mac-arm64.zip"
+            mv "$zip.part" "$zip"
+          fi
+          if ! echo "$CFT_SHA256  $zip" | shasum -a 256 -c --status; then
+            echo "::error::Chrome for Testing zip at $zip does not match the pinned SHA-256; refusing to run it."
+            exit 1
+          fi
+          cft_dir="$RUNNER_TEMP/cft"
+          rm -rf "$cft_dir" && mkdir -p "$cft_dir"
+          unzip -q "$zip" -d "$cft_dir"
+          bin="$cft_dir/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          # Nothing else may own the DevTools port, or the checks below could
+          # pass against someone else's browser.
+          if ! python3 - "$CFT_DEVTOOLS_PORT" <<'PY'
+          import socket, sys
+          s = socket.socket()
+          try:
+              s.bind(("127.0.0.1", int(sys.argv[1])))
+          except OSError as e:
+              sys.exit(f"port {sys.argv[1]} is taken: {e}")
+          finally:
+              s.close()
+          PY
+          then
+            echo "::error::127.0.0.1:$CFT_DEVTOOLS_PORT is already in use; refusing to start Chrome for Testing."
+            exit 1
+          fi
+          profile="$RUNNER_TEMP/cft-profile"
+          rm -rf "$profile" && mkdir -p "$profile"
+          nohup "$bin" --headless=new \
+            --remote-debugging-address=127.0.0.1 --remote-debugging-port="$CFT_DEVTOOLS_PORT" \
+            --user-data-dir="$profile" --no-first-run --no-default-browser-check \
+            --disable-background-networking --disable-sync about:blank \
+            > "$RUNNER_TEMP/cft.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/cft.pid"
+          endpoint="http://127.0.0.1:$CFT_DEVTOOLS_PORT"
+          for _ in $(seq 1 60); do
+            curl -fs "$endpoint/json/version" -o "$RUNNER_TEMP/cft-version.json" && break
+            sleep 0.5
+          done
+          # Gate on the endpoint's JSON, not on log text: it must be the pinned
+          # Chrome for Testing build.
+          python3 - "$RUNNER_TEMP/cft-version.json" "$CFT_VERSION" <<'PY'
+          import json, sys
+          path, want = sys.argv[1], sys.argv[2]
+          try:
+              got = json.load(open(path)).get("Browser", "")
+          except (OSError, ValueError) as e:
+              sys.exit(f"::error::Chrome for Testing did not answer on its DevTools endpoint: {e}")
+          if got != f"Chrome/{want}":
+              sys.exit(f"::error::DevTools endpoint reports {got!r}, expected Chrome/{want}")
+          print(f"CI-owned browser up: {got}")
+          PY
+          echo "CONFORMANCE_BROWSER=devtools:$endpoint" >> "$GITHUB_ENV"
+
+      # The harness writes its structured events (integration_test/e2e_events/)
+      # to Directory.systemTemp, which for the sandboxed app is its container's
+      # tmp. The self-hosted Mac keeps that container between runs, so the
+      # directory is emptied first and only this run's files are collected.
+      - name: Clear E2E events from earlier runs
+        run: |
+          set -euo pipefail
+          rm -rf "$HOME/Library/Containers/com.example.myplugin.example/Data/tmp/oidc_e2e"
+
+      - name: Integration Tests
+        run: |
+          # tool/run_tallied.sh fails the step unless each file's run provably
+          # completed. `flutter test` exits 0 when it is killed, so its status
+          # alone let a stuck run pass (run 51112676229). The minimums are the
+          # tests each file registers: with the conformance token, app_test has
+          # 14 and desktop_shared_port_test 4; without it (Dependabot, forks)
+          # each registers a single smoke/placeholder test.
+          if [ -n "$OIDC_CONFORMANCE_TOKEN" ]; then
+            APP_MIN=14 SHARED_MIN=4
+          else
+            APP_MIN=1 SHARED_MIN=1
+          fi
+          # The harness refuses an unset or unusable CONFORMANCE_BROWSER in CI,
+          # and on the self-hosted Mac it must be the CI-owned browser.
+          case "$RUNNER_ENVIRONMENT:${CONFORMANCE_BROWSER:-}" in
+            self-hosted:devtools:*|github-hosted:native) ;;
+            *)
+              echo "::error::CONFORMANCE_BROWSER='${CONFORMANCE_BROWSER:-}' is not allowed on a $RUNNER_ENVIRONMENT runner."
+              exit 1
+              ;;
+          esac
+          REPORTS=build/test-reports
+          DEFINES=(--dart-define=CI=true
+            "--dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN"
+            "--dart-define=CONFORMANCE_BROWSER=$CONFORMANCE_BROWSER")
+          COVERAGE=(--coverage --branch-coverage
+            --coverage-package "^(oidc|jose_plus|x509_plus|crypto_keys_plus)")
+
+          # One `flutter test` per entrypoint: running several in a single
+          # `flutter test integration_test` was flaky on desktop.
+          bash tool/run_tallied.sh json "$APP_MIN" "$REPORTS/macos-app.json" -- \
+            flutter test integration_test/app_test.dart "${COVERAGE[@]}" \
+            -d macos --coverage-path coverage/macos-app-coverage.info \
+            "${DEFINES[@]}" -r expanded
+
+          bash tool/run_tallied.sh json 3 "$REPORTS/macos-offline.json" -- \
+            flutter test integration_test/offline_mode_test.dart "${COVERAGE[@]}" \
+            -d macos --coverage-path coverage/macos-offline-coverage.info \
+            "${DEFINES[@]}" -r expanded
+
+          # Several managers sharing one fixed loopback port, through the
+          # opt-in OidcAppleNavigationMode.loopbackSystemBrowser with an
+          # in-test HTTP stand-in for the browser.
+          bash tool/run_tallied.sh json "$SHARED_MIN" "$REPORTS/macos-shared-port.json" -- \
+            flutter test integration_test/desktop_shared_port_test.dart "${COVERAGE[@]}" \
+            -d macos --coverage-path coverage/macos-shared-port-coverage.info \
+            "${DEFINES[@]}" -r expanded
+        env:
+          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+
+      - name: Stop the CI-owned browser and drop its profile
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          set -u
+          profile="$RUNNER_TEMP/cft-profile"
+          # Kill the recorded PID only if it is still that browser: its
+          # command line must carry this job's profile dir, so a reused PID
+          # is never hit.
+          if [ -f "$RUNNER_TEMP/cft.pid" ]; then
+            pid="$(cat "$RUNNER_TEMP/cft.pid")"
+            cmd="$(ps -p "$pid" -o command= 2>/dev/null)" || cmd=""
+            case "$cmd" in
+              *"--user-data-dir=$profile"*)
+                # A kill that fails because the browser already exited is
+                # fine; one that leaves it running is not.
+                if ! kill "$pid" && ps -p "$pid" > /dev/null; then
+                  echo "::error::could not stop Chrome for Testing (pid $pid)"
+                  exit 1
+                fi
+                ;;
+            esac
+          fi
+          # Its helper processes carry the same profile dir. pkill exits 1
+          # when nothing matched, which is fine; anything else is an error.
+          rc=0
+          pkill -f -- "--user-data-dir=$profile" || rc=$?
+          if [ "$rc" -gt 1 ]; then
+            echo "::error::pkill failed ($rc)"
+            exit 1
+          fi
+          rm -rf "$profile" "$RUNNER_TEMP/cft" "$RUNNER_TEMP/cft.pid" "$RUNNER_TEMP/cft.log" "$RUNNER_TEMP/cft-version.json"
+          # The example app's sandbox preferences hold this run's test tokens;
+          # a failed delete must fail the step.
+          # `defaults read` can't tell: cfprefsd leaves an empty plist behind
+          # that still reads back as `{}`, so check the plist itself.
+          # tool/ci/plist_has_keys.py exits 0 for keys, 1 for empty or absent,
+          # and 2 when it can't read the file, which fails the step rather
+          # than counting as empty.
+          domain="$HOME/Library/Containers/com.example.myplugin.example/Data/Library/Preferences/com.example.myplugin.example"
+          prefs_have_keys() {
+            local rc=0
+            python3 "$GITHUB_WORKSPACE/tool/ci/plist_has_keys.py" "$domain.plist" || rc=$?
+            if [ "$rc" -gt 1 ]; then
+              echo "::error::could not read the example app's preferences (plist_has_keys exit $rc)"
+              exit 1
+            fi
+            return "$rc"
+          }
+          if prefs_have_keys; then
+            defaults delete "$domain"
+            if prefs_have_keys; then
+              echo "::error::the example app's preferences still hold keys after deleting them"
+              exit 1
+            fi
+          fi
+
+      - name: Collect E2E events
+        if: always()
+        run: |
+          set -euo pipefail
+          src="$HOME/Library/Containers/com.example.myplugin.example/Data/tmp/oidc_e2e"
+          mkdir -p e2e-events
+          if [ -d "$src" ]; then
+            find "$src" -maxdepth 1 -name '*.jsonl' -exec cp {} e2e-events/ \;
+          else
+            echo "no event directory at $src"
+          fi
+          ls -l e2e-events
+      - name: "[Security] Scrub secrets before: Upload E2E events"
+        id: scrub_events_macos
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/e2e-events
+      - name: Upload E2E events
+        if: always() && steps.scrub_events_macos.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-events-macos
+          path: packages/oidc/example/e2e-events
+          if-no-files-found: warn
+      - name: "[Security] Scrub secrets before: Upload Coverage Report"
+        id: scrub_7
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/coverage/macos-*-coverage.info
+      - name: Upload Coverage Report
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-integration-coverage
+          path: packages/oidc/example/coverage/macos-*-coverage.info
+          include-hidden-files: true
+          if-no-files-found: error

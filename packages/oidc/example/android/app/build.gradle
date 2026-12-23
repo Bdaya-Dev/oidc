@@ -76,8 +76,14 @@ dependencies {
     // 1.5.1 or newer: 1.5.0 cannot handle whitespace in test names, and this
     // suite uses names such as "OIDC Conformance Test".
     androidTestUtil "androidx.test:orchestrator:1.5.1"
-    androidTestUtil "androidx.test.services:test-services:1.5.0"
-    androidTestImplementation "androidx.test.services:storage:1.5.0"
+    // The test services APK that TestStorage writes through. 1.4.2 matches
+    // the androidx.test.services:storage version the app's own classpath
+    // already resolves (through patrol_plus); Gradle's consistent resolution
+    // pins the test classpath to it, so a different storage version fails the
+    // build (CI run 51193779613). TestStorage's implementation comes from that
+    // storage artifact, and PlatformTestStorageRegistry from androidx.test
+    // monitor, so neither needs its own androidTestImplementation line.
+    androidTestUtil "androidx.test.services:test-services:1.4.2"
 }
 
 flutter {

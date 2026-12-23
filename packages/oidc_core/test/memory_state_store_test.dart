@@ -37,4 +37,50 @@ void main() {
       },
     );
   });
+
+  group('OidcState.clearStaleState', () {
+    test('a failing verifier delete keeps the state key; a later sweep '
+        'finishes the cleanup', () async {
+      final store = _SecureRemoveFailingStore();
+      await store.setStateData(state: 'old', stateData: 'not-json');
+      await store.setStateResponseData(state: 'old', stateData: 'resp');
+      await store.setStateCodeVerifier(state: 'old', codeVerifier: 'v');
+
+      store.fail = true;
+      for (var i = 0; i < 2; i++) {
+        await OidcState.clearStaleState(
+          store: store,
+          age: const Duration(days: 1),
+        );
+        expect(await store.getStateData('old'), isNotNull, reason: 'sweep $i');
+        expect(await store.getStateCodeVerifier('old'), 'v');
+      }
+
+      store.fail = false;
+      await OidcState.clearStaleState(
+        store: store,
+        age: const Duration(days: 1),
+      );
+      expect(await store.getStateData('old'), isNull);
+      expect(await store.getStateResponseData('old'), isNull);
+      expect(await store.getStateCodeVerifier('old'), isNull);
+    });
+  });
+}
+
+/// A store whose secureTokens removals fail while [fail] is set.
+class _SecureRemoveFailingStore extends OidcMemoryStore {
+  bool fail = false;
+
+  @override
+  Future<void> removeMany(
+    OidcStoreNamespace namespace, {
+    required Set<String> keys,
+    String? managerId,
+  }) async {
+    if (fail && namespace == OidcStoreNamespace.secureTokens) {
+      throw StateError('the keychain is locked');
+    }
+    return super.removeMany(namespace, keys: keys, managerId: managerId);
+  }
 }
