@@ -28,7 +28,7 @@ oidc 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the
 
 Each count is the suite's verdict for one test module. A **warning** is a result the suite flags for attention, and **review** means a person has to read the log, which an unattended CI run can't do. Certification accepts both. It rejects failed and interrupted modules, and none appear. The one skipped module, in Basic, Form Post Basic and Config, tests an unsigned ID token.
 
-Source: the [latest passing CI run on `main`](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain+is%3Asuccess). Results are the same on every platform where a plan runs.
+The counts come from a passing CI run on `main` and are refreshed before each release. The [maintainer notes](maintainers/conformance-table.md) link that run and say how the counts are read. Newer runs are in the [list of passing runs on `main`](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain+is%3Asuccess). Linux, Windows, macOS, iOS and web report the same counts wherever a plan runs. Android's log shows only whether each plan passed, and every plan in the table passed there.
 
 ## Why some profiles are not run
 
