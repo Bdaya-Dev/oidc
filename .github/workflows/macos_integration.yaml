@@ -1,6 +1,5 @@
 # The macOS desktop integration job (conformance, offline and shared-port
-# suites), shared by tests.yaml's `macos` job and the nightly native-sheet run
-# in macos-native-nightly.yaml.
+# suites), called by tests.yaml's `macos` job.
 #
 # Which browser the sign-ins use depends on the runner, not on an input, so a
 # caller can't pair the self-hosted Mac with the default browser by mistake:
@@ -12,7 +11,8 @@
 #   its sheet to the default browser, so the native sheet never runs there.
 #   Headless Chrome also doesn't need an unlocked screen; the native sheet
 #   timed out on every login once the screen locked (run 51112676229).
-# * Hosted runners (fork PRs, the nightly): ASWebAuthenticationSession, the
+# * Hosted runners (the default: pushes, workflow_dispatch and every PR
+#   without the ci:self-hosted-mac label): ASWebAuthenticationSession, the
 #   macOS default (CONFORMANCE_BROWSER=native). Safari is the default browser
 #   there.
 #
