@@ -13,7 +13,7 @@ void _assertEd25519(Identifier curve) {
 /// generic [_AsymmetricOperator] / pointycastle dispatch and uses
 /// `package:pinenacl` (TweetNaCl) directly.
 class _EddsaSigner extends Signer<PrivateKey> {
-  _EddsaSigner(Identifier algorithm, PrivateKey key) : super._(algorithm, key);
+  _EddsaSigner(super.algorithm, super.key) : super._();
 
   @override
   Signature sign(List<int> data) {
@@ -43,7 +43,7 @@ class _EddsaSigner extends Signer<PrivateKey> {
 /// lengths. [_ed25519StrictVerify] adds the RFC 8032 §5.1.7 checks in front of
 /// it; see its documentation for the exact rules.
 class _EddsaVerifier extends Verifier<PublicKey> {
-  _EddsaVerifier(Identifier algorithm, PublicKey key) : super._(algorithm, key);
+  _EddsaVerifier(super.algorithm, super.key) : super._();
 
   @override
   bool verify(Uint8List data, Signature signature) {
