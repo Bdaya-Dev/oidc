@@ -224,13 +224,13 @@ Settings that control the behavior of the instance.
         - `callbackMode`: `OidcAppleCallbackMode.auto` (default) picks a custom-scheme or HTTPS callback from your `redirect_uri`. `customScheme` and `https` force one; `https` needs an Associated Domains entitlement and iOS 17.4 or macOS 14.4.
         - `additionalHeaderFields`: extra headers for the first authorization request (iOS 17.4 and macOS 14.4 or newer; ignored before that).
         - `flowTimeoutSeconds`: same as on Android, including the `OidcFlowTimeoutException`. Useful on simulators, where the redirect may never arrive.
-        - `navigationMode` (macOS only; iOS ignores it): `OidcAppleNavigationMode.asWebAuthenticationSession` (default) or `loopbackSystemBrowser`, which opens the default browser and catches a `http://127.0.0.1:{port}` redirect the way Windows and Linux do. With `loopbackSystemBrowser`, `successfulPageResponse`, `methodMismatchResponse` and `notFoundResponse` work as described below.
+        - `navigationMode` (macOS only; iOS ignores it): `OidcAppleNavigationMode.asWebAuthenticationSession` (default) or `loopbackSystemBrowser`, which opens the default browser and catches a `http://127.0.0.1:{port}` redirect the way Windows and Linux do. With `loopbackSystemBrowser`, `successfulPageResponse`, `methodMismatchResponse` and `notFoundResponse` work as described below, and a browser that can't be opened fails the sign-in at once with an `OidcBrowserLaunchException` instead of waiting for `flowTimeoutSeconds`.
         - `rawSessionOptions` is declared but not read yet.
     - Windows and Linux, `OidcPlatformSpecificOptions_Native` (these platforms use a [loopback redirect](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3); see [Getting started](oidc-getting-started.md#windows-and-linux)):
         - `String? successfulPageResponse`: the HTML the browser shows once the redirect is received.
         - `String? methodMismatchResponse`: what to return for a request that isn't `GET` or `POST`.
         - `String? notFoundResponse`: what to return for a request to a different path.
-        - `int? flowTimeoutSeconds`: stop waiting for the redirect after this many seconds and throw an `OidcFlowTimeoutException`. Without it, the flow waits until the redirect arrives, a new login from the same manager replaces it, or `cancelInteraction()` or `dispose()` ends it.
+        - `int? flowTimeoutSeconds`: stop waiting for the redirect after this many seconds and throw an `OidcFlowTimeoutException`. Without it, the flow waits until the redirect arrives, a new login from the same manager replaces it, or `cancelInteraction()` or `dispose()` ends it. If the browser can't be opened (the launcher throws or reports `false`), the flow doesn't wait for either: it frees the redirect port and fails at once, with an `OidcBrowserLaunchException` (code `browser_launch_failed`) or the launcher's own error.
     - Web, `OidcPlatformSpecificOptions_Web`:
         - `navigationMode`:
             - `newPage` (default, recommended): opens a new tab.
@@ -581,6 +581,31 @@ await userManager.loginAuthorizationCodeFlow(
     )
 );
 ```
+
+### Customising the sign-in browser step
+
+The manager runs the browser part of a sign-in through `getAuthorizationRedirect`. It returns the redirect the browser came back with, as an `OidcAuthorizeRedirect`, and the manager parses it. That lets the manager verify a JARM (`response_mode=jwt`) response with the provider's keys.
+
+To customise that step, for example to show your own sign-in UI, subclass the manager (`OidcUserManager`, `CliUserManager` or `OidcUserManagerWeb`) or the platform class (`OidcAndroid`, `OidcDarwin`, `OidcWeb`, or a class using the `OidcDesktop` mixin) and override `getAuthorizationRedirect`. Return `OidcAuthorizeRedirect.uri(...)` with the raw redirect, or `null` when the user cancels.
+
+#### Migrating from `getAuthorizationResponse`
+
+Earlier versions called `getAuthorizationResponse` instead, and the built-in managers and platform classes no longer call it during sign-in. If your subclass overrides `getAuthorizationResponse` on one of the classes above, move that code to `getAuthorizationRedirect` and return the redirect `Uri` instead of a parsed response:
+
+```dart
+@override
+Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+  OidcProviderMetadata metadata,
+  OidcAuthorizeRequest request,
+  OidcPlatformSpecificOptions options,
+  Map<String, dynamic> preparationResult,
+) async {
+  final Uri? redirect = await myCustomBrowserFlow(request);
+  return redirect == null ? null : OidcAuthorizeRedirect.uri(redirect);
+}
+```
+
+A subclass of `OidcUserManagerBase` that implements only `getAuthorizationResponse`, and a platform that extends `OidcPlatform` directly and implements only `getAuthorizationResponse`, keep working: the default `getAuthorizationRedirect` calls it. They just can't support JARM.
 
 ### Dispose
 

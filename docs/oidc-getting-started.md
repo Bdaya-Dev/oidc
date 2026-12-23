@@ -253,6 +253,8 @@ The app still accepts the older bare-URL message, so an outdated page keeps work
 
 `redirect.html` is copied into your project, so `flutter pub upgrade` never updates it. After you upgrade `oidc`, copy the page again from the example so both sides speak the same version.
 
+If you use JARM (`response_mode=jwt` and its variants) with the `samePage` launch mode, you need a copy of the page that can read the `state` from the signed `response` JWT. An older copy finds no `state` in the URL and stores nothing, so the sign-in never completes. Popup and new-tab flows work with any copy.
+
 ### Troubleshooting
 
 If the tab stays blank, or your host or proxy shows a `502` or `504`, the `redirect_uri` isn't serving the page, and the app never hears back. Check that your host or reverse proxy serves `redirect.html` at the exact `redirect_uri` path in every environment. Meanwhile, the pending login stays unresolved; return to the app to cancel it, or let it time out, and retry once the page loads.

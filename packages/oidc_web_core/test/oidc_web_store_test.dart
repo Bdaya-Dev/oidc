@@ -25,8 +25,45 @@ String _tamperBase64Url(String segment) {
   return chars.join();
 }
 
+/// Simulates two tabs of one origin: `localStorage` is shared, while each
+/// tab keeps its own `sessionStorage`, swapped into the page by [activate].
+class _Tab {
+  final Map<String, String> _session = {};
+  static _Tab? _active;
+
+  void activate() {
+    if (identical(_active, this)) {
+      return;
+    }
+    final previous = _active;
+    if (previous != null) {
+      previous._session.clear();
+      final storage = web.window.sessionStorage;
+      for (var i = 0; i < storage.length; i++) {
+        final key = storage.key(i)!;
+        previous._session[key] = storage.getItem(key)!;
+      }
+    }
+    web.window.sessionStorage.clear();
+    for (final entry in _session.entries) {
+      web.window.sessionStorage.setItem(entry.key, entry.value);
+    }
+    _active = this;
+  }
+
+  void close() {
+    if (identical(_active, this)) {
+      web.window.sessionStorage.clear();
+      _active = null;
+    }
+    _session.clear();
+  }
+}
+
 void main() {
   setUp(() {
+    _Tab._active = null;
+    web.window.sessionStorage.clear();
     web.window.localStorage.clear();
     OidcWebCrypto.debugReset();
   });
@@ -409,5 +446,149 @@ void main() {
         );
       },
     );
+  });
+
+  group('session namespace index is scoped to the tab', () {
+    const session = OidcStoreNamespace.session;
+
+    test('a removeMany in one tab does not drop the other tab keys', () async {
+      const store = OidcWebStore(storagePrefix: 'tabs');
+      final tabA = _Tab();
+      final tabB = _Tab();
+
+      tabA.activate();
+      await store.setMany(session, values: {'user': 'a', 'a-only': '1'});
+      tabB.activate();
+      await store.setMany(session, values: {'user': 'b'});
+
+      tabA.activate();
+      await store.removeMany(session, keys: {'user'});
+      expect(await store.getAllKeys(session), {'a-only'});
+
+      tabB.activate();
+      expect(await store.getMany(session, keys: {'user'}), {'user': 'b'});
+      expect(await store.getAllKeys(session), {'user'});
+    });
+
+    test('keeps a per-manager index per tab', () async {
+      const store = OidcWebStore(storagePrefix: 'tabs');
+      final tabA = _Tab()..activate();
+      await store.setMany(session, values: {'user': 'a'}, managerId: 'm');
+      final tabB = _Tab()..activate();
+      await store.setMany(session, values: {'user': 'b'}, managerId: 'm');
+      tabA.activate();
+      await store.removeMany(session, keys: {'user'}, managerId: 'm');
+      tabB.activate();
+      expect(await store.getAllKeys(session, managerId: 'm'), {'user'});
+    });
+
+    test('keys of a closed tab do not leak into later tabs', () async {
+      const store = OidcWebStore(storagePrefix: 'tabs');
+      final closed = _Tab()..activate();
+      await store.setMany(session, values: {'old1': '1', 'old2': '2'});
+      closed.close();
+
+      _Tab().activate();
+      expect(await store.getAllKeys(session), isEmpty);
+    });
+
+    test('localStorage location keeps the shared index', () async {
+      const store = OidcWebStore(
+        storagePrefix: 'tabs',
+        webSessionManagementLocation:
+            OidcWebStoreSessionManagementLocation.localStorage,
+      );
+      _Tab().activate();
+      await store.setMany(session, values: {'k': '1'});
+      _Tab().activate();
+      expect(await store.getAllKeys(session), {'k'});
+    });
+
+    test('other namespaces keep their shared localStorage index', () async {
+      const store = OidcWebStore(storagePrefix: 'tabs');
+      _Tab().activate();
+      await store.setMany(OidcStoreNamespace.state, values: {'s': '1'});
+      _Tab().activate();
+      expect(await store.getAllKeys(OidcStoreNamespace.state), {'s'});
+    });
+  });
+
+  group('migration of the legacy localStorage session index', () {
+    const session = OidcStoreNamespace.session;
+
+    test('an upgraded open tab keeps the keys it holds, per manager, and drops '
+        'the shared entries on the first read', () async {
+      const store = OidcWebStore(storagePrefix: 'mig');
+      _Tab().activate();
+      web.window.sessionStorage
+        ..setItem('mig.session.user', 'u')
+        ..setItem('mig.m.session.mkey', 'mu')
+        ..setItem('mig.session.', 'empty key')
+        ..setItem('other.session.foreign', 'f')
+        ..setItem('unrelated', 'x');
+      web.window.localStorage
+        ..setItem('mig.keys.session', '["user","gone"]')
+        ..setItem('mig.m.keys.session', '["mkey"]');
+
+      expect(await store.getAllKeys(session), {'user'});
+      expect(web.window.localStorage.getItem('mig.keys.session'), isNull);
+      expect(await store.getAllKeys(session, managerId: 'm'), {'mkey'});
+      expect(web.window.localStorage.getItem('mig.m.keys.session'), isNull);
+    });
+
+    test(
+      'a second tab upgraded after the first still finds its keys',
+      () async {
+        const store = OidcWebStore(storagePrefix: 'mig');
+        final tabA = _Tab()..activate();
+        web.window.sessionStorage.setItem('mig.session.user', 'a');
+        final tabB = _Tab()..activate();
+        web.window.sessionStorage.setItem('mig.session.user', 'b');
+        web.window.localStorage.setItem('mig.keys.session', '["user"]');
+
+        tabA.activate();
+        expect(await store.getAllKeys(session), {'user'});
+        tabB.activate();
+        expect(await store.getAllKeys(session), {'user'});
+        await store.removeMany(session, keys: {'user'});
+        tabA.activate();
+        expect(await store.getAllKeys(session), {'user'});
+      },
+    );
+
+    test('merges legacy keys into an index the tab already has', () async {
+      const store = OidcWebStore(storagePrefix: 'mig');
+      _Tab().activate();
+      web.window.sessionStorage
+        ..setItem('mig.session.old', 'o')
+        ..setItem('mig.session.new', 'n')
+        ..setItem('mig.keys.session', '["new","ghost"]');
+      web.window.localStorage.setItem('mig.keys.session', '["old"]');
+
+      // `ghost` has no value but was in the tab's own index: it is kept.
+      expect(await store.getAllKeys(session), {'old', 'new', 'ghost'});
+      expect(web.window.localStorage.getItem('mig.keys.session'), isNull);
+    });
+
+    test('writing keys leaves no session index in localStorage', () async {
+      const store = OidcWebStore(storagePrefix: 'mig');
+      _Tab().activate();
+      await store.setMany(session, values: {'k': '1'});
+      expect(web.window.localStorage.getItem('mig.keys.session'), isNull);
+      await store.removeMany(session, keys: {'k'});
+      expect(web.window.localStorage.getItem('mig.keys.session'), isNull);
+    });
+
+    test('leaves the shared index alone when sessions live in '
+        'localStorage', () async {
+      const store = OidcWebStore(
+        storagePrefix: 'mig',
+        webSessionManagementLocation:
+            OidcWebStoreSessionManagementLocation.localStorage,
+      );
+      web.window.localStorage.setItem('mig.keys.session', '["k"]');
+      expect(await store.getAllKeys(session), {'k'});
+      expect(web.window.localStorage.getItem('mig.keys.session'), isNotNull);
+    });
   });
 }

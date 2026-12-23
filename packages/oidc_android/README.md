@@ -1,5 +1,7 @@
 # oidc_android
 
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
+
 The Android implementation of [`oidc`](https://pub.dev/packages/oidc). You normally depend on `oidc`, not on this package. It is endorsed, so Flutter adds it to your Android build automatically.
 
 It opens the authorization and end-session URLs in an Auth Tab (falling back to a Chrome Custom Tab) and returns the captured redirect to Dart. The OIDC logic itself lives in `oidc_core`.

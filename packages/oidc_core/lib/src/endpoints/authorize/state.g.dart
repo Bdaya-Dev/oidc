@@ -23,6 +23,7 @@ OidcAuthorizeState _$OidcAuthorizeStateFromJson(Map<String, dynamic> json) =>
         json['max_age'],
         const OidcDurationSecondsConverter().fromJson,
       ),
+      responseMode: json['response_mode'] as String?,
       id: json['id'] as String?,
       createdAt: _$JsonConverterFromJson<int, DateTime>(
         json['created_at'],
@@ -51,6 +52,7 @@ Map<String, dynamic> _$OidcAuthorizeStateToJson(OidcAuthorizeState instance) =>
         instance.maxAge,
         const OidcDurationSecondsConverter().toJson,
       ),
+      'response_mode': instance.responseMode,
     };
 
 Value? _$JsonConverterFromJson<Json, Value>(
