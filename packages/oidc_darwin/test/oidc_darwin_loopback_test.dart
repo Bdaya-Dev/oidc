@@ -234,6 +234,59 @@ void main() {
       );
     });
 
+    for (final c in [
+      (host: '::1', blocker: InternetAddress.loopbackIPv6, shown: '[::1]:'),
+      (
+        host: '127.0.0.2',
+        blocker: InternetAddress('127.0.0.2'),
+        shown: '127.0.0.2:',
+      ),
+    ]) {
+      test(
+        'a bind failure for ${c.host} names that host, not 127.0.0.1',
+        () async {
+          final ServerSocket blocker;
+          try {
+            blocker = await ServerSocket.bind(c.blocker, 0, v6Only: true);
+          } on SocketException {
+            markTestSkipped('${c.host} is not assignable on this machine');
+            return;
+          }
+          addTearDown(blocker.close);
+          final request = authRequest()
+            ..redirectUri = Uri(
+              scheme: 'http',
+              host: c.host,
+              port: blocker.port,
+              path: '/cb',
+            );
+          await expectLater(
+            OidcDarwin()
+                .getAuthorizationResponse(
+                  metadata,
+                  request,
+                  OidcPlatformSpecificOptions(
+                    macos: OidcNativeOptionsApple(
+                      navigationMode:
+                          OidcAppleNavigationMode.loopbackSystemBrowser,
+                      launchUrl: (uri) async => true,
+                    ),
+                  ),
+                  const {},
+                )
+                .timeout(const Duration(seconds: 5)),
+            throwsA(
+              isA<OidcException>().having(
+                (e) => e.message,
+                'message',
+                allOf(contains(c.shown), isNot(contains('127.0.0.1'))),
+              ),
+            ),
+          );
+        },
+      );
+    }
+
     test('getAuthorizationResponse throws a timeout OidcException when no '
         'redirect arrives within flowTimeoutSeconds', () async {
       await expectLater(

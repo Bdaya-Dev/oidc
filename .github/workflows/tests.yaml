@@ -876,6 +876,16 @@ jobs:
         # relocated ANDROID_SDK_HOME, and the AVD never finishes booting.
         target: [google_apis]
         include:
+          # 3 GB for the API 33 legs too. At the default 2 GB the guest swaps
+          # hard under the conformance plans (1.03 of 1.51 GB swap in use) and
+          # sits at its min watermark, and then adbd's 64 KiB vsock send (an
+          # order-4 kmalloc on 5.15) fails even with free order-4 blocks
+          # around: "page allocation failure: order:4" from
+          # virtio_transport_alloc_pkt in adbd, then "write failed" and the
+          # device dropped (hybrid, run 51301971242). See the guest tuning
+          # below for the mechanism.
+          - api-level: 33
+            ram: 3072M
           # Android 15 (API 35). The basic shard holds the lifecycle scenarios
           # (cancel, dismiss and the queued hand-over), which depend on how the
           # system treats background activity starts and Custom Tab relaunches.
