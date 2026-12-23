@@ -1278,15 +1278,15 @@ jobs:
     # "ios (light)" instead of a single "ios") are not a breaking change
     # today; revisit if required checks are ever turned on for this branch.
     #
-    # The simulator boot is kicked off in the background (`simctl bootstatus
-    # -b &`, detached with `disown`) right AFTER "Set up Environment", so it
-    # overlaps only "Run flutter precache" and the Patrol CLI activation. It
-    # used to start before setup, and booting alongside the Flutter install
-    # made that install 3-4x slower (see the note on the boot step). That
-    # background command is the only one that ever asks for a boot; "Wait for
-    # Simulator to be Ready" right before the tests step waits for it to
-    # finish and checks its exit code -- see the note on that step for why a
-    # second boot request there is a race.
+    # The simulator boot is kicked off in the background (`simctl boot &&
+    # simctl bootstatus`, detached with `disown`) right AFTER "Set up
+    # Environment", so it overlaps only "Run flutter precache" and the Patrol
+    # CLI activation. It used to start before setup, and booting alongside the
+    # Flutter install made that install 3-4x slower (see the note on the boot
+    # step). That background command is the only one that ever asks for a
+    # boot; "Wait for Simulator to be Ready" right before the tests step waits
+    # for it to finish and checks its exit code -- see the note on that step
+    # for why a second boot request there is a race.
     #
     # #469: on this runner (macos-26: GitHub's standard arm64 runner, 3 vCPU /
     # 7 GB RAM) the simulator's browser intermittently takes 30-150s to start,
@@ -1354,12 +1354,12 @@ jobs:
         # `nohup ... & disown`
         # detaches the boot from this step's shell so it keeps running after
         # the step exits -- the job's later "Wait for Simulator" step is the
-        # actual synchronization point. It is `simctl bootstatus -b`, not a
-        # bare `simctl boot`: bootstatus both boots the device and blocks until
-        # CoreSimulatorService reports the boot finished (see the wait step),
-        # and it writes its exit code to simctl-boot.rc for the wait step to
-        # check. The rc file is written to a temporary name and renamed, so
-        # the wait step never reads it half-written.
+        # actual synchronization point. The background command asks for the
+        # boot (`simctl boot`) and then blocks until CoreSimulatorService
+        # reports the boot finished (`simctl bootstatus` without -b, see the
+        # wait step), and it writes its exit code to simctl-boot.rc for the
+        # wait step to check. The rc file is written to a temporary name and
+        # renamed, so the wait step never reads it half-written.
         run: |
           SIM_JSON="$(xcrun simctl list devices available --json)"
           RUNTIME_KEY="$(echo "$SIM_JSON" | jq -r '.devices | to_entries[] | select(.key|test("SimRuntime.iOS")) | select([.value[]|select(.name|startswith("iPhone"))]|length>0) | .key' | head -n 1)"
@@ -1369,7 +1369,7 @@ jobs:
           : "${OS_VER:?Could not parse simulator OS version}"
           echo "Booting UDID=$UDID on iOS $OS_VER (runtime $RUNTIME_KEY) in the background"
           rm -f "$RUNNER_TEMP/simctl-boot.rc" "$RUNNER_TEMP/simctl-boot.rc.tmp"
-          nohup sh -c 'xcrun simctl bootstatus "$1" -b; echo "$?" > "$2.tmp" && mv "$2.tmp" "$2"' \
+          nohup sh -c 'xcrun simctl boot "$1" && xcrun simctl bootstatus "$1"; echo "$?" > "$2.tmp" && mv "$2.tmp" "$2"' \
             sh "$UDID" "$RUNNER_TEMP/simctl-boot.rc" > "$RUNNER_TEMP/simctl-boot.log" 2>&1 &
           disown
           echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
@@ -1396,23 +1396,23 @@ jobs:
         # reported "Unable to find a device matching the provided destination
         # specifier" for the exact same booted UDID (exit 70, before any test
         # ran) -- a CoreSimulatorService registration race, not a
-        # destination-string mismatch. `simctl bootstatus <udid> -b` is
-        # Apple's CI-safe boot primitive: it boots the device if it isn't
-        # already booting/booted, and blocks until CoreSimulatorService
-        # reports it has *actually* finished booting, closing this race at
-        # the source.
+        # destination-string mismatch. `simctl bootstatus <udid>` blocks
+        # until CoreSimulatorService reports the device has *actually*
+        # finished booting, which closes that race at the source.
         #
-        # That bootstatus -b runs in the background, started by "Start
-        # Simulator", and it must be the only boot request. A second
-        # `bootstatus -b` here is NOT idempotent: if it looks while the
-        # device still reads "Shutdown" (the background boot can take several
-        # seconds to get going on this runner), it asks for a boot of its
-        # own, and whichever request loses fails with SimError 405 "Unable to
-        # boot device in current state: Booted" (run 51021543633, job
-        # 157524996698: the background boot started 5.7s earlier and still
-        # won). So this step only waits for the background command to write
-        # its exit code, fails with its log if that is not 0, and then runs
-        # bootstatus WITHOUT -b, which never boots: on a booted device it
+        # The boot request itself must happen exactly once. This step used to
+        # run `bootstatus -b`, which boots the device if it isn't booting yet,
+        # after `simctl boot &` had already asked. That is NOT idempotent: if
+        # bootstatus looks while the device still reads "Shutdown", it asks
+        # for a boot of its own, and whichever request loses fails with
+        # SimError 405 "Unable to boot device in current state: Booted". In
+        # run 51021543633 (job 157524996698) the background boot was
+        # requested about 0.7s before this step started, the device still
+        # read "Shutdown" about 1.2s after that request, and the background
+        # boot won. Now "Start Simulator" runs `simctl boot && simctl
+        # bootstatus` as one background command, and this step only waits
+        # for its exit code, fails with its log if that is not 0, and then
+        # runs bootstatus WITHOUT -b, which never boots: on a booted device it
         # returns at once.
         run: |
           : "${SIMULATOR_UDID:?Simulator UDID was not exported}"
@@ -1421,16 +1421,16 @@ jobs:
           deadline=$((SECONDS + 600))
           while [ ! -f "$rc_file" ]; do
             if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::the background 'simctl bootstatus -b' wrote no exit code within 600s"
-              cat "$log_file" || true
+              echo "::error::the background 'simctl boot && simctl bootstatus' wrote no exit code within 600s"
+              if [ -f "$log_file" ]; then cat "$log_file"; else echo "::warning::no boot log at $log_file"; fi
               exit 1
             fi
-            sleep 2
+            sleep 1
           done
           rc="$(cat "$rc_file")"
-          cat "$log_file" || true
+          if [ -f "$log_file" ]; then cat "$log_file"; else echo "::warning::no boot log at $log_file"; fi
           if [ "$rc" != "0" ]; then
-            echo "::error::the background 'simctl bootstatus -b' exited with $rc (log above)"
+            echo "::error::the background 'simctl boot && simctl bootstatus' exited with $rc (log above)"
             exit 1
           fi
           xcrun simctl bootstatus "$SIMULATOR_UDID"
