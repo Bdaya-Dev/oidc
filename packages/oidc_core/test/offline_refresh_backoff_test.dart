@@ -352,6 +352,44 @@ void main() {
       },
     );
 
+    test(
+      'a wall clock that jumps backwards does not keep an expired token from '
+      'refreshing',
+      () {
+        fakeAsync((async) {
+          var up = false;
+          final endpoint = _TokenEndpoint(up: () => up);
+          final manager = _build(async, endpoint.client);
+          // Ten minutes of outage with calls every 10 s: the token has long
+          // expired and the pending retry is about 5 minutes out.
+          for (var i = 0; i < 60; i++) {
+            unawaited(manager.getAccessToken().then((_) {}));
+            async.elapse(const Duration(seconds: 10));
+          }
+          final before = endpoint.requests;
+
+          // The device clock is set back 5 minutes and the server comes back.
+          // The token still counts as expired, but `now - lastAttempt` is now
+          // negative.
+          final fake = clock;
+          final setBack = Clock(
+            () => fake.now().subtract(const Duration(minutes: 5)),
+          );
+          up = true;
+          String? token;
+          withClock(setBack, () {
+            unawaited(manager.getAccessToken().then((t) => token = t));
+          });
+          async.flushMicrotasks();
+          expect(endpoint.requests, before + 1);
+          expect(token, isNot('at-cached'));
+
+          unawaited(manager.dispose());
+          async.flushMicrotasks();
+        }, initialTime: DateTime.utc(2024));
+      },
+    );
+
     test('a custom retry delay of zero or less is floored at 1 second', () {
       for (final custom in [Duration.zero, const Duration(seconds: -5)]) {
         fakeAsync((async) {

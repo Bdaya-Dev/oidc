@@ -2619,11 +2619,18 @@ abstract class OidcUserManagerBase {
     // failure reschedules the single retry timer.
     if (!forceRefresh && _isOfflineRetryPendingFor(token)) {
       final lastAttempt = _lastAutoRefreshAttemptAt;
+      final sinceLastAttempt = lastAttempt == null
+          ? null
+          : clock.now().difference(lastAttempt);
+      // The wall clock can jump backwards (a manual change, a time sync), which
+      // makes the difference negative. Treat that as "long enough ago" so the
+      // throttle can't stay shut; the attempt then records the new time, so
+      // a jump costs at most one extra request.
       final mayRetryNow =
           token.isAccessTokenExpired() &&
-          (lastAttempt == null ||
-              clock.now().difference(lastAttempt) >=
-                  _expiredTokenRetryInterval);
+          (sinceLastAttempt == null ||
+              sinceLastAttempt.isNegative ||
+              sinceLastAttempt >= _expiredTokenRetryInterval);
       if (!mayRetryNow) {
         return token.accessToken;
       }
@@ -3063,9 +3070,9 @@ abstract class OidcUserManagerBase {
   }
 
   /// Calculates retry delay using the configured callback
-  @protected
   ///
   /// The result is never shorter than [_minOfflineRefreshRetryDelay].
+  @protected
   Duration calculateRetryDelay() {
     final delay = settings.offlineRefreshRetryDelay(consecutiveRefreshFailures);
     return delay < _minOfflineRefreshRetryDelay
