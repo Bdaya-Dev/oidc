@@ -215,17 +215,26 @@ jobs:
           # The example app's sandbox preferences hold this run's test tokens;
           # a failed delete must fail the step.
           # `defaults read` can't tell: cfprefsd leaves an empty plist behind
-          # that still reads back as `{}`, so check the plist for keys.
+          # that still reads back as `{}`, so check the plist itself.
+          # tool/ci/plist_has_keys.py exits 0 for keys, 1 for empty or absent,
+          # and 2 when it can't read the file, which fails the step rather
+          # than counting as empty.
           domain="$HOME/Library/Containers/com.example.myplugin.example/Data/Library/Preferences/com.example.myplugin.example"
-          has_keys() {
-            [ -f "$domain.plist" ] && python3 -c               'import plistlib,sys; sys.exit(0 if plistlib.load(open(sys.argv[1],"rb")) else 1)'               "$domain.plist"
+          prefs_have_keys() {
+            local rc=0
+            python3 "$GITHUB_WORKSPACE/tool/ci/plist_has_keys.py" "$domain.plist" || rc=$?
+            if [ "$rc" -gt 1 ]; then
+              echo "::error::could not read the example app's preferences (plist_has_keys exit $rc)"
+              exit 1
+            fi
+            return "$rc"
           }
-          if has_keys; then
+          if prefs_have_keys; then
             defaults delete "$domain"
-          fi
-          if has_keys; then
-            echo "::error::the example app's preferences still hold keys after deleting them"
-            exit 1
+            if prefs_have_keys; then
+              echo "::error::the example app's preferences still hold keys after deleting them"
+              exit 1
+            fi
           fi
 
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
