@@ -194,13 +194,13 @@ class EndToEndTest(unittest.TestCase):
         with open(summary) as f:
             self.assertIn("PR title: passes", f.read())
 
-    def test_single_commit_warning_explains_the_squash_subject(self):
+    def test_single_commit_warning_points_at_squash_merge(self):
         self.git("checkout", "-q", "-b", "topic")
         self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
         self.commit("fix(oidc_core): flaky test")
         result = self.run_script("--title", "test(oidc_core): deflake a test")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("replace the suggested subject with the PR title", result.stdout)
+        self.assertIn("A squash merge uses the PR title instead", result.stdout)
 
     def test_multi_commit_warning_points_at_squash_merge(self):
         self.git("checkout", "-q", "-b", "topic")

@@ -68,11 +68,10 @@ Each package's `CHANGELOG.md` is built by melos from the commit subjects on `mai
 
 (melos 8.x still lists `docs` but no longer bumps the version for it.)
 
-Which subjects reach `main` depends on how the pull request is merged:
+Pull requests are merged in one of two ways, and that decides which subjects reach `main`:
 
-- A squash merge of a PR with several commits makes one commit, whose subject is the PR title.
-- For a squash merge of a PR with one commit, GitHub suggests that commit's subject. The person merging can replace it with the PR title.
-- With a merge commit, melos skips the merge commit itself and reads every commit of the branch.
+- A squash merge makes one commit whose subject is the PR title.
+- A merge commit keeps every commit of the branch. melos skips the merge commit itself and reads each of those commits.
 
 So pick the type by who the change is for, in the PR title and in each commit:
 
@@ -82,7 +81,7 @@ So pick the type by who the change is for, in the PR title and in each commit:
 The `changelog-commits` check in CI looks for subjects with a `feat`, `fix`, `perf`, `refactor`, `revert` or `docs` type that either have a `ci`, `test`, `tests` or `e2e` scope, or (any of those types except `docs`) change only files that don't reach users: a package's `test/`, `integration_test/`, `patrol_test/`, `test_driver/`, `tool/`, `coverage/` or `benchmark/` folders, its `example/` folder apart from `web/redirect.html` and the pub.dev example file, or its `analysis_options.yaml`, `dart_test.yaml`, `pubspec_overrides.yaml` or `.gitignore`.
 
 - The PR title must pass. It is checked against everything the PR changes. If it fails, edit the title.
-- A commit that would be listed only gets a warning. Pushed commits never have to change: squash-merge the PR and use the PR title as the commit subject, and melos sees only that subject.
+- A commit that would be listed only gets a warning. Pushed commits never have to change: squash-merge the PR, and melos sees only the PR title.
 
 Before you push, you can run the check on your local commits and fix the subject of any commit you haven't pushed yet:
 

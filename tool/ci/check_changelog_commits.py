@@ -9,11 +9,11 @@ scopes or paths, so a `fix(ci): ...` commit that edits
 `packages/oidc/example/...` shows up in oidc's CHANGELOG as a bug fix and
 bumps its version.
 
-What melos reads depends on how the pull request is merged:
+The repository allows two merge methods, and what melos reads depends on
+which one is used:
 
-* squash merge: one commit on main, whose subject is the PR title. For a PR
-  with a single commit GitHub suggests that commit's subject instead; the
-  person merging can edit it.
+* squash merge: one commit on main, whose subject is the PR title (the
+  repository's squash setting always uses the PR title).
 * merge commit: melos skips the merge commit itself but reads every commit
   of the branch.
 
@@ -327,21 +327,13 @@ def main(argv: list[str]) -> int:
             print(f'PR title passes: "{title}"')
             summary.append("- PR title: passes.")
 
-    single_commit = len(commits) == 1
     for p in commit_problems:
         if title is not None:
             level = "warning"
-            if single_commit:
-                squash = (
-                    "GitHub suggests this commit's subject for a squash merge of a "
-                    "one-commit PR, so squash-merge and replace the suggested "
-                    "subject with the PR title."
-                )
-            else:
-                squash = "A squash merge uses the PR title instead, so squash-merge this PR."
             consequence = (
                 "With a merge commit, this subject goes into the CHANGELOG of "
-                f"{', '.join(p.packages)}. {squash} Pushed commits don't need to change."
+                f"{', '.join(p.packages)}. A squash merge uses the PR title instead, "
+                "so squash-merge this PR. Pushed commits don't need to change."
             )
         else:
             level = "error"
@@ -359,14 +351,10 @@ def main(argv: list[str]) -> int:
         if title_only:
             summary.append("- Commits: not checked (only the title or description changed).")
         elif commit_problems:
-            how = (
-                "squash-merge it and use the PR title as the commit subject"
-                if single_commit
-                else "squash-merge it (the subject is the PR title)"
-            )
             summary.append(
                 f"- Commits: {len(commit_problems)} would be listed in a CHANGELOG if the PR "
-                f"is merged with a merge commit (see the warnings). To keep them out, {how}."
+                "is merged with a merge commit (see the warnings). To keep them out, "
+                "squash-merge it: the squash commit's subject is the PR title."
             )
         else:
             summary.append("- Commits: none would put CI or test-only work in a CHANGELOG.")
