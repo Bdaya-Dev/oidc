@@ -107,13 +107,13 @@ jobs:
         group: [core, crypto, cli-jose]
         include:
           - group: core
-            packages: oidc_core oidc_loopback_listener
+            packages: oidc_core oidc_loopback_listener oidc_test_support
           - group: crypto
             packages: pointycastle_plus x509_plus crypto_keys_plus
           - group: cli-jose
             packages: oidc_cli jose_plus
     env:
-      ALL_VM_GROUPS: oidc_core oidc_loopback_listener pointycastle_plus x509_plus crypto_keys_plus oidc_cli jose_plus
+      ALL_VM_GROUPS: oidc_core oidc_loopback_listener oidc_test_support pointycastle_plus x509_plus crypto_keys_plus oidc_cli jose_plus
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7

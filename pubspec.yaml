@@ -24,6 +24,7 @@ workspace:
   - packages/oidc_linux
   - packages/oidc_loopback_listener
   - packages/oidc_platform_interface
+  - packages/oidc_test_support
   - packages/oidc_web
   - packages/oidc_web/example
   - packages/oidc_web_core

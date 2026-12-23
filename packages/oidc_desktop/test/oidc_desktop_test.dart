@@ -10,6 +10,7 @@ import 'package:logging/src/logger.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_desktop/oidc_desktop.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
+import 'package:oidc_test_support/oidc_test_support.dart';
 
 class MockDesktopImpl extends OidcPlatform with OidcDesktop {
   MockDesktopImpl({
@@ -120,13 +121,6 @@ void main() {
         'authorization_endpoint': 'https://op.example.com/authorize',
       });
 
-      Future<int> freePort() async {
-        final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-        final p = s.port;
-        await s.close();
-        return p;
-      }
-
       OidcAuthorizeRequest request(int port, String state) =>
           OidcAuthorizeRequest(
             responseType: const ['code'],
@@ -197,7 +191,7 @@ void main() {
       test(
         'a retry from the same manager replaces its abandoned flow',
         () async {
-          final port = await freePort();
+          final port = await freeLoopbackPort();
           final launched = <Uri>[];
           final oidc = recording(launched);
           final first = await startPending(oidc, port, 's1', 'm1', launched);
@@ -240,7 +234,7 @@ void main() {
       });
 
       test('different managers on one port both complete', () async {
-        final port = await freePort();
+        final port = await freeLoopbackPort();
         final launched = <Uri>[];
         final oidc = recording(launched);
         final a = await startPending(oidc, port, 's1', 'm1', launched);
@@ -252,7 +246,7 @@ void main() {
       });
 
       test('cancelInteraction ends only that owner flow with null', () async {
-        final port = await freePort();
+        final port = await freeLoopbackPort();
         final launched = <Uri>[];
         final oidc = recording(launched);
         final a = await startPending(oidc, port, 's1', 'm1', launched);
@@ -265,7 +259,7 @@ void main() {
 
       test('cancelAllInteractions ends every flow and frees the port',
           () async {
-        final port = await freePort();
+        final port = await freeLoopbackPort();
         final launched = <Uri>[];
         final oidc = recording(launched);
         final a = await startPending(oidc, port, 's1', 'm1', launched);

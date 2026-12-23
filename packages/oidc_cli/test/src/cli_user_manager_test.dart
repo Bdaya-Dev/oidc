@@ -6,9 +6,8 @@ import 'package:mocktail/mocktail.dart';
 import 'package:oidc_cli/src/cli_user_manager.dart';
 import 'package:oidc_cli/src/file_oidc_store.dart';
 import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_test_support/oidc_test_support.dart';
 import 'package:test/test.dart';
-
-import 'support/free_port.dart';
 
 class _MockLogger extends Mock implements Logger {}
 
@@ -147,7 +146,7 @@ void main() {
         // A free port outside the ephemeral range: a port from `bind(0)`
         // could be handed to another suite's socket before the listener
         // below binds it ("Address already in use").
-        final freePort = await freeNonEphemeralLoopbackPort();
+        final freePort = await freeLoopbackPort();
 
         final manager = buildLazyManager();
         final actualRedirectUriCompleter = Completer<Uri>();

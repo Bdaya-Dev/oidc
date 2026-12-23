@@ -6,14 +6,8 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
+import 'package:oidc_test_support/oidc_test_support.dart';
 import 'package:test/test.dart';
-
-Future<int> _freePort() async {
-  final s = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-  final p = s.port;
-  await s.close();
-  return p;
-}
 
 Future<bool> _isListening(int port) async {
   try {
@@ -44,7 +38,7 @@ Future<Future<Uri?>> _start(int port, {String? state, String? ownerId}) async {
 void main() {
   group('cancelOwner', () {
     test("completes only that owner's flow with null", () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A', ownerId: 'm1');
       final b = await _start(port, state: 'B', ownerId: 'm2');
       expect(OidcLoopbackListener.cancelOwner('m1'), 1);
@@ -56,7 +50,7 @@ void main() {
     });
 
     test('closes the server when it was the last flow', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A', ownerId: 'm1');
       OidcLoopbackListener.cancelOwner('m1');
       expect(await a, isNull);
@@ -70,7 +64,7 @@ void main() {
     });
 
     test('unknown owner cancels nothing', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A', ownerId: 'm1');
       expect(OidcLoopbackListener.cancelOwner('nobody'), 0);
       expect(OidcLoopbackListener.cancelAll(), 1);
@@ -78,7 +72,7 @@ void main() {
     });
 
     test('a settled flow is no longer cancellable', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A', ownerId: 'm1');
       await http.get(Uri.parse('http://127.0.0.1:$port/?state=A&code=1'));
       await a;
@@ -88,7 +82,7 @@ void main() {
 
   group('cancelAll', () {
     test('cancels every owner and anonymous flows', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A', ownerId: 'm1');
       final b = await _start(port, state: 'B', ownerId: 'm2');
       final c = await _start(port, state: 'C');
@@ -131,7 +125,7 @@ void main() {
     });
 
     test('across ports: a fixed-port retry replaces the port 0 flow', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final first = await _start(0, ownerId: 'm1');
       final second = await _start(port, state: 'B', ownerId: 'm1');
       expect(await first, isNull);

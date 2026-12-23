@@ -28,6 +28,9 @@ dev_dependencies:
   # a JWKS, so the test exercises the real (fail-closed) verification path.
   jose_plus: ^1.0.1
   mocktail: ^1.0.4
+  # Test helpers shared through the pub workspace; never published.
+  oidc_test_support:
+    path: ../oidc_test_support
   test: ^1.21.0
   very_good_analysis: ^10.0.0
 

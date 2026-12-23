@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_darwin/oidc_darwin.dart';
+import 'package:oidc_test_support/oidc_test_support.dart';
 
 // These tests exercise the macOS `loopbackSystemBrowser` navigation mode, which
 // runs entirely in Dart (system browser + `oidc_loopback_listener`) and never
@@ -194,13 +195,6 @@ void main() {
     });
 
     group('interactive flow ownership', () {
-      Future<int> freePort() async {
-        final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-        final p = s.port;
-        await s.close();
-        return p;
-      }
-
       OidcAuthorizeRequest fixedPortRequest(int port, String state) =>
           OidcAuthorizeRequest(
             clientId: 'client-1',
@@ -269,7 +263,7 @@ void main() {
       test(
         'a retry from the same manager replaces its abandoned flow',
         () async {
-          final port = await freePort();
+          final port = await freeLoopbackPort();
           final launched = <Uri>[];
           final darwin = OidcDarwin();
           final first = await startPending(darwin, port, 's1', 'm1', launched);
@@ -281,7 +275,7 @@ void main() {
       );
 
       test('cancelInteraction ends only that owner loopback flow', () async {
-        final port = await freePort();
+        final port = await freeLoopbackPort();
         final launched = <Uri>[];
         final darwin = OidcDarwin();
         final a = await startPending(darwin, port, 's1', 'm1', launched);
@@ -293,7 +287,7 @@ void main() {
       });
 
       test('cancelAllInteractions ends every loopback flow', () async {
-        final port = await freePort();
+        final port = await freeLoopbackPort();
         final launched = <Uri>[];
         final darwin = OidcDarwin();
         final a = await startPending(darwin, port, 's1', 'm1', launched);

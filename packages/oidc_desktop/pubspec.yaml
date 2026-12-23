@@ -23,4 +23,7 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  # Test helpers shared through the pub workspace; never published.
+  oidc_test_support:
+    path: ../oidc_test_support
   very_good_analysis: ^10.0.0
