@@ -194,6 +194,11 @@ Settings that control the behavior of the instance.
 
 - `Duration? Function(OidcTokenResponse tokenResponse)? getExpiresIn`: a function that overrides a token's `expires_in` value. It exists for testing; leave it alone otherwise.
 
+- `Duration? httpTimeout`: the longest the manager waits for one HTTP request, from sending it to the end of the response body. It covers every request the manager makes: discovery, JWKS, token, UserInfo, revocation, pushed authorization requests, dynamic client registration and the other back-channel calls. A request that takes longer is cancelled and fails with `OidcHttpTimeoutException`, which names the method and the URL. When a wrapping call fails because of it (for example `init()` failing to fetch the discovery document), that exception is the cause. The default is `null`, which means no timeout. See [httpClient](#httpclient) for how it works with your own client.
+
+    !!! Warning "Keep it generous"
+        A timeout only stops the manager waiting; the server may still have processed the request. If a refresh-token request times out after the server already rotated the refresh token, the manager keeps the old one, the next refresh fails with `invalid_grant`, and the user has to sign in again. Use tens of seconds, not a few.
+
 - `OidcSessionManagementSettings sessionManagementSettings`: contains settings for the session management spec:
     - `bool enabled`: (default false) whether to enable checking the session.
     - `Duration interval`: (default 5 seconds) how often to check the current user session.
@@ -212,7 +217,7 @@ Settings that control the behavior of the instance.
     - Android, `OidcNativeOptionsAndroid`:
         - `useAuthTab`: `OidcAuthTabMode.auto` (default) uses the Auth Tab API when the browser supports it (Chrome 137 or newer) and a Custom Tab otherwise. `force` always uses Auth Tab and fails when it's unavailable. `never` always uses a Custom Tab.
         - `ephemeralBrowsing` (default `false`): ask for a private session that doesn't share cookies. Ignored when the browser doesn't support it.
-        - `flowTimeoutSeconds` (default `null`, no timeout): if no redirect arrives in time, the call throws an `OidcFlowTimeoutException` (an `OidcException`, not `null`, which means the user cancelled). Mainly useful for CI and unattended runs.
+        - `flowTimeoutSeconds` (default `null`, no timeout): if no redirect arrives in time, the call throws an `OidcFlowTimeoutException` (an `OidcException`, not `null`, which means the user cancelled). Mainly useful for CI and unattended runs. It also bounds the wait for a Custom Tab the user minimized into Chrome's floating window and closed from there, which Chrome reports only to users who allow usage reporting.
         - Appearance of the Custom Tab: `colorSchemes`, `shareState`, `showTitle`, `urlBarHidingEnabled`, `closeButtonPosition`, `partialCustomTabs` (a bottom-sheet tab), and `rawIntentExtras` for serializable extras the plugin forwards to the intent.
         - `allowInsecureConnections` has no effect on the default Custom Tabs transport, because the browser decides what TLS to accept.
         - `preferredBrowserPackages` and `warmup` are declared but not wired up yet; setting them does nothing today.
@@ -221,13 +226,13 @@ Settings that control the behavior of the instance.
         - `callbackMode`: `OidcAppleCallbackMode.auto` (default) picks a custom-scheme or HTTPS callback from your `redirect_uri`. `customScheme` and `https` force one; `https` needs an Associated Domains entitlement and iOS 17.4 or macOS 14.4.
         - `additionalHeaderFields`: extra headers for the first authorization request (iOS 17.4 and macOS 14.4 or newer; ignored before that).
         - `flowTimeoutSeconds`: same as on Android, including the `OidcFlowTimeoutException`. Useful on simulators, where the redirect may never arrive.
-        - `navigationMode` (macOS only; iOS ignores it): `OidcAppleNavigationMode.asWebAuthenticationSession` (default) or `loopbackSystemBrowser`, which opens the default browser and catches a `http://127.0.0.1:{port}` redirect the way Windows and Linux do. With `loopbackSystemBrowser`, `successfulPageResponse`, `methodMismatchResponse` and `notFoundResponse` work as described below.
+        - `navigationMode` (macOS only; iOS ignores it): `OidcAppleNavigationMode.asWebAuthenticationSession` (default) or `loopbackSystemBrowser`, which opens the default browser and catches a `http://127.0.0.1:{port}` redirect the way Windows and Linux do. With `loopbackSystemBrowser`, `successfulPageResponse`, `methodMismatchResponse` and `notFoundResponse` work as described below, and a browser that can't be opened fails the sign-in at once with an `OidcBrowserLaunchException` instead of waiting for `flowTimeoutSeconds`.
         - `rawSessionOptions` is declared but not read yet.
     - Windows and Linux, `OidcPlatformSpecificOptions_Native` (these platforms use a [loopback redirect](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3); see [Getting started](oidc-getting-started.md#windows-and-linux)):
         - `String? successfulPageResponse`: the HTML the browser shows once the redirect is received.
         - `String? methodMismatchResponse`: what to return for a request that isn't `GET` or `POST`.
         - `String? notFoundResponse`: what to return for a request to a different path.
-        - `int? flowTimeoutSeconds`: stop waiting for the redirect after this many seconds and throw an `OidcFlowTimeoutException`. Without it, the flow waits until the redirect arrives, a new login from the same manager replaces it, or `cancelInteraction()` or `dispose()` ends it.
+        - `int? flowTimeoutSeconds`: stop waiting for the redirect after this many seconds and throw an `OidcFlowTimeoutException`. Without it, the flow waits until the redirect arrives, a new login from the same manager replaces it, or `cancelInteraction()` or `dispose()` ends it. If the browser can't be opened (the launcher throws or reports `false`), the flow doesn't wait for either: it frees the redirect port and fails at once, with an `OidcBrowserLaunchException` (code `browser_launch_failed`) or the launcher's own error.
     - Web, `OidcPlatformSpecificOptions_Web`:
         - `navigationMode`:
             - `newPage` (default, recommended): opens a new tab.
@@ -331,9 +336,11 @@ These are [parameters that you send with the auth request](https://openid.net/sp
 
 #### httpClient
 
-We depend on [![package:http][http_image]][http_link], and you can provide your own http client which will let you intercept and modify request/response behavior.
+We depend on [![package:http][http_image]][http_link], and you can provide your own http client which will let you intercept and modify request/response behavior. The manager sends all of its requests through it, including the JWKS fetches it makes to verify id_tokens, JARM responses and signed UserInfo responses.
 
 This is also where mutual-TLS gets its client certificate: pass the client from `OidcMtls.createHttpClient` (see [clientCredentials](#clientcredentials), item 6).
+
+If you set `settings.httpTimeout`, it applies to your client too. The manager sends each request as an abortable request and aborts it when the timeout hits. package:http's `IOClient` and `BrowserClient` support aborting and cancel the request. A client that doesn't support it may keep the request running after the manager has stopped waiting and thrown `OidcHttpTimeoutException`. The manager never closes your client.
 
 #### keyStore
 
@@ -576,6 +583,31 @@ await userManager.loginAuthorizationCodeFlow(
     )
 );
 ```
+
+### Customising the sign-in browser step
+
+The manager runs the browser part of a sign-in through `getAuthorizationRedirect`. It returns the redirect the browser came back with, as an `OidcAuthorizeRedirect`, and the manager parses it. That lets the manager verify a JARM (`response_mode=jwt`) response with the provider's keys.
+
+To customise that step, for example to show your own sign-in UI, subclass the manager (`OidcUserManager`, `CliUserManager` or `OidcUserManagerWeb`) or the platform class (`OidcAndroid`, `OidcDarwin`, `OidcWeb`, or a class using the `OidcDesktop` mixin) and override `getAuthorizationRedirect`. Return `OidcAuthorizeRedirect.uri(...)` with the raw redirect, or `null` when the user cancels.
+
+#### Migrating from `getAuthorizationResponse`
+
+Earlier versions called `getAuthorizationResponse` instead, and the built-in managers and platform classes no longer call it during sign-in. If your subclass overrides `getAuthorizationResponse` on one of the classes above, move that code to `getAuthorizationRedirect` and return the redirect `Uri` instead of a parsed response:
+
+```dart
+@override
+Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+  OidcProviderMetadata metadata,
+  OidcAuthorizeRequest request,
+  OidcPlatformSpecificOptions options,
+  Map<String, dynamic> preparationResult,
+) async {
+  final Uri? redirect = await myCustomBrowserFlow(request);
+  return redirect == null ? null : OidcAuthorizeRedirect.uri(redirect);
+}
+```
+
+A subclass of `OidcUserManagerBase` that implements only `getAuthorizationResponse`, and a platform that extends `OidcPlatform` directly and implements only `getAuthorizationResponse`, keep working: the default `getAuthorizationRedirect` calls it. They just can't support JARM.
 
 ### Dispose
 
