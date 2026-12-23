@@ -104,6 +104,18 @@ void main() {
     );
   });
 
+  test('a malformed response next to a plain state stores nothing (no '
+      'fallback to the plain state, as lookupState)', () async {
+    addTearDown(() => _forget('k'));
+    web.window.localStorage.setItem(
+      'oidc.state.k',
+      jsonEncode({'options': <String, Object?>{}}),
+    );
+    _loadRedirectPage('?state=k&response=a.b');
+    await Future<void>.delayed(const Duration(seconds: 2));
+    expect(web.window.localStorage.getItem('oidc.response.state.k'), isNull);
+  });
+
   test('stores nothing when the JWT state has no stored flow', () async {
     addTearDown(() {
       _forget('known');
