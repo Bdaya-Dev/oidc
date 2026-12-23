@@ -40,7 +40,7 @@ enum OidcStoreNamespace {
 
 /// An abstract interface for fetching data.
 ///
-/// you can use [package:oidc_default_store](https://pub.dev/packages/oidc_default_store) for a persistent store (for production apps).
+/// you can use [oidc_default_store](https://pub.dev/packages/oidc_default_store) for a persistent store (for production apps).
 ///
 /// or `OidcMemoryStore` for a memory-only store (for CI/CD or CLI apps).
 abstract interface class OidcReadOnlyStore {
@@ -51,8 +51,8 @@ abstract interface class OidcReadOnlyStore {
 
   /// Returns every key saved in [namespace].
   ///
-  /// When [managerId] is given, only the keys saved for that manager are
-  /// returned.
+  /// [managerId] selects whose keys are returned: that manager's, or, when it
+  /// is null, the keys saved without a manager id.
   Future<Set<String>> getAllKeys(
     OidcStoreNamespace namespace, {
     String? managerId,
@@ -60,8 +60,9 @@ abstract interface class OidcReadOnlyStore {
 
   /// Returns the values saved in [namespace] for [keys].
   ///
-  /// Keys with no saved value are left out of the result. When [managerId] is
-  /// given, only the values saved for that manager are read.
+  /// Keys with no saved value are left out of the result. [managerId] selects
+  /// whose values are read: that manager's, or, when it is null, the values
+  /// saved without a manager id.
   Future<Map<String, String>> getMany(
     OidcStoreNamespace namespace, {
     required Set<String> keys,
@@ -71,14 +72,15 @@ abstract interface class OidcReadOnlyStore {
 
 /// An abstract interface for storing/fetching data.
 ///
-/// you can use [package:oidc_default_store](https://pub.dev/packages/oidc_default_store) for a persistent store (for production apps).
+/// you can use [oidc_default_store](https://pub.dev/packages/oidc_default_store) for a persistent store (for production apps).
 ///
 /// or `OidcMemoryStore` for a memory-only store (for CI/CD or CLI apps).
 abstract interface class OidcStore extends OidcReadOnlyStore {
   /// Saves each entry of [values] in [namespace], replacing any value already
   /// saved under the same key.
   ///
-  /// When [managerId] is given, the entries are saved for that manager.
+  /// [managerId] selects where the entries are saved: for that manager, or,
+  /// when it is null, without a manager id.
   Future<void> setMany(
     OidcStoreNamespace namespace, {
     required Map<String, String> values,
@@ -87,7 +89,8 @@ abstract interface class OidcStore extends OidcReadOnlyStore {
 
   /// Removes [keys] from [namespace].
   ///
-  /// When [managerId] is given, the keys are removed for that manager.
+  /// [managerId] selects where the keys are removed from: that manager's, or,
+  /// when it is null, the ones saved without a manager id.
   Future<void> removeMany(
     OidcStoreNamespace namespace, {
     required Set<String> keys,
@@ -110,7 +113,7 @@ extension OidcReadOnlyStoreExt on OidcReadOnlyStore {
     ).then((value) => value.values.firstOrNull);
   }
 
-  /// Gets the current state from the session namespace.
+  // Gets the current state from the session namespace.
   // Future<String?> getCurrentState() => get(
   //       OidcStoreNamespace.session,
   //       key: OidcConstants_AuthParameters.state,

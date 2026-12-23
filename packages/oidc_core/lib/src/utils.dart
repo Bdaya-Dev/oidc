@@ -42,9 +42,9 @@ class OidcInternalUtilities {
 
   /// Reads the entry [p2] of [p1] as a whole number of seconds.
   ///
-  /// Returns null when the entry is missing or is not a number, and also parses
-  /// a number sent as a string. Use it as a `readValue` for json fields such as
-  /// `expires_in`.
+  /// Returns an int as is, and parses a string holding an integer. Returns null for
+  /// anything else, including a missing entry or a double such as `3600.0`. Use
+  /// it as a `readValue` for json fields such as `expires_in`.
   static Object? readDurationSeconds(Map<dynamic, dynamic> p1, String p2) {
     final res = p1[p2];
     if (res == null) {
@@ -59,7 +59,8 @@ class OidcInternalUtilities {
   /// Converts a json number of seconds, or a string holding one, to a
   /// [Duration].
   ///
-  /// Returns null when [json] is null or cannot be parsed as a whole number.
+  /// Returns an int as is, and parses a string holding an integer. Returns null
+  /// for anything else, including null or a double such as `3600.0`.
   static Duration? durationFromJson(dynamic json) {
     if (json == null) {
       return null;
@@ -164,8 +165,8 @@ class OidcInternalUtilities {
     return Uri.tryParse(value); // never throws; null where Uri.parse would fail
   }
 
-  /// The json converters that generated code applies to the request and
-  /// response models: [OidcNumericDateConverter] and
+  /// The json converters that generated code applies to the request,
+  /// response, state and error models: [OidcNumericDateConverter] and
   /// [OidcDurationSecondsConverter].
   static const commonConverters = <JsonConverter<dynamic, dynamic>>[
     OidcNumericDateConverter(),
@@ -203,7 +204,7 @@ extension OidcDateTime on DateTime {
   /// cut off.
   int get secondsSinceEpoch => millisecondsSinceEpoch ~/ 1000;
 
-  /// Creates a [DateTime] from [seconds] since the epoch.
+  /// Creates a [DateTime] in the local time zone from [seconds] since the epoch.
   static DateTime fromSecondsSinceEpoch(int seconds) {
     return DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
   }

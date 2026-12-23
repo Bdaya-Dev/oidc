@@ -4,7 +4,8 @@
 // This file was collected from https://www.iana.org/assignments/oauth-parameters/oauth-parameters.xhtml  ||
 //==========================================================================================================
 
-///
+/// Values of the `operation_discriminator` field of a stored state, which say
+/// which kind of operation the state belongs to.
 class OidcConstants_OperationDiscriminators {
   /// for redirect-based auth
   static const authorize = 'auth';
@@ -238,7 +239,7 @@ class OidcConstants_JWTClaims {
 
 /// Names of the OAuth 2.0 and OpenID Connect request and response parameters.
 ///
-/// The per-constant docs list the messages each parameter appears in.
+/// Many of the per-constant docs list the messages each parameter appears in.
 class OidcConstants_AuthParameters {
   /// authorization request, token request
   static const clientId = 'client_id';
@@ -942,9 +943,9 @@ class OidcConstants_Store {
   /// saved in `OidcStoreNamespace.secureTokens`.
   static const currentUserInfo = 'userInfo';
 
-  /// The `original_uri` field of a stored authorization state: the uri to go
-  /// back to after the redirect is processed (see
-  /// `OidcAuthorizeState.originalUri`).
+  /// The `original_uri` field of a stored authorization or end session state:
+  /// the uri to go back to after the redirect is processed (see
+  /// `OidcAuthorizeState.originalUri` and `OidcEndSessionState.originalUri`).
   static const originalUri = 'original_uri';
 
   /// The field of a stored state that says which kind of operation it belongs

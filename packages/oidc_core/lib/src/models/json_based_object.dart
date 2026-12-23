@@ -29,10 +29,10 @@ abstract class JsonBasedRequest {
   /// The value is written to [extra] and is sent along with the request.
   void operator []=(String key, dynamic value) => extra[key] = value;
 
-  @mustCallSuper
-  @mustBeOverridden
   /// Returns the request parameters as a json map, starting with everything in
   /// [extra].
+  @mustCallSuper
+  @mustBeOverridden
   Map<String, dynamic> toMap() => {...extra};
 }
 
