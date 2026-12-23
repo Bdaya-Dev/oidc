@@ -76,11 +76,19 @@ The two differ in three ways:
   `OidcUserManagerSettings.allowVisiblePromptNoneOnNative`, because there the request opens a browser. Without a refresh
   token and without that setting it throws `OidcSilentSignInUnavailableException`. `reAuthorizeUser()` opened the browser.
 - When the OP answers `prompt=none` with an error such as `login_required`, `signInSilent()` throws
-  `OidcInteractionRequiredException` and doesn't forget the user. `reAuthorizeUser()` returned `null` and forgot the user.
-  Call `forgetUser()` in the `catch` if you relied on that.
+  `OidcInteractionRequiredException` and doesn't forget the user. `reAuthorizeUser()` returned `null` and forgot the user
+  on any error the authorization endpoint sent back (`login_required`, `consent_required`, `access_denied` and so on),
+  unless `supportOfflineAuth` was on or a different session had signed in meanwhile. Errors from the token endpoint never
+  forgot the user. If you relied on the forgetting, call `forgetUser()` in the `catch`.
 
 Reacting to a changed session from [session management](oidc-session-management.md) is unchanged: the manager still runs
-its own `prompt=none` check and forgets the user when the OP says the session is gone.
+its own `prompt=none` check and forgets the user in the same cases as before.
+
+If your subclass overrode `reAuthorizeUser()`, for example to change what happens when the session changes, that override
+is no longer called. With `@override` on it, the analyzer reports `override_on_non_overriding_member`. Without `@override`
+nothing warns you, so search your code for the name. To change the reaction to a session change, override
+`listenToUserSessionIfSupported(OidcUser? user)` instead. It starts the session monitor for the signed-in user, and its
+`monitorSessionStatus` subscription is where the manager handles `OidcValidMonitorSessionResult(changed: true)`.
 
 
 ## OidcEvent
