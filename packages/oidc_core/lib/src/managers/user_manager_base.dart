@@ -5848,16 +5848,11 @@ abstract class OidcUserManagerBase {
                   .authorizationResponseIssParameterSupportedOrDefault,
               // JARM's JWKS fetch goes through the manager's client too.
               client: requestClient,
+              // The response was stored under this key by the redirect page,
+              // which for a JARM response read it from the unverified JWT.
+              // The verified `state` must agree, also for an error response.
+              expectedState: entry.key,
             );
-            // The response was stored under this key by the redirect page,
-            // which for a JARM response read it from the unverified JWT. The
-            // verified `state` must agree.
-            if (resp.state != entry.key) {
-              throw OidcException(
-                'The stored authorization response `state` does not match the '
-                'state it was stored under (${entry.key}); refusing it.',
-              );
-            }
           } on Object {
             // #507: an error (or otherwise unusable) redirect is consumed by
             // this one read. It is reported to the caller of init() once and

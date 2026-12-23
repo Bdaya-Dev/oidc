@@ -175,16 +175,8 @@ final class OidcAuthorizeRedirectUri extends OidcAuthorizeRedirect {
         client: client,
         requestedResponseMode: requestedResponseMode,
         jarmExpiryTolerance: jarmExpiryTolerance,
+        expectedState: expectedState,
       );
-      final expected = expectedState;
-      if (expected != null && response.state != expected) {
-        // The redirect was routed to this flow by a lookup key (for JARM, an
-        // unverified claim); the verified response must agree with it.
-        throw OidcException(
-          'The authorization response `state` does not match the state its '
-          'redirect was matched to ($expected); refusing it.',
-        );
-      }
     } on Object catch (e) {
       _notify(e);
       rethrow;

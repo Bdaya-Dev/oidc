@@ -999,6 +999,72 @@ void main() {
       expect(seen.single, isA<OidcException>());
     });
 
+    test('a verified error for another flow is reported as a state mismatch, '
+        'not as an error of this flow', () async {
+      final m = await rawManager(
+        (request) async => OidcAuthorizeRedirect.uri(
+          _jarmRedirect(
+            _sign({
+              'iss': _issuer,
+              'aud': _clientId,
+              'exp': _epoch(const Duration(minutes: 5)),
+              'error': 'access_denied',
+              'state': 'another-flow',
+            }),
+          ),
+          expectedState: request.state,
+        ),
+      );
+      await expectLater(
+        m.loginAuthorizationCodeFlow(),
+        throwsA(
+          isA<OidcException>()
+              .having((e) => e.errorResponse, 'errorResponse', isNull)
+              .having((e) => e.message, 'message', contains('does not match')),
+        ),
+      );
+    });
+
+    test('a stored verified error for another flow is reported as a state '
+        'mismatch and leaves that flow alone', () async {
+      final states = <String>[];
+      final first = await rawManager((request) async {
+        states.add(request.state!);
+        return null;
+      });
+      await first.loginAuthorizationCodeFlow();
+      await first.loginAuthorizationCodeFlow();
+      final (a, b) = (states[0], states[1]);
+      await store.setStateResponseData(
+        state: a,
+        stateData: _jarmRedirect(
+          _sign({
+            'iss': _issuer,
+            'aud': _clientId,
+            'exp': _epoch(const Duration(minutes: 5)),
+            'error': 'access_denied',
+            'state': b,
+          }),
+        ).toString(),
+      );
+      final second = _RawManager(
+        store: store,
+        httpClient: op.client,
+        onRedirect: (_) async => null,
+      );
+      addTearDown(second.dispose);
+      await expectLater(
+        second.init(),
+        throwsA(
+          isA<OidcException>()
+              .having((e) => e.errorResponse, 'errorResponse', isNull)
+              .having((e) => e.message, 'message', contains('does not match')),
+        ),
+      );
+      expect(await store.getStateResponseData(a), isNull);
+      expect(await store.getStateData(b), isNotNull);
+    });
+
     test('a stored response whose verified state differs from its key is '
         'refused and removed', () async {
       // Two flows are started; the response stored under flow A's key is a
@@ -1041,6 +1107,8 @@ void main() {
       );
       expect(op.tokenRequests, isEmpty);
       expect(await store.getStateResponseData(a), isNull);
+      // Flow B is not touched: its state is still there to complete.
+      expect(await store.getStateData(b), isNotNull);
     });
   });
 

@@ -804,6 +804,12 @@ class OidcEndpoints {
   /// parameters read from that location carry no `response` JWT, an
   /// [OidcJarmResponseMissingException] is thrown; nothing outside that
   /// location is looked at.
+  ///
+  /// [expectedState] is the `state` the redirect was matched to its flow by
+  /// (for a JARM response, possibly an unverified claim). When set, the
+  /// parsed (for JARM, verified) `state` must equal it. It is checked before
+  /// an error response is surfaced, so an error that belongs to another flow
+  /// is reported as a mismatch, not as this flow's error.
   static Future<OidcAuthorizeResponse> parseAuthorizeResponse({
     required Uri responseUri,
     String? responseMode,
@@ -817,6 +823,7 @@ class OidcEndpoints {
     http.Client? client,
     String? requestedResponseMode,
     Duration jarmExpiryTolerance = Duration.zero,
+    String? expectedState,
   }) async {
     final requireJarm = OidcAuthorizeRedirect.isJarmResponseMode(
       requestedResponseMode,
@@ -875,6 +882,15 @@ class OidcEndpoints {
       OidcConstants_AuthParameters.responseMode: resolvedResponseMode,
       ...?overrides,
     };
+    if (expectedState != null &&
+        p[OidcConstants_AuthParameters.state] != expectedState) {
+      // The redirect was routed to this flow by a lookup key (for JARM, an
+      // unverified claim); the response must agree with it, success or error.
+      throw OidcException(
+        'The authorization response `state` does not match the state its '
+        'redirect was matched to ($expectedState); refusing it.',
+      );
+    }
     // RFC 9207 §2.4: validate `iss` BEFORE surfacing a server error, so the
     // mix-up defense also applies to error redirects (which would otherwise
     // throw `serverError` below before any issuer check). When the AS advertises
