@@ -1,19 +1,19 @@
 # Heavily inspired by https://github.com/cfug/dio/blob/main/.github/workflows/tests.yml
 name: Test and Code Coverage
 
+# No `paths-ignore` here: a workflow skipped by a path filter never reports
+# its checks, so a required check would stay "Expected" on a docs-only PR and
+# block it. The `changes` job does the filtering instead, and `ci-gate`
+# reports one result for the whole run (see both jobs below).
 on:
   push:
     branches:
       - main
     tags:
       - "v*.*.*"
-    paths-ignore:
-      - "**.md"
   pull_request:
     branches:
       - main
-    paths-ignore:
-      - "**.md"
   workflow_dispatch:
     inputs:
       ios_heavy_diagnostics:
@@ -83,6 +83,51 @@ defaults:
 # introduces must be accounted for there, same as `unit_tests` was before).
 # ---------------------------------------------------------------------------
 jobs:
+  # Decides whether the test jobs run. Every test job needs it and runs only
+  # when `code` is 'true'. tool/ci/code_changed.sh answers 'false' only when
+  # every changed path is Markdown, the rule the old workflow-level
+  # `paths-ignore: ["**.md"]` applied. A pull request diffs base...head, a
+  # branch push diffs before..after, and anything unclear (a tag, a new
+  # branch, workflow_dispatch, a failed diff) runs everything.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          # Full history for the merge base; no blobs, since `git diff
+          # --name-only --no-renames` compares trees only.
+          fetch-depth: 0
+          filter: blob:none
+      - name: Detect code changes
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            code=$(tool/ci/code_changed.sh "$PR_BASE...$PR_HEAD")
+          elif [ "$EVENT" = push ] && [ "$REF_TYPE" = branch ]; then
+            code=$(tool/ci/code_changed.sh "$PUSH_BEFORE" "$PUSH_AFTER")
+          else
+            code=true
+          fi
+          # Anything but 'true' skips the test jobs, and ci-gate passes
+          # skipped jobs, so refuse any answer that is not exactly true/false.
+          case "$code" in
+            true | false) ;;
+            *) echo "::error::code_changed.sh answered '$code'"; exit 1 ;;
+          esac
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "Test jobs run: $code" >> "$GITHUB_STEP_SUMMARY"
+
   # VM tests (both channels), split into three serial legs per SDK (see the
   # matrix below), plus format + analyze (stable, on the cli-jose leg) and VM
   # coverage formatting (stable only).
@@ -95,6 +140,8 @@ jobs:
   # wrapper never returned after every package had finished. Running the
   # packages through a plain per-package-timeout loop removes that wrapper.
   unit_core:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     name: unit_core (${{ matrix.sdk }}, ${{ matrix.group }})
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -208,6 +255,8 @@ jobs:
   # checkout or melos bootstrap) with no bound of its own. Measured actual
   # durations are far smaller (~2-4m PR-scope, ~4-7m push-scope).
   unit_chrome:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 160
     strategy:
@@ -274,6 +323,8 @@ jobs:
   # backstop above this job's own step-level bounds (18m PR-scope, 150m
   # push-scope), not the primary gate.
   unit_firefox:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 160
     strategy:
@@ -331,7 +382,8 @@ jobs:
   # of silently losing coverage.
   unit_jose_chrome:
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -398,7 +450,8 @@ jobs:
   # advisory; this full per-file sweep is blocking, same as the original job).
   unit_jose_firefox:
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -469,7 +522,8 @@ jobs:
   # unchanged from the original job.
   unit_webcore_coverage:
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 20
     steps:
       - name: Checkout Code
@@ -513,6 +567,8 @@ jobs:
   # timeout-minutes (job level): backstop above the 10m step-level bound
   # already on the test step below (setup overhead ~2-3m).
   unit_oidc_web_chrome:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -546,6 +602,8 @@ jobs:
   # process like its dart2js jobs do, and honors WEB_EXCLUDE_TAGS on PRs.
   # timeout-minutes: backstop above the step-level bounds below.
   unit_wasm:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -614,6 +672,8 @@ jobs:
   # the example app is the one step here that hasn't been individually
   # measured in isolation.
   unit_flutter:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -828,6 +888,8 @@ jobs:
 
   # integration tests
   android:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     # Bound for a stuck emulator: without one, a hung leg ran for GitHub's
     # 6-hour default (both basic legs on #543 sat about 5 hours before they
@@ -1379,6 +1441,8 @@ jobs:
           if-no-files-found: error
 
   darwin-coordinator:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     # #503: unit tests for the pure-Foundation iOS flow coordinator (settle gate,
     # queue, flow timeout, multi-manager semantics). Short and unsharded. The plugin
     # package itself cannot be `swift test`ed (its FlutterFramework dependency is
@@ -1415,6 +1479,8 @@ jobs:
           swift test --package-path packages/oidc_darwin/darwin/coordinator_tests
 
   ios:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     # Gating iOS environment: macos-26 image, Xcode 26.6 (selected explicitly
     # in the step below), iOS 26 simulator. Previously pinned to macos-15
     # (Xcode 16.4) because XCUITest's app relaunch between patrolTests failed
@@ -1456,12 +1522,9 @@ jobs:
     #
     # `needs: [... ios ...]` on upload-coverage already waits for every
     # matrix leg and skips if any fails/cancels -- no separate aggregator job
-    # is needed for that. No branch-protection required status check
-    # currently names "ios" on this repo (checked via `gh api
-    # repos/Bdaya-Dev/oidc/branches/main/protection` -> 404 "Required status
-    # checks not enabled"), so the per-shard context names ("ios (heavy)" /
-    # "ios (light)" instead of a single "ios") are not a breaking change
-    # today; revisit if required checks are ever turned on for this branch.
+    # is needed for that. Branch protection requires `ci-gate` (the last job
+    # in this file), never a job's own check, so the per-shard context names
+    # ("ios (heavy)" / "ios (light)") can change without touching it.
     #
     # The simulator boot is kicked off in the background (`simctl boot &`,
     # detached with `disown`) right AFTER "Set up Environment", so it overlaps
@@ -1805,6 +1868,8 @@ jobs:
           if-no-files-found: error
 
   web:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -2117,7 +2182,11 @@ jobs:
     with:
       runs_on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-latest"' }}
     secrets: inherit
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
   linux:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     # Sharded 4 ways like android (see that job's comment on why 4, not the
     # 2 ios uses): setup here is cheap (apt packages + flutter precache, no
@@ -2211,6 +2280,8 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
   windows:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: windows-latest
     # Sharded like linux (see that job's comment): cheap setup, so splitting
     # the 13 conformance plans into parallel matrix legs is close to a pure
@@ -2435,3 +2506,55 @@ jobs:
         with:
           files: coverage/lcov.info          
           fail_ci_if_error: false
+
+  # The one check from this workflow that branch protection requires. It
+  # needs every other job and passes when each ended `success` or `skipped`
+  # (a docs-only change skips them all through `changes`); `failure` or
+  # `cancelled` fails it. `if: always()` keeps it from being skipped when a
+  # dependency fails: GitHub reports a skipped job as passing, so a skipped
+  # gate would let a red run merge. The pattern and the reason path filters
+  # break required checks: GitHub's "Handling skipped but required checks"
+  # (docs.github.com, troubleshooting required status checks) and
+  # re-actors/alls-green. A job added to this file must be added to `needs`
+  # below; the "needs every job" step fails until it is.
+  ci-gate:
+    if: always()
+    needs:
+      [
+        changes,
+        unit_core,
+        unit_chrome,
+        unit_firefox,
+        unit_jose_chrome,
+        unit_jose_firefox,
+        unit_webcore_coverage,
+        unit_oidc_web_chrome,
+        unit_wasm,
+        unit_flutter,
+        unit_tests_coverage,
+        android,
+        darwin-coordinator,
+        ios,
+        web,
+        macos,
+        linux,
+        windows,
+        upload-coverage,
+      ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            tool/ci
+            .github/workflows
+      - name: Test the gate and the change filter
+        run: python3 -m unittest tool/ci/test_ci_gate.py
+      - name: Check that ci-gate needs every job
+        run: yq -o=json '.jobs' .github/workflows/tests.yaml | tool/ci/ci_gate.sh coverage ci-gate
+      - name: Every needed job succeeded or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: tool/ci/ci_gate.sh results <<< "$NEEDS"
