@@ -1,0 +1,27 @@
+#!/bin/bash
+# Runner hook for the self-hosted Mac, installed at ~/actions-runners/hooks/ and
+# wired through the runner's .env (ACTIONS_RUNNER_HOOK_JOB_STARTED/COMPLETED).
+# tool/ci/self_hosted_mac/ in the repo is the reviewed copy; keep them in sync.
+# ACTIONS_RUNNER_HOOK_JOB_STARTED: runs before every job on this Mac.
+# Clears anything a previous, interrupted job left behind and refuses to start
+# the job if the data volume would drop under the free-space floor.
+set -uo pipefail
+. "$(dirname "$0")/lib.sh"
+
+rd="$(runner_dir)"
+log "runner=${RUNNER_NAME:-?} repo=${GITHUB_REPOSITORY:-?} event=${GITHUB_EVENT_NAME:-?} free=$(free_gb) GB"
+
+# Leftovers from a job whose completed hook never ran (crash, reboot, cancel).
+delete_ci_simulators
+kill_ci_browsers "$rd"
+
+if [ "$(free_gb)" -lt "$MIN_FREE_GB" ]; then
+  emergency_cleanup "$rd"
+fi
+
+free="$(free_gb)"
+if [ "$free" -lt "$MIN_FREE_GB" ]; then
+  echo "::error::Self-hosted Mac has only ${free} GB free (floor ${MIN_FREE_GB} GB) after cleanup; refusing to run this job."
+  exit 1
+fi
+log "ok, ${free} GB free"
