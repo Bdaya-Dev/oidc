@@ -35,6 +35,11 @@ case "$1" in
       echo "error: device offline" >&2
       exit 1
     fi
+    case "$mode" in
+      rc1_prints1) echo 1; exit 1 ;;
+      ok_prints0) echo 0; exit 0 ;;
+      ok_empty) exit 0 ;;
+    esac
     # mode is the number of polls that find adbd still down.
     if [ "$n" -le "$mode" ]; then
       echo "error: closed" >&2
@@ -131,6 +136,24 @@ class AdbWaitAfterRootTest(unittest.TestCase):
         self.assertIn("device offline", r.stdout)
         # A failing `adb root` is a warning; the poll decides the outcome.
         self.assertIn("::warning::", r.stdout)
+
+    def assert_never_succeeds(self, mode):
+        self.set("mode", mode)
+        r = self.run_script(wait="2")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("::error::", r.stdout)
+        self.assertGreater(self.polls(), 2)
+
+    def test_exit_0_with_output_0_keeps_polling(self):
+        # Success needs adb exit 0 AND the value 1, so this is not success.
+        self.assert_never_succeeds("ok_prints0")
+
+    def test_exit_0_with_empty_output_keeps_polling(self):
+        self.assert_never_succeeds("ok_empty")
+
+    def test_nonzero_exit_printing_1_keeps_polling(self):
+        # Success needs adb exit 0 AND the value 1, so this is not success.
+        self.assert_never_succeeds("rc1_prints1")
 
     def test_adb_missing_fails_fast(self):
         env = self.env(with_stub=False)

@@ -14,6 +14,9 @@
 #   LOGCAT_STREAM_PATTERN  extended regex matched against the full command line
 #                          (default: the stream this job starts, on any
 #                          emulator serial)
+#   LOGCAT_STOP_INTERVAL   pause between liveness checks, as `sleep` takes it
+#                          (default 0.2; the TERM wait is 50 checks, the KILL
+#                          wait 25)
 #
 # Exit status:
 #   0  no stream was running, or every stream matched has ended
@@ -22,6 +25,7 @@
 # pkill/pgrep status: 0 = matched, 1 = nothing matched, anything else = error.
 set -u
 
+interval="${LOGCAT_STOP_INTERVAL:-0.2}"
 pattern="${LOGCAT_STREAM_PATTERN:-adb -s emulator-[0-9]+ logcat -v threadtime}"
 
 pkill_rc=0
@@ -64,7 +68,7 @@ for phase in term kill; do
       exit 1
     fi
     tries=$((tries - 1))
-    sleep 0.2
+    sleep "$interval"
   done
 done
 

@@ -24,7 +24,19 @@ SLEEPING_ADB = """#!/usr/bin/env bash
 exec -a "adb $*" sleep 300
 """
 
-FAILING_PKILL = """#!/usr/bin/env bash
+# A stream that ignores SIGTERM, so only SIGKILL ends it. It touches a file
+# once the trap is in place, so the test never signals it too early.
+STUBBORN_ADB = """#!/usr/bin/env bash
+trap '' TERM
+: > "$READY_FILE"
+while :; do sleep 0.1; done
+"""
+
+NOOP_OK = """#!/usr/bin/env bash
+exit 0
+"""
+
+FAILING_PKILL ="""#!/usr/bin/env bash
 echo "pkill: boom" >&2
 exit 2
 """
@@ -92,27 +104,78 @@ class StopLogcatStreamTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         p.wait(timeout=5)
         self.assertFalse(alive(p.pid))
-        self.assertIn("stopped", r.stdout)
+        self.assertIn("stopped (term)", r.stdout)
 
     def test_nothing_running_is_reported_and_succeeds(self):
         r = self.run_script()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("no logcat stream", r.stdout)
 
-    def test_leaves_other_adb_commands_alone(self):
+    def start_bystander(self, *argv):
         self.write_bin("adb", SLEEPING_ADB)
         env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"])
-        bystander = subprocess.Popen(
-            ["adb", "-s", "emulator-5554", "shell", "getprop"],
+        p = subprocess.Popen(
+            ["adb", *argv],
             env=env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        self.procs.append(bystander)
+        self.procs.append(p)
         time.sleep(0.3)
+        return p
+
+    def test_leaves_other_adb_commands_alone(self):
+        # The job's other adb calls must survive. The `logcat -d` dump is the
+        # close neighbour: a pattern widened to `adb .*logcat` would kill it.
+        dump = self.start_bystander("-s", "emulator-5554", "logcat", "-d", "-v", "threadtime")
+        shell = self.start_bystander("-s", "emulator-5554", "shell", "getprop")
+        stream = self.start_stream()
         r = self.run_script()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIsNone(bystander.poll())
+        stream.wait(timeout=5)
+        self.assertIsNone(dump.poll(), "the logcat -d dump was killed")
+        self.assertIsNone(shell.poll(), "the adb shell command was killed")
+
+    def test_escalates_to_sigkill_when_the_stream_ignores_term(self):
+        self.write_bin("adb", STUBBORN_ADB)
+        ready = os.path.join(self.tmp.name, "ready")
+        env = dict(
+            os.environ,
+            PATH=self.bin + os.pathsep + os.environ["PATH"],
+            READY_FILE=ready,
+        )
+        p = subprocess.Popen(
+            ["adb", "-s", "emulator-5554", "logcat", "-v", "threadtime"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.procs.append(p)
+        for _ in range(50):
+            if os.path.exists(ready):
+                break
+            time.sleep(0.1)
+        self.assertTrue(os.path.exists(ready), "stubborn stream did not start")
+        r = self.run_script({"LOGCAT_STOP_INTERVAL": "0.02"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("stopped (kill)", r.stdout)
+        p.wait(timeout=5)
+        self.assertFalse(alive(p.pid))
+
+    def test_stream_still_alive_after_sigkill_is_an_error(self):
+        # pkill claims success and pgrep always finds a match: an unkillable
+        # stream, with no real process needed.
+        self.write_bin("pkill", NOOP_OK)
+        self.write_bin("pgrep", NOOP_OK)
+        r = self.run_script(
+            {
+                "PATH": self.bin + os.pathsep + os.environ["PATH"],
+                "LOGCAT_STOP_INTERVAL": "0.01",
+            }
+        )
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("::error::", r.stdout)
+        self.assertIn("still running after SIGKILL", r.stdout)
 
     def test_pkill_error_is_a_failure(self):
         self.write_bin("pkill", FAILING_PKILL)
