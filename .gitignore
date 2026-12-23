@@ -60,3 +60,7 @@ pubspec_overrides.yaml
 .claude/
 # Session handoff artifacts (local deliverables, not repo content)
 session-artifacts/
+
+# Python bytecode (tool/ci scripts)
+__pycache__/
+*.pyc
