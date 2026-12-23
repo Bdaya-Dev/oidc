@@ -763,6 +763,14 @@ class OidcEndpoints {
   ///
   /// if [responseMode] wasn't assigned a proper value, or if it wasn't resolved
   /// , an [OidcException] is raised explaining the error.
+  ///
+  /// A JARM response (a `response` JWT, from `response_mode=jwt` and its
+  /// variants) is verified against [keyStore], with [allowedAlgorithms]
+  /// (`none` is always removed), [expectedAudience] (the client_id) and
+  /// [client] for the JWKS fetch; its claims then replace the URL parameters.
+  /// Without a [keyStore] a JARM response throws an [OidcException]: it is
+  /// never parsed unverified. The user manager passes its key store; a
+  /// platform calling this on its own has none.
   static Future<OidcAuthorizeResponse> parseAuthorizeResponse({
     required Uri responseUri,
     String? responseMode,
@@ -849,9 +857,8 @@ class OidcEndpoints {
         );
 
   /// Verifies a JARM `response` JWT and returns its claims (the authorization
-  /// response parameters). When [keyStore] is null the JWT is parsed
-  /// unverified; callers that need the JARM signature guarantee MUST pass the
-  /// provider's [keyStore].
+  /// response parameters). When [keyStore] is null the JWT is refused with an
+  /// [OidcException]; it is never parsed unverified.
   static Future<Map<String, dynamic>> _decodeJarmResponse({
     required String responseJwt,
     required JsonWebKeyStore? keyStore,
@@ -864,7 +871,8 @@ class OidcEndpoints {
     if (keyStore == null) {
       throw const OidcException(
         'A JARM `response` JWT was returned but no key store was available to '
-        'verify its signature; refusing to trust it unverified.',
+        'verify its signature; refusing to trust it unverified. Sign in '
+        'through the user manager, which verifies it with the provider keys.',
       );
     }
     // JARM MUST NOT be unsigned. jose_plus only auto-rejects `alg:none` when the
@@ -874,14 +882,27 @@ class OidcEndpoints {
     final algs = allowedAlgorithms
         ?.where((a) => a.toLowerCase() != 'none')
         .toList();
-    final jwt = await _withJwksClient(
-      client,
-      () => JsonWebToken.decodeAndVerify(
-        responseJwt,
-        keyStore,
-        allowedArguments: algs,
-      ),
-    );
+    final JsonWebToken jwt;
+    try {
+      jwt = await _withJwksClient(
+        client,
+        () => JsonWebToken.decodeAndVerify(
+          responseJwt,
+          keyStore,
+          allowedArguments: algs,
+        ),
+      );
+    } on OidcException {
+      rethrow;
+    } catch (e, st) {
+      // A bad signature, an unknown key or a disallowed alg: one exception
+      // type for every JARM rejection, as for signed_metadata.
+      throw OidcException(
+        'Failed to verify the JARM `response` JWT signature.',
+        internalException: e,
+        internalStackTrace: st,
+      );
+    }
     final claims = jwt.claims;
     // JARM mandates `iss`, `aud`, and `exp`; reject if any is missing/invalid
     // (the inner `iss` is additionally cross-checked against the issuer by the

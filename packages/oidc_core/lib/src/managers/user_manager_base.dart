@@ -742,6 +742,11 @@ abstract class OidcUserManagerBase {
 
   /// Returns the authorization response.
   /// may throw an [OidcException].
+  ///
+  /// The manager calls [getAuthorizationRedirect]; this method is only reached
+  /// through its default implementation, by a subclass that does not override
+  /// it. A response parsed here cannot be JARM-verified, since the platform has
+  /// no key store; override [getAuthorizationRedirect] to support JARM.
   @protected
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
     OidcProviderMetadata metadata,
@@ -749,6 +754,62 @@ abstract class OidcUserManagerBase {
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
   );
+
+  /// Runs the interactive authorization request and returns what the platform
+  /// came back with, or `null` when the user cancelled it.
+  /// may throw an [OidcException].
+  ///
+  /// Return [OidcAuthorizeRedirect.uri] with the raw redirect: the manager
+  /// then parses it and verifies a JARM `response` JWT with its [keyStore] and
+  /// HTTP client. The default implementation calls [getAuthorizationResponse]
+  /// and wraps its result in [OidcAuthorizeRedirect.parsed], so a subclass
+  /// written before this method existed keeps working as it did.
+  @protected
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async {
+    final response = await getAuthorizationResponse(
+      metadata,
+      request,
+      options,
+      preparationResult,
+    );
+    return response == null ? null : OidcAuthorizeRedirect.parsed(response);
+  }
+
+  /// Turns [redirect] into a response, verifying a JARM `response` JWT
+  /// against the provider keys. This is the one place an interactive
+  /// authorization response is parsed; [loadStateResult] uses the same key
+  /// arguments for a stored one.
+  Future<OidcAuthorizeResponse?> _resolveAuthorizeRedirect(
+    OidcAuthorizeRedirect? redirect,
+    OidcProviderMetadata metadata,
+  ) async {
+    if (redirect == null) {
+      return null;
+    }
+    try {
+      return await redirect.resolve(
+        keyStore: keyStore,
+        allowedAlgorithms: metadata.idTokenSigningAlgValuesSupported,
+        expectedAudience: clientCredentials.clientId,
+        client: requestClient,
+      );
+    } on OidcException {
+      rethrow;
+    } catch (e, st) {
+      // The Flutter facade wrapped anything else the platform's own parse
+      // threw the same way.
+      throw OidcException(
+        'Failed to authorize user',
+        internalException: e,
+        internalStackTrace: st,
+      );
+    }
+  }
 
   /// Returns the end session response for an RP initiated logout request.
   /// may throw an [OidcException].
@@ -1148,13 +1209,14 @@ abstract class OidcUserManagerBase {
     final OidcAuthorizeResponse? response;
     try {
       response = await (settings.hooks?.authorization).execute(
-        defaultExecution: (request) {
-          return getAuthorizationResponse(
+        defaultExecution: (request) async {
+          final redirect = await getAuthorizationRedirect(
             request.metadata,
             request.request,
             request.options,
             request.preparationResult,
           );
+          return _resolveAuthorizeRedirect(redirect, request.metadata);
         },
         request: OidcAuthorizationHookRequest(
           metadata: metadata,

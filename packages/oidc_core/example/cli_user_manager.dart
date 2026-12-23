@@ -79,6 +79,24 @@ class CliUserManager extends OidcUserManagerBase {
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
   ) async {
+    final redirect = await getAuthorizationRedirect(
+      metadata,
+      request,
+      options,
+      preparationResult,
+    );
+    return redirect?.resolve();
+  }
+
+  // Returning the raw redirect lets the manager parse it, and verify a JARM
+  // `response` JWT with the provider keys.
+  @override
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async {
     final authEndpoint = metadata.authorizationEndpoint;
     if (authEndpoint == null) {
       throw const OidcException(
@@ -100,8 +118,8 @@ class CliUserManager extends OidcUserManagerBase {
     if (responseUri == null) {
       return null;
     }
-    return OidcEndpoints.parseAuthorizeResponse(
-      responseUri: responseUri,
+    return OidcAuthorizeRedirect.uri(
+      responseUri,
       overrides: {
         OidcConstants_AuthParameters.redirectUri:
             (await redirectUriCompleter.future).toString(),
