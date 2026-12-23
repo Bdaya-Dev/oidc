@@ -1,5 +1,7 @@
 # oidc_darwin
 
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
+
 The iOS and macOS implementation of [`oidc`](https://pub.dev/packages/oidc). You normally depend on `oidc`, not on this package. It is endorsed, so Flutter adds it to your iOS and macOS builds automatically.
 
 It opens the authorization and end-session URLs in an [`ASWebAuthenticationSession`](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession) and returns the captured redirect to Dart. The OIDC logic (PKCE, `state`, `nonce`, response parsing) lives in `oidc_core`. One Swift source, one `Package.swift`, and one podspec serve both platforms, and both Swift Package Manager and CocoaPods work.
