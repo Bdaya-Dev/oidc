@@ -4,6 +4,8 @@
 
 import 'package:oidc/oidc.dart';
 
+import 'browser.dart';
+
 /// The plan and module the lifecycle suite runs its scenarios against.
 typedef LifecyclePlan = ({
   String planName,
@@ -44,22 +46,31 @@ LifecyclePlan lifecyclePlanFor({required bool canGenerateSessionState}) =>
 /// running flow.
 const nativeQueuePlatforms = {'android', 'ios', 'macos'};
 
-/// See [nativeQueuePlatforms].
-bool platformHasNativeFlowQueue(String platform) =>
-    nativeQueuePlatforms.contains(platform);
+/// Whether [platform]'s flows go through the native browser queue with
+/// [browser] (this run's [conformanceBrowser] by default). macOS leaves the
+/// queue when it uses the loopback flow; see [usesLoopbackRedirect].
+bool platformHasNativeFlowQueue(
+  String platform, {
+  ConformanceBrowser? browser,
+}) =>
+    nativeQueuePlatforms.contains(platform) &&
+    !usesLoopbackRedirect(platform, browser: browser ?? conformanceBrowser);
 
-/// Platforms whose interactive flow waits on a Dart loopback listener
+/// Platforms whose interactive flow always waits on a Dart loopback listener
 /// (`oidc_desktop`). They end a running flow with `cancelInteraction()` /
-/// `dispose()` too, but emit no native browser events. macOS uses the native
-/// queue, not the loopback listener, unless configured to.
+/// `dispose()` too, but emit no native browser events. macOS joins them only
+/// in the loopback mode; see [usesLoopbackRedirect].
 const desktopLoopbackPlatforms = {'linux', 'windows'};
 
 /// Whether `cancelInteraction()` / `dispose()` end a running interactive flow
-/// with `null` on [platform]: the native browser queue, the desktop loopback
-/// listener and the web (which closes the popup, tab or iframe) all do.
-bool platformCancelsRunningFlow(String platform) =>
-    platformHasNativeFlowQueue(platform) ||
-    desktopLoopbackPlatforms.contains(platform) ||
+/// with `null` on [platform]: the native browser queue, the loopback listener
+/// and the web (which closes the popup, tab or iframe) all do.
+bool platformCancelsRunningFlow(
+  String platform, {
+  ConformanceBrowser? browser,
+}) =>
+    platformHasNativeFlowQueue(platform, browser: browser) ||
+    usesLoopbackRedirect(platform, browser: browser ?? conformanceBrowser) ||
     platform == 'Web';
 
 /// Whether [error] is the distinct timeout `flowTimeoutSeconds` must produce:
