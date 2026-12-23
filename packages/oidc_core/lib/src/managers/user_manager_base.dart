@@ -5927,6 +5927,14 @@ abstract class OidcUserManagerBase {
       if (stateData.managerId != id) {
         continue; // this state is not for this manager.
       }
+      if (stateData.isOlderThan(OidcState.staleAge)) {
+        // Abandoned flow: the background stale sweep would remove it, but it
+        // may not have finished (or may have lost the race) by the time init()
+        // reads here, and an old error redirect must not make init() throw.
+        // Remove it here with the sweep's own cutoff and ordering.
+        await _removeStoredState(entry.key);
+        continue;
+      }
       switch (stateData) {
         case OidcAuthorizeState():
           final OidcAuthorizeResponse resp;
@@ -5958,38 +5966,7 @@ abstract class OidcUserManagerBase {
             // A storage failure here must not replace the original error, and
             // the state key (the one the stale sweep enumerates) goes last so
             // a failed delete leaves something to retry from.
-            var dependentsRemoved = true;
-            Future<void> cleanUp(Future<void> Function() step) async {
-              try {
-                await step();
-              } on Object catch (cleanupError, cleanupStack) {
-                dependentsRemoved = false;
-                logger.warning(
-                  'Failed to clean up the stored authorization response for '
-                  'state ${entry.key}; it is left for the stale-state sweep.',
-                  cleanupError,
-                  cleanupStack,
-                );
-              }
-            }
-
-            await cleanUp(
-              () => store.setStateResponseData(
-                state: entry.key,
-                stateData: null,
-              ),
-            );
-            await cleanUp(
-              () => store.setStateCodeVerifier(
-                state: entry.key,
-                codeVerifier: null,
-              ),
-            );
-            if (dependentsRemoved) {
-              await cleanUp(
-                () => store.setStateData(state: entry.key, stateData: null),
-              );
-            }
+            await _removeStoredState(entry.key);
             rethrow;
           }
 
@@ -6012,6 +5989,42 @@ abstract class OidcUserManagerBase {
       }
     }
     return false;
+  }
+
+  /// Removes a stored state and everything keyed by it, dependents (response
+  /// data, code verifier) first and the state key (the one the stale sweep
+  /// enumerates) last, so a failed delete leaves something to retry from.
+  ///
+  /// Never throws: a storage failure is logged and must not replace the error
+  /// (or result) the caller is about to report. When a dependent delete fails
+  /// the state key is kept for the stale-state sweep.
+  Future<void> _removeStoredState(String stateKey) async {
+    var dependentsRemoved = true;
+    Future<void> cleanUp(Future<void> Function() step) async {
+      try {
+        await step();
+      } on Object catch (cleanupError, cleanupStack) {
+        dependentsRemoved = false;
+        logger.warning(
+          'Failed to clean up the stored authorization response for '
+          'state $stateKey; it is left for the stale-state sweep.',
+          cleanupError,
+          cleanupStack,
+        );
+      }
+    }
+
+    await cleanUp(
+      () => store.setStateResponseData(state: stateKey, stateData: null),
+    );
+    await cleanUp(
+      () => store.setStateCodeVerifier(state: stateKey, codeVerifier: null),
+    );
+    if (dependentsRemoved) {
+      await cleanUp(
+        () => store.setStateData(state: stateKey, stateData: null),
+      );
+    }
   }
 
   /// returns true if there was a logout request.
@@ -6061,12 +6074,32 @@ abstract class OidcUserManagerBase {
   /// Sweeps stale authorization state from the store. Housekeeping only: it
   /// never throws, and [init] starts it without waiting, so a slow or hanging
   /// storage delete cannot block app startup.
+  ///
+  /// While a sweep is running, further calls share it instead of starting a
+  /// second one (cache-first init reaches this twice when it falls back to the
+  /// blocking path). A finished sweep is forgotten, so a later call sweeps
+  /// again. The sweep never throws, so sharing it cannot hide an error.
   @protected
   Future<void> clearUnusedStates() {
+    final running = _runningStaleStateSweep;
+    if (running != null) {
+      return running;
+    }
     final sweep = _sweepStaleStates();
     staleStateSweep = sweep;
+    _runningStaleStateSweep = sweep;
+    unawaited(
+      sweep.whenComplete(() {
+        if (identical(_runningStaleStateSweep, sweep)) {
+          _runningStaleStateSweep = null;
+        }
+      }),
+    );
     return sweep;
   }
+
+  /// The sweep started by [clearUnusedStates] that has not finished yet.
+  Future<void>? _runningStaleStateSweep;
 
   /// The most recently started stale-state sweep, so tests can await it.
   @visibleForTesting
@@ -6076,7 +6109,7 @@ abstract class OidcUserManagerBase {
     try {
       await OidcState.clearStaleState(
         store: store,
-        age: const Duration(days: 1),
+        age: OidcState.staleAge,
       );
     } on Object catch (e, st) {
       logger.warning('Failed to clear stale authorization state.', e, st);

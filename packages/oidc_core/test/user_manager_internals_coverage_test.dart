@@ -247,6 +247,20 @@ class _HangingSecureRemoveStore extends OidcMemoryStore {
   }
 }
 
+/// A store whose removals take a few milliseconds, so a background sweep that
+/// starts first still loses the race against init()'s own reads.
+class _SlowRemoveStore extends OidcMemoryStore {
+  @override
+  Future<void> removeMany(
+    OidcStoreNamespace namespace, {
+    required Set<String> keys,
+    String? managerId,
+  }) async {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    return super.removeMany(namespace, keys: keys, managerId: managerId);
+  }
+}
+
 void main() {
   group('validateAndSaveUser + UserInfo', () {
     test('a matching-sub UserInfo response is merged into the user', () async {
@@ -880,6 +894,73 @@ void main() {
         await third.init();
         expect(third.currentUser, isNull);
         await third.dispose();
+      },
+    );
+  });
+
+  group('loadStateResult (stale redirect, sweep loses the race)', () {
+    test(
+      'a 2-day-old error redirect is dropped, not thrown by init(), even when '
+      'the background sweep is slower than the read',
+      () async {
+        final store = _SlowRemoveStore();
+        String? capturedState;
+        final client = MockClient((req) async => http.Response('{}', 404));
+        OidcUserManagerSettings settings() => OidcUserManagerSettings(
+          redirectUri: Uri.parse('com.example.app://cb'),
+          userInfoSettings: const OidcUserInfoSettings(
+            sendUserInfoRequest: false,
+          ),
+        );
+        final first = _make(
+          client: client,
+          store: store,
+          settings: settings(),
+          onAuthorize: (request) async {
+            capturedState = request.state;
+            await store.setStateResponseData(
+              state: request.state!,
+              stateData: Uri.parse('com.example.app://cb')
+                  .replace(
+                    queryParameters: {
+                      'error': 'temporarily_unavailable',
+                      'state': request.state,
+                      'iss': _issuer,
+                    },
+                  )
+                  .toString(),
+            );
+            return null;
+          },
+        );
+        await first.init();
+        // The flow started two days ago.
+        await withClock(
+          Clock.fixed(clock.now().subtract(const Duration(days: 2))),
+          first.loginAuthorizationCodeFlow,
+        );
+        await first.dispose();
+        await store.setStateCodeVerifier(
+          state: capturedState!,
+          codeVerifier: 'verifier-old',
+        );
+        expect(await store.getStateData(capturedState!), isNotNull);
+
+        final second = _make(
+          client: client,
+          store: store,
+          settings: settings(),
+        );
+        // No old error: init() completes.
+        await second.init();
+        expect(second.currentUser, isNull);
+        // loadStateResult removed the old flow itself, before any sweep was
+        // awaited.
+        expect(await store.getStateResponseData(capturedState!), isNull);
+        expect(await store.getStateCodeVerifier(capturedState!), isNull);
+        expect(await store.getStateData(capturedState!), isNull);
+        await second.staleStateSweep;
+        await second.dispose();
       },
     );
   });
