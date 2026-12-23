@@ -62,6 +62,51 @@ void main() {
       );
     });
 
+    test('JARM modes: fragment.jwt, and jwt on a non-code type, use the '
+        'fragment', () {
+      // JARM section 2.3.4: `jwt` means the type's default encoding, which is
+      // `fragment.jwt` for every type except `code` (and `none`). Missing
+      // these lost the `response` JWT: no relay ran, and the first request
+      // carried nothing.
+      for (final t in ['code id_token', 'id_token', 'id_token token']) {
+        for (final mode in ['jwt', 'fragment.jwt']) {
+          expect(
+            responseArrivesInFragment({
+              'response_type': t,
+              'response_mode': mode,
+            }),
+            isTrue,
+            reason: '$t with response_mode=$mode',
+          );
+        }
+      }
+      expect(
+        responseArrivesInFragment({
+          'response_type': 'code',
+          'response_mode': 'fragment.jwt',
+        }),
+        isTrue,
+      );
+      expect(
+        responseArrivesInFragment({
+          'response_type': 'code',
+          'response_mode': 'jwt',
+        }),
+        isFalse,
+        reason: 'jwt on a code flow is query.jwt',
+      );
+      for (final mode in ['query.jwt', 'form_post.jwt']) {
+        expect(
+          responseArrivesInFragment({
+            'response_type': 'code id_token',
+            'response_mode': mode,
+          }),
+          isFalse,
+          reason: mode,
+        );
+      }
+    });
+
     test('token ordering and extra whitespace do not change the answer', () {
       // response_type is a space-delimited SET, so order is not significant.
       expect(
