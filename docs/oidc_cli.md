@@ -139,6 +139,13 @@ oidc token get [--no-auto-refresh]
 | --- | --- | --- |
 | `--[no-]auto-refresh` | enabled | Refresh if expiring soon. |
 
+The token is the only thing `token get` and `token refresh` write to stdout. Progress such as "Refreshing..." and errors go
+to stderr, so you can capture the token directly:
+
+```bash title="Use the token in a script"
+curl -H "Authorization: Bearer $(oidc token get)" https://api.example.com/
+```
+
 #### `token refresh`
 
 Force a refresh and print the new access token.
