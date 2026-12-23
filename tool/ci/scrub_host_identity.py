@@ -77,6 +77,16 @@ def count(data: bytes, home_re: re.Pattern[bytes], user_re: re.Pattern[bytes]) -
     return len(home_re.findall(data)) + len(user_re.findall(data))
 
 
+def shown(path: str) -> str:
+    """[path] for the job log: relative when under the current directory,
+    else just the file name, so the log never carries the home path."""
+    try:
+        rel = os.path.relpath(path)
+    except ValueError:  # another drive (Windows)
+        return os.path.basename(path)
+    return os.path.basename(path) if rel.startswith("..") else rel
+
+
 def main(argv: list[str]) -> int:
     check_only = "--check-only" in argv
     paths = [a for a in argv if a != "--check-only"]
@@ -87,22 +97,25 @@ def main(argv: list[str]) -> int:
         return 2
     home_re, user_re = patterns(home, user)
     files = expand(paths)
+    if not files:
+        print("::error::scrub_host_identity: none of the given paths matched a file")
+        return 1
     findings = 0
     for path in files:
         try:
             data = read(path)
         except (OSError, EOFError, gzip.BadGzipFile) as e:
-            print(f"::error::scrub_host_identity: cannot read {path}: {e}")
+            print(f"::error::scrub_host_identity: cannot read {shown(path)}: {e}")
             findings += 1
             continue
         binary = path.endswith(BINARY_SUFFIXES)
         if not check_only and not binary and count(data, home_re, user_re):
             data = redact(data, home_re, user_re)
             write(path, data)
-            print(f"redacted host identity in {path}")
+            print(f"redacted host identity in {shown(path)}")
         left = count(data, home_re, user_re)
         if left:
-            print(f"::error::{path}: the self-hosted machine's home path or username is still present ({left} occurrence(s))")
+            print(f"::error::{shown(path)}: the self-hosted machine's home path or username is still present ({left} occurrence(s))")
             findings += 1
     print(f"scrub_host_identity: {len(files)} file(s) checked, {findings} with findings")
     return 1 if findings else 0

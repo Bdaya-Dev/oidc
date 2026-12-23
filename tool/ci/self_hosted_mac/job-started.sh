@@ -14,6 +14,7 @@ log "runner=${RUNNER_NAME:-?} repo=${GITHUB_REPOSITORY:-?} event=${GITHUB_EVENT_
 # Leftovers from a job whose completed hook never ran (crash, reboot, cancel).
 delete_ci_simulators
 kill_ci_browsers "$rd"
+delete_example_prefs
 
 if [ "$(free_gb)" -lt "$MIN_FREE_GB" ]; then
   emergency_cleanup "$rd"

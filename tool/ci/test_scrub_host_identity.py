@@ -62,6 +62,17 @@ class ScrubHostIdentityTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(open(p, "rb").read(), f"{HOME}\n".encode())
 
+    def test_fails_when_no_path_matches_a_file(self):
+        r = run(os.path.join(self.dir.name, "nothing-*.log"))
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("matched", r.stdout)
+
+    def test_log_never_names_the_home_path(self):
+        p = self.path("h.txt", f"{HOME}\n".encode())
+        r = run(p)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn(HOME, r.stdout)
+
     def test_refuses_to_run_without_identity(self):
         p = self.path("m.txt", b"x")
         self.assertEqual(run(p, home="", user=USER).returncode, 2)

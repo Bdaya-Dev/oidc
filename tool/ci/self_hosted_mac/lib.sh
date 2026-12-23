@@ -54,9 +54,32 @@ delete_ci_simulators() {
     while read -r udid; do
       [ -n "$udid" ] || continue
       log "deleting CI simulator $udid"
-      xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
-      xcrun simctl delete "$udid" >/dev/null 2>&1 || true
+      # Shutting down an already-shut-down device fails harmlessly; a failed
+      # delete leaves a device (and any tokens in it) behind, so say so.
+      xcrun simctl shutdown "$udid" >/dev/null 2>&1
+      if ! out="$(xcrun simctl delete "$udid" 2>&1)"; then
+        echo "::error::runner hook: could not delete CI simulator $udid: $out"
+      fi
     done
+}
+
+# The example app's sandbox preferences, which hold a macOS test run's tokens.
+# The macOS job deletes them itself; this covers a job that died before that.
+EXAMPLE_PREFS_DOMAIN="$HOME/Library/Containers/com.example.myplugin.example/Data/Library/Preferences/com.example.myplugin.example"
+# Exit 0 when the domain's plist holds keys. `defaults read` can't tell: after a
+# delete, cfprefsd leaves an empty plist that still reads back as `{}`.
+example_prefs_have_keys() {
+  [ -f "$EXAMPLE_PREFS_DOMAIN.plist" ] || return 1
+  /usr/bin/python3 -c 'import plistlib,sys; sys.exit(0 if plistlib.load(open(sys.argv[1],"rb")) else 1)'     "$EXAMPLE_PREFS_DOMAIN.plist" 2>/dev/null
+}
+delete_example_prefs() {
+  example_prefs_have_keys || return 0
+  defaults delete "$EXAMPLE_PREFS_DOMAIN" 2>/dev/null
+  if example_prefs_have_keys; then
+    echo "::error::runner hook: could not delete the example app's preferences ($EXAMPLE_PREFS_DOMAIN)"
+  else
+    log "deleted the example app's preferences"
+  fi
 }
 
 # Xcode DerivedData folders whose workspace lives under this runner's work dir.
