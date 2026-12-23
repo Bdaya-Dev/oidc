@@ -225,11 +225,19 @@
             // and, when webLaunchMode == samePage, navigates back to the
             // original url. Returns true if it navigated the page away.
             function maybeSelfNavigate() {
-                let dataSrc = new URLSearchParams(window.location.search);
-                let state = dataSrc.get('state');
-                if (!state && window.location.hash) {
-                    dataSrc = new URLSearchParams(window.location.hash.substring(1));
+                // A JARM response carries `state` only inside the signed
+                // `response` JWT, and the app ignores plain parameters next to
+                // it, so when there is one its unverified `state` is the
+                // storage key. It is used for nothing else: the app verifies
+                // the JWT and requires its `state` to equal this key.
+                let state = jarmLookupState();
+                if (!state && !hasJarmResponse()) {
+                    let dataSrc = new URLSearchParams(window.location.search);
                     state = dataSrc.get('state');
+                    if (!state && window.location.hash) {
+                        dataSrc = new URLSearchParams(window.location.hash.substring(1));
+                        state = dataSrc.get('state');
+                    }
                 }
                 if (!state) {
                     return false;
@@ -256,6 +264,47 @@
                 }
                 window.location.assign(original_uri);
                 return true;
+            }
+
+            // Whether the query or the fragment carries a JARM `response`.
+            function hasJarmResponse() {
+                if (new URLSearchParams(window.location.search).has('response')) {
+                    return true;
+                }
+                return !!window.location.hash &&
+                    new URLSearchParams(window.location.hash.substring(1)).has('response');
+            }
+
+            // Returns the `state` claim of a JARM `response` JWT (query first,
+            // then fragment) without verifying it, or null. Used only to find
+            // the flow's stored state; never trusted.
+            function jarmLookupState() {
+                const sources = [window.location.search];
+                if (window.location.hash) {
+                    sources.push(window.location.hash.substring(1));
+                }
+                for (const source of sources) {
+                    const jwt = new URLSearchParams(source).get('response');
+                    if (!jwt) {
+                        continue;
+                    }
+                    const parts = jwt.split('.');
+                    if (parts.length !== 3) {
+                        return null;
+                    }
+                    try {
+                        let b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+                        while (b64.length % 4) {
+                            b64 += '=';
+                        }
+                        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+                        const claims = JSON.parse(new TextDecoder().decode(bytes));
+                        return typeof claims.state === 'string' ? claims.state : null;
+                    } catch (e) {
+                        return null;
+                    }
+                }
+                return null;
             }
 
             // Parses error/error_description/error_uri from both the query and
