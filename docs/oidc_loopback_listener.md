@@ -34,6 +34,17 @@ final responseUri = await responseFuture; // path and query, no host
 
 The browser loads these pages at a URL that holds the authorization response, so every response is sent with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. That covers your own `successfulPageResponse` too: whatever it loads or links to gets no Referer, so the code or tokens in the URL don't leak to another site.
 
+If you write your own `successfulPageResponse`:
+
+- Don't loosen the referrer policy with a `<meta name="referrer">` tag or a `referrerpolicy` attribute. Either one overrides the header.
+- A code flow lands on your page at `?code=...&state=...`. To take that out of the address bar, copy this line from the default page into your `<head>`:
+
+```html
+<script>window.history.replaceState(null, '', window.location.pathname);</script>
+```
+
+A `POST` is read only on a path a waiting flow listens on, and only up to 64 KiB, which is far more than an authorization response needs. Any other `POST` gets a 404 or a 413 without its body being read.
+
 ## Options
 
 | Option | Default | What it does |

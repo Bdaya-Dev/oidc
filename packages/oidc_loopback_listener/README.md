@@ -49,7 +49,7 @@ Future<void> main() async {
 
 Set `captureFragment: true` if you use `response_mode=fragment`, which is the default for the `id_token` and `code id_token` response types. Browsers never send the fragment to a server, so the listener serves a short page that sends it back in a form POST. It never copies the fragment, which holds the tokens, into another URL. This only works when the client is a real browser.
 
-Every page the listener serves is sent with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, because the browser loads it at a URL that holds the authorization response.
+Every page the listener serves is sent with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, because the browser loads it at a URL that holds the authorization response. If you set your own `successfulPageResponse`, don't add a referrer meta tag that loosens that policy, and copy `<script>window.history.replaceState(null, '', window.location.pathname);</script>` from the default page so a code flow's `?code=` doesn't stay in the address bar.
 
 You can also set the pages shown to the user with `successfulPageResponse`, `notFoundResponse` and `methodMismatchResponse`.
 
