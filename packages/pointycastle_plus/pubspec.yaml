@@ -8,6 +8,8 @@ description: >-
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/pointycastle_plus
 issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
 documentation: https://github.com/Bdaya-Dev/oidc/blob/main/packages/pointycastle_plus/README.md
+funding:
+  - https://github.com/sponsors/Bdaya-Dev
 homepage: https://bdaya-dev.github.io/oidc/
 topics:
  - crypto
