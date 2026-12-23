@@ -10,7 +10,7 @@ The packages are held to the Flutter Favorite criteria (docs.flutter.dev/package
 - Public API has dartdoc comments that match the code. Read a member's implementation before documenting it.
 - Every published package needs a runnable example in `example/`. Some don't have one yet; add it when you work on that package.
 - Packages that support the web stay Wasm-ready.
-- Remove `@Deprecated` members in the next major release, because pub.dev takes points off a major that still has them. If the next release is already a major, make the change directly instead of deprecating first.
+- Remove `@Deprecated` members in the next major release, because the `remove_deprecations_in_breaking_versions` lint (enabled by very_good_analysis) flags them, and pana counts lint findings against pub points. If the next release is already a major, make the change directly instead of deprecating first.
 - Breaking changes get a migration guide on the docs site.
 
 ## Before you change a design
@@ -39,7 +39,7 @@ The packages are held to the Flutter Favorite criteria (docs.flutter.dev/package
 ## Git and pull requests
 
 - Follow the commit rules in CONTRIBUTING. In addition, mark breaking changes with `!` (`feat(oidc_core)!: ...`) and a `BREAKING CHANGE:` footer, since melos picks major bumps from them. It leaves `deps:` commits out of changelogs.
-- A squash merge uses the PR title as the commit subject, so the PR title must read as a correct changelog line.
+- A squash merge uses the PR title as the commit subject when the PR has more than one commit, and the commit's own subject otherwise. Both must read as a correct changelog line.
 - Merge only after the reviewer's pass on the exact head commit, with every CI job green on that commit. A red job counts as infrastructure only under the rule in the CI section.
 - Branches with an open PR are shared. Add commits on top and merge `main` in. Never rebase, amend or force-push them, including `--force-with-lease`.
 - No closing keywords (`fixes #123`) in commits or PR bodies. Close issues by hand.
