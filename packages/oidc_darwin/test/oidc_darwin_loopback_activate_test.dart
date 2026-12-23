@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -92,25 +91,27 @@ void main() {
     expect(events, ['redirect', 'channel:activate']);
   });
 
-  test('the app is brought to the front after the end-session redirect',
-      () async {
-    final response = await OidcDarwin().getEndSessionResponse(
-      metadata,
-      OidcEndSessionRequest(
-        postLogoutRedirectUri: Uri(
-          scheme: 'http',
-          host: '127.0.0.1',
-          port: 0,
-          path: '/logout-cb',
+  test(
+    'the app is brought to the front after the end-session redirect',
+    () async {
+      final response = await OidcDarwin().getEndSessionResponse(
+        metadata,
+        OidcEndSessionRequest(
+          postLogoutRedirectUri: Uri(
+            scheme: 'http',
+            host: '127.0.0.1',
+            port: 0,
+            path: '/logout-cb',
+          ),
+          state: 'st',
         ),
-        state: 'st',
-      ),
-      options((uri) => redirectBack(uri, {'state': 'st'})),
-      const {},
-    );
-    expect(response, isNotNull);
-    expect(events, ['redirect', 'channel:activate']);
-  });
+        options((uri) => redirectBack(uri, {'state': 'st'})),
+        const {},
+      );
+      expect(response, isNotNull);
+      expect(events, ['redirect', 'channel:activate']);
+    },
+  );
 
   test('a cancelled flow does not activate the app', () async {
     final response = await OidcDarwin().getAuthorizationResponse(
