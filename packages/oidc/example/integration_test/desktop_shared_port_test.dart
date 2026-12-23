@@ -6,6 +6,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
+import 'conformance/devtools_browser.dart';
+import 'conformance/manager.dart';
 import 'desktop_shared_port_e2e.dart';
 import 'helpers.dart';
 import 'shared_e2e.dart' show ensureLoggingConfigured, oidcConformanceToken;
@@ -20,6 +22,13 @@ void main() {
   );
 
   group('Desktop shared loopback port', () {
+    // Before any sign-in: on macOS, refuse anything that would open the
+    // machine's default browser when this run uses the CI-owned one.
+    setUpAll(
+      () => conformanceBrowserPreflight(
+        macosOptions: conformancePlatformOptions.macos,
+      ),
+    );
     if (!run) {
       testWidgets('not run without a conformance token', (tester) async {});
       return;

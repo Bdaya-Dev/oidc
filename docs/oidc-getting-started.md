@@ -259,7 +259,8 @@ If the tab stays blank, or your host or proxy shows a `502` or `504`, the `redir
 
 Desktop sign-in opens the default browser and catches the redirect on a small HTTP server the app starts on the loopback interface ([RFC 8252 §7.3](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3)). There's nothing to configure in the project, but you do have to choose and register the redirect URI.
 
-Use the literal address `127.0.0.1`, not `localhost`; the listener binds IPv4 loopback only:
+Prefer the literal address `127.0.0.1` over `localhost` ([RFC 8252 §8.3](https://datatracker.ietf.org/doc/html/rfc8252#section-8.3)), because it does not depend on name resolution. A `localhost` redirect also works: the listener then serves both `127.0.0.1` and `::1`.
+
 
 ```dart
 redirectUri: Uri.parse('http://127.0.0.1:0/callback'),
