@@ -4212,8 +4212,9 @@ abstract class OidcUserManagerBase {
   /// The loaded discovery document, or null when none is loaded.
   ///
   /// The default constructor sets it at construction. A lazy manager
-  /// has none until [init] loads it. A document that fails validation is
-  /// cleared again, so it is null after a rejected load.
+  /// has none until [init] loads it. If [init] rejects the document (for
+  /// example on an issuer mismatch), it is cleared and this is null. A
+  /// rejected background refresh keeps the previously validated document.
   ///
   /// Prefer [discoveryDocument], which throws a descriptive error when this is
   /// null.
