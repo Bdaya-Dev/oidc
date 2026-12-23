@@ -42,6 +42,47 @@ Future<Future<Uri?>> _start(int port, {String? state, String? ownerId}) async {
 }
 
 void main() {
+  group('cancel (instance)', () {
+    test(
+      'ends only its own flow, not a newer one from the same owner',
+      () async {
+        final port = await _freePort();
+        final stale = OidcLoopbackListener(
+          port: port,
+          state: 'A',
+          ownerId: 'm1',
+        );
+        final aServer = Completer<HttpServer>();
+        final a = stale.listenForSingleResponse(serverCompleter: aServer);
+        unawaited(a.then<void>((_) {}, onError: (_) {}));
+        await aServer.future;
+        // The retry replaces A, as the owner rule says.
+        final b = await _start(port, state: 'B', ownerId: 'm1');
+        expect(await a, isNull);
+
+        stale.cancel();
+
+        expect(await _isListening(port), isTrue);
+        final res = await http.get(
+          Uri.parse('http://127.0.0.1:$port/?code=c&state=B'),
+        );
+        expect(res.statusCode, 200);
+        expect((await b)!.queryParameters['code'], 'c');
+      },
+    );
+
+    test('frees the port when it was the last flow', () async {
+      final port = await _freePort();
+      final l = OidcLoopbackListener(port: port, state: 'A');
+      final c = Completer<HttpServer>();
+      final f = l.listenForSingleResponse(serverCompleter: c);
+      await c.future;
+      l.cancel();
+      expect(await f, isNull);
+      expect(await _isListening(port), isFalse);
+    });
+  });
+
   group('cancelOwner', () {
     test("completes only that owner's flow with null", () async {
       final port = await _freePort();

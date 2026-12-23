@@ -264,6 +264,55 @@ void main() {
         expect((await b)!.code, 'code-b');
       });
 
+      test(
+          'a stale flow that fails to launch leaves the retry that replaced '
+          'it listening', () async {
+        final port = await freePort();
+        final gate = Completer<bool>();
+        final launched = <Uri>[];
+        final oidc = MockDesktopImpl(
+          launchUrl: (uri) {
+            launched.add(uri);
+            return launched.length == 1 ? gate.future : Future.value(true);
+          },
+        );
+        Future<Object?> outcome(Future<OidcAuthorizeResponse?> f) =>
+            f.then<Object?>((r) => r, onError: (Object e) => e);
+        Future<void> launchedCount(int n) async {
+          while (launched.length < n) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+        }
+
+        final a = outcome(
+          oidc.getAuthorizationResponse(
+            metadata,
+            request(port, 's1'),
+            const OidcPlatformSpecificOptions(),
+            prep('m1'),
+          ),
+        );
+        await launchedCount(1);
+        // The retry from the same owner replaces A, while A is still launching.
+        final b = outcome(
+          oidc.getAuthorizationResponse(
+            metadata,
+            request(port, 's2'),
+            const OidcPlatformSpecificOptions(),
+            prep('m1'),
+          ),
+        );
+        await launchedCount(2);
+        gate.complete(false);
+
+        expect(await a, isA<OidcBrowserLaunchException>());
+        await redirect(launched[1], 'code-b');
+        expect(
+          await b.timeout(const Duration(seconds: 10)),
+          isA<OidcAuthorizeResponse>().having((r) => r.code, 'code', 'code-b'),
+        );
+      });
+
       test('cancelAllInteractions ends every flow and frees the port',
           () async {
         final port = await freePort();

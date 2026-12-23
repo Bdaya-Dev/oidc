@@ -411,6 +411,58 @@ void main() {
         expect((await b)!.code, 'code-b');
       });
 
+      test('a stale flow that fails to launch leaves the retry that replaced '
+          'it listening', () async {
+        final port = await freePort();
+        final gate = Completer<bool>();
+        final launched = <Uri>[];
+        final darwin = OidcDarwin();
+        final options = OidcPlatformSpecificOptions(
+          macos: OidcNativeOptionsApple(
+            navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
+            launchUrl: (uri) {
+              launched.add(uri);
+              return launched.length == 1 ? gate.future : Future.value(true);
+            },
+          ),
+        );
+        Future<Object?> outcome(Future<OidcAuthorizeResponse?> f) =>
+            f.then<Object?>((r) => r, onError: (Object e) => e);
+        Future<void> launchedCount(int n) async {
+          while (launched.length < n) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+        }
+
+        final a = outcome(
+          darwin.getAuthorizationResponse(
+            metadata,
+            fixedPortRequest(port, 's1'),
+            options,
+            OidcInteractiveFlowContext(ownerId: 'm1').attachTo(const {}),
+          ),
+        );
+        await launchedCount(1);
+        // The retry from the same owner replaces A, while A is still launching.
+        final b = outcome(
+          darwin.getAuthorizationResponse(
+            metadata,
+            fixedPortRequest(port, 's2'),
+            options,
+            OidcInteractiveFlowContext(ownerId: 'm1').attachTo(const {}),
+          ),
+        );
+        await launchedCount(2);
+        gate.complete(false);
+
+        expect(await a, isA<OidcBrowserLaunchException>());
+        await redirect(launched[1], 'code-b');
+        expect(
+          await b.timeout(const Duration(seconds: 10)),
+          isA<OidcAuthorizeResponse>().having((r) => r.code, 'code', 'code-b'),
+        );
+      });
+
       test('cancelAllInteractions ends every loopback flow', () async {
         final port = await freePort();
         final launched = <Uri>[];

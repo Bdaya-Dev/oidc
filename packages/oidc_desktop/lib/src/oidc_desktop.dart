@@ -9,8 +9,6 @@ import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_to_front/window_to_front.dart';
 
-int _flowSeq = 0;
-
 /// {@template oidc_desktop}
 /// Base Implementation for oidc_* desktop plugins (mainly windows/linux)
 /// {@endtemplate}
@@ -45,8 +43,6 @@ mixin OidcDesktop on OidcPlatform {
     String? ownerId,
   }) async {
     final platformOpts = getNativeOptions(options);
-    // Cancelling a flow goes through its owner, so it always has one.
-    final flowOwner = ownerId ?? 'oidc_desktop_flow_${_flowSeq++}';
     final listener = OidcLoopbackListener(
       path: originalRedirectUri.path,
       port: originalRedirectUri.port,
@@ -62,7 +58,7 @@ mixin OidcDesktop on OidcPlatform {
       state: requestParameters['state']?.toString(),
       // A retry from the same manager replaces its own abandoned flow, on a
       // fixed port and on port 0 alike.
-      ownerId: flowOwner,
+      ownerId: ownerId,
     );
     final serverCompleter = Completer<HttpServer>();
     final ts = platformOpts.flowTimeoutSeconds;
@@ -117,14 +113,14 @@ mixin OidcDesktop on OidcPlatform {
       );
     } on Object {
       // Free the port, then let the original error (and its stack) escape.
-      await _abandonFlow(flowOwner, responseUriFuture, logRequestDesc);
+      await _abandonFlow(listener, responseUriFuture, logRequestDesc);
       rethrow;
     }
     if (!didLaunch) {
       logger.warning(
         'Failed to launch the $logRequestDesc request url: $uri',
       );
-      await _abandonFlow(flowOwner, responseUriFuture, logRequestDesc);
+      await _abandonFlow(listener, responseUriFuture, logRequestDesc);
       throw OidcBrowserLaunchException(
         message:
             'The browser could not be opened for the $logRequestDesc request.',
@@ -160,16 +156,16 @@ mixin OidcDesktop on OidcPlatform {
     return responseUri;
   }
 
-  /// Stops the loopback flow owned by [flowOwner] and waits until its socket
-  /// is released. A failure here is logged, so it can never replace the error
+  /// Stops the flow [listener] started and waits until its socket is released.
+  /// Only that flow is touched, never a newer one from the same owner. A failure here is logged, so it can never replace the error
   /// the caller is about to raise.
   Future<void> _abandonFlow(
-    String flowOwner,
+    OidcLoopbackListener listener,
     Future<Uri?> responseUriFuture,
     String logRequestDesc,
   ) async {
     try {
-      OidcLoopbackListener.cancelOwner(flowOwner);
+      listener.cancel();
       await responseUriFuture;
     } on Object catch (e, st) {
       logger.warning(
