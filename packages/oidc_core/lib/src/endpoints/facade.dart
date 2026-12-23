@@ -201,6 +201,9 @@ class OidcEndpoints {
       extraTokenHeaders: input.extraTokenHeaders,
       managerId: input.managerId,
       maxAge: input.maxAge,
+      responseMode: input
+          .extraParameters?[OidcConstants_AuthParameters.responseMode]
+          ?.toString(),
     );
     //store the state
     if (store != null) {
@@ -314,6 +317,9 @@ class OidcEndpoints {
       extraTokenParams: null,
       extraTokenHeaders: null,
       maxAge: input.maxAge,
+      responseMode: input
+          .extraParameters?[OidcConstants_AuthParameters.responseMode]
+          ?.toString(),
     );
     if (store != null) {
       //store the state
@@ -763,6 +769,25 @@ class OidcEndpoints {
   ///
   /// if [responseMode] wasn't assigned a proper value, or if it wasn't resolved
   /// , an [OidcException] is raised explaining the error.
+  ///
+  /// A JARM response (a `response` JWT, from `response_mode=jwt` and its
+  /// variants) is verified against [keyStore], with [allowedAlgorithms]
+  /// (`none` is always removed), [expectedAudience] (the client_id) and
+  /// [client] for the JWKS fetch; its claims then replace the URL parameters.
+  /// Without a [keyStore] a JARM response throws an [OidcException]: it is
+  /// never parsed unverified. The user manager passes its key store; a
+  /// platform calling this on its own has none. [jarmExpiryTolerance] is the
+  /// clock-skew leeway allowed on the JWT's `exp`.
+  ///
+  /// [requestedResponseMode] is the `response_mode` the authorization request
+  /// asked for. When it is a JARM mode (see
+  /// [OidcAuthorizeRedirect.isJarmResponseMode]), the response must be JARM:
+  /// `query.jwt` reads only the query, `fragment.jwt` only the fragment, and
+  /// `jwt`/`form_post.jwt` resolve the location by the `response` key (this
+  /// overrides [responseMode] and [resolveResponseModeByKey]). If the
+  /// parameters read from that location carry no `response` JWT, an
+  /// [OidcJarmResponseMissingException] is thrown; nothing outside that
+  /// location is looked at.
   static Future<OidcAuthorizeResponse> parseAuthorizeResponse({
     required Uri responseUri,
     String? responseMode,
@@ -774,15 +799,50 @@ class OidcEndpoints {
     Uri? expectedIssuer,
     bool requireIss = false,
     http.Client? client,
+    String? requestedResponseMode,
+    Duration jarmExpiryTolerance = Duration.zero,
   }) async {
-    final (
-      :parameters,
-      responseMode: resolvedResponseMode,
-    ) = resolveAuthorizeResponseParameters(
-      responseUri: responseUri,
-      resolveResponseModeByKey: resolveResponseModeByKey,
-      responseMode: responseMode,
+    final requireJarm = OidcAuthorizeRedirect.isJarmResponseMode(
+      requestedResponseMode,
     );
+    final Map<String, dynamic> parameters;
+    final String resolvedResponseMode;
+    try {
+      (
+        :parameters,
+        responseMode: resolvedResponseMode,
+      ) = resolveAuthorizeResponseParameters(
+        responseUri: responseUri,
+        resolveResponseModeByKey: requireJarm
+            ? OidcConstants_AuthParameters.response
+            : resolveResponseModeByKey,
+        responseMode: requireJarm
+            ? switch (requestedResponseMode) {
+                'query.jwt' =>
+                  OidcConstants_AuthorizeRequest_ResponseMode.query,
+                'fragment.jwt' =>
+                  OidcConstants_AuthorizeRequest_ResponseMode.fragment,
+                _ => null,
+              }
+            : responseMode,
+      );
+    } on OidcException {
+      if (!requireJarm) {
+        rethrow;
+      }
+      // Neither location holds a `response` (or `error`) key.
+      throw OidcJarmResponseMissingException(
+        requestedResponseMode: requestedResponseMode!,
+      );
+    }
+    if (requireJarm &&
+        parameters[OidcConstants_AuthParameters.response] is! String) {
+      // The request asked for a signed response; the unsigned parameters at
+      // the resolved location are not accepted, whatever else the URL holds.
+      throw OidcJarmResponseMissingException(
+        requestedResponseMode: requestedResponseMode!,
+      );
+    }
 
     // JARM (JWT Secured Authorization Response Mode): when the response is
     // delivered as a signed `response` JWT, verify it and use its claims as the
@@ -796,7 +856,11 @@ class OidcEndpoints {
             expectedAudience: expectedAudience,
             allowedAlgorithms: allowedAlgorithms,
             client: client,
+            expiryTolerance: jarmExpiryTolerance,
           )
+        // The URL parameters are used only when there is no JWT: next to a
+        // `response` JWT they are dropped, so none of them can override a
+        // verified claim.
         : parameters;
 
     final p = {
@@ -849,22 +913,33 @@ class OidcEndpoints {
         );
 
   /// Verifies a JARM `response` JWT and returns its claims (the authorization
-  /// response parameters). When [keyStore] is null the JWT is parsed
-  /// unverified; callers that need the JARM signature guarantee MUST pass the
-  /// provider's [keyStore].
+  /// response parameters). When [keyStore] is null the JWT is refused with an
+  /// [OidcException]; it is never parsed unverified.
   static Future<Map<String, dynamic>> _decodeJarmResponse({
     required String responseJwt,
     required JsonWebKeyStore? keyStore,
     required String? expectedAudience,
     List<String>? allowedAlgorithms,
     http.Client? client,
+    Duration expiryTolerance = Duration.zero,
   }) async {
     // A JARM response is security-critical (it carries code/state/iss); never
     // trust it unverified.
     if (keyStore == null) {
       throw const OidcException(
         'A JARM `response` JWT was returned but no key store was available to '
-        'verify its signature; refusing to trust it unverified.',
+        'verify its signature; refusing to trust it unverified. Sign in '
+        'through the user manager, which verifies it with the provider keys.',
+      );
+    }
+    // Only a signed JWT (JWS compact form, three parts) is accepted. An
+    // encrypted JARM response (JWE, five parts) is not supported: jose_plus
+    // would accept one with no inner signature when the key store holds a
+    // private key, and JARM requires the response to be signed.
+    if (responseJwt.split('.').length != 3) {
+      throw const OidcException(
+        'The JARM `response` is not a signed JWT (JWS compact '
+        'serialization); encrypted JARM responses are not supported.',
       );
     }
     // JARM MUST NOT be unsigned. jose_plus only auto-rejects `alg:none` when the
@@ -874,14 +949,27 @@ class OidcEndpoints {
     final algs = allowedAlgorithms
         ?.where((a) => a.toLowerCase() != 'none')
         .toList();
-    final jwt = await _withJwksClient(
-      client,
-      () => JsonWebToken.decodeAndVerify(
-        responseJwt,
-        keyStore,
-        allowedArguments: algs,
-      ),
-    );
+    final JsonWebToken jwt;
+    try {
+      jwt = await _withJwksClient(
+        client,
+        () => JsonWebToken.decodeAndVerify(
+          responseJwt,
+          keyStore,
+          allowedArguments: algs,
+        ),
+      );
+    } on OidcException {
+      rethrow;
+    } catch (e, st) {
+      // A bad signature, an unknown key or a disallowed alg: one exception
+      // type for every JARM rejection, as for signed_metadata.
+      throw OidcException(
+        'Failed to verify the JARM `response` JWT signature.',
+        internalException: e,
+        internalStackTrace: st,
+      );
+    }
     final claims = jwt.claims;
     // JARM mandates `iss`, `aud`, and `exp`; reject if any is missing/invalid
     // (the inner `iss` is additionally cross-checked against the issuer by the
@@ -892,7 +980,7 @@ class OidcEndpoints {
         'JARM `response` JWT is missing the required `exp` claim.',
       );
     }
-    if (clock.now().isAfter(exp)) {
+    if (clock.now().isAfter(exp.add(expiryTolerance))) {
       throw const OidcException('JARM `response` JWT has expired.');
     }
     if (claims.issuer == null) {

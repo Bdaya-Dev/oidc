@@ -432,3 +432,38 @@ class OidcHttpTimeoutException extends OidcException {
   @override
   String toString() => 'OidcHttpTimeoutException: $message';
 }
+
+/// Thrown when the authorization request asked for a JARM response
+/// (`response_mode` of `jwt`, `query.jwt`, `fragment.jwt` or `form_post.jwt`)
+/// but the redirect carried no `response` JWT.
+///
+/// Accepting the plain parameters instead would let anyone who can reach the
+/// redirect URI strip the signed response and substitute their own, which is
+/// what JARM exists to prevent, so the redirect is refused. A plain error
+/// response is refused the same way: under JARM errors come back inside the
+/// JWT too.
+class OidcJarmResponseMissingException extends OidcException {
+  ///
+  const OidcJarmResponseMissingException({
+    required this.requestedResponseMode,
+    String message =
+        'The authorization request asked for a JARM response but the '
+        'redirect carried no `response` JWT; refusing the unsigned '
+        'parameters.',
+    super.extra,
+  }) : super(message);
+
+  /// The stable [code] of this exception.
+  static const String errorCode = 'jarm_response_missing';
+
+  /// Always [errorCode].
+  String get code => errorCode;
+
+  /// The `response_mode` the authorization request asked for.
+  final String requestedResponseMode;
+
+  @override
+  String toString() =>
+      'OidcJarmResponseMissingException: $message '
+      '(requested response_mode: $requestedResponseMode)';
+}

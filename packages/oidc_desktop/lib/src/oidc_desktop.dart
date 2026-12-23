@@ -229,8 +229,32 @@ mixin OidcDesktop on OidcPlatform {
     return launchRes;
   }
 
+  /// Runs [getAuthorizationRedirect] and parses the redirect without a key
+  /// store, so a JARM response is refused here.
+  ///
+  /// `OidcUserManager` does not call this method: it calls
+  /// [getAuthorizationRedirect] and verifies JARM itself. A subclass that
+  /// overrides this method to customise sign-in must override
+  /// [getAuthorizationRedirect] instead; an override of this method is no
+  /// longer called during sign-in.
   @override
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async {
+    final redirect = await getAuthorizationRedirect(
+      metadata,
+      request,
+      options,
+      preparationResult,
+    );
+    return redirect?.resolve();
+  }
+
+  @override
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
     OidcProviderMetadata metadata,
     OidcAuthorizeRequest request,
     OidcPlatformSpecificOptions options,
@@ -257,8 +281,8 @@ mixin OidcDesktop on OidcPlatform {
     if (responseUri == null) {
       return null;
     }
-    return OidcEndpoints.parseAuthorizeResponse(
-      responseUri: responseUri,
+    return OidcAuthorizeRedirect.uri(
+      responseUri,
       overrides: {
         OidcConstants_AuthParameters.redirectUri:
             (await redirectUriCompleter.future).toString(),
