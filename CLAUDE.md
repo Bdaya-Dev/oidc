@@ -39,7 +39,7 @@ The packages are held to the Flutter Favorite criteria (docs.flutter.dev/package
 ## Git and pull requests
 
 - Follow the commit rules in CONTRIBUTING. In addition, mark breaking changes with `!` (`feat(oidc_core)!: ...`) and a `BREAKING CHANGE:` footer, since melos picks major bumps from them. It leaves `deps:` commits out of changelogs.
-- A squash merge uses the PR title as the commit subject when the PR has more than one commit, and the commit's own subject otherwise. Both must read as a correct changelog line.
+- A squash merge always uses the PR title as the commit subject, so the PR title must read as a correct changelog line.
 - Merge only after the reviewer's pass on the exact head commit, with every CI job green on that commit. A red job counts as infrastructure only under the rule in the CI section.
 - Branches with an open PR are shared. Add commits on top and merge `main` in. Never rebase, amend or force-push them, including `--force-with-lease`.
 - No closing keywords (`fixes #123`) in commits or PR bodies. Close issues by hand.
