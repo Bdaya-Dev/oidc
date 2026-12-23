@@ -252,7 +252,8 @@ class OidcPluginOptionsTest {
 
         val skipped = events.single { it["type"] == "rawIntentExtraSkipped" }
         assertEquals("com.example.BYTES", skipped["key"])
-        assertEquals("ByteArray", skipped["valueType"])
+        // Class.getSimpleName() of a JVM byte[] is "byte[]", not "ByteArray".
+        assertEquals("byte[]", skipped["valueType"])
     }
 
     @Test
