@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_darwin/oidc_darwin.dart';
+import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
 
 // These tests exercise the macOS `loopbackSystemBrowser` navigation mode, which
 // runs entirely in Dart (system browser + `oidc_loopback_listener`) and never
@@ -129,6 +130,71 @@ void main() {
       expect(response, isNotNull);
       expect(response!.code, 'auth-code-123');
       expect(response.state, 'state-1');
+    });
+
+    test('a hybrid response, which arrives in the fragment, is captured '
+        "through the listener's relay", () async {
+      // A browser strips the fragment before requesting the loopback URL, so
+      // the first request arrives with an empty query and the listener must
+      // answer with its relay page. Without the relay the flow saw no `state`
+      // and failed with "Couldn't resolve the response mode" (every hybrid and
+      // implicit module on the macOS loopback mode, CI run 51197830938).
+      String? firstPage;
+      final response = await OidcDarwin().getAuthorizationResponse(
+        metadata,
+        OidcAuthorizeRequest(
+          clientId: 'client-1',
+          redirectUri: Uri(
+            scheme: 'http',
+            host: '127.0.0.1',
+            port: 0,
+            path: '/cb',
+          ),
+          responseType: const [
+            OidcConstants_AuthorizationEndpoint_ResponseType.code,
+            OidcConstants_AuthorizationEndpoint_ResponseType.idToken,
+          ],
+          scope: const ['openid'],
+          state: 'state-h',
+          nonce: 'nonce-h',
+        ),
+        OidcPlatformSpecificOptions(
+          macos: OidcNativeOptionsApple(
+            navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
+            launchUrl: (uri) async {
+              final redirectUri = Uri.parse(
+                uri.queryParameters['redirect_uri']!,
+              );
+              final client = HttpClient();
+              try {
+                // First hop: what the browser requests, fragment stripped.
+                final first = await (await client.getUrl(redirectUri)).close();
+                firstPage = await first.transform(utf8.decoder).join();
+                // Second hop: what the relay script requests.
+                final relayed = redirectUri.replace(
+                  queryParameters: {
+                    'code': 'auth-code-h',
+                    'id_token': 'eyJ.a.b',
+                    'state': uri.queryParameters['state'] ?? '',
+                    kOidcFragmentRelayMarker: '1',
+                  },
+                );
+                await (await client.getUrl(relayed)).close();
+              } finally {
+                client.close(force: true);
+              }
+              return true;
+            },
+          ),
+        ),
+        const {},
+      );
+
+      expect(firstPage, contains(kOidcFragmentRelayMarker));
+      expect(response, isNotNull);
+      expect(response!.code, 'auth-code-h');
+      expect(response.idToken, 'eyJ.a.b');
+      expect(response.state, 'state-h');
     });
 
     test('getAuthorizationResponse throws an OidcException instead of '
@@ -530,5 +596,58 @@ void main() {
         expect(response.state, 'other');
       },
     );
+  });
+
+  group('responseArrivesInFragment', () {
+    test('code alone stays on the query encoding', () {
+      expect(
+        OidcDarwin.responseArrivesInFragment({'response_type': 'code'}),
+        isFalse,
+      );
+    });
+
+    test('hybrid and implicit response types use the fragment encoding', () {
+      for (final t in [
+        'code id_token',
+        'code token',
+        'code id_token token',
+        'id_token',
+        'id_token token',
+        'token',
+      ]) {
+        expect(
+          OidcDarwin.responseArrivesInFragment({'response_type': t}),
+          isTrue,
+          reason: t,
+        );
+      }
+    });
+
+    test('an explicit response_mode overrides the default', () {
+      expect(
+        OidcDarwin.responseArrivesInFragment({
+          'response_type': 'code id_token',
+          'response_mode': 'form_post',
+        }),
+        isFalse,
+      );
+      expect(
+        OidcDarwin.responseArrivesInFragment({
+          'response_type': 'code',
+          'response_mode': 'fragment',
+        }),
+        isTrue,
+      );
+    });
+
+    test('an end-session request (no response_type) has nothing to relay', () {
+      expect(
+        OidcDarwin.responseArrivesInFragment({
+          'state': 's',
+          'id_token_hint': 'x',
+        }),
+        isFalse,
+      );
+    });
   });
 }
