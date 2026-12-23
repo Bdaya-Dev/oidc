@@ -304,6 +304,7 @@ class _SharedServer {
   Future<void> _route(HttpRequest request) async {
     final active = flows.where((f) => !f.settled).toList();
     request.response.headers.contentType = ContentType.html;
+    _setNoLeakHeaders(request.response.headers);
     if (active.isEmpty) {
       request.response.statusCode = HttpStatus.gone;
       request.response.write(oidcExpiredHtmlPage);
@@ -433,6 +434,25 @@ class _SharedServer {
   }
 }
 
+/// Headers sent on every listener response.
+///
+/// Every page the listener serves is loaded at a URL that carries the
+/// authorization response: `?code=...` for a code flow, and (until the relay
+/// page scrubs it) `#id_token=...` for an implicit or hybrid one.
+///
+/// - `Referrer-Policy: no-referrer`: nothing the page loads or navigates to
+///   learns that URL from the Referer header (RFC 9700, section 4.2.4). The
+///   default success page refreshes to an external site, and an app's own
+///   [OidcLoopbackListener.successfulPageResponse] may load anything, so this
+///   must not depend on the browser's default policy.
+/// - `Cache-Control: no-store`: the browser does not write the page to its
+///   HTTP cache under that URL.
+void _setNoLeakHeaders(HttpHeaders headers) {
+  headers
+    ..set('referrer-policy', 'no-referrer')
+    ..set(HttpHeaders.cacheControlHeader, 'no-store');
+}
+
 /// Reads an `application/x-www-form-urlencoded` request body.
 ///
 /// Returns an empty map for any other content type, so a POST that is not a
@@ -475,32 +495,55 @@ const kOidcFragmentRelayMarker = '_oidc_fragment_relay';
 ///
 /// The browser has already discarded the fragment by the time the request
 /// arrives, so the only place it still exists is the address bar of the page
-/// being served right now. The script promotes `location.hash` into the query
-/// string and re-requests, which is the one way a server can observe it.
+/// being served right now. The script reads `location.hash` (plus any query
+/// the OP added) and sends it back in the BODY of a form POST to the same
+/// path, tagged with [kOidcFragmentRelayMarker]. The listener already reads
+/// form bodies, for `response_mode=form_post`.
 ///
-/// `location.replace` is used rather than an assignment so the relay does not
-/// add a history entry the user can go "back" into.
+/// It POSTs rather than re-requesting with the fragment in the query string
+/// because, for an implicit or hybrid flow, the fragment holds
+/// `access_token`, `id_token` and `code`. In a query string they would sit in
+/// the address bar, the session history and the HTTP cache key, and in the
+/// Referer of whatever the next page loads (RFC 9700, sections 4.2 and 4.3).
+/// A request body is in none of those.
+///
+/// Before submitting, `history.replaceState` drops the fragment from this
+/// page's history entry and from the address bar. The URL the OP redirected
+/// to is already in the browser's global history by then, as it is for any
+/// web app that receives a fragment response, and a page cannot remove it.
 const oidcFragmentRelayHtmlPage =
     '''
 <html>
 
 <head>
   <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
   <title>Flutter Oidc Redirect</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>
 
 <body>
 Completing sign-in&hellip;
+<form id="oidc-relay" method="post" enctype="application/x-www-form-urlencoded"></form>
 <script>
 (function () {
-  var hash = window.location.hash ? window.location.hash.substring(1) : '';
-  var search = window.location.search ? window.location.search.substring(1) : '';
-  var parts = [];
-  if (search) { parts.push(search); }
-  if (hash) { parts.push(hash); }
-  parts.push('$kOidcFragmentRelayMarker=1');
-  window.location.replace(window.location.pathname + '?' + parts.join('&'));
+  var form = document.getElementById('oidc-relay');
+  function add(params) {
+    params.forEach(function (value, name) {
+      var input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = name;
+      input.value = value;
+      form.appendChild(input);
+    });
+  }
+  add(new URLSearchParams(window.location.search));
+  add(new URLSearchParams(window.location.hash.substring(1)));
+  add(new URLSearchParams('$kOidcFragmentRelayMarker=1'));
+  var path = window.location.pathname;
+  window.history.replaceState(null, '', path);
+  form.action = path;
+  form.submit();
 })();
 </script>
 </body>
@@ -509,14 +552,21 @@ Completing sign-in&hellip;
 ''';
 
 /// The default html page to display to the user.
+///
+/// A code flow lands here at `?code=...&state=...`. The script drops that
+/// query from the address bar and from this page's history entry. The
+/// referrer meta tag repeats the `Referrer-Policy` header the listener
+/// sends, so the refresh below carries no Referer.
 const oidcDefaultHtmlPage = '''
 <html>
 
 <head>
   <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
   <title>Flutter Oidc Redirect</title>
   <meta http-equiv='refresh' content='10;url=https://google.com'>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">  
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>window.history.replaceState(null, '', window.location.pathname);</script>
 </head>
 
 <body>Please return to the app.</body>
@@ -535,6 +585,7 @@ const oidcExpiredHtmlPage = '''
 
 <head>
   <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
   <title>Flutter Oidc Redirect</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>
