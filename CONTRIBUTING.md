@@ -56,7 +56,7 @@ Platform integration tests (`integration_test/`) need a device or emulator. CI r
 
 ## Commits and changelogs
 
-Each package's `CHANGELOG.md` is built from the individual commits of the pull requests merged since its last release. This repository merges pull requests with merge commits, so every commit on your branch ends up in the history, and the PR title is not used. melos lists a commit in a package's changelog when the commit touches a file in that package's folder and its type is one of these:
+Each package's `CHANGELOG.md` is built by melos from the commit subjects on `main` since the package's last release. Releases run melos 7.x (the root `pubspec.yaml` asks for `^7.1.1`). A subject is listed in a package's changelog when its commit touches a file in that package's folder and its type is one of these:
 
 | Type | Changelog | Version bump |
 | --- | --- | --- |
@@ -66,19 +66,31 @@ Each package's `CHANGELOG.md` is built from the individual commits of the pull r
 | any type with `!` or a `BREAKING CHANGE:` footer | listed first, marked **BREAKING** | major |
 | `ci`, `test`, `chore`, `build`, `style` | not listed | none |
 
-So pick the type by who the change is for:
+(melos 8.x still lists `docs` but no longer bumps the version for it.)
 
-- A change that users of a package will notice (code under `lib/`, native code, `pubspec.yaml`, the README) uses `feat`, `fix`, `perf`, `refactor` or `docs`, scoped to the package: `fix(oidc_core): reject a mismatched issuer`.
+Which subjects reach `main` depends on how the pull request is merged:
+
+- A squash merge of a PR with several commits makes one commit, whose subject is the PR title.
+- For a squash merge of a PR with one commit, GitHub suggests that commit's subject. The person merging can replace it with the PR title.
+- With a merge commit, melos skips the merge commit itself and reads every commit of the branch.
+
+So pick the type by who the change is for, in the PR title and in each commit:
+
+- A change that users of a package will notice (code under `lib/`, native code, `pubspec.yaml`, the README, the web `redirect.html` page that apps copy, or the example pub.dev shows) uses `feat`, `fix`, `perf`, `refactor` or `docs`, scoped to the package: `fix(oidc_core): reject a mismatched issuer`.
 - A change that only touches CI, tests, the example app or tooling uses `ci`, `test` or `chore`, even when it fixes something: `ci(oidc): run the macOS jobs one at a time`, `test(oidc_core): cover an expired refresh token`, `chore(oidc_example): raise the iOS deployment target`. A `fix(ci): ...` commit that edits `packages/oidc/example/` would show up in `oidc`'s changelog as a bug fix.
-- If one commit mixes both, split it.
 
-The `changelog-commits` check in CI enforces this. It fails a PR when a commit has a `feat`, `fix`, `perf`, `refactor`, `revert` or `docs` type and either has a `ci`, `test`, `tests` or `e2e` scope, or (for every type except `docs`) changes only files in a package's `test/`, `integration_test/`, `patrol_test/`, `test_driver/`, `example/`, `tool/`, `coverage/` or `benchmark/` folders or its `analysis_options.yaml`, `dart_test.yaml`, `pubspec_overrides.yaml` or `.gitignore`. To fix a failure, reword the commit (`git rebase -i origin/main`, mark it `reword`, then push with `--force-with-lease`). You can run the same check locally before you push:
+The `changelog-commits` check in CI looks for subjects with a `feat`, `fix`, `perf`, `refactor`, `revert` or `docs` type that either have a `ci`, `test`, `tests` or `e2e` scope, or (any of those types except `docs`) change only files that don't reach users: a package's `test/`, `integration_test/`, `patrol_test/`, `test_driver/`, `tool/`, `coverage/` or `benchmark/` folders, its `example/` folder apart from `web/redirect.html` and the pub.dev example file, or its `analysis_options.yaml`, `dart_test.yaml`, `pubspec_overrides.yaml` or `.gitignore`.
+
+- The PR title must pass. It is checked against everything the PR changes. If it fails, edit the title.
+- A commit that would be listed only gets a warning. Pushed commits never have to change: squash-merge the PR and use the PR title as the commit subject, and melos sees only that subject.
+
+Before you push, you can run the check on your local commits and fix the subject of any commit you haven't pushed yet:
 
 ```sh
 python3 tool/ci/check_changelog_commits.py origin/main HEAD
 ```
 
-Commit bodies don't go into changelogs, so put anything users need in the subject line. For a breaking change, also add or update the migration guide for the coming major version in [`docs/migration/`](docs/migration/).
+Commit bodies don't go into changelogs, so put anything users need in the subject. For a breaking change, also add or update the migration guide for the coming major version in [`docs/migration/`](docs/migration/).
 
 ## Reporting security problems
 
