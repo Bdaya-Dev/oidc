@@ -4,7 +4,7 @@
 [![License: MIT][license_badge]][license_link]
 [![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
 
-A small pure Dart HTTP server that waits on `127.0.0.1` for one authorization response. Command-line tools and desktop apps use it as the redirect target when there is no web page or custom URL scheme to receive the redirect (RFC 8252 section 7.3).
+A small pure Dart HTTP server that waits on the loopback interface for one authorization response. Command-line tools and desktop apps use it as the redirect target when there is no web page or custom URL scheme to receive the redirect (RFC 8252 section 7.3).
 
 You normally don't depend on this package directly. `oidc_desktop`, `oidc_darwin` and `oidc_cli` already use it. Install it if you are writing your own CLI or desktop integration.
 
@@ -48,6 +48,8 @@ Future<void> main() async {
 `listenForSingleResponse` answers one matching `GET` (or `POST`, for `response_mode=form_post`) request, closes the socket, and returns the request URI. If you set `timeout`, it throws a `TimeoutException` when nothing arrives in time.
 
 Set `captureFragment: true` if you use `response_mode=fragment`, which is the default for the `id_token` and `code id_token` response types. Browsers never send the fragment to a server, so the listener serves a short page that moves it into the query string and requests again. This only works when the client is a real browser.
+
+Pass the host of your redirect URI as `host`. Only loopback addresses are ever bound: a host such as `::` or a LAN address is ignored and the listener binds `127.0.0.1`. A flow that joins a fixed port with a family the server doesn't have yet adds it, and fails at once if it can't. For `localhost` the listener binds the port on both `127.0.0.1` and `::1` (and carries on with IPv4 alone if IPv6 is unavailable), so the browser connects whichever address it resolves the name to. For an IP literal such as `127.0.0.1` or `::1` it binds just that address. Without `host` it binds `127.0.0.1` only. RFC 8252 section 8.3 recommends the IP literal over `localhost` when you pick the redirect URI yourself, because it does not depend on name resolution.
 
 You can also set the pages shown to the user with `successfulPageResponse`, `notFoundResponse` and `methodMismatchResponse`.
 

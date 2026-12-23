@@ -4,10 +4,13 @@ import 'dart:convert';
 
 import 'package:clock/clock.dart';
 import 'package:json_annotation/json_annotation.dart';
+import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:uuid/uuid.dart';
 
 part 'state.g.dart';
+
+final _staleStateLogger = Logger('OidcState');
 
 /// Base class for any state
 @JsonSerializable(
@@ -81,6 +84,7 @@ class OidcState {
   }) async {
     final cutoff = clock.now().toUtc().subtract(age);
     final keys = await store.getAllKeys(OidcStoreNamespace.state);
+    final pending = <Future<void>>[];
     for (final key in keys) {
       final item = await store.get(OidcStoreNamespace.state, key: key);
       var remove = false;
@@ -98,14 +102,28 @@ class OidcState {
       }
 
       if (remove) {
-        //no need to await
-        unawaited(store.remove(OidcStoreNamespace.state, key: key));
-        unawaited(store.remove(OidcStoreNamespace.stateResponse, key: key));
-        // #324 item 20: also drop the secureTokens `code_verifier` keyed by
-        // this stale state, so an abandoned flow doesn't leave the secret
-        // behind.
-        unawaited(store.setStateCodeVerifier(state: key, codeVerifier: null));
+        // Dependents first, the state key (the one this sweep enumerates)
+        // last: if a delete fails the chain stops there, the state key
+        // survives, and the next sweep retries the whole chain.
+        pending.add(() async {
+          try {
+            await store.remove(OidcStoreNamespace.stateResponse, key: key);
+            // #324 item 20: also drop the secureTokens `code_verifier` keyed
+            // by this stale state, so an abandoned flow doesn't leave the
+            // secret behind.
+            await store.setStateCodeVerifier(state: key, codeVerifier: null);
+            await store.remove(OidcStoreNamespace.state, key: key);
+          } on Object catch (e, st) {
+            _staleStateLogger.warning(
+              'Failed to remove stale state $key; it is retried by the next '
+              'sweep.',
+              e,
+              st,
+            );
+          }
+        }());
       }
     }
+    await Future.wait(pending);
   }
 }

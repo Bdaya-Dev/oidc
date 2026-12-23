@@ -8,6 +8,8 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:oidc/oidc.dart';
 
+import 'browser.dart';
+
 /// Variant dimensions a plan's modules require to be stated outright.
 ///
 /// The suite defaults some dimensions and demands others, and which is which
@@ -540,9 +542,13 @@ Future<List<int>?> publishCertificationPackage({
 Future<Map<String, dynamic>> getTestSummary({
   required Dio dio,
   required String instanceId,
+  bool pollOwnsRetries = false,
 }) async {
   final uri = Uri(path: 'api/info/$instanceId');
-  final response = await dio.getUri<Map<String, dynamic>>(uri);
+  final response = await dio.getUri<Map<String, dynamic>>(
+    uri,
+    options: pollOwnsRetries ? conformancePollOptions : null,
+  );
   return response.data ?? {};
 }
 
@@ -636,13 +642,13 @@ bool isTransientConformancePollError(Object error) {
 /// [DioExceptionType.connectionTimeout], [DioExceptionType.receiveTimeout]
 /// (no response arrived at all) and a response of 502, 503 or 504.
 ///
-/// A request that is not idempotent (anything but GET, HEAD, PUT, DELETE,
-/// OPTIONS: in practice POST, which creates plans and module instances and
-/// starts runners) is retried ONLY on [DioExceptionType.connectionError] and
-/// [DioExceptionType.connectionTimeout]. A lost 502/504 or a receive timeout
-/// on a POST may follow a request the suite already acted on, and repeating it
-/// would leave an orphan plan or instance. Pass the request's [method] to get
-/// that rule; without it the idempotent rule applies.
+/// Only a request the suite can safely see twice is retried: GET, HEAD,
+/// DELETE and OPTIONS. POST creates plans and module instances and starts
+/// runners, and PUT replaces state, so both are treated as non-idempotent and
+/// are never retried here. A `connectionError` ("Connection closed before full
+/// header was received") can follow a request the suite already acted on, and
+/// repeating it would leave an orphan plan or instance. Pass the request's
+/// [method] to get that rule; without it the idempotent rule applies.
 ///
 /// Never retried: any 4xx, any other 5xx (a 500 carries the suite's own
 /// complaint, which the callers print), a cancel, a bad certificate, an
@@ -653,19 +659,20 @@ bool isRetryableConformanceTransportError(Object error, {String? method}) {
     return false;
   }
   final idempotent = switch (method?.toUpperCase()) {
-    null || 'GET' || 'HEAD' || 'PUT' || 'DELETE' || 'OPTIONS' => true,
+    null || 'GET' || 'HEAD' || 'DELETE' || 'OPTIONS' => true,
     _ => false,
   };
+  if (!idempotent) {
+    return false;
+  }
   switch (error.type) {
     case DioExceptionType.connectionError:
     case DioExceptionType.connectionTimeout:
-      return true;
     case DioExceptionType.receiveTimeout:
-      return idempotent;
+      return true;
     case DioExceptionType.badResponse:
       final statusCode = error.response?.statusCode;
-      return idempotent &&
-          (statusCode == 502 || statusCode == 503 || statusCode == 504);
+      return statusCode == 502 || statusCode == 503 || statusCode == 504;
     case DioExceptionType.sendTimeout:
     case DioExceptionType.cancel:
     case DioExceptionType.badCertificate:
@@ -680,6 +687,18 @@ Duration conformanceRetryBackoff(
   int retry, {
   Duration initialDelay = const Duration(seconds: 1),
 }) => initialDelay * (1 << (retry - 1));
+
+/// [Options.extra] key that marks a request whose caller owns the retries
+/// (see [retryTransientConformancePollErrors]). [ConformanceRetryInterceptor]
+/// leaves such a request alone, so one failed read is not retried by two
+/// layers (3 x 3 attempts) with their delays multiplied.
+const conformancePollOwnsRetriesKey = 'e2ePollOwnsRetries';
+
+/// Request options for a poll read whose retries are handled by
+/// [retryTransientConformancePollErrors].
+final conformancePollOptions = Options(
+  extra: {conformancePollOwnsRetriesKey: true},
+);
 
 /// Dio interceptor that repeats a request whose failure
 /// [isRetryableConformanceTransportError] calls transient, up to
@@ -711,7 +730,8 @@ class ConformanceRetryInterceptor extends Interceptor {
   ) async {
     final options = err.requestOptions;
     final attempt = (options.extra[_attemptKey] as int?) ?? 1;
-    if (attempt >= maxAttempts ||
+    if (options.extra[conformancePollOwnsRetriesKey] == true ||
+        attempt >= maxAttempts ||
         options.data is FormData ||
         !isRetryableConformanceTransportError(err, method: options.method)) {
       return handler.next(err);
@@ -785,7 +805,11 @@ Future<Map<String, dynamic>> _pollSummaryTolerant({
 }) async {
   try {
     return await retryTransientConformancePollErrors(
-      () => getTestSummary(dio: dio, instanceId: instanceId),
+      () => getTestSummary(
+        dio: dio,
+        instanceId: instanceId,
+        pollOwnsRetries: true,
+      ),
     );
   } on Object catch (e) {
     return {
@@ -869,15 +893,23 @@ Uri testLogUri({required String instanceId, int? since}) => Uri(
 /// request -- is fetched and thrown away. When a module ends with no user the
 /// client can only report "no user"; this is the other half of that story.
 ///
+/// A failed read returns an empty list rather than throwing, so a retry
+/// wrapper around it never sees an error. With [pollOwnsRetries] the request
+/// is also skipped by [ConformanceRetryInterceptor], which means a failed read
+/// in [waitForSuiteLogEntry] is not retried at all: the next poll tick is the
+/// retry.
+///
 /// Never throws: it runs on the failure path, where an exception would replace
 /// the diagnosis with a second failure.
 Future<List<Map<String, dynamic>>> fetchTestLogs({
   required Dio dio,
   required String instanceId,
+  bool pollOwnsRetries = false,
 }) async {
   try {
     final response = await dio.getUri<List<dynamic>>(
       testLogUri(instanceId: instanceId),
+      options: pollOwnsRetries ? conformancePollOptions : null,
     );
     return (response.data ?? []).cast<Map<String, dynamic>>();
   } on Object {
@@ -1140,7 +1172,11 @@ Future<bool> waitForSuiteLogEntry({
     List<Map<String, dynamic>> logs;
     try {
       logs = await retryTransientConformancePollErrors(
-        () => fetchTestLogs(dio: dio, instanceId: instanceId),
+        () => fetchTestLogs(
+          dio: dio,
+          instanceId: instanceId,
+          pollOwnsRetries: true,
+        ),
       );
     } on Object {
       logs = const [];
@@ -1266,27 +1302,31 @@ enum LogoutStateOutcome {
 }
 
 /// The expected [LogoutStateOutcome] of [moduleName] on [platform] (the value
-/// of `getPlatformName()`).
+/// of `getPlatformName()`) with [browser] (this run's [conformanceBrowser] by
+/// default).
 ///
-/// Linux and windows have exactly one flow waiting in these modules, so the
-/// loopback listener hands it the unmatched response; the web cannot attribute
-/// a redirect to the waiting popup. Other platforms do not run the logout
-/// plans with a host-less redirect, so they stay unconstrained.
+/// Linux, windows and macOS in the loopback mode have exactly one flow waiting
+/// in these modules, so the loopback listener hands it the unmatched response;
+/// the web cannot attribute a redirect to the waiting popup. Other platforms do
+/// not run the logout plans with a host-less redirect, so they stay
+/// unconstrained.
 LogoutStateOutcome expectedLogoutStateOutcome(
   String moduleName, {
   required String platform,
+  ConformanceBrowser? browser,
 }) {
   final otherState = moduleName.endsWith('-other-state');
   final noState = moduleName.endsWith('-no-state');
   if (!otherState && !noState) {
     return LogoutStateOutcome.unconstrained;
   }
-  return switch (platform) {
-    'Web' => LogoutStateOutcome.timeout,
-    'linux' || 'windows' =>
-      otherState
-          ? LogoutStateOutcome.stateMismatch
-          : LogoutStateOutcome.returnsAtOnce,
-    _ => LogoutStateOutcome.unconstrained,
-  };
+  if (platform == 'Web') {
+    return LogoutStateOutcome.timeout;
+  }
+  if (usesLoopbackRedirect(platform, browser: browser ?? conformanceBrowser)) {
+    return otherState
+        ? LogoutStateOutcome.stateMismatch
+        : LogoutStateOutcome.returnsAtOnce;
+  }
+  return LogoutStateOutcome.unconstrained;
 }
