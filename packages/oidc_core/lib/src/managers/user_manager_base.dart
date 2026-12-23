@@ -6068,6 +6068,10 @@ abstract class OidcUserManagerBase {
                   .authorizationResponseIssParameterSupportedOrDefault,
               // JARM's JWKS fetch goes through the manager's client too.
               client: requestClient,
+              // The response was stored under this key by the redirect page,
+              // which for a JARM response read it from the unverified JWT.
+              // The verified `state` must agree, also for an error response.
+              expectedState: entry.key,
             );
           } on Object {
             // #507: an error (or otherwise unusable) redirect is consumed by

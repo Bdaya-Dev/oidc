@@ -922,6 +922,196 @@ void main() {
     });
   });
 
+  group('resolveAuthorizeResponseParameters with a JARM responseMode', () {
+    final uri = Uri.parse(
+      'com.example.app://cb?response=q-jwt#response=f-jwt',
+    );
+    Map<String, dynamic> resolve(String mode, [Uri? u]) =>
+        OidcEndpoints.resolveAuthorizeResponseParameters(
+          responseUri: u ?? uri,
+          responseMode: mode,
+        ).parameters;
+
+    test('query.jwt reads the query', () {
+      expect(resolve('query.jwt')['response'], 'q-jwt');
+    });
+    test('fragment.jwt reads the fragment', () {
+      expect(resolve('fragment.jwt')['response'], 'f-jwt');
+    });
+    for (final mode in ['jwt', 'form_post.jwt']) {
+      test('$mode resolves by the response key', () {
+        expect(
+          resolve(
+            mode,
+            Uri.parse('com.example.app://cb?state=s#response=f'),
+          )['response'],
+          'f',
+        );
+      });
+    }
+  });
+
+  group('lookupState and expectedState', () {
+    test('lookupState reads the JWT state for a JARM response, else the plain '
+        'state', () {
+      final request = OidcAuthorizeRequest(
+        responseType: const ['code'],
+        clientId: _clientId,
+        redirectUri: Uri.parse('com.example.app://cb'),
+        scope: const ['openid'],
+        state: 'jwt-state',
+      );
+      final jwt = _sign(_jarmClaims(request));
+      expect(
+        OidcAuthorizeRedirect.lookupState({'response': jwt, 'state': 'url'}),
+        'jwt-state',
+      );
+      expect(OidcAuthorizeRedirect.lookupState({'state': 'plain'}), 'plain');
+      expect(OidcAuthorizeRedirect.lookupState({'response': 'a.b'}), isNull);
+      expect(
+        OidcAuthorizeRedirect.lookupState({'response': 'a.!!!.c'}),
+        isNull,
+      );
+      expect(OidcAuthorizeRedirect.lookupState(const {}), isNull);
+    });
+
+    test('a verified state that differs from expectedState is refused, and '
+        'onProcessed gets the error', () async {
+      final seen = <Object?>[];
+      final m = await rawManager(
+        (request) async => OidcAuthorizeRedirect.uri(
+          _jarmRedirect(_sign(_jarmClaims(request))),
+          expectedState: 'some-other-flow',
+          onProcessed: seen.add,
+        ),
+      );
+      await expectLater(
+        m.loginAuthorizationCodeFlow(),
+        throwsA(
+          isA<OidcException>().having(
+            (e) => e.message,
+            'message',
+            contains('does not match'),
+          ),
+        ),
+      );
+      expect(op.tokenRequests, isEmpty);
+      expect(seen.single, isA<OidcException>());
+    });
+
+    test('a verified error for another flow is reported as a state mismatch, '
+        'not as an error of this flow', () async {
+      final m = await rawManager(
+        (request) async => OidcAuthorizeRedirect.uri(
+          _jarmRedirect(
+            _sign({
+              'iss': _issuer,
+              'aud': _clientId,
+              'exp': _epoch(const Duration(minutes: 5)),
+              'error': 'access_denied',
+              'state': 'another-flow',
+            }),
+          ),
+          expectedState: request.state,
+        ),
+      );
+      await expectLater(
+        m.loginAuthorizationCodeFlow(),
+        throwsA(
+          isA<OidcException>()
+              .having((e) => e.errorResponse, 'errorResponse', isNull)
+              .having((e) => e.message, 'message', contains('does not match')),
+        ),
+      );
+    });
+
+    test('a stored verified error for another flow is reported as a state '
+        'mismatch and leaves that flow alone', () async {
+      final states = <String>[];
+      final first = await rawManager((request) async {
+        states.add(request.state!);
+        return null;
+      });
+      await first.loginAuthorizationCodeFlow();
+      await first.loginAuthorizationCodeFlow();
+      final (a, b) = (states[0], states[1]);
+      await store.setStateResponseData(
+        state: a,
+        stateData: _jarmRedirect(
+          _sign({
+            'iss': _issuer,
+            'aud': _clientId,
+            'exp': _epoch(const Duration(minutes: 5)),
+            'error': 'access_denied',
+            'state': b,
+          }),
+        ).toString(),
+      );
+      final second = _RawManager(
+        store: store,
+        httpClient: op.client,
+        onRedirect: (_) async => null,
+      );
+      addTearDown(second.dispose);
+      await expectLater(
+        second.init(),
+        throwsA(
+          isA<OidcException>()
+              .having((e) => e.errorResponse, 'errorResponse', isNull)
+              .having((e) => e.message, 'message', contains('does not match')),
+        ),
+      );
+      expect(await store.getStateResponseData(a), isNull);
+      expect(await store.getStateData(b), isNotNull);
+    });
+
+    test('a stored response whose verified state differs from its key is '
+        'refused and removed', () async {
+      // Two flows are started; the response stored under flow A's key is a
+      // genuine JWT for flow B (as a redirect page tricked by a forged
+      // lookup key would store it).
+      final states = <String>[];
+      final first = await rawManager((request) async {
+        states.add(request.state!);
+        return null;
+      });
+      await first.loginAuthorizationCodeFlow();
+      await first.loginAuthorizationCodeFlow();
+      final (a, b) = (states[0], states[1]);
+      final forB = OidcAuthorizeRequest(
+        responseType: const ['code'],
+        clientId: _clientId,
+        redirectUri: Uri.parse('com.example.app://cb'),
+        scope: const ['openid'],
+        state: b,
+      );
+      await store.setStateResponseData(
+        state: a,
+        stateData: _jarmRedirect(_sign(_jarmClaims(forB))).toString(),
+      );
+      final second = _RawManager(
+        store: store,
+        httpClient: op.client,
+        onRedirect: (_) async => null,
+      );
+      addTearDown(second.dispose);
+      await expectLater(
+        second.init(),
+        throwsA(
+          isA<OidcException>().having(
+            (e) => e.message,
+            'message',
+            contains('does not match'),
+          ),
+        ),
+      );
+      expect(op.tokenRequests, isEmpty);
+      expect(await store.getStateResponseData(a), isNull);
+      // Flow B is not touched: its state is still there to complete.
+      expect(await store.getStateData(b), isNotNull);
+    });
+  });
+
   group('OidcAuthorizeRedirect.resolve', () {
     final request = OidcAuthorizeRequest(
       responseType: const ['code'],
