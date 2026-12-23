@@ -76,16 +76,18 @@ class OidcPlugin :
     // leaves [hostLeft] set: a later real resume still ends the flow it should.
     private var relaunchSeen = false
 
-    // True while the browser reports (through [customTabsCallback]) that the
+    // True while the browser reports (through [customTabsCallbackFor]) that the
     // Custom Tab is minimized to a floating window (Chrome 124+). The tab is
     // then still open although the host is in front, so it is not a closed tab
     // (#510). Cleared when the flow ends or the tab is expanded.
     private var tabMinimized = false
 
-    internal val customTabsCallback = object : CustomTabsCallback() {
+    /**
+     * The callback for the session of one launch. [owner] is the flow that
+     * launch belongs to.
+     */
+    internal fun customTabsCallbackFor(owner: String?) = object : CustomTabsCallback() {
         override fun onMinimized(extras: Bundle) {
-            // One session serves every tab, so a report cannot be tied to the
-            // flow; it only counts while a flow is in flight.
             if (pendingCallback != null) tabMinimized = true
         }
 
@@ -97,7 +99,7 @@ class OidcPlugin :
     // Closing a minimized tab from its floating window reports nothing else.
     // Chrome sends this when the session ends, but only to users who allow
     // usage reporting, so it narrows the gap rather than closing it.
-    internal val engagementCallback = object : EngagementSignalsCallback {
+    internal fun engagementCallbackFor(owner: String?) = object : EngagementSignalsCallback {
         override fun onSessionEnded(didUserInteract: Boolean, extras: Bundle) {
             // Delivered on a binder thread; the flow state and the Pigeon reply
             // belong to the main thread, and a second reply would throw.
@@ -105,14 +107,32 @@ class OidcPlugin :
         }
     }
 
-    // A Custom Tabs session bound for [customTabsCallback]; null when no
-    // browser offers the service, or before it has connected. Then the tab is
-    // launched without one and a minimize is indistinguishable from a return.
-    // Bound lazily by the first plain Custom Tab launch: apps that never sign
-    // in, and Auth Tab hosts, never start the browser's service.
-    internal var tabsSession: CustomTabsSession? = null
+    // The connection to the browser's Custom Tabs service; null when no browser
+    // offers it, or before it has connected. Each plain Custom Tab launch opens
+    // its own session on it, so a report can be tied to the flow whose tab sent
+    // it. With no client the tab is launched without a session and a minimize
+    // is indistinguishable from a return. Bound lazily by the first plain Custom
+    // Tab launch: apps that never sign in, and Auth Tab hosts, never start the
+    // browser's service.
+    internal var tabsClient: CustomTabsClient? = null
     private var tabsConnection: CustomTabsServiceConnection? = null
     private var launchWhenBound: (() -> Unit)? = null
+
+    // Opens the session of one launch. A seam so tests can capture the callbacks.
+    internal var newTabSession: (
+        CustomTabsClient,
+        CustomTabsCallback,
+        EngagementSignalsCallback,
+    ) -> CustomTabsSession? = { client, callback, engagement ->
+        client.newSession(callback)?.also { session ->
+            try {
+                session.setEngagementSignalsCallback({ it.run() }, engagement, Bundle.EMPTY)
+            } catch (_: RuntimeException) {
+                // Older browsers lack the API; the grace window still applies.
+            } catch (_: android.os.RemoteException) {
+            }
+        }
+    }
 
     // Whether the tab of the flow in flight was launched with a session. A
     // session that connects after the launch does not cover that tab, so it
@@ -209,10 +229,10 @@ class OidcPlugin :
             override fun onCustomTabsServiceConnected(
                 name: android.content.ComponentName,
                 client: CustomTabsClient,
-            ) = onTabsSession(client.newSession(customTabsCallback))
+            ) = onTabsClient(client)
 
             override fun onServiceDisconnected(name: android.content.ComponentName?) {
-                tabsSession = null
+                tabsClient = null
             }
         }
         val started = try {
@@ -232,25 +252,15 @@ class OidcPlugin :
         return true
     }
 
-    internal fun onTabsSession(session: CustomTabsSession?) {
-        tabsSession = session
-        try {
-            session?.setEngagementSignalsCallback(
-                { it.run() },
-                engagementCallback,
-                Bundle.EMPTY,
-            )
-        } catch (_: RuntimeException) {
-            // Older browsers lack the API; the grace window still applies.
-        } catch (_: android.os.RemoteException) {
-        }
+    internal fun onTabsClient(client: CustomTabsClient?) {
+        tabsClient = client
         launchWhenBound?.invoke()
     }
 
     private fun unbindCustomTabsSession() {
         val connection = tabsConnection
         tabsConnection = null
-        tabsSession = null
+        tabsClient = null
         launchWhenBound = null
         if (connection != null) {
             try {
@@ -558,7 +568,7 @@ class OidcPlugin :
 
     /**
      * Binds the Custom Tabs session on first use and launches once it is
-     * ready, so the first tab is already covered by [customTabsCallback]. If the
+     * ready, so the first tab already has a session. If the
      * browser does not connect within [BIND_WAIT_MS] the tab opens without one.
      */
     private fun launchCustomTabWhenReady(
@@ -567,7 +577,7 @@ class OidcPlugin :
         ephemeral: Boolean,
         options: Map<String, Any?>,
     ) {
-        if (tabsSession != null || !bindCustomTabsSession(host)) {
+        if (tabsClient != null || !bindCustomTabsSession(host)) {
             launchCustomTab(host, url, ephemeral, options)
             return
         }
@@ -610,7 +620,10 @@ class OidcPlugin :
         options: Map<String, Any?>,
     ) {
         try {
-            val session = tabsSession
+            val owner = flowId
+            val session = tabsClient?.let {
+                newTabSession(it, customTabsCallbackFor(owner), engagementCallbackFor(owner))
+            }
             tabHasSession = session != null
             val builder = CustomTabsIntent.Builder(session)
                 .setEphemeralBrowsingEnabled(ephemeral)

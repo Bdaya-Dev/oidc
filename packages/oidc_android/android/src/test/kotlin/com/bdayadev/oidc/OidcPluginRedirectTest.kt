@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Looper
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.PluginRegistry
 import org.junit.After
 import org.junit.Before
@@ -42,6 +44,7 @@ class OidcPluginRedirectTest {
     private lateinit var plugin: OidcPlugin
     private lateinit var host: ActivityController<Activity>
     private lateinit var activity: Activity
+    private lateinit var activityBinding: ActivityPluginBinding
 
     /** The listener the plugin registered for the host's onNewIntent. */
     private var newIntentListener: PluginRegistry.NewIntentListener? = null
@@ -58,6 +61,7 @@ class OidcPluginRedirectTest {
             newIntentListener = it.getArgument(0)
             null
         }.`when`(binding).addOnNewIntentListener(org.mockito.Mockito.any())
+        activityBinding = binding
         plugin.onAttachedToActivity(binding)
     }
 
@@ -472,15 +476,38 @@ class OidcPluginRedirectTest {
     // the report crosses a binder. So a resume waits for the report when a
     // Custom Tabs session is bound.
 
+    /** The callbacks one Custom Tab launch registered on its own session. */
+    private class Launch(
+        val callback: androidx.browser.customtabs.CustomTabsCallback,
+        val engagement: androidx.browser.customtabs.EngagementSignalsCallback,
+    )
+
+    private val launches = mutableListOf<Launch>()
+
+    private fun connectClient() {
+        plugin.newTabSession = { _, callback, engagement ->
+            launches.add(Launch(callback, engagement))
+            mockSession()
+        }
+        plugin.onTabsClient(mock(androidx.browser.customtabs.CustomTabsClient::class.java))
+    }
+
     private fun bindSession() {
-        plugin.tabsSession = androidx.browser.customtabs.CustomTabsSession
-            .createMockSessionForTesting(android.content.ComponentName("pkg", "pkg.Cls"))
+        plugin.newTabSession = { _, callback, engagement ->
+            launches.add(Launch(callback, engagement))
+            mockSession()
+        }
+        plugin.tabsClient = mock(androidx.browser.customtabs.CustomTabsClient::class.java)
     }
 
     private fun idleFor(ms: Long) =
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
 
-    private fun minimize() = plugin.customTabsCallback.onMinimized(android.os.Bundle())
+    private fun minimize(launch: Launch = launches.last()) =
+        launch.callback.onMinimized(android.os.Bundle())
+
+    private fun sessionEnded(launch: Launch = launches.last()) =
+        launch.engagement.onSessionEnded(false, android.os.Bundle())
 
     private fun cancelledCode(r: Result<String?>) = (r.exceptionOrNull() as? FlutterError)?.code
 
@@ -565,7 +592,7 @@ class OidcPluginRedirectTest {
         minimize()
         idleFor(5000)
 
-        plugin.customTabsCallback.onUnminimized(android.os.Bundle())
+        launches.last().callback.onUnminimized(android.os.Bundle())
         host.pause().stop() // the expanded tab covers the host again
         host.restart().start().resume() // the user closed it
         idleFor(5000)
@@ -574,15 +601,71 @@ class OidcPluginRedirectTest {
     }
 
     @Test
-    fun `a minimize report with no flow in flight does not outlive the next flow`() {
+    fun `a minimize report after its flow ended does not outlive the next flow`() {
         bindSession()
-        minimize()
+        startAuthorize()
+        val stale = launches.last()
+        plugin.cancel()
+        deliverRelaunch()
+        minimize(stale)
         val results = startAuthorize()
         host.pause().stop()
         host.restart().start().resume()
         idleFor(5000)
 
         assertEquals("USER_CANCELLED", cancelledCode(results.single()))
+    }
+
+    @Test
+    fun `a minimize reported by an earlier flow's tab does not keep the next flow alive`() {
+        bindSession()
+        startAuthorize()
+        val stale = launches.last() // flow A's tab, left floating
+        plugin.cancel()
+        deliverRelaunch()
+        val results = startAuthorize() // flow B
+        host.pause().stop()
+        host.restart().start().resume() // B's tab was closed
+
+        minimize(stale) // A's floating tab reports during B's grace window
+        idleFor(5000)
+
+        assertEquals(
+            "USER_CANCELLED",
+            cancelledCode(results.single()),
+            "a report from A's tab says nothing about B's tab",
+        )
+    }
+
+    @Test
+    fun `a session end reported by an earlier flow's tab does not end the next flow`() {
+        bindSession()
+        startAuthorize()
+        val stale = launches.last()
+        plugin.cancel()
+        deliverRelaunch()
+        val results = startAuthorize() // flow B
+        host.pause().stop()
+        host.restart().start().resume()
+        minimize() // B's own tab is minimized
+
+        sessionEnded(stale) // A's floating tab is closed from its window
+        idleFor(5000)
+
+        assertTrue(results.isEmpty(), "A's tab closing must not end B")
+    }
+
+    @Test
+    fun `each Custom Tab launch opens its own session`() {
+        bindSession()
+        startAuthorize()
+        plugin.cancel()
+        deliverRelaunch()
+        startAuthorize()
+
+        assertEquals(2, launches.size)
+        assertTrue(launches[0].callback !== launches[1].callback)
+        assertTrue(launches[0].engagement !== launches[1].engagement)
     }
 
     @Test
@@ -612,7 +695,7 @@ class OidcPluginRedirectTest {
         host.restart().start().resume()
         minimize()
 
-        plugin.engagementCallback.onSessionEnded(false, android.os.Bundle())
+        sessionEnded()
         idleFor(0)
 
         assertEquals("USER_CANCELLED", cancelledCode(results.single()))
@@ -623,7 +706,7 @@ class OidcPluginRedirectTest {
         bindSession()
         val results = startAuthorize()
 
-        plugin.engagementCallback.onSessionEnded(false, android.os.Bundle())
+        sessionEnded()
         idleFor(0)
 
         assertTrue(results.isEmpty())
@@ -653,8 +736,8 @@ class OidcPluginRedirectTest {
 
         // Chrome delivers this on a binder thread.
         val worker = Thread {
-            plugin.engagementCallback.onSessionEnded(false, android.os.Bundle())
-            plugin.engagementCallback.onSessionEnded(false, android.os.Bundle())
+            sessionEnded()
+            sessionEnded()
         }
         worker.start()
         worker.join()
@@ -683,7 +766,7 @@ class OidcPluginRedirectTest {
         )
         assertTrue(results.isEmpty(), "the launch waits for the connection")
 
-        plugin.onTabsSession(mockSession())
+        connectClient()
 
         assertEquals("START_FAILED", cancelledCode(results.single()))
         assertNotNull(connection)
@@ -695,10 +778,10 @@ class OidcPluginRedirectTest {
         startAuthorize()
         assertNull(shadowOf(activity).nextStartedActivity, "waiting for the connection")
 
-        plugin.onTabsSession(mockSession())
+        connectClient()
 
         assertNotNull(shadowOf(activity).nextStartedActivity, "the tab opens on connect")
-        assertNotNull(plugin.tabsSession)
+        assertNotNull(plugin.tabsClient)
     }
 
     @Test
@@ -711,7 +794,7 @@ class OidcPluginRedirectTest {
         idleFor(200)
 
         assertNotNull(shadowOf(activity).nextStartedActivity, "the wait is bounded")
-        assertNull(plugin.tabsSession)
+        assertNull(plugin.tabsClient)
         assertTrue(results.isEmpty())
     }
 
@@ -722,7 +805,7 @@ class OidcPluginRedirectTest {
         startAuthorize()
 
         assertNotNull(shadowOf(activity).nextStartedActivity)
-        assertNull(plugin.tabsSession)
+        assertNull(plugin.tabsClient)
     }
 
     @Test
@@ -732,7 +815,7 @@ class OidcPluginRedirectTest {
         plugin.cancel()
         assertEquals(1, first.size)
 
-        plugin.onTabsSession(mockSession())
+        connectClient()
 
         var browser: Intent? = shadowOf(activity).nextStartedActivity
         while (browser != null && browser.action != Intent.ACTION_VIEW) {
@@ -769,7 +852,7 @@ class OidcPluginRedirectTest {
         plugin.startBind = { _, _ -> true }
         val results = startAuthorize()
         idleFor(600) // the wait ran out: the tab opened without a session
-        plugin.onTabsSession(mockSession()) // connects too late to cover that tab
+        connectClient() // connects too late to cover that tab
 
         host.pause().stop()
         host.restart().start().resume() // the user closed the tab
@@ -810,8 +893,109 @@ class OidcPluginRedirectTest {
         idleFor(250) // 550: flow A's timer fires
         browserLaunched() // drop the dismiss relaunch and anything earlier
 
-        plugin.onTabsSession(mockSession()) // the connection arrives for B
+        connectClient() // the connection arrives for B
 
         assertTrue(browserLaunched(), "B's hook must still be registered")
+    }
+
+    // The Flutter engine can go away while a sign-in is pending (a host that
+    // tears its engine down, a hot restart of the embedding). The Dart side that
+    // awaits the reply is gone with it, so the flow must end, and a redirect
+    // that arrives afterwards must not be consumed by the detached plugin.
+
+    private fun engineBinding(): FlutterPlugin.FlutterPluginBinding {
+        val engine = mock(FlutterPlugin.FlutterPluginBinding::class.java)
+        `when`(engine.binaryMessenger).thenReturn(mock(BinaryMessenger::class.java))
+        return engine
+    }
+
+    @Test
+    fun `detaching the engine ends the pending flow once and stops capturing redirects`() {
+        val engine = engineBinding()
+        plugin.onAttachedToEngine(engine)
+        val results = startAuthorize()
+        assertTrue(results.isEmpty())
+
+        plugin.onDetachedFromEngine(engine)
+
+        assertEquals(1, results.size, "the pending call must be answered when the engine goes")
+        assertEquals("USER_CANCELLED", cancelledCode(results.single()))
+        assertFalse(
+            OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c&state=s")),
+            "a redirect after detach must not reach the detached plugin",
+        )
+        assertEquals(1, results.size, "the late redirect must not answer the call again")
+    }
+
+    @Test
+    fun `a flow started after the engine is re-attached completes normally`() {
+        val engine = engineBinding()
+        plugin.onAttachedToEngine(engine)
+        val first = startAuthorize()
+        plugin.onDetachedFromEngine(engine)
+        assertEquals(1, first.size)
+
+        plugin.onAttachedToEngine(engine)
+        plugin.onAttachedToActivity(activityBinding)
+        val second = startAuthorize()
+        assertTrue(second.isEmpty())
+
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c&state=s")))
+        assertEquals(
+            "com.example.app://callback?code=c&state=s",
+            second.single().getOrNull(),
+        )
+        assertEquals(1, first.size, "the first flow stays answered once")
+    }
+
+    @Test
+    fun `a detached plugin refuses to start a flow and watches no host`() {
+        val engine = engineBinding()
+        plugin.onAttachedToEngine(engine)
+        plugin.onDetachedFromEngine(engine)
+
+        val results = startAuthorize()
+
+        assertEquals("NO_ACTIVITY", cancelledCode(results.single()))
+    }
+
+    @Test
+    fun `a timeout armed before the engine detached does not end the next flow`() {
+        val engine = engineBinding()
+        plugin.onAttachedToEngine(engine)
+        val first = startWith(mapOf("flowTimeoutSeconds" to 30))
+        plugin.onDetachedFromEngine(engine)
+        assertEquals(1, first.size)
+
+        plugin.onAttachedToEngine(engine)
+        plugin.onAttachedToActivity(activityBinding)
+        val second = startAuthorize()
+        idleFor(31_000)
+
+        assertTrue(second.isEmpty(), "the old flow's timer must not end the new flow")
+        assertEquals(1, first.size)
+    }
+
+    @Test
+    fun `detaching an idle plugin does not clear another plugin's active flow`() {
+        val engine = engineBinding()
+        plugin.onAttachedToEngine(engine)
+        val other = OidcPlugin()
+        other.onAttachedToActivity(activityBinding)
+        val results = mutableListOf<Result<String?>>()
+        other.authorize(
+            "https://op.example.com/authorize?client_id=c&state=s",
+            "com.example.app://callback",
+            "com.example.app",
+            emptyMap(),
+        ) { results.add(it) }
+        try {
+            plugin.onDetachedFromEngine(engine) // this plugin has no flow
+
+            assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c")))
+            assertEquals("com.example.app://callback?code=c", results.single().getOrNull())
+        } finally {
+            other.onDetachedFromActivity()
+        }
     }
 }
