@@ -105,8 +105,9 @@ class _RawManager extends OidcUserManagerBase {
     required super.store,
     required super.httpClient,
     required this.onRedirect,
+    OidcProviderMetadata? metadata,
   }) : super(
-         discoveryDocument: _metadata(),
+         discoveryDocument: metadata ?? _metadata(),
          clientCredentials: const OidcClientAuthentication.none(
            clientId: _clientId,
          ),
@@ -245,11 +246,13 @@ void main() {
   });
 
   Future<_RawManager> rawManager(
-    Future<OidcAuthorizeRedirect?> Function(OidcAuthorizeRequest) onRedirect,
-  ) async {
+    Future<OidcAuthorizeRedirect?> Function(OidcAuthorizeRequest) onRedirect, {
+    OidcProviderMetadata? metadata,
+  }) async {
     final m = _RawManager(
       store: store,
       httpClient: op.client,
+      metadata: metadata,
       onRedirect: (request) {
         op.nonce = request.nonce;
         return onRedirect(request);
@@ -733,6 +736,189 @@ void main() {
         expect(op.tokenRequests.single.bodyFields['code'], 'plain-code');
         expect(m.currentUser, isNotNull);
       });
+    });
+  });
+
+  group('a JARM request with a decoy `response` elsewhere in the URL', () {
+    // The plain parameters sit in one location and a `response` key (not
+    // even a JWT) in the other. Whatever the mode, the plain code must never
+    // be exchanged.
+    Uri decoyInFragment(OidcAuthorizeRequest request) =>
+        Uri.parse('com.example.app://cb').replace(
+          queryParameters: {'code': 'bypass-code', 'state': request.state},
+          fragment: 'response=decoy',
+        );
+    Uri decoyInQuery(OidcAuthorizeRequest request) =>
+        Uri.parse(
+          'com.example.app://cb',
+        ).replace(
+          queryParameters: {'response': 'decoy'},
+          fragment: 'code=bypass-code&state=${request.state}',
+        );
+
+    for (final mode in ['jwt', 'query.jwt', 'fragment.jwt', 'form_post.jwt']) {
+      for (final (name, decoy) in [
+        ('plain query, decoy in the fragment', decoyInFragment),
+        ('plain fragment, decoy in the query', decoyInQuery),
+      ]) {
+        test('response_mode=$mode, $name: refused', () async {
+          final m = await rawManager(
+            (request) async => OidcAuthorizeRedirect.uri(decoy(request)),
+          );
+          await expectLater(
+            m.loginAuthorizationCodeFlow(
+              extraParameters: {'response_mode': mode},
+            ),
+            throwsA(isA<OidcException>()),
+          );
+          expect(op.tokenRequests, isEmpty);
+          expect(m.currentUser, isNull);
+        });
+
+        test('response_mode=$mode, $name, resumed by init(): refused and '
+            'removed', () async {
+          late String state;
+          final first = await rawManager((request) async {
+            state = request.state!;
+            await store.setStateResponseData(
+              state: state,
+              stateData: decoy(request).toString(),
+            );
+            return null;
+          });
+          await first.loginAuthorizationCodeFlow(
+            extraParameters: {'response_mode': mode},
+          );
+          final second = _RawManager(
+            store: store,
+            httpClient: op.client,
+            onRedirect: (_) async => null,
+          );
+          addTearDown(second.dispose);
+          await expectLater(second.init(), throwsA(isA<OidcException>()));
+          expect(op.tokenRequests, isEmpty);
+          expect(await store.getStateResponseData(state), isNull);
+        });
+      }
+    }
+
+    test('query.jwt reads only the query: a valid JWT in the fragment is not '
+        'used', () async {
+      final m = await rawManager(
+        (request) async => OidcAuthorizeRedirect.uri(
+          Uri.parse('com.example.app://cb').replace(
+            fragment: 'response=${_sign(_jarmClaims(request))}',
+          ),
+        ),
+      );
+      await expectLater(
+        m.loginAuthorizationCodeFlow(
+          extraParameters: {'response_mode': 'query.jwt'},
+        ),
+        throwsA(isA<OidcJarmResponseMissingException>()),
+      );
+      expect(op.tokenRequests, isEmpty);
+    });
+
+    test('fragment.jwt reads only the fragment: a valid JWT in the query is '
+        'not used', () async {
+      final m = await rawManager(
+        (request) async => OidcAuthorizeRedirect.uri(
+          _jarmRedirect(_sign(_jarmClaims(request))),
+        ),
+      );
+      await expectLater(
+        m.loginAuthorizationCodeFlow(
+          extraParameters: {'response_mode': 'fragment.jwt'},
+        ),
+        throwsA(isA<OidcJarmResponseMissingException>()),
+      );
+      expect(op.tokenRequests, isEmpty);
+    });
+  });
+
+  test('URL parameters next to a response JWT never override its verified '
+      'claims', () async {
+    String? sentState;
+    final m = await rawManager((request) async {
+      sentState = request.state;
+      return OidcAuthorizeRedirect.uri(
+        Uri.parse('com.example.app://cb').replace(
+          queryParameters: {
+            'response': _sign(_jarmClaims(request)),
+            'code': 'evil-url-code',
+            'state': 'evil-url-state',
+            'iss': 'https://evil.example.com',
+            'error': 'access_denied',
+          },
+        ),
+      );
+    });
+    final user = await m.loginAuthorizationCodeFlow();
+    expect(user, isNotNull);
+    expect(sentState, isNotNull);
+    expect(op.tokenRequests.single.bodyFields['code'], 'jarm-code');
+  });
+
+  group('JARM verification details', () {
+    test('the alg allow-list is authorization_signing_alg_values_supported '
+        'when the OP advertises it', () async {
+      final metadata = OidcProviderMetadata.fromJson({
+        ..._metadata().src,
+        'authorization_signing_alg_values_supported': ['ES256'],
+      });
+      expect(OidcUserManagerBase.jarmSigningAlgorithms(metadata), ['ES256']);
+      // The JWT is RS256: allowed for id_tokens, not for JARM here.
+      final m = await rawManager(
+        (request) async => OidcAuthorizeRedirect.uri(
+          _jarmRedirect(_sign(_jarmClaims(request))),
+        ),
+        metadata: metadata,
+      );
+      await expectLater(
+        m.loginAuthorizationCodeFlow(),
+        throwsA(isA<OidcException>()),
+      );
+      expect(op.tokenRequests, isEmpty);
+    });
+
+    test('without it, the id_token list is used', () {
+      expect(OidcUserManagerBase.jarmSigningAlgorithms(_metadata()), ['RS256']);
+    });
+
+    test('exp gets the same clock-skew leeway as id_tokens', () async {
+      final m = await rawManager(
+        (request) async => OidcAuthorizeRedirect.uri(
+          _jarmRedirect(
+            _sign(
+              _jarmClaims(
+                request,
+                extra: {'exp': _epoch(const Duration(seconds: -30))},
+              ),
+            ),
+          ),
+        ),
+      );
+      // expiryTolerance defaults to one minute.
+      expect(await m.loginAuthorizationCodeFlow(), isNotNull);
+    });
+
+    test('an encrypted (JWE) response is refused', () async {
+      final m = await rawManager(
+        (request) async => OidcAuthorizeRedirect.uri(
+          _jarmRedirect('eyJhbGciOiJSU0EtT0FFUCJ9.a.b.c.d'),
+        ),
+      );
+      await expectLater(
+        m.loginAuthorizationCodeFlow(),
+        throwsA(
+          isA<OidcException>().having(
+            (e) => e.message,
+            'message',
+            contains('encrypted JARM'),
+          ),
+        ),
+      );
     });
   });
 

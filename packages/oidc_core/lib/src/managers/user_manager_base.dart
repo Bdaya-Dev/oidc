@@ -780,6 +780,21 @@ abstract class OidcUserManagerBase {
     return response == null ? null : OidcAuthorizeRedirect.parsed(response);
   }
 
+  /// The algorithms a JARM `response` JWT may be signed with: the OP's
+  /// `authorization_signing_alg_values_supported`, or, when it doesn't
+  /// advertise one, its `id_token_signing_alg_values_supported`. `none` is
+  /// removed later, whatever the list says.
+  @visibleForTesting
+  static List<String>? jarmSigningAlgorithms(OidcProviderMetadata metadata) {
+    final advertised =
+        metadata.src[OidcConstants_ProviderMetadata
+            .authorizationSigningAlgValuesSupported];
+    if (advertised is List && advertised.isNotEmpty) {
+      return advertised.map((e) => e.toString()).toList();
+    }
+    return metadata.idTokenSigningAlgValuesSupported;
+  }
+
   /// Turns [redirect] into a response, verifying a JARM `response` JWT
   /// against the provider keys. This is the one place an interactive
   /// authorization response is parsed; [loadStateResult] uses the same key
@@ -798,9 +813,10 @@ abstract class OidcUserManagerBase {
     try {
       return await redirect.resolve(
         keyStore: keyStore,
-        allowedAlgorithms: metadata.idTokenSigningAlgValuesSupported,
+        allowedAlgorithms: jarmSigningAlgorithms(metadata),
         expectedAudience: clientCredentials.clientId,
         client: requestClient,
+        jarmExpiryTolerance: settings.expiryTolerance,
         requestedResponseMode: request
             .toMap()[OidcConstants_AuthParameters.responseMode]
             ?.toString(),
@@ -5812,28 +5828,19 @@ abstract class OidcUserManagerBase {
         case OidcAuthorizeState():
           final OidcAuthorizeResponse resp;
           try {
-            // A request that asked for JARM is held to it here too: a stored
-            // redirect without a `response` JWT is refused unparsed.
-            final requestedResponseMode = stateData.responseMode;
-            if (OidcAuthorizeRedirect.isJarmResponseMode(
-                  requestedResponseMode,
-                ) &&
-                !OidcAuthorizeRedirectUri(
-                  stateResponseUrl,
-                ).carriesJarmResponse) {
-              throw OidcJarmResponseMissingException(
-                requestedResponseMode: requestedResponseMode!,
-              );
-            }
             resp = await OidcEndpoints.parseAuthorizeResponse(
               responseUri: stateResponseUrl,
               // Enables JARM: a signed `response` JWT is verified against the
               // provider keys (never `alg:none`) and its `iss`/`aud`/`exp` are
               // enforced before its inner parameters are used.
               keyStore: keyStore,
-              allowedAlgorithms:
-                  discoveryDocument.idTokenSigningAlgValuesSupported,
+              allowedAlgorithms: jarmSigningAlgorithms(discoveryDocument),
               expectedAudience: clientCredentials.clientId,
+              jarmExpiryTolerance: settings.expiryTolerance,
+              // A request that asked for JARM is held to it here too: the
+              // parameters at the location its mode pins must be a JARM
+              // response, or the stored redirect is refused.
+              requestedResponseMode: stateData.responseMode,
               // RFC 9207: validate `iss` (incl. on error redirects) before the
               // server-error throw; require it when the AS advertises support.
               expectedIssuer: discoveryDocument.issuer,

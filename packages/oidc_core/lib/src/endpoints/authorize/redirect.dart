@@ -56,18 +56,23 @@ sealed class OidcAuthorizeRedirect {
   /// For [OidcAuthorizeRedirect.parsed] the response is returned as it is.
   ///
   /// [requestedResponseMode] is the `response_mode` the authorization request
-  /// asked for. When it is a JARM mode (see [isJarmResponseMode]), a redirect
-  /// that carries no `response` JWT throws
-  /// [OidcJarmResponseMissingException] instead of being parsed: its plain
-  /// parameters are unsigned, so accepting them would undo what JARM is for.
-  /// An [OidcAuthorizeRedirect.parsed] response is refused the same way, since
-  /// a platform without a key store cannot have verified one.
+  /// asked for. When it is a JARM mode (see [isJarmResponseMode]), the
+  /// response must be a JARM response at the location that mode pins (see
+  /// [OidcEndpoints.parseAuthorizeResponse]), otherwise
+  /// [OidcJarmResponseMissingException] is thrown: plain parameters are
+  /// unsigned, so accepting them would undo what JARM is for. An
+  /// [OidcAuthorizeRedirect.parsed] response is refused the same way, since a
+  /// platform without a key store cannot have verified one.
+  ///
+  /// [jarmExpiryTolerance] is the clock-skew leeway allowed on the JWT's
+  /// `exp`.
   Future<OidcAuthorizeResponse> resolve({
     JsonWebKeyStore? keyStore,
     List<String>? allowedAlgorithms,
     String? expectedAudience,
     http.Client? client,
     String? requestedResponseMode,
+    Duration jarmExpiryTolerance = Duration.zero,
   });
 
   /// Whether [responseMode] asks for a JARM response: `jwt`, `query.jwt`,
@@ -105,16 +110,6 @@ final class OidcAuthorizeRedirectUri extends OidcAuthorizeRedirect {
   /// Called once after the parse, see [OidcAuthorizeRedirectProcessed].
   final OidcAuthorizeRedirectProcessed? onProcessed;
 
-  /// Whether the redirect carries a JARM `response` parameter, in its query
-  /// or its fragment. Nothing in the JWT is read or trusted here.
-  bool get carriesJarmResponse =>
-      responseUri.queryParameters.containsKey(
-        OidcConstants_AuthParameters.response,
-      ) ||
-      Uri(
-        query: responseUri.fragment,
-      ).queryParameters.containsKey(OidcConstants_AuthParameters.response);
-
   @override
   Future<OidcAuthorizeResponse> resolve({
     JsonWebKeyStore? keyStore,
@@ -122,15 +117,10 @@ final class OidcAuthorizeRedirectUri extends OidcAuthorizeRedirect {
     String? expectedAudience,
     http.Client? client,
     String? requestedResponseMode,
+    Duration jarmExpiryTolerance = Duration.zero,
   }) async {
     final OidcAuthorizeResponse response;
     try {
-      if (OidcAuthorizeRedirect.isJarmResponseMode(requestedResponseMode) &&
-          !carriesJarmResponse) {
-        throw OidcJarmResponseMissingException(
-          requestedResponseMode: requestedResponseMode!,
-        );
-      }
       response = await OidcEndpoints.parseAuthorizeResponse(
         responseUri: responseUri,
         responseMode: responseMode,
@@ -139,6 +129,8 @@ final class OidcAuthorizeRedirectUri extends OidcAuthorizeRedirect {
         allowedAlgorithms: allowedAlgorithms,
         expectedAudience: expectedAudience,
         client: client,
+        requestedResponseMode: requestedResponseMode,
+        jarmExpiryTolerance: jarmExpiryTolerance,
       );
     } on Object catch (e) {
       _notify(e);
@@ -177,6 +169,7 @@ final class OidcAuthorizeRedirectParsed extends OidcAuthorizeRedirect {
     String? expectedAudience,
     http.Client? client,
     String? requestedResponseMode,
+    Duration jarmExpiryTolerance = Duration.zero,
   }) async {
     if (OidcAuthorizeRedirect.isJarmResponseMode(requestedResponseMode)) {
       throw OidcJarmResponseMissingException(
