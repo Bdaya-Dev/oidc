@@ -1419,6 +1419,46 @@ void main() {
         await manager.dispose();
       },
     );
+
+    test(
+      'with offline auth on, an authorization error keeps the user',
+      () async {
+        final monitor = StreamController<OidcMonitorSessionResult>.broadcast();
+        final failed = Completer<void>();
+        final manager = _make(
+          client: MockClient((req) async => http.Response('{}', 404)),
+          metadata: sessionMetadata(),
+          monitorStream: monitor.stream,
+          settings: OidcUserManagerSettings(
+            redirectUri: Uri.parse('com.example.app://cb'),
+            supportOfflineAuth: true,
+            sessionManagementSettings: const OidcSessionManagementSettings(
+              enabled: true,
+            ),
+            userInfoSettings: const OidcUserInfoSettings(
+              sendUserInfoRequest: false,
+            ),
+          ),
+          onAuthorize: (request) async {
+            try {
+              return await loginRequired(request);
+            } finally {
+              failed.complete();
+            }
+          },
+        );
+        await manager.init();
+        final seeded = await _seedUser(sessionState: 'sess-1');
+
+        await seedAndReportChange(manager, monitor, seeded);
+
+        await failed.future.timeout(const Duration(seconds: 5));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(manager.currentUser, same(seeded));
+        await monitor.close();
+        await manager.dispose();
+      },
+    );
   });
 
   group('createUserFromToken issuer-swap guard', () {
