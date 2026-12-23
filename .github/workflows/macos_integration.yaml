@@ -35,16 +35,15 @@ env:
   CFT_SHA256: "5e17989f49537c43cc79c976d395f59fdae24d3e5c819922fd7ead662d9ad743"
   CFT_DEVTOOLS_PORT: "9333"
 
-defaults:
-  run:
-    shell: bash -leo pipefail {0}
-
 jobs:
   macos:
     runs-on: ${{ fromJSON(inputs.runs_on) }}
     timeout-minutes: 60
     defaults:
       run:
+        # Non-login (`bash --noprofile --norc -eo pipefail`): on the
+        # self-hosted Mac a login shell would source the owner's profile.
+        shell: bash
         working-directory: packages/oidc/example
     steps:
       - name: Checkout Code
