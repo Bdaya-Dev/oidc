@@ -174,6 +174,19 @@ void main() {
       expect(web.window.localStorage.getItem(rawKey), isNull);
     });
 
+    test('before init() the default store has no secure backend, so it '
+        'throws instead of using flutter_secure_storage', () async {
+      web.window.localStorage.setItem(rawKey, secret);
+      final store = OidcDefaultStore(sharedPreferencesAsync: prefs);
+      // flutter_secure_storage only obfuscates on web.
+      expect(store.secureStorage, isNull);
+      await expectLater(
+        store.get(tokens, key: 'access_token'),
+        throwsA(isA<OidcException>()),
+      );
+      expect(web.window.localStorage.getItem(rawKey), secret);
+    });
+
     test('reading a 2.x plaintext token while encryption is unavailable '
         'throws and keeps the plaintext', () async {
       // What a 2.x store left in localStorage.

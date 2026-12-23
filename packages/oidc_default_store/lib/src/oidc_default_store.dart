@@ -113,7 +113,13 @@ class OidcDefaultStore implements OidcStore {
     OidcDefaultStoreWebSessionManagementLocation webSessionManagementLocation =
         OidcDefaultStoreWebSessionManagementLocation.sessionStorage,
   }) : this._(
-         secureStorage: secureStorageInstance ?? createHardenedSecureStorage(),
+         // On web, flutter_secure_storage only obfuscates, so the default
+         // store has no secure backend until init() sets up the encrypted
+         // OidcWebStore. Creating one here would let an operation that runs
+         // before init() use it.
+         secureStorage:
+             secureStorageInstance ??
+             (kIsWeb ? null : createHardenedSecureStorage()),
          explicitSecureStorage: secureStorageInstance != null,
          sharedPreferencesAsync: sharedPreferencesAsync,
          storagePrefix: storagePrefix,
@@ -302,8 +308,9 @@ class OidcDefaultStore implements OidcStore {
   }
 
   /// Thrown when a strict store has neither secure storage nor the encrypted
-  /// web store. [init] already refuses that state; this covers operations
-  /// that run before [init].
+  /// web store. [init] refuses that state. On web the default constructor
+  /// has no secure backend until [init] creates the encrypted store, so this
+  /// is what an operation that runs before [init] gets there.
   OidcException _noSecureBackend() => const OidcException(
     'OidcDefaultStore: neither a FlutterSecureStorage nor an encrypted web '
     'store is available, so secure tokens cannot be stored without writing '

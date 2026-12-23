@@ -517,25 +517,33 @@ void main() {
     test(
       'a failed operation does not block the next one on the same key',
       () async {
-        final secure = _FlakySecureStorage(failWrite: true);
+        final secure = _FlakySecureStorage(failRead: true);
         final store = OidcDefaultStore(
           secureStorageInstance: secure,
           sharedPreferencesAsync: prefs,
         );
         await store.init();
+        // The second read queues behind the first, which fails. If the queue
+        // only moved on after a success, the second would never finish.
+        final first = store.get(tokens, key: 'k');
+        final second = store.get(tokens, key: 'k');
+        await expectLater(first, throwsA(isA<OidcException>()));
         await expectLater(
-          store.set(tokens, key: 'k', value: 'v'),
+          second.timeout(const Duration(seconds: 5)),
           throwsA(isA<OidcException>()),
         );
-        expect(await store.get(tokens, key: 'k'), isNull);
       },
     );
 
     test('operations on different keys do not wait for each other', () async {
+      final held = Completer<void>();
       final release = Completer<void>();
       final secure = _FlakySecureStorage(
         onWrite: () async {
-          if (!release.isCompleted) await release.future;
+          if (!release.isCompleted) {
+            held.complete();
+            await release.future;
+          }
         },
       );
       final store = OidcDefaultStore(
@@ -544,8 +552,14 @@ void main() {
       );
       await store.init();
       final blocked = store.set(tokens, key: 'a', value: '1');
-      // Reading another key finishes while the write to 'a' is held.
-      expect(await store.get(tokens, key: 'b'), isNull);
+      // The write to 'a' is inside its queue slot and held there.
+      await held.future;
+      // Reading another key still finishes; one queue for every key would
+      // leave it waiting behind 'a'.
+      expect(
+        await store.get(tokens, key: 'b').timeout(const Duration(seconds: 5)),
+        isNull,
+      );
       release.complete();
       await blocked;
     });
