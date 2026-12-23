@@ -120,11 +120,15 @@ mixin OidcDesktop on OidcPlatform {
       logger.warning(
         'Failed to launch the $logRequestDesc request url: $uri',
       );
-      await _abandonFlow(listener, responseUriFuture, logRequestDesc);
-      throw OidcBrowserLaunchException(
-        message:
-            'The browser could not be opened for the $logRequestDesc request.',
-      );
+      // Some launchers report false after the browser did open, so a redirect
+      // or a cancel that already ended the flow keeps its result.
+      if (listener.cancel()) {
+        await _awaitReleased(responseUriFuture, logRequestDesc);
+        throw OidcBrowserLaunchException(
+          message: 'The browser could not be opened for the $logRequestDesc '
+              'request.',
+        );
+      }
     }
     // wait for a response from the server listener.
     final Uri? responseUri;
@@ -164,13 +168,23 @@ mixin OidcDesktop on OidcPlatform {
     Future<Uri?> responseUriFuture,
     String logRequestDesc,
   ) async {
+    listener.cancel();
+    await _awaitReleased(responseUriFuture, logRequestDesc);
+  }
+
+  /// Waits until the flow's listener is released. The flow's own error (such
+  /// as a timeout that fired during a slow launch) is logged, never thrown, so
+  /// it can't replace the error the caller is about to raise.
+  Future<void> _awaitReleased(
+    Future<Uri?> responseUriFuture,
+    String logRequestDesc,
+  ) async {
     try {
-      listener.cancel();
       await responseUriFuture;
     } on Object catch (e, st) {
-      logger.warning(
-        'Could not close the loopback listener of the $logRequestDesc '
-        'request.',
+      logger.info(
+        'The $logRequestDesc flow had already ended with an error when its '
+        'browser launch failed.',
         e,
         st,
       );

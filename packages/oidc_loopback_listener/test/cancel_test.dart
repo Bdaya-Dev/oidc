@@ -71,6 +71,36 @@ void main() {
       },
     );
 
+    test('returns false once the flow has ended with its redirect', () async {
+      final port = await _freePort();
+      final l = OidcLoopbackListener(port: port, state: 'A');
+      final c = Completer<HttpServer>();
+      final f = l.listenForSingleResponse(serverCompleter: c);
+      await c.future;
+      await http.get(Uri.parse('http://127.0.0.1:$port/?code=c&state=A'));
+
+      expect((await f)!.queryParameters['code'], 'c');
+      expect(l.cancel(), isFalse);
+    });
+
+    test('one instance running two flows: cancel reaches the newest and '
+        'stays reachable after the older one ends', () async {
+      final l = OidcLoopbackListener();
+      final cA = Completer<HttpServer>();
+      final cB = Completer<HttpServer>();
+      final a = l.listenForSingleResponse(serverCompleter: cA);
+      final b = l.listenForSingleResponse(serverCompleter: cB);
+      final portA = (await cA.future).port;
+      await cB.future;
+
+      await http.get(Uri.parse('http://127.0.0.1:$portA/?code=a'));
+      expect((await a)!.queryParameters['code'], 'a');
+
+      // The older flow ending must not unregister the newer one.
+      expect(l.cancel(), isTrue);
+      expect(await b, isNull);
+    });
+
     test('frees the port when it was the last flow', () async {
       final port = await _freePort();
       final l = OidcLoopbackListener(port: port, state: 'A');

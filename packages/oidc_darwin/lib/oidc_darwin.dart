@@ -380,11 +380,16 @@ class OidcDarwin extends OidcPlatform {
       debugPrint(
         'oidc_darwin: failed to launch the $logRequestDesc request url: $uri',
       );
-      await _abandonLoopbackFlow(listener, responseUriFuture, logRequestDesc);
-      throw OidcBrowserLaunchException(
-        message:
-            'The browser could not be opened for the $logRequestDesc request.',
-      );
+      // Some launchers report false after the browser did open, so a redirect
+      // or a cancel that already ended the flow keeps its result.
+      if (listener.cancel()) {
+        await _awaitReleased(responseUriFuture, logRequestDesc);
+        throw OidcBrowserLaunchException(
+          message:
+              'The browser could not be opened for the $logRequestDesc '
+              'request.',
+        );
+      }
     }
     // Wait for a response from the loopback listener.
     final Uri? responseUri;
@@ -403,21 +408,31 @@ class OidcDarwin extends OidcPlatform {
     return responseUri;
   }
 
-  /// Stops the flow [listener] started and waits until its socket is released.
-  /// Only that flow is touched, never a newer one from the same owner. A failure here is logged, so it can never replace the error
-  /// the caller is about to raise.
+  /// Stops the flow [listener] started and waits until its socket is
+  /// released. Only that flow is touched, never a newer one from the same
+  /// owner.
   Future<void> _abandonLoopbackFlow(
     OidcLoopbackListener listener,
     Future<Uri?> responseUriFuture,
     String logRequestDesc,
   ) async {
+    listener.cancel();
+    await _awaitReleased(responseUriFuture, logRequestDesc);
+  }
+
+  /// Waits until the flow's listener is released. The flow's own error (such
+  /// as a timeout that fired during a slow launch) is logged, never thrown, so
+  /// it can't replace the error the caller is about to raise.
+  Future<void> _awaitReleased(
+    Future<Uri?> responseUriFuture,
+    String logRequestDesc,
+  ) async {
     try {
-      listener.cancel();
       await responseUriFuture;
     } on Object catch (e) {
       debugPrint(
-        'oidc_darwin: could not close the loopback listener of the '
-        '$logRequestDesc request: $e',
+        'oidc_darwin: the $logRequestDesc flow had already ended with an '
+        'error when its browser launch failed: $e',
       );
     }
   }

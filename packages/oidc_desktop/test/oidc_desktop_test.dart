@@ -305,12 +305,86 @@ void main() {
         await launchedCount(2);
         gate.complete(false);
 
-        expect(await a, isA<OidcBrowserLaunchException>());
+        // A was replaced by the retry, so it ends the way a replaced flow does.
+        expect(await a, isNull);
         await redirect(launched[1], 'code-b');
         expect(
           await b.timeout(const Duration(seconds: 10)),
           isA<OidcAuthorizeResponse>().having((r) => r.code, 'code', 'code-b'),
         );
+      });
+
+      group('a launch that reports false after the flow already ended', () {
+        late MockDesktopImpl oidc;
+
+        /// Starts a flow whose launcher waits on [gate], then reports false.
+        Future<
+            ({
+              Future<Object?> outcome,
+              List<Uri> launched,
+              Completer<bool> gate,
+            })> startGated() async {
+          final port = await freePort();
+          final gate = Completer<bool>();
+          final launched = <Uri>[];
+          oidc = MockDesktopImpl(
+            launchUrl: (uri) {
+              launched.add(uri);
+              return gate.future;
+            },
+          );
+          final outcome = oidc
+              .getAuthorizationResponse(
+                metadata,
+                request(port, 's1'),
+                const OidcPlatformSpecificOptions(),
+                prep('m1'),
+              )
+              .then<Object?>((r) => r, onError: (Object e) => e);
+          while (launched.isEmpty) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          return (outcome: outcome, launched: launched, gate: gate);
+        }
+
+        test('a redirect that arrived first is still returned', () async {
+          final f = await startGated();
+          await redirect(f.launched.single, 'code-early');
+          // The flow has fully ended once its port can be bound again.
+          final redirectPort = Uri.parse(
+            f.launched.single.queryParameters['redirect_uri']!,
+          ).port;
+          for (;;) {
+            try {
+              final probe = await ServerSocket.bind(
+                InternetAddress.loopbackIPv4,
+                redirectPort,
+              );
+              await probe.close();
+              break;
+            } on SocketException {
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+            }
+          }
+          f.gate.complete(false);
+
+          expect(
+            await f.outcome,
+            isA<OidcAuthorizeResponse>().having(
+              (r) => r.code,
+              'code',
+              'code-early',
+            ),
+          );
+        });
+
+        test('a cancel that came first still returns null', () async {
+          final f = await startGated();
+          await oidc.cancelInteraction('m1');
+          f.gate.complete(false);
+
+          expect(await f.outcome, isNull);
+        });
       });
 
       test('cancelAllInteractions ends every flow and frees the port',

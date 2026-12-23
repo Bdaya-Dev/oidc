@@ -181,10 +181,21 @@ class OidcLoopbackListener {
   ///
   /// Its future completes with `null`, and the server closes when it was the
   /// last flow on it. Unlike [cancelOwner] this never touches another flow, not
-  /// even a newer one from the same [ownerId] that replaced this one. Does
-  /// nothing when no flow is pending.
-  void cancel() {
-    _flowOf[this]?.settle(null);
+  /// even a newer one from the same [ownerId] that replaced this one.
+  ///
+  /// Returns whether this call ended a pending flow. It returns `false` when
+  /// there is nothing to cancel, or when the flow had already ended (a
+  /// redirect arrived, it timed out, or it was cancelled), so its result stands.
+  ///
+  /// Use one instance per flow. When one instance starts a second flow, this
+  /// reaches only the most recent one.
+  bool cancel() {
+    final flow = _flowOf[this];
+    if (flow == null || flow.settled) {
+      return false;
+    }
+    flow.settle(null);
+    return true;
   }
 
   /// Cancels every pending flow started with [ownerId] in this isolate.
