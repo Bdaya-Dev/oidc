@@ -1,5 +1,7 @@
 # oidc_platform_interface
 
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
+
 The common platform interface for [`oidc`](https://pub.dev/packages/oidc). App developers don't use this package. It matters if you write or maintain a platform implementation of `oidc`.
 
 It contains:
