@@ -326,6 +326,11 @@ class OidcNativeOptionsAndroid implements OidcPlatformOptionsMarker {
   /// or unattended environments where no user interaction can complete the
   /// flow. AppAuth-Android had implicit timeout behavior; this makes it
   /// explicit.
+  ///
+  /// A Custom Tab that the user minimized into a floating window and then
+  /// closed from there may not be detected: Chrome reports that only to users
+  /// who allow usage reporting. Without a timeout such a flow waits until the
+  /// next sign-in call from the same owner replaces it.
   final int? flowTimeoutSeconds;
 
   Map<String, dynamic> toJson() => _$OidcNativeOptionsAndroidToJson(this);
@@ -460,6 +465,11 @@ class OidcNativeOptionsApple implements OidcPlatformOptionsMarker {
   /// [OidcAppleNavigationMode.loopbackSystemBrowser] flow. When null (default),
   /// `oidc_darwin` falls back to `package:url_launcher`.
   ///
+  /// Returning `false` means the browser could not be opened: the sign-in
+  /// fails at once with an `OidcBrowserLaunchException` instead of waiting for
+  /// a redirect or `flowTimeoutSeconds`. A thrown error is rethrown as it is,
+  /// after the loopback listener is closed and its port freed.
+  ///
   /// Mirrors [OidcPlatformSpecificOptions_Native.launchUrl]; excluded from JSON
   /// since it is a Dart-only callback that never crosses the native boundary.
   @JsonKey(includeFromJson: false, includeToJson: false)
@@ -492,6 +502,13 @@ class OidcPlatformSpecificOptions_Native {
   /// What to return if a different path is used.
   final String? notFoundResponse;
 
+  /// Replaces the browser launcher (`package:url_launcher`), mainly for tests.
+  ///
+  /// Return `true` once the URL is opened. Returning `false` means the browser
+  /// could not be opened: the sign-in fails at once with an
+  /// `OidcBrowserLaunchException` instead of waiting for a redirect or
+  /// `flowTimeoutSeconds`. A thrown error is rethrown as it is, after the
+  /// loopback listener is closed and its port freed.
   @JsonKey(includeFromJson: false, includeToJson: false)
   final Future<bool> Function(Uri url)? launchUrl;
 

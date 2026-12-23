@@ -152,6 +152,12 @@ jobs:
       - name: "[Verify step] Artifact scrubber self-test"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py
+      # Breaks the scrubber on purpose, one behavior at a time, and requires
+      # the self-test above to fail for each break: a test that cannot fail
+      # protects nothing.
+      - name: "[Verify step] Artifact scrubber mutation check"
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: python3 tool/ci/mutation_check_scrub.py
       - name: "[Verify step] CI tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: dart test tool/ci
@@ -245,6 +251,15 @@ jobs:
             echo "chrome PR-scope attempt $attempt exited rc=$rc; retrying" || true
           done
           exit 1
+      # dart2js compiles `<<` to a 32-bit JS shift, so integer math in
+      # oidc_core can behave differently in the browser than on the VM (the
+      # PR-scope step above covers oidc_web_core only, and unit_wasm uses
+      # 64-bit ints). One small, pure suite keeps this cheap.
+      - name: "[Verify step] Test oidc_core retry delay [Chrome, dart2js, PR scope]"
+        if: ${{ github.event_name == 'pull_request' }}
+        timeout-minutes: 8
+        working-directory: packages/oidc_core
+        run: timeout --foreground -k 10 300 dart test --suite-load-timeout 4m --platform chrome --chain-stack-traces test/offline_retry_delay_test.dart
       # Push scope: full multi-package sweep (all web-tested Dart packages
       # except jose_plus/oidc_cli -- see test:web:single's packageFilters).
       # timeout-minutes is the backstop of last resort -- a browser wedge
@@ -523,9 +538,29 @@ jobs:
           flutter-version: ""
       - run: |
           echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
+      # The script runs `flutter test -v` and stops the run when no suite has
+      # started 180s after it began (normally about 25s): in job 158229948300
+      # Chrome never loaded the test runner's page and the step waited out its
+      # 10 minutes with no output. The verbose log, the JSON report and, on a
+      # stall, a snapshot of the Chrome processes go to build/test-reports.
       - name: "[Verify step] Test oidc_web [Chrome]"
         timeout-minutes: 10
         run: melos run test:oidc_web:chrome:ci
+      - name: "[Security] Scrub secrets before: Upload oidc_web Chrome diagnostics"
+        id: scrub_web_chrome
+        if: failure()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc_web/build/test-reports
+      - name: Upload oidc_web Chrome diagnostics
+        if: failure() && steps.scrub_web_chrome.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: oidc-web-chrome-${{ matrix.sdk }}-diagnostics
+          path: packages/oidc_web/build/test-reports
+          if-no-files-found: warn
 
   # dart2wasm leg. Every other web job compiles tests with dart2js, which
   # hides wasm-only breakage: a conditional import on a legacy
@@ -593,10 +628,37 @@ jobs:
           for pkg in oidc_default_store oidc oidc_web; do
             echo "::group::$pkg"
             # run_tallied.sh: `flutter test` exits 0 when killed; see the macos job.
+            # A suite normally starts within 15s; see the oidc_web Chrome job
+            # for the stall the 180s first-suite bound and the logs are for.
             (cd "packages/$pkg" && bash "$GITHUB_WORKSPACE/packages/oidc/example/tool/run_tallied.sh" \
-              json 1 build/test-reports/wasm.json -- flutter test --platform chrome --wasm)
+              json 1 build/test-reports/wasm.json \
+              --first-suite-timeout 180 \
+              --output-log build/test-reports/wasm-flutter-verbose.log \
+              --stall-snapshot build/test-reports/wasm-chrome-processes.txt \
+              --stall-pattern chrome \
+              -- flutter test --platform chrome --wasm -v)
             echo "::endgroup::"
           done
+      - name: "[Security] Scrub secrets before: Upload wasm Chrome diagnostics"
+        id: scrub_wasm_chrome
+        if: failure()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc_default_store/build/test-reports
+            packages/oidc/build/test-reports
+            packages/oidc_web/build/test-reports
+      - name: Upload wasm Chrome diagnostics
+        if: failure() && steps.scrub_wasm_chrome.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: wasm-chrome-${{ matrix.sdk }}-diagnostics
+          path: |
+            packages/oidc_default_store/build/test-reports
+            packages/oidc/build/test-reports
+            packages/oidc_web/build/test-reports
+          if-no-files-found: warn
 
   # Flutter-package unit tests + the example's own unit tests (the latter is
   # test signal only, not part of CI's coverage upload -- unchanged from the
@@ -818,6 +880,16 @@ jobs:
         # relocated ANDROID_SDK_HOME, and the AVD never finishes booting.
         target: [google_apis]
         include:
+          # 3 GB for the API 33 legs too. At the default 2 GB the guest swaps
+          # hard under the conformance plans (1.03 of 1.51 GB swap in use) and
+          # sits at its min watermark, and then adbd's 64 KiB vsock send (an
+          # order-4 kmalloc on 5.15) fails even with free order-4 blocks
+          # around: "page allocation failure: order:4" from
+          # virtio_transport_alloc_pkt in adbd, then "write failed" and the
+          # device dropped (hybrid, run 51301971242). See the guest tuning
+          # below for the mechanism.
+          - api-level: 33
+            ram: 3072M
           # Android 15 (API 35). The basic shard holds the lifecycle scenarios
           # (cancel, dismiss and the queued hand-over), which depend on how the
           # system treats background activity starts and Custom Tab relaunches.
@@ -1291,6 +1363,7 @@ jobs:
         if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/patrol-android.log
@@ -1709,6 +1782,7 @@ jobs:
         if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             ${{ runner.temp }}/simlog/*.log.gz
@@ -1986,6 +2060,7 @@ jobs:
         if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/patrol-web.log
@@ -2007,6 +2082,7 @@ jobs:
         id: scrub_6
         uses: ./.github/actions/scrub_artifacts
         with:
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/coverage/web-coverage.info
@@ -2145,6 +2221,7 @@ jobs:
         id: scrub_9
         uses: ./.github/actions/scrub_artifacts
         with:
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/client-logs/final.zip
