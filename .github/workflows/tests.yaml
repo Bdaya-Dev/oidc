@@ -854,6 +854,16 @@ jobs:
         # relocated ANDROID_SDK_HOME, and the AVD never finishes booting.
         target: [google_apis]
         include:
+          # 3 GB for the API 33 legs too. At the default 2 GB the guest swaps
+          # hard under the conformance plans (1.03 of 1.51 GB swap in use) and
+          # sits at its min watermark, and then adbd's 64 KiB vsock send (an
+          # order-4 kmalloc on 5.15) fails even with free order-4 blocks
+          # around: "page allocation failure: order:4" from
+          # virtio_transport_alloc_pkt in adbd, then "write failed" and the
+          # device dropped (hybrid, run 51301971242). See the guest tuning
+          # below for the mechanism.
+          - api-level: 33
+            ram: 3072M
           # Android 15 (API 35). The basic shard holds the lifecycle scenarios
           # (cancel, dismiss and the queued hand-over), which depend on how the
           # system treats background activity starts and Custom Tab relaunches.
@@ -1116,7 +1126,9 @@ jobs:
           # and still makes one order-5 allocation per 64 KiB packet, so moving
           # up does not help yet; drop this block once an image's kernel has
           # the change. Until then, proactive compaction and a bigger free
-          # reserve keep those blocks available.
+          # reserve keep those blocks available. The reserve is 4% of guest RAM
+          # (never below the kernel's own default), so a small guest is not
+          # over-reserved.
           # Polled by wall clock (90 s) because adbd may still be restarting
           # from `adb root`. Output goes to files, not a pipe, so a hung adb
           # child that outlives `timeout` cannot hold the read open.
@@ -1124,22 +1136,27 @@ jobs:
           tune_err="$RUNNER_TEMP/guest-vm-tune.err"
           : > "$tune_err"
           tuned=""
+          guest_min_free=""
           deadline=$((SECONDS + 90))
           while [ "$SECONDS" -lt "$deadline" ]; do
             : > "$tune_out"
-            if timeout -k 2 20 adb -s "$EMU_ID" shell 'echo 100 > /proc/sys/vm/compaction_proactiveness && echo 131072 > /proc/sys/vm/min_free_kbytes && echo 1 > /proc/sys/vm/compact_memory && cat /proc/sys/vm/compaction_proactiveness /proc/sys/vm/min_free_kbytes' > "$tune_out" 2> "$tune_err" < /dev/null; then
+            # The guest prints "<wanted min_free_kbytes> <proactiveness> <min_free_kbytes>".
+            if timeout -k 2 20 adb -s "$EMU_ID" shell 'mt=0; while read -r k v rest; do if [ "$k" = MemTotal: ]; then mt=$v; fi; done < /proc/meminfo; want=$(( mt * 4 / 100 / 1024 * 1024 )); cur=$(cat /proc/sys/vm/min_free_kbytes); if [ "$want" -lt "$cur" ]; then want=$cur; fi; [ "$mt" -gt 0 ] && echo 100 > /proc/sys/vm/compaction_proactiveness && echo "$want" > /proc/sys/vm/min_free_kbytes && echo 1 > /proc/sys/vm/compact_memory && echo "$want $(cat /proc/sys/vm/compaction_proactiveness) $(cat /proc/sys/vm/min_free_kbytes)"' > "$tune_out" 2> "$tune_err" < /dev/null; then
               tuned="$(tr -d '\r' < "$tune_out" | tr '\n' ' ')"
-              if [ "$tuned" = "100 131072 " ]; then
+              if read -r want proact minfree rest <<< "$tuned" \
+                && [ "$proact" = 100 ] && [ -n "$want" ] && [ "$minfree" = "$want" ] \
+                && [ -z "${want//[0-9]/}" ]; then
+                guest_min_free="$want"
                 break
               fi
             fi
             sleep 2
           done
-          if [ "$tuned" != "100 131072 " ]; then
+          if [ -z "$guest_min_free" ]; then
             echo "::error::could not tune guest memory compaction within 90s (read back '$tuned', last adb stderr: '$(tr '\n' ' ' < "$tune_err")'); the adb transport would drop under fragmentation"
             exit 1
           fi
-          echo "guest vm: compaction_proactiveness=100 min_free_kbytes=131072"
+          echo "guest vm: compaction_proactiveness=100 min_free_kbytes=$guest_min_free"
           if ! timeout -k 2 10 adb -s "$EMU_ID" shell 'uname -r; cat /proc/buddyinfo' < /dev/null; then
             echo "::warning::could not read the guest kernel version and buddyinfo (diagnostic only)"
           fi
@@ -1214,7 +1231,7 @@ jobs:
           # patrol status below already fails the run.
           if timeout -k 2 10 adb -s "$EMU_ID" shell 'cat /proc/sys/vm/compaction_proactiveness /proc/sys/vm/min_free_kbytes' > "$tune_out" 2> "$tune_err" < /dev/null; then
             held="$(tr -d '\r' < "$tune_out" | tr '\n' ' ')"
-            if [ "$held" != "100 131072 " ]; then
+            if [ "$held" != "100 $guest_min_free " ]; then
               echo "::error::guest memory tuning did not hold through the tests (read back '$held')"
               exit 1
             fi
