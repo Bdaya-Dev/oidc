@@ -201,6 +201,9 @@ class OidcEndpoints {
       extraTokenHeaders: input.extraTokenHeaders,
       managerId: input.managerId,
       maxAge: input.maxAge,
+      responseMode: input
+          .extraParameters?[OidcConstants_AuthParameters.responseMode]
+          ?.toString(),
     );
     //store the state
     if (store != null) {
@@ -314,6 +317,9 @@ class OidcEndpoints {
       extraTokenParams: null,
       extraTokenHeaders: null,
       maxAge: input.maxAge,
+      responseMode: input
+          .extraParameters?[OidcConstants_AuthParameters.responseMode]
+          ?.toString(),
     );
     if (store != null) {
       //store the state

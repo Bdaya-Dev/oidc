@@ -1,8 +1,7 @@
 import 'package:http/http.dart' as http;
 import 'package:jose_plus/jose.dart';
 import 'package:logging/logging.dart';
-import 'package:oidc_core/src/endpoints/authorize/resp.dart';
-import 'package:oidc_core/src/endpoints/facade.dart';
+import 'package:oidc_core/oidc_core.dart';
 
 final _logger = Logger('Oidc.OidcAuthorizeRedirect');
 
@@ -55,12 +54,33 @@ sealed class OidcAuthorizeRedirect {
   /// key arguments and parses exactly as it did on the platform.
   ///
   /// For [OidcAuthorizeRedirect.parsed] the response is returned as it is.
+  ///
+  /// [requestedResponseMode] is the `response_mode` the authorization request
+  /// asked for. When it is a JARM mode (see [isJarmResponseMode]), a redirect
+  /// that carries no `response` JWT throws
+  /// [OidcJarmResponseMissingException] instead of being parsed: its plain
+  /// parameters are unsigned, so accepting them would undo what JARM is for.
+  /// An [OidcAuthorizeRedirect.parsed] response is refused the same way, since
+  /// a platform without a key store cannot have verified one.
   Future<OidcAuthorizeResponse> resolve({
     JsonWebKeyStore? keyStore,
     List<String>? allowedAlgorithms,
     String? expectedAudience,
     http.Client? client,
+    String? requestedResponseMode,
   });
+
+  /// Whether [responseMode] asks for a JARM response: `jwt`, `query.jwt`,
+  /// `fragment.jwt` or `form_post.jwt`.
+  static bool isJarmResponseMode(String? responseMode) =>
+      responseMode != null && _jarmResponseModes.contains(responseMode);
+
+  static const _jarmResponseModes = {
+    'jwt',
+    'query.jwt',
+    'fragment.jwt',
+    'form_post.jwt',
+  };
 }
 
 /// See [OidcAuthorizeRedirect.uri].
@@ -85,15 +105,32 @@ final class OidcAuthorizeRedirectUri extends OidcAuthorizeRedirect {
   /// Called once after the parse, see [OidcAuthorizeRedirectProcessed].
   final OidcAuthorizeRedirectProcessed? onProcessed;
 
+  /// Whether the redirect carries a JARM `response` parameter, in its query
+  /// or its fragment. Nothing in the JWT is read or trusted here.
+  bool get carriesJarmResponse =>
+      responseUri.queryParameters.containsKey(
+        OidcConstants_AuthParameters.response,
+      ) ||
+      Uri(
+        query: responseUri.fragment,
+      ).queryParameters.containsKey(OidcConstants_AuthParameters.response);
+
   @override
   Future<OidcAuthorizeResponse> resolve({
     JsonWebKeyStore? keyStore,
     List<String>? allowedAlgorithms,
     String? expectedAudience,
     http.Client? client,
+    String? requestedResponseMode,
   }) async {
     final OidcAuthorizeResponse response;
     try {
+      if (OidcAuthorizeRedirect.isJarmResponseMode(requestedResponseMode) &&
+          !carriesJarmResponse) {
+        throw OidcJarmResponseMissingException(
+          requestedResponseMode: requestedResponseMode!,
+        );
+      }
       response = await OidcEndpoints.parseAuthorizeResponse(
         responseUri: responseUri,
         responseMode: responseMode,
@@ -139,5 +176,18 @@ final class OidcAuthorizeRedirectParsed extends OidcAuthorizeRedirect {
     List<String>? allowedAlgorithms,
     String? expectedAudience,
     http.Client? client,
-  }) async => response;
+    String? requestedResponseMode,
+  }) async {
+    if (OidcAuthorizeRedirect.isJarmResponseMode(requestedResponseMode)) {
+      throw OidcJarmResponseMissingException(
+        requestedResponseMode: requestedResponseMode!,
+        message:
+            'The authorization request asked for a JARM response but the '
+            'platform returned an already parsed response, which it cannot '
+            'have verified; override getAuthorizationRedirect to support '
+            'JARM.',
+      );
+    }
+    return response;
+  }
 }

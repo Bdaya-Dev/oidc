@@ -784,9 +784,13 @@ abstract class OidcUserManagerBase {
   /// against the provider keys. This is the one place an interactive
   /// authorization response is parsed; [loadStateResult] uses the same key
   /// arguments for a stored one.
+  ///
+  /// When [request] asked for a JARM `response_mode`, a redirect without a
+  /// `response` JWT is refused (see [OidcJarmResponseMissingException]).
   Future<OidcAuthorizeResponse?> _resolveAuthorizeRedirect(
     OidcAuthorizeRedirect? redirect,
     OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
   ) async {
     if (redirect == null) {
       return null;
@@ -797,6 +801,9 @@ abstract class OidcUserManagerBase {
         allowedAlgorithms: metadata.idTokenSigningAlgValuesSupported,
         expectedAudience: clientCredentials.clientId,
         client: requestClient,
+        requestedResponseMode: request
+            .toMap()[OidcConstants_AuthParameters.responseMode]
+            ?.toString(),
       );
     } on OidcException {
       rethrow;
@@ -1216,7 +1223,11 @@ abstract class OidcUserManagerBase {
             request.options,
             request.preparationResult,
           );
-          return _resolveAuthorizeRedirect(redirect, request.metadata);
+          return _resolveAuthorizeRedirect(
+            redirect,
+            request.metadata,
+            request.request,
+          );
         },
         request: OidcAuthorizationHookRequest(
           metadata: metadata,
@@ -5801,6 +5812,19 @@ abstract class OidcUserManagerBase {
         case OidcAuthorizeState():
           final OidcAuthorizeResponse resp;
           try {
+            // A request that asked for JARM is held to it here too: a stored
+            // redirect without a `response` JWT is refused unparsed.
+            final requestedResponseMode = stateData.responseMode;
+            if (OidcAuthorizeRedirect.isJarmResponseMode(
+                  requestedResponseMode,
+                ) &&
+                !OidcAuthorizeRedirectUri(
+                  stateResponseUrl,
+                ).carriesJarmResponse) {
+              throw OidcJarmResponseMissingException(
+                requestedResponseMode: requestedResponseMode!,
+              );
+            }
             resp = await OidcEndpoints.parseAuthorizeResponse(
               responseUri: stateResponseUrl,
               // Enables JARM: a signed `response` JWT is verified against the

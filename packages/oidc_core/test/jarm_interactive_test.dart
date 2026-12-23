@@ -556,6 +556,186 @@ void main() {
     });
   });
 
+  group('a request that asked for JARM (downgrade)', () {
+    Uri plain(OidcAuthorizeRequest request, [Map<String, String>? extra]) =>
+        Uri.parse('com.example.app://cb').replace(
+          queryParameters: {
+            'code': 'plain-code',
+            'state': request.state,
+            ...?extra,
+          },
+        );
+
+    for (final mode in ['jwt', 'query.jwt', 'fragment.jwt', 'form_post.jwt']) {
+      test(
+        'response_mode=$mode refuses a redirect without a response JWT',
+        () async {
+          final seen = <Object?>[];
+          final m = await rawManager(
+            (request) async => OidcAuthorizeRedirect.uri(
+              plain(request),
+              onProcessed: seen.add,
+            ),
+          );
+          await expectLater(
+            m.loginAuthorizationCodeFlow(
+              extraParameters: {'response_mode': mode},
+            ),
+            throwsA(
+              isA<OidcJarmResponseMissingException>()
+                  .having((e) => e.requestedResponseMode, 'mode', mode)
+                  .having((e) => e.code, 'code', 'jarm_response_missing'),
+            ),
+          );
+          expect(op.tokenRequests, isEmpty);
+          expect(m.currentUser, isNull);
+          expect(seen.single, isA<OidcJarmResponseMissingException>());
+        },
+      );
+    }
+
+    test('refuses a plain error redirect too', () async {
+      final m = await rawManager(
+        (request) async => OidcAuthorizeRedirect.uri(
+          Uri.parse('com.example.app://cb').replace(
+            queryParameters: {'error': 'access_denied', 'state': request.state},
+          ),
+        ),
+      );
+      await expectLater(
+        m.loginAuthorizationCodeFlow(extraParameters: {'response_mode': 'jwt'}),
+        throwsA(isA<OidcJarmResponseMissingException>()),
+      );
+    });
+
+    test('accepts a response JWT delivered in the fragment', () async {
+      final m = await rawManager(
+        (request) async => OidcAuthorizeRedirect.uri(
+          Uri.parse(
+            'com.example.app://cb',
+          ).replace(fragment: 'response=${_sign(_jarmClaims(request))}'),
+        ),
+      );
+      final user = await m.loginAuthorizationCodeFlow(
+        extraParameters: {'response_mode': 'fragment.jwt'},
+      );
+      expect(user, isNotNull);
+      expect(op.tokenRequests.single.bodyFields['code'], 'jarm-code');
+    });
+
+    test('accepts a verified JARM response', () async {
+      final m = await rawManager(
+        (request) async => OidcAuthorizeRedirect.uri(
+          _jarmRedirect(_sign(_jarmClaims(request))),
+        ),
+      );
+      final user = await m.loginAuthorizationCodeFlow(
+        extraParameters: {'response_mode': 'query.jwt'},
+      );
+      expect(user, isNotNull);
+      expect(op.tokenRequests.single.bodyFields['code'], 'jarm-code');
+    });
+
+    for (final mode in ['query', 'fragment', 'form_post']) {
+      test(
+        'a non-JARM response_mode=$mode still takes a plain redirect',
+        () async {
+          final m = await rawManager(
+            (request) async => OidcAuthorizeRedirect.uri(plain(request)),
+          );
+          final user = await m.loginAuthorizationCodeFlow(
+            extraParameters: {'response_mode': mode},
+          );
+          expect(user, isNotNull);
+          expect(op.tokenRequests.single.bodyFields['code'], 'plain-code');
+        },
+      );
+    }
+
+    test(
+      'a legacy (already parsed) response is refused for a JARM request',
+      () async {
+        final m = _LegacyManager(
+          store: store,
+          httpClient: op.client,
+          onAuthorize: (request) {
+            op.nonce = request.nonce;
+            return OidcEndpoints.parseAuthorizeResponse(
+              responseUri: plain(request),
+            );
+          },
+        );
+        await m.init();
+        addTearDown(m.dispose);
+        await expectLater(
+          m.loginAuthorizationCodeFlow(
+            extraParameters: {'response_mode': 'jwt'},
+          ),
+          throwsA(isA<OidcJarmResponseMissingException>()),
+        );
+        expect(op.tokenRequests, isEmpty);
+      },
+    );
+
+    group('a stored redirect resumed by init()', () {
+      /// Starts a flow that asks for [mode], stores [redirectFor] as the
+      /// response (as redirect.html does for a same-page flow) and returns
+      /// a fresh manager to resume it, plus the state key.
+      Future<(_RawManager, String)> stored(
+        String? mode,
+        Uri Function(OidcAuthorizeRequest request) redirectFor,
+      ) async {
+        late String state;
+        final first = await rawManager((request) async {
+          state = request.state!;
+          await store.setStateResponseData(
+            state: state,
+            stateData: redirectFor(request).toString(),
+          );
+          return null;
+        });
+        await first.loginAuthorizationCodeFlow(
+          extraParameters: {'response_mode': ?mode},
+        );
+        final second = _RawManager(
+          store: store,
+          httpClient: op.client,
+          onRedirect: (_) async => null,
+        );
+        addTearDown(second.dispose);
+        return (second, state);
+      }
+
+      test('refuses a plain response and removes it with its state', () async {
+        final (m, state) = await stored('jwt', plain);
+        await expectLater(
+          m.init(),
+          throwsA(isA<OidcJarmResponseMissingException>()),
+        );
+        expect(op.tokenRequests, isEmpty);
+        expect(await store.getStateResponseData(state), isNull);
+        expect(await store.getStateData(state), isNull);
+      });
+
+      test('accepts a verified JARM response', () async {
+        final (m, _) = await stored(
+          'jwt',
+          (request) => _jarmRedirect(_sign(_jarmClaims(request))),
+        );
+        await m.init();
+        expect(op.tokenRequests.single.bodyFields['code'], 'jarm-code');
+        expect(m.currentUser, isNotNull);
+      });
+
+      test('a non-JARM request still takes a plain response', () async {
+        final (m, _) = await stored(null, plain);
+        await m.init();
+        expect(op.tokenRequests.single.bodyFields['code'], 'plain-code');
+        expect(m.currentUser, isNotNull);
+      });
+    });
+  });
+
   group('OidcAuthorizeRedirect.resolve', () {
     final request = OidcAuthorizeRequest(
       responseType: const ['code'],
