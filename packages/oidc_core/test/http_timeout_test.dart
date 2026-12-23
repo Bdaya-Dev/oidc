@@ -30,6 +30,7 @@ class _M extends OidcUserManagerBase {
     required super.discoveryDocument,
     super.httpClient,
     super.keyStore,
+    this.onAuthorize,
   });
 
   _M.lazy({
@@ -38,7 +39,12 @@ class _M extends OidcUserManagerBase {
     required super.store,
     required super.settings,
     super.httpClient,
-  }) : super.lazy();
+  }) : onAuthorize = null,
+       super.lazy();
+
+  /// Called instead of opening a browser; the result is the flow's result.
+  final Future<OidcAuthorizeResponse?> Function(OidcAuthorizeRequest)?
+  onAuthorize;
 
   void seed(OidcUser user) => userSubject.add(user);
 
@@ -53,7 +59,7 @@ class _M extends OidcUserManagerBase {
     OidcAuthorizeRequest request,
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
-  ) async => null;
+  ) async => onAuthorize?.call(request);
 
   @override
   Future<OidcEndSessionResponse?> getEndSessionResponse(
@@ -554,6 +560,106 @@ void main() {
       expect(resp.code, 'c1');
       expect(client.paths, contains('/jwks'));
     });
+
+    test(
+      'JARM without a client keeps the loader of the calling zone',
+      () async {
+        final outer = _OpClient();
+        final resp = await JsonWebKeySetLoader.runZoned(
+          () => OidcEndpoints.parseAuthorizeResponse(
+            responseUri: jarmUri(),
+            keyStore: JsonWebKeyStore()
+              ..addKeySetUrl(Uri.parse('https://jwks.invalid/jwks')),
+            allowedAlgorithms: const ['RS256'],
+            expectedAudience: 'client-1',
+          ),
+          loader: DefaultJsonWebKeySetLoader(httpClient: outer),
+        );
+        expect(resp.code, 'c1');
+        expect(outer.paths, contains('/jwks'));
+      },
+    );
+
+    test(
+      'manager: a stored JARM response resumed by init() fetches JWKS through '
+      'the manager client',
+      () async {
+        // The jwks_uri host never resolves, so a JWKS fetch that bypasses the
+        // manager's client fails the JARM check and no code is exchanged.
+        final metadata = OidcProviderMetadata.fromJson({
+          ..._opMetadata().src,
+          'jwks_uri': 'https://jwks.invalid/jwks',
+        });
+        final store = OidcMemoryStore();
+        final client = _OpClient();
+        _M build({
+          Future<OidcAuthorizeResponse?> Function(OidcAuthorizeRequest)?
+          onAuthorize,
+        }) => _M(
+          discoveryDocument: metadata,
+          clientCredentials: clientAuth,
+          store: store,
+          httpClient: client,
+          settings: _settings(),
+          onAuthorize: onAuthorize,
+        );
+
+        // The first manager stores its authorize state and, standing in for
+        // a redirect that arrives after the app went away, a JARM response.
+        final first = build(
+          onAuthorize: (request) async {
+            await store.setStateResponseData(
+              state: request.state!,
+              stateData: Uri.parse('com.example.app://cb')
+                  .replace(
+                    queryParameters: {
+                      OidcConstants_AuthParameters.response:
+                          (JsonWebSignatureBuilder()
+                                ..jsonContent = {
+                                  'iss': _issuer,
+                                  'aud': 'client-1',
+                                  'exp':
+                                      clock.now().millisecondsSinceEpoch ~/
+                                          1000 +
+                                      300,
+                                  'code': 'jarm-code',
+                                  'state': request.state,
+                                }
+                                ..addRecipient(
+                                  _signingKey,
+                                  algorithm: 'RS256',
+                                ))
+                              .build()
+                              .toCompactSerialization(),
+                    },
+                  )
+                  .toString(),
+            );
+            return null;
+          },
+        );
+        await first.init();
+        expect(await first.loginAuthorizationCodeFlow(), isNull);
+        await first.dispose();
+        client.paths.clear();
+
+        // A fresh manager resumes it. Whatever happens to the id_token later,
+        // the code exchange only happens once the JARM signature verified,
+        // and that needs the JWKS from the manager's client.
+        final second = build();
+        try {
+          await second.init();
+        } on Object {
+          // The test id_token carries no nonce; only the request order
+          // matters here.
+        }
+        expect(client.paths, contains('/token'));
+        expect(
+          client.paths.indexOf('/jwks'),
+          lessThan(client.paths.indexOf('/token')),
+        );
+      },
+    );
 
     test('JARM: a stalled JWKS GET times out', () async {
       final server = await _StallServer.start();

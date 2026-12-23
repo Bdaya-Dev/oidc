@@ -836,16 +836,17 @@ class OidcEndpoints {
 
   /// Runs [verify] with the JWKS fetches it triggers going through [client],
   /// so they use the same client (proxy, mTLS, timeout) as the manager's other
-  /// requests. With no [client], jose_plus's default loader is used.
+  /// requests. With no [client], [verify] runs as it is, so whatever loader
+  /// the caller's zone already set (or jose_plus's default) stays in effect.
   static Future<T> _withJwksClient<T>(
     http.Client? client,
     Future<T> Function() verify,
-  ) => JsonWebKeySetLoader.runZoned(
-    verify,
-    loader: client == null
-        ? null
-        : DefaultJsonWebKeySetLoader(httpClient: client),
-  );
+  ) => client == null
+      ? verify()
+      : JsonWebKeySetLoader.runZoned(
+          verify,
+          loader: DefaultJsonWebKeySetLoader(httpClient: client),
+        );
 
   /// Verifies a JARM `response` JWT and returns its claims (the authorization
   /// response parameters). When [keyStore] is null the JWT is parsed
