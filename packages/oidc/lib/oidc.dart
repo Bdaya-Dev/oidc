@@ -1,7 +1,3 @@
-// The library doc comment links to classes this library exports. dartdoc
-// resolves those links; the analyzer only sees imported names.
-// ignore_for_file: comment_references
-
 /// An OpenID Connect and OAuth 2.0 client for Flutter apps on Android, iOS,
 /// macOS, Windows, Linux and the web.
 ///
@@ -36,6 +32,9 @@
 /// Each platform needs some setup (redirect URIs, manifest entries, a
 /// redirect page on the web). See
 /// https://bdaya-dev.github.io/oidc/oidc-getting-started/.
+///
+/// @docImport 'package:oidc_core/oidc_core.dart';
+/// @docImport 'src/_exports.dart';
 library;
 
 // import 'package:oidc_platform_interface/oidc_platform_interface.dart';

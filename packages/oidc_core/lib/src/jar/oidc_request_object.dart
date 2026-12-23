@@ -9,6 +9,8 @@ import 'package:jose_plus/jose.dart';
 ///
 /// The [signingKey] is a key associated with the client (RFC 9101 §6.1); for a
 /// confidential client this can be the same key used for `private_key_jwt`.
+///
+/// {@category Configuration}
 class OidcRequestObjectSettings {
   ///
   const OidcRequestObjectSettings({

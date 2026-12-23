@@ -1,7 +1,3 @@
-// The library doc comment links to classes this library exports. dartdoc
-// resolves those links; the analyzer only sees imported names.
-// ignore_for_file: comment_references
-
 /// The pure Dart core of an OpenID Connect and OAuth 2.0 relying party.
 ///
 /// It holds the protocol logic that doesn't depend on a platform:
@@ -25,6 +21,8 @@
 /// subclassing [OidcUserManagerBase].
 ///
 /// Guides: https://bdaya-dev.github.io/oidc/oidc_core/
+///
+/// @docImport 'src/_exports.dart';
 library;
 
 export 'src/_exports.dart';

@@ -8,8 +8,8 @@ import 'package:oidc_core/oidc_core.dart';
 ///
 /// It covers errors returned by the identity provider ([errorResponse] is set,
 /// see [OidcException.serverError]), transport and parsing failures
-/// ([internalException] holds the cause), and validation failures such as a
-/// rejected ID token. Subclasses such as
+/// ([internalException] holds the cause), and validation failures, such as a
+/// token response without an id_token. Subclasses such as
 /// [OidcInteractionRequiredException] mark failures that need a specific
 /// reaction.
 ///
