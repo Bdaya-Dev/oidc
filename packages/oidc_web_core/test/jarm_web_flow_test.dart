@@ -185,6 +185,38 @@ void main() {
       await expectLater(_verify(redirect), throwsA(isA<OidcException>()));
     });
 
+    // A forged JWT claiming the victim's state in the query, next to a JWT
+    // the OP signed for another flow in the fragment. The listener routes it
+    // to the victim; whichever location the mode reads, it is refused.
+    for (final mode in ['fragment.jwt', 'jwt', 'query.jwt']) {
+      test('response_mode=$mode: a forged query JWT next to a signed fragment '
+          'JWT of another flow is refused', () async {
+        final channel = 'jarm-decoy-$mode';
+        final future = core.getAuthorizationRedirect(
+          metadata,
+          request('st-victim', responseMode: mode),
+          _hidden(channel),
+          const {},
+        );
+        await Future<void>.delayed(Duration.zero);
+        final forged = _withPayload(
+          _sign(_jarmClaims('st-a', code: 'forged-code')),
+          _jarmClaims('st-victim', code: 'forged-code'),
+        );
+        final signedForA = _sign(_jarmClaims('st-a', code: 'a-code'));
+        _post(
+          channel,
+          'https://app.example.com/cb?response=$forged#response=$signedForA',
+        );
+        final redirect = await future.timeout(const Duration(seconds: 8));
+        expect(redirect, isNotNull, reason: 'routed by the forged state');
+        await expectLater(
+          _verify(redirect!, requestedResponseMode: mode),
+          throwsA(isA<OidcException>()),
+        );
+      });
+    }
+
     test('a verified state that differs from the lookup key is refused', () {
       // Signed for st-b, but matched to the flow of st-a.
       final redirect = OidcAuthorizeRedirect.uri(

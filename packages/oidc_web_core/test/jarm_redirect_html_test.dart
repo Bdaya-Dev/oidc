@@ -79,6 +79,31 @@ void main() {
     });
   }
 
+  test('with a JWT present, its state is the key, not a plain state next to '
+      'it (the same order as lookupState)', () async {
+    addTearDown(() {
+      _forget('plain-key');
+      _forget('jwt-key');
+    });
+    final jwt = _jwtWithState('jwt-key');
+    String? stored;
+    for (var attempt = 0; attempt < 3 && stored == null; attempt++) {
+      for (final key in ['plain-key', 'jwt-key']) {
+        web.window.localStorage.setItem(
+          'oidc.state.$key',
+          jsonEncode({'options': <String, Object?>{}}),
+        );
+      }
+      _loadRedirectPage('?state=plain-key&response=$jwt');
+      stored = await _awaitStoredResponse('jwt-key');
+    }
+    expect(stored, isNotNull);
+    expect(
+      web.window.localStorage.getItem('oidc.response.state.plain-key'),
+      isNull,
+    );
+  });
+
   test('stores nothing when the JWT state has no stored flow', () async {
     addTearDown(() {
       _forget('known');
