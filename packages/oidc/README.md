@@ -5,6 +5,7 @@
 [![codecov][coverage_badge]][coverage_link]
 [![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
 [![License: MIT][license_badge]][license_link]
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
 
 An [OpenID Connect relying party][spec_link] for Flutter: sign users in with the system browser, keep their session, and refresh tokens for you. Version 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the OpenID Connect™ protocol ([listing](https://openid.net/developers/certified-openid-connect-implementations/)). Newer versions aren't certified, but CI runs every change through the OpenID conformance suite.
 

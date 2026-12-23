@@ -4,6 +4,7 @@
 [![License: MIT][license_badge]][license_link]
 [![codecov][coverage_badge]][coverage_link]
 [![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
 
 The pure Dart core of an [OpenID Connect relying party][spec_link]. It maps the OIDC and OAuth 2.0 specs to Dart classes and holds the logic that does not depend on a platform.
 

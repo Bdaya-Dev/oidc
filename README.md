@@ -4,6 +4,7 @@
 [![codecov](https://codecov.io/github/Bdaya-Dev/oidc/graph/badge.svg?token=HSEDM6I7TH)](https://codecov.io/github/Bdaya-Dev/oidc)
 [![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
 [![License: MIT][license_badge]][license_link]
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
 
 This repository holds `oidc`, an OpenID Connect and OAuth 2.0 client for Dart and Flutter, along with the packages it is built from. It runs on Android, iOS, macOS, Windows, Linux and the web.
 
@@ -70,7 +71,7 @@ Maintained forks of four upstream packages. `oidc_core` uses `jose_plus` to vali
 
 ## Contributing and security
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) to set up the workspace and run the tests. To report a vulnerability, follow [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) to set up the workspace and run the tests. To report a vulnerability, follow [SECURITY.md](SECURITY.md). Everyone who takes part in the project follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Code coverage
 
