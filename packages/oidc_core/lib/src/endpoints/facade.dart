@@ -1,12 +1,11 @@
 import 'dart:convert';
-import 'dart:math';
 
 import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:jose_plus/jose.dart';
-import 'package:nonce/nonce.dart';
 import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_core/src/utils/nonce.dart';
 import 'package:uuid/uuid.dart';
 
 const _authorizationHeaderKey = 'Authorization';
@@ -183,7 +182,7 @@ class OidcEndpoints {
           OidcConstants_AuthorizeRequest_CodeChallengeMethod.s256;
     }
 
-    final nonce = Nonce.generate(32, Random.secure());
+    final nonce = oidcGenerateNonce();
     final bytes = utf8.encode(nonce);
     final hashedNonce = sha256.convert(bytes).toString();
 
@@ -300,7 +299,7 @@ class OidcEndpoints {
     OidcStore? store,
   }) async {
     //
-    final nonce = Nonce.generate(32, Random.secure());
+    final nonce = oidcGenerateNonce();
     final stateData = OidcAuthorizeState(
       id: const Uuid().v4(),
       createdAt: clock.now(),

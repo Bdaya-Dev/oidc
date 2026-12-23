@@ -19,7 +19,6 @@ dependencies:
   json_annotation: ^4.12.0
   uuid: "^4.0.0"
   meta: ^1.16.0
-  nonce: ^1.2.0
   logging: ^1.2.0
   clock: ^1.1.1
   copy_with_extension: ^18.0.1
