@@ -45,7 +45,7 @@ import io.flutter.embedding.android.FlutterFragmentActivity
 class MainActivity : FlutterFragmentActivity()
 ```
 
-With a plain `FlutterActivity` login still works. The plugin opens a Custom Tab and the redirect arrives through `OidcRedirectActivity`, but without Auth Tab's process-death resilience.
+With a plain `FlutterActivity` login still works. The plugin opens a Custom Tab and the redirect arrives through `OidcRedirectActivity` instead.
 
 ## How the redirect is captured
 
@@ -53,10 +53,10 @@ Two paths run side by side, and whichever fires first wins:
 
 | Browser | Capture path |
 | --- | --- |
-| Chrome 137+ with a `ComponentActivity` host | Auth Tab's Activity Result API, which survives process death |
+| Chrome 137+ with a `ComponentActivity` host | Auth Tab's Activity Result API, which survives a configuration change such as a rotation |
 | Any other browser or host | The `OidcRedirectActivity` intent-filter, delivered in memory |
 
-On the intent-filter path, if Android kills your app's process while the browser is open, the login can't resume and the user has to retry.
+If Android kills your app's process while the browser is open, the sign-in isn't resumed on either path for now. The result is dropped when the app comes back, and the user has to sign in again.
 
 ## Limits
 
