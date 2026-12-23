@@ -97,14 +97,20 @@ typedef OidcOfflineRefreshRetryDelayCallback =
 /// Default threshold for emitting repeat refresh failure warnings.
 
 /// The default retry delay function with exponential backoff.
-/// Returns delays of: 30s, 1m, 2m, 4m, 5m (capped at 5 minutes).
+/// Returns delays of: 30s, 1m, 2m, 4m, 5m (capped at 5 minutes), and stays at
+/// 5 minutes for any number of further failures.
 Duration defaultOfflineRefreshRetryDelay(int consecutiveFailures) {
-  // Exponential backoff: 30s, 1m, 2m, 4m, 5m (capped)
   const baseDelay = Duration(seconds: 30);
-  final exponentialDelay = baseDelay * (1 << (consecutiveFailures - 1));
   const maxDelay = Duration(minutes: 5);
-
-  return exponentialDelay > maxDelay ? maxDelay : exponentialDelay;
+  // Double the base delay once per failure after the first, stopping as soon
+  // as the cap is reached. Computing `baseDelay * (1 << (n - 1))` first and
+  // capping afterwards overflows: the product turns negative at 40 failures
+  // and zero at 58, and a delay that small retries at once.
+  var delay = baseDelay;
+  for (var i = 1; i < consecutiveFailures && delay < maxDelay; i++) {
+    delay *= 2;
+  }
+  return delay > maxDelay ? maxDelay : delay;
 }
 
 /// Controls whether the authorization-code login flow uses RFC 9126 Pushed
@@ -456,6 +462,13 @@ class OidcUserManagerSettings {
   /// - 5th+ failure: 5 minutes (capped)
   ///
   /// This helps reduce battery usage and server load during extended outages.
+  ///
+  /// The manager keeps a single retry scheduled at a time, and raises any
+  /// delay shorter than 1 second to 1 second. While the retry waits,
+  /// [OidcUserManagerBase.getAccessToken] returns the cached token without a
+  /// request until it expires, and after that tries the server at most once
+  /// every 30 seconds. A custom callback may be called with large failure
+  /// counts during a long outage, so it should return a capped delay.
   final OidcOfflineRefreshRetryDelayCallback offlineRefreshRetryDelay;
 
   /// The number of consecutive refresh failures before emitting a warning.
