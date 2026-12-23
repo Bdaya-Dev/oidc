@@ -97,14 +97,20 @@ typedef OidcOfflineRefreshRetryDelayCallback =
 /// Default threshold for emitting repeat refresh failure warnings.
 
 /// The default retry delay function with exponential backoff.
-/// Returns delays of: 30s, 1m, 2m, 4m, 5m (capped at 5 minutes).
+/// Returns delays of: 30s, 1m, 2m, 4m, 5m (capped at 5 minutes), and stays at
+/// 5 minutes for any number of further failures.
 Duration defaultOfflineRefreshRetryDelay(int consecutiveFailures) {
-  // Exponential backoff: 30s, 1m, 2m, 4m, 5m (capped)
   const baseDelay = Duration(seconds: 30);
-  final exponentialDelay = baseDelay * (1 << (consecutiveFailures - 1));
   const maxDelay = Duration(minutes: 5);
-
-  return exponentialDelay > maxDelay ? maxDelay : exponentialDelay;
+  // Double the base delay once per failure after the first, stopping as soon
+  // as the cap is reached. Computing `baseDelay * (1 << (n - 1))` first and
+  // capping afterwards overflows: the product turns negative at 40 failures
+  // and zero at 58, and a delay that small retries at once.
+  var delay = baseDelay;
+  for (var i = 1; i < consecutiveFailures && delay < maxDelay; i++) {
+    delay *= 2;
+  }
+  return delay > maxDelay ? maxDelay : delay;
 }
 
 /// Controls whether the authorization-code login flow uses RFC 9126 Pushed
@@ -181,7 +187,40 @@ class OidcUserManagerSettings {
     this.extraRevocationHeaders,
     this.useMtlsEndpointAliases = false,
     this.dynamicClientRegistration,
+    this.interactiveFlowMode = OidcInteractiveFlowMode.queue,
+    this.interactiveFlowMaxWait,
+    this.allowVisiblePromptNoneOnNative = false,
+    this.httpTimeout,
   });
+
+  /// The longest the manager waits for one HTTP request (headers and body)
+  /// before giving up on it.
+  ///
+  /// Applies to every request the manager sends: discovery, JWKS, token,
+  /// UserInfo, revocation, pushed authorization requests, dynamic client
+  /// registration and the other back-channel calls. A request that takes
+  /// longer fails with [OidcHttpTimeoutException], which names the method and
+  /// the URL; callers that wrap it (for example `init()` failing to fetch the
+  /// discovery document) keep it as the cause.
+  ///
+  /// Without an `httpClient`, each request uses its own client, which is
+  /// closed when the timeout hits, so the request is cancelled. With your own
+  /// `httpClient`, the timeout still applies: the request is sent as an
+  /// aborting request and aborted when the timeout hits. package:http's
+  /// `IOClient` and `BrowserClient` support that and cancel the request; a
+  /// client that does not support aborting may keep the request running,
+  /// although the manager has stopped waiting for it. The manager never closes
+  /// your client.
+  ///
+  /// Keep it generous (tens of seconds, not a few). A timeout only stops the
+  /// manager waiting; the server may still have processed the request. A
+  /// refresh-token POST that times out after the server rotated the refresh
+  /// token leaves the manager with the old one, and the next refresh then
+  /// fails with `invalid_grant`, which requires the user to sign in again.
+  ///
+  /// Defaults to `null`: no timeout, so a request can wait as long as the
+  /// platform's network stack allows.
+  final Duration? httpTimeout;
 
   /// The default scopes
   static const defaultScopes = ['openid'];
@@ -423,6 +462,13 @@ class OidcUserManagerSettings {
   /// - 5th+ failure: 5 minutes (capped)
   ///
   /// This helps reduce battery usage and server load during extended outages.
+  ///
+  /// The manager keeps a single retry scheduled at a time, and raises any
+  /// delay shorter than 1 second to 1 second. While the retry waits,
+  /// [OidcUserManagerBase.getAccessToken] returns the cached token without a
+  /// request until it expires, and after that tries the server at most once
+  /// every 30 seconds. A custom callback may be called with large failure
+  /// counts during a long outage, so it should return a capped delay.
   final OidcOfflineRefreshRetryDelayCallback offlineRefreshRetryDelay;
 
   /// The number of consecutive refresh failures before emitting a warning.
@@ -581,6 +627,44 @@ class OidcUserManagerSettings {
 
   /// platform-specific options.
   final OidcPlatformSpecificOptions? options;
+
+  /// What this manager's interactive browser flows do when another manager's
+  /// flow holds the native browser. Defaults to
+  /// [OidcInteractiveFlowMode.queue]: wait in line.
+  ///
+  /// Applies to the native browser flows of Android, iOS and macOS
+  /// (`ASWebAuthenticationSession`). A second flow from the SAME manager
+  /// always replaces the first one, whose call then returns `null`.
+  final OidcInteractiveFlowMode interactiveFlowMode;
+
+  /// How long an interactive browser flow waits for another manager's flow to
+  /// end before it fails with [OidcInteractionInProgressException]. Only used
+  /// in [OidcInteractiveFlowMode.queue] mode.
+  ///
+  /// `null` (the default) waits for as long as it takes: the other flow ends
+  /// when its user finishes, closes the browser, or its `flowTimeoutSeconds`
+  /// expires. Cancel a waiting flow with `cancelInteraction()`.
+  ///
+  /// The limit only covers the time spent in the queue. Once a flow is
+  /// promoted it no longer applies, so on Android a promoted flow still waits
+  /// for the app to return to the foreground.
+  final Duration? interactiveFlowMaxWait;
+
+  /// Whether [OidcUserManagerBase.signInSilent] may fall back to a VISIBLE
+  /// `prompt=none` authorization request on a non-web platform when there is
+  /// no refresh token. Defaults to `false`.
+  ///
+  /// On the web, `prompt=none` runs in a hidden iframe. Android, iOS, macOS
+  /// and desktop have no hidden equivalent: the request opens a Custom Tab, an
+  /// authentication sheet (with the iOS "wants to use ... to sign in" alert)
+  /// or a browser window, and some providers reject `prompt=none` from native
+  /// clients outright. With this `false`, `signInSilent()` opens nothing there
+  /// and throws [OidcSilentSignInUnavailableException]. Set it to `true` only
+  /// if you accept that the user sees a browser briefly, for example to
+  /// detect an existing desktop browser session on first launch.
+  ///
+  /// The web is not affected.
+  final bool allowVisiblePromptNoneOnNative;
 
   /// Customized hooks to modify the user manager behavior.
   final OidcUserManagerHooks? hooks;

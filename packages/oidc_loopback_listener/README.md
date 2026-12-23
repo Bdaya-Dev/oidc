@@ -1,65 +1,65 @@
-# Oidc Loopback Listener
+# oidc_loopback_listener
 
-[![openid certification](http://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/developers/certified-openid-connect-implementations/)
-
-[![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
-[![Powered by Mason](https://img.shields.io/endpoint?url=https%3A%2F%2Ftinyurl.com%2Fmason-badge)](https://github.com/felangel/mason)
+[![Pub Version][pub_badge]][pub_link]
 [![License: MIT][license_badge]][license_link]
+[![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
 
-A generic server that listens on loopback address for an authorization response.
+A small pure Dart HTTP server that waits on the loopback interface for one authorization response. Command-line tools and desktop apps use it as the redirect target when there is no web page or custom URL scheme to receive the redirect (RFC 8252 section 7.3).
 
-Make sure you read the [![Wiki](https://img.shields.io/badge/wiki-purple)](https://bdaya-dev.github.io/oidc/oidc_loopback_listener/) for extra information.
+You normally don't depend on this package directly. `oidc_desktop`, `oidc_darwin` and `oidc_cli` already use it. Install it if you are writing your own CLI or desktop integration.
 
-## Installation 💻
-
-**❗ In order to start using Oidc Loopback Listener you must have the [Dart SDK][dart_install_link] installed on your machine.**
-
-Add `oidc_loopback_listener` to your `pubspec.yaml`:
-
-```yaml
-dependencies:
-  oidc_loopback_listener:
-```
-
-Install it:
+## Install
 
 ```sh
-dart pub get
+dart pub add oidc_loopback_listener
 ```
 
----
+## Use it
 
-## Running Tests 🧪
+```dart
+import 'dart:async';
+import 'dart:io';
 
-To run all unit tests:
+import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
 
-```sh
-dart pub global activate coverage 1.2.0
-dart test --coverage=coverage
-dart pub global run coverage:format_coverage --lcov --in=coverage --out=coverage/lcov.info
+Future<void> main() async {
+  const listener = OidcLoopbackListener(
+    path: '/callback', // null accepts any path
+    port: 0, // 0 picks a free port
+  );
+
+  final serverCompleter = Completer<HttpServer>();
+  final responseFuture = listener.listenForSingleResponse(
+    serverCompleter: serverCompleter,
+    timeout: const Duration(minutes: 2),
+  );
+
+  // The port is only known once the server is bound.
+  final server = await serverCompleter.future;
+  final redirectUri = 'http://127.0.0.1:${server.port}/callback';
+  print('Send the user to the provider with redirect_uri=$redirectUri');
+
+  // Completes with the request URI (path and query string, no host).
+  final responseUri = await responseFuture;
+  print('Got $responseUri');
+}
 ```
 
-To view the generated coverage report you can use [lcov](https://github.com/linux-test-project/lcov).
+`listenForSingleResponse` answers one matching `GET` (or `POST`, for `response_mode=form_post`) request, closes the socket, and returns the request URI. If you set `timeout`, it throws a `TimeoutException` when nothing arrives in time.
 
-```sh
-# Generate Coverage Report
-genhtml coverage/lcov.info -o coverage/
+Set `captureFragment: true` if you use `response_mode=fragment`, which is the default for the `id_token` and `code id_token` response types. Browsers never send the fragment to a server, so the listener serves a short page that moves it into the query string and requests again. This only works when the client is a real browser.
 
-# Open Coverage Report
-open coverage/index.html
-```
+Pass the host of your redirect URI as `host`. Only loopback addresses are ever bound: a host such as `::` or a LAN address is ignored and the listener binds `127.0.0.1`. A flow that joins a fixed port with a family the server doesn't have yet adds it, and fails at once if it can't. For `localhost` the listener binds the port on both `127.0.0.1` and `::1` (and carries on with IPv4 alone if IPv6 is unavailable), so the browser connects whichever address it resolves the name to. For an IP literal such as `127.0.0.1` or `::1` it binds just that address. Without `host` it binds `127.0.0.1` only. RFC 8252 section 8.3 recommends the IP literal over `localhost` when you pick the redirect URI yourself, because it does not depend on name resolution.
 
-[dart_install_link]: https://dart.dev/get-dart
-[github_actions_link]: https://docs.github.com/en/actions/learn-github-actions
+You can also set the pages shown to the user with `successfulPageResponse`, `notFoundResponse` and `methodMismatchResponse`.
+
+## Learn more
+
+See the [docs page](https://bdaya-dev.github.io/oidc/oidc_loopback_listener/). For a complete flow built on this package, read the [CLI user manager in oidc_core](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_core/example/cli_user_manager.dart).
+
+[pub_badge]: https://img.shields.io/pub/v/oidc_loopback_listener
+[pub_link]: https://pub.dev/packages/oidc_loopback_listener
 [license_badge]: https://img.shields.io/badge/license-MIT-blue.svg
 [license_link]: https://opensource.org/licenses/MIT
-[logo_black]: https://raw.githubusercontent.com/VGVentures/very_good_brand/main/styles/README/vgv_logo_black.png#gh-light-mode-only
-[logo_white]: https://raw.githubusercontent.com/VGVentures/very_good_brand/main/styles/README/vgv_logo_white.png#gh-dark-mode-only
-[mason_link]: https://github.com/felangel/mason
 [very_good_analysis_badge]: https://img.shields.io/badge/style-very_good_analysis-B22C89.svg
 [very_good_analysis_link]: https://pub.dev/packages/very_good_analysis
-[very_good_coverage_link]: https://github.com/marketplace/actions/very-good-coverage
-[very_good_ventures_link]: https://verygood.ventures
-[very_good_ventures_link_light]: https://verygood.ventures#gh-light-mode-only
-[very_good_ventures_link_dark]: https://verygood.ventures#gh-dark-mode-only
-[very_good_workflows_link]: https://github.com/VeryGoodOpenSource/very_good_workflows

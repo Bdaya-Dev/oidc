@@ -54,7 +54,12 @@ class _M extends OidcUserManagerBase {
     required super.settings,
     super.httpClient,
     super.keyStore,
+    this.web = false,
   });
+
+  /// Whether this manager behaves like the web build (`prompt=none` runs in a
+  /// hidden iframe there) or a native/desktop one.
+  final bool web;
 
   void seed(OidcUser? user) => userSubject.add(user);
 
@@ -65,10 +70,10 @@ class _M extends OidcUserManagerBase {
 
   /// When set, [getAuthorizationResponse] throws this instead of returning
   /// `null` (models an OP answering the `prompt=none` request with an error).
-  Object? authorizeError;
+  Exception? authorizeError;
 
   @override
-  bool get isWeb => false;
+  bool get isWeb => web;
 
   @override
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
@@ -123,8 +128,11 @@ Future<_M> _build(
   http.Client client, {
   OidcDPoPSettings? dpop,
   OidcPlatformSpecificOptions? options,
+  bool web = false,
+  bool allowVisiblePromptNoneOnNative = false,
 }) async {
   final manager = _M(
+    web: web,
     discoveryDocument: _metadata(),
     clientCredentials: const OidcClientAuthentication.none(
       clientId: 'client-1',
@@ -137,6 +145,7 @@ Future<_M> _build(
       userInfoSettings: const OidcUserInfoSettings(sendUserInfoRequest: false),
       dpop: dpop,
       options: options,
+      allowVisiblePromptNoneOnNative: allowVisiblePromptNoneOnNative,
     ),
   );
   await manager.init();
@@ -725,10 +734,49 @@ void main() {
       );
     });
 
-    test('falls back to a hidden-iframe `prompt=none` authorization request '
-        'when there is no refresh token', () async {
+    test('on native/desktop with no refresh token it opens NO browser and '
+        'throws OidcSilentSignInUnavailableException', () async {
       final manager = await _build(
         MockClient((req) async => http.Response('{}', 404)),
+      );
+      manager.seed(await _user(refreshToken: null));
+
+      await expectLater(
+        manager.signInSilent(),
+        throwsA(
+          isA<OidcSilentSignInUnavailableException>()
+              // Existing `on OidcInteractionRequiredException` handlers keep
+              // starting an interactive login.
+              .having(
+                (e) => e,
+                'is interaction-required',
+                isA<OidcInteractionRequiredException>(),
+              )
+              .having((e) => e.errorResponse, 'OP error', isNull),
+        ),
+      );
+      expect(manager.authorizeCalls, isEmpty, reason: 'no browser is opened');
+    });
+
+    test('on native/desktop the visible prompt=none probe runs only when '
+        'allowVisiblePromptNoneOnNative opts in', () async {
+      final manager = await _build(
+        MockClient((req) async => http.Response('{}', 404)),
+        allowVisiblePromptNoneOnNative: true,
+      );
+      manager.seed(await _user(refreshToken: null));
+
+      await manager.signInSilent();
+
+      expect(manager.authorizeCalls, hasLength(1));
+      expect(manager.authorizeCalls.single.request.prompt, ['none']);
+    });
+
+    test('on web it falls back to a hidden-iframe `prompt=none` authorization '
+        'request when there is no refresh token', () async {
+      final manager = await _build(
+        MockClient((req) async => http.Response('{}', 404)),
+        web: true,
       );
       manager.seed(await _user(refreshToken: null));
 
@@ -757,6 +805,7 @@ void main() {
       final manager = await _build(
         MockClient((req) async => http.Response('{}', 404)),
         options: configured,
+        web: true,
       );
       manager.seed(await _user(refreshToken: null));
 
@@ -782,6 +831,7 @@ void main() {
         'request', () async {
       final manager = await _build(
         MockClient((req) async => http.Response('{}', 404)),
+        web: true,
       );
       manager.seed(await _user(refreshToken: null));
 
@@ -805,11 +855,13 @@ void main() {
           'OidcInteractionRequiredException', () async {
         final manager = await _build(
           MockClient((req) async => http.Response('{}', 404)),
+          web: true,
         );
-        manager.seed(await _user(refreshToken: null));
-        manager.authorizeError = OidcException.serverError(
-          errorResponse: OidcErrorResponse(src: const {}, error: code),
-        );
+        manager
+          ..seed(await _user(refreshToken: null))
+          ..authorizeError = OidcException.serverError(
+            errorResponse: OidcErrorResponse(src: const {}, error: code),
+          );
 
         await expectLater(
           manager.signInSilent(),
@@ -830,14 +882,16 @@ void main() {
         'interaction-required one', () async {
       final manager = await _build(
         MockClient((req) async => http.Response('{}', 404)),
+        web: true,
       );
-      manager.seed(await _user(refreshToken: null));
-      manager.authorizeError = OidcException.serverError(
-        errorResponse: const OidcErrorResponse(
-          src: {},
-          error: 'invalid_request',
-        ),
-      );
+      manager
+        ..seed(await _user(refreshToken: null))
+        ..authorizeError = const OidcException.serverError(
+          errorResponse: OidcErrorResponse(
+            src: {},
+            error: 'invalid_request',
+          ),
+        );
 
       await expectLater(
         manager.signInSilent(),

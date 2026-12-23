@@ -78,6 +78,19 @@ abstract class OidcPlatform extends PlatformInterface {
   /// support (web/desktop). Correlate events to a specific call via
   /// [OidcNativeBrowserEvent.flowId].
   Stream<OidcNativeBrowserEvent> nativeBrowserEvents() => const Stream.empty();
+
+  /// Cancels the running and queued interactive browser flows of [ownerId]
+  /// (an `OidcUserManager.interactionOwnerId`). Their calls complete with
+  /// `null`. Flows of other owners are not touched.
+  ///
+  /// A no-op on platforms without a native browser queue.
+  Future<void> cancelInteraction(String ownerId) async {}
+
+  /// Cancels every running and queued interactive browser flow, whoever
+  /// started it, and asks the native layer to close its browser session.
+  ///
+  /// A no-op on platforms without a native browser queue.
+  Future<void> cancelAllInteractions() async {}
 }
 
 /// an implementation of [OidcPlatform] that throws [UnimplementedError].

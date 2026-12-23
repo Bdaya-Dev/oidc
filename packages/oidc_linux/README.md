@@ -1,16 +1,20 @@
 # oidc_linux
 
-[![openid certification](http://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/developers/certified-openid-connect-implementations/)
+The Linux implementation of [`oidc`](https://pub.dev/packages/oidc). You normally depend on `oidc`, not on this package. It is endorsed, so Flutter adds it to your Linux build automatically.
 
-[![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
+It opens the authorization URL in the user's default browser and catches the redirect on a local HTTP listener bound to the loopback interface. The shared loopback logic lives in the internal `oidc_desktop` package, which this package pulls in for you. Windows works the same way through `oidc_windows`.
 
-The linux implementation of `package:oidc`.
+## Setup
 
-## Usage
+Use a loopback `redirect_uri` and register it with your OpenID Provider ([RFC 8252 section 7.3](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3)):
 
-This package is [endorsed][endorsed_link], which means you can simply use `oidc`
-normally. This package will be automatically included in your app when you do.
+- `http://127.0.0.1:0/callback` binds a free port at runtime and writes the real port into the request. Most providers that follow RFC 8252 accept any port on a registered `127.0.0.1` redirect.
+- `http://127.0.0.1:8080/callback` binds that exact port. Pick this if your provider needs the full URI registered. The flow fails if the port is already taken.
 
-[endorsed_link]: https://flutter.dev/docs/development/packages-and-plugins/developing-packages#endorsed-federated-plugin
-[very_good_analysis_badge]: https://img.shields.io/badge/style-very_good_analysis-B22C89.svg
-[very_good_analysis_link]: https://pub.dev/packages/very_good_analysis
+Prefer `127.0.0.1` over `localhost`: RFC 8252 section 8.3 recommends the literal address because it does not depend on name resolution. A `localhost` redirect also works, because the listener serves both `127.0.0.1` and `::1`.
+
+Desktop-specific options (`flowTimeoutSeconds`, `successfulPageResponse`, and others) go in `OidcPlatformSpecificOptions(linux: OidcPlatformSpecificOptions_Native(...))`.
+
+## Documentation
+
+See the [getting started guide](https://bdaya-dev.github.io/oidc/oidc-getting-started/) and the [`oidc` package](https://pub.dev/packages/oidc).

@@ -1,38 +1,45 @@
+# x509_plus
 
-[:heart: sponsor](https://github.com/sponsors/rbellens)
+A Dart library for parsing and working with X.509 certificates and certification requests.
 
-# x509
+`x509_plus` is a maintained fork of [`x509`](https://pub.dev/packages/x509) by Rik Bellens, kept in the [Bdaya-Dev/oidc](https://github.com/Bdaya-Dev/oidc/tree/main/packages/x509_plus) monorepo because [`jose_plus`](https://pub.dev/packages/jose_plus), and through it [`oidc`](https://pub.dev/packages/oidc), depend on it. The original BSD license and copyright notice are kept in [LICENSE](LICENSE). Thank you to the original author for the library this builds on.
 
-Dart library for parsing and working with X.509 certificates.
+If you are building an app that signs users in with OpenID Connect, depend on `oidc` instead. You don't need this package directly.
 
+## Install
 
-## Usage
+```sh
+dart pub add x509_plus
+```
 
-A simple usage example:
+Then import it:
 
 ```dart
 import 'package:x509_plus/x509.dart';
+```
+
+`package:x509_plus/x509_plus.dart` exports the same API.
+
+## Usage
+
+`parsePem` returns every object it finds in the PEM text:
+
+```dart
 import 'dart:io';
 
-void main() {
-  var cert = parsePem(new File('cert.pem').readAsStringSync());
+import 'package:x509_plus/x509.dart';
 
-  print(cert);
+void main() {
+  final objects = parsePem(File('cert.pem').readAsStringSync());
+
+  for (final object in objects) {
+    print(object);
+  }
 }
 ```
 
-## Features and bugs
+See [example/main.dart](example/main.dart) for parsing a certification request.
 
-Please file feature requests and bugs at the [issue tracker][tracker].
+## Issues
 
-[tracker]: https://github.com/appsup-dart/x509/issues
-
-
-
-## Sponsor
-
-Creating and maintaining this package takes a lot of time. If you like the result, please consider to [:heart: sponsor](https://github.com/sponsors/rbellens). 
-With your support, I will be able to further improve and support this project.
-Also, check out my other dart packages at [pub.dev](https://pub.dev/packages?q=publisher%3Aappsup.be).
-
-
+File bugs and feature requests on the [oidc issue tracker](https://github.com/Bdaya-Dev/oidc/issues). If a bug is in the original package too, say so and we will consider sending a fix upstream.

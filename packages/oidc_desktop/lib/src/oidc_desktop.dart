@@ -40,17 +40,25 @@ mixin OidcDesktop on OidcPlatform {
     required Map<String, dynamic> requestParameters,
     required String logRequestDesc,
     required Completer<Uri> actualRedirectUriCompleter,
+    String? ownerId,
   }) async {
     final platformOpts = getNativeOptions(options);
     final listener = OidcLoopbackListener(
       path: originalRedirectUri.path,
       port: originalRedirectUri.port,
+      // `localhost` is served on both IPv4 and IPv6; an IP literal on itself.
+      host: originalRedirectUri.host,
       successfulPageResponse: platformOpts.successfulPageResponse,
       methodMismatchResponse: platformOpts.methodMismatchResponse,
       notFoundResponse: platformOpts.notFoundResponse,
       // Only pay for the fragment relay when the response actually arrives in
       // one. A code flow answers on the first request as it always has.
       captureFragment: responseArrivesInFragment(requestParameters),
+      // Route redirects sharing a fixed port by the flow's own `state`.
+      state: requestParameters['state']?.toString(),
+      // A retry from the same manager replaces its own abandoned flow, on a
+      // fixed port and on port 0 alike.
+      ownerId: ownerId,
     );
     final serverCompleter = Completer<HttpServer>();
     final ts = platformOpts.flowTimeoutSeconds;
@@ -60,8 +68,23 @@ mixin OidcDesktop on OidcPlatform {
       serverCompleter: serverCompleter,
       timeout: timeout,
     );
+    // A failed bind fails this future too, before anyone awaits it. Observe it
+    // here so that is not reported as unhandled; later awaits still see it.
+    unawaited(responseUriFuture.then<void>((_) {}, onError: (_) {}));
     // wait until the server starts listening and we get a port.
-    final server = await serverCompleter.future;
+    final HttpServer server;
+    try {
+      server = await serverCompleter.future;
+    } on SocketException catch (e, st) {
+      final h = originalRedirectUri.host;
+      throw OidcException(
+        'Could not bind the loopback redirect listener on '
+        '${h.contains(':') ? '[$h]' : h}:'
+        '${originalRedirectUri.port}; is another app using that port?',
+        internalException: e,
+        internalStackTrace: st,
+      );
+    }
     if (server.port != originalRedirectUri.port) {
       //replace the port in the redirectUri with the actual port.
       originalRedirectUri = originalRedirectUri.replace(port: server.port);
@@ -98,9 +121,10 @@ mixin OidcDesktop on OidcPlatform {
         e,
         st,
       );
-      throw OidcException(
-        'The $logRequestDesc flow timed out after $ts seconds without '
-        'receiving a redirect on the loopback listener.',
+      throw OidcFlowTimeoutException(
+        message: 'The $logRequestDesc flow timed out after $ts seconds without '
+            'receiving a redirect on the loopback listener.',
+        timeout: timeout,
         internalException: e,
         internalStackTrace: st,
       );
@@ -114,6 +138,16 @@ mixin OidcDesktop on OidcPlatform {
       //try bringing the window to front, swallow errors if it fails.
     }
     return responseUri;
+  }
+
+  @override
+  Future<void> cancelInteraction(String ownerId) async {
+    OidcLoopbackListener.cancelOwner(ownerId);
+  }
+
+  @override
+  Future<void> cancelAllInteractions() async {
+    OidcLoopbackListener.cancelAll();
   }
 
   /// launches the auth url.
@@ -166,6 +200,7 @@ mixin OidcDesktop on OidcPlatform {
       options: options,
       requestParameters: request.toMap(),
       actualRedirectUriCompleter: redirectUriCompleter,
+      ownerId: OidcInteractiveFlowContext.of(preparationResult)?.ownerId,
     );
 
     if (responseUri == null) {
@@ -208,6 +243,7 @@ mixin OidcDesktop on OidcPlatform {
       options: options,
       requestParameters: request.toMap(),
       actualRedirectUriCompleter: redirectUriCompleter,
+      ownerId: OidcInteractiveFlowContext.of(preparationResult)?.ownerId,
     );
 
     if (responseUri == null) {

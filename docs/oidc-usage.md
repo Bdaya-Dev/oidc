@@ -1,14 +1,18 @@
+---
+description: "Reference for package:oidc: construct OidcUserManager, log in, log out, listen to user changes, and configure OidcUserManagerSettings per platform."
+---
+
 # Using the plugin 
 
-all the classes that are exposed by this plugin start with `Oidc*`.
+Every class this plugin exposes starts with `Oidc`.
 
 ## OidcUserManager
 
 ### Construction
 
-`OidcUserManager` is the main class this plugin provides, as the name suggests, it manages the current user session.
+`OidcUserManager` is the main class in this plugin. It manages the current user session.
 
-you have two ways to construct it, depending on the availability of the [Discovery Document](https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderConfig).
+You can construct it two ways, depending on the availability of the [Discovery Document](https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderConfig).
 
 1. If you have the discovery document already:
     ```dart
@@ -36,28 +40,19 @@ you have two ways to construct it, depending on the availability of the [Discove
     );
     ```
 
-aside from the discovery document, both constructors share the same parameters:
+Apart from the discovery document, both constructors take the same parameters. `clientCredentials`, `store` and `settings` are required; `httpClient`, `keyStore` and `id` are optional.
 
-#### Constructing multiple user managers
+#### id
 
-If you want to support multiple identity providers, you can construct multiple `OidcUserManager` instances, each with its own discovery document and `id`.
+An optional string that names this manager. Leave it out when your app has one manager. If you run more than one, give each a unique, stable `id`; see [Multiple managers](oidc-multiple-managers.md).
 
-```dart
-final googleManager = OidcUserManager.lazy(
-    id: 'google',
-    discoveryDocumentUri: Uri.parse('https://accounts.google.com/.well-known/openid-configuration'),
-    //...other parameters.
-);
-final microsoftManager = OidcUserManager.lazy(
-    id: 'microsoft',
-    discoveryDocumentUri: Uri.parse('https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration'),
-    //...other parameters.
-);
-```
+##### Constructing multiple user managers
+
+This section moved to [Multiple managers](oidc-multiple-managers.md).
 
 #### clientCredentials
 
-an `OidcClientAuthentication` describes [how the client authenticates with the identity provider](https://openid.net/specs/openid-connect-core-1_0.html#ClientAuthentication), which has the following constructors:
+An `OidcClientAuthentication` describes [how the client authenticates with the identity provider](https://openid.net/specs/openid-connect-core-1_0.html#ClientAuthentication), which has the following constructors:
 
 1. `.none`: good for public clients, only the `clientId` is required.
     ```dart
@@ -85,7 +80,7 @@ an `OidcClientAuthentication` describes [how the client authenticates with the i
         clientAssertion: 'PHNhbWxwOl ... ZT',
     )
     ```
-5. `.privateKeyJwt`: similar to `clientSecretJwt`, but you first have to create an Asymmetric key pair, and sign the JWT using the public key.
+5. `.privateKeyJwt`: similar to `clientSecretJwt`, but you first have to create an Asymmetric key pair, and sign the JWT using the private key.
     ```dart
     OidcClientAuthentication.privateKeyJwt(
         clientId: 'my_client_id',
@@ -93,12 +88,11 @@ an `OidcClientAuthentication` describes [how the client authenticates with the i
     )
     ```
 
-how you create/obtain the jwt is outside the scope of this package.
-you can use [![package:jose_plus][jose_plus_image]][jose_plus_link] to help you.
+How you create the JWT is up to you; [![package:jose_plus][jose_plus_image]][jose_plus_link] can help.
 
 6. `.tlsClientAuth` / `.selfSignedTlsClientAuth`: mutual-TLS client authentication ([RFC 8705](https://www.rfc-editor.org/rfc/rfc8705)), using a CA-issued (§2.1) or a self-signed (§2.2) client certificate. Only `client_id` goes into the request; the proof is the certificate on the TLS connection.
 
-    The certificate lives in the **transport**, never in `OidcClientAuthentication`. Build a cert-bearing client with `OidcMtls.createHttpClient` and pass it as the manager's [`httpClient`](#httpclient):
+    The certificate lives in the transport, never in `OidcClientAuthentication`. Build a cert-bearing client with `OidcMtls.createHttpClient` and pass it as the manager's [`httpClient`](#httpclient):
 
     ```dart
     final mtlsClient = OidcMtls.createHttpClient(
@@ -117,7 +111,9 @@ you can use [![package:jose_plus][jose_plus_image]][jose_plus_link] to help you.
         clientId: 'my_client_id',
       ),
       httpClient: mtlsClient,
-      store: OidcDefaultStore(),
+      store: OidcDefaultStore(
+        secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
+      ),
       settings: OidcUserManagerSettings(
         redirectUri: redirectUri,
         // Use the provider's `mtls_endpoint_aliases` when it publishes them.
@@ -126,23 +122,23 @@ you can use [![package:jose_plus][jose_plus_image]][jose_plus_link] to help you.
     );
     ```
 
-    - **Endpoint aliases (RFC 8705 §5).** With `useMtlsEndpointAliases: true`, every request the client makes directly to the provider — token (all grants), UserInfo, revocation, introspection, PAR, device authorization and dynamic client registration — goes to the alias in `mtls_endpoint_aliases` when the provider publishes one, and to the normal endpoint otherwise. The setting is opt-in and never inferred from the auth method. The authorization, end-session and check-session endpoints are visited by the browser, not called by the client, so their aliases are ignored as §5 requires. `jwks_uri` always uses the top-level value: it is a public read that needs no client certificate.
-    - **Certificate-bound access tokens (RFC 8705 §3).** The RP has two jobs here: present the certificate at the token endpoint, and present the same certificate when it uses the token. Because the manager sends UserInfo through the same `httpClient`, that is already covered. Call your resource servers with the same `mtlsClient` as well. Checking the token's `cnf` / `x5t#S256` is the resource server's job, not this library's.
-    - **Dynamic client registration.** A registration response with `token_endpoint_auth_method` set to `tls_client_auth` or `self_signed_tls_client_auth` becomes the matching mTLS credentials. The certificate still comes from `httpClient`.
-    - **Platforms.** VM, Android, iOS, macOS, Windows and Linux are supported through `dart:io`'s `SecurityContext`. If you already have a `SecurityContext`, you can pass `IOClient(HttpClient(context: context))` directly. **Web is not supported:** browsers give `fetch`/XHR no way to present a client certificate. On web, `OidcMtls.isSupported` is `false`, `OidcMtls.createHttpClient` throws an `UnsupportedError`, and `init()` throws an `UnsupportedError` before any network call when the manager is configured with an mTLS method (or a registration hands it one).
+    - Endpoint aliases (RFC 8705 §5). With `useMtlsEndpointAliases: true`, every request the client makes directly to the provider (token for all grants, UserInfo, revocation, introspection, PAR, device authorization and dynamic client registration) goes to the alias in `mtls_endpoint_aliases` when the provider publishes one, and to the normal endpoint otherwise. The setting is opt-in and never inferred from the auth method. The authorization, end-session and check-session endpoints are visited by the browser, not called by the client, so their aliases are ignored as §5 requires. `jwks_uri` always uses the top-level value: it is a public read that needs no client certificate.
+    - Certificate-bound access tokens (RFC 8705 §3). The RP has two jobs here: present the certificate at the token endpoint, and present the same certificate when it uses the token. Because the manager sends UserInfo through the same `httpClient`, that is already covered. Call your resource servers with the same `mtlsClient` as well. Checking the token's `cnf` / `x5t#S256` is the resource server's job, not this library's.
+    - Dynamic client registration. A registration response with `token_endpoint_auth_method` set to `tls_client_auth` or `self_signed_tls_client_auth` becomes the matching mTLS credentials. The certificate still comes from `httpClient`.
+    - Platforms. VM, Android, iOS, macOS, Windows and Linux are supported through `dart:io`'s `SecurityContext`. If you already have a `SecurityContext`, you can pass `IOClient(HttpClient(context: context))` directly. Web is not supported: browsers give `fetch`/XHR no way to present a client certificate. On web, `OidcMtls.isSupported` is `false`, `OidcMtls.createHttpClient` throws an `UnsupportedError`, and `init()` throws an `UnsupportedError` before any network call when the manager is configured with an mTLS method (or a registration hands it one).
 
 
 #### store
 
-an instance of `OidcStore`, we provide 3 types of stores out of the box, depending on your use case:
+An instance of `OidcStore`. Three stores are available, depending on your use case:
 
-1. `OidcMemoryStore` from [package:oidc_core](oidc_core.md); which stores the auth state in memory (good for CLI apps or during testing).
-2. `OidcDefaultStore` from [package:oidc_default_store](oidc_default_store.md); which persists the auth state on disk or `localStorage` on web, And tries to encrypt the data if possible.
-3. `OidcWebStore` from [package:oidc_web_core](oidc_web_core.md); which persists the auth state on `localStorage`/`session_storage` on web.
+1. `OidcMemoryStore` from [package:oidc_core](oidc_core.md). It keeps the auth state in memory, which suits CLI apps and tests.
+2. `OidcDefaultStore` from [package:oidc_default_store](oidc_default_store.md). It persists the auth state on disk, or in `localStorage` on web, and encrypts tokens only when you pass a `FlutterSecureStorage` instance; otherwise they are stored unencrypted.
+3. `OidcWebStore` from [package:oidc_web_core](oidc_web_core.md). It persists the auth state in `localStorage` or `sessionStorage` on web.
 
 #### settings
 
-settings to control the behavior of the instance.
+Settings that control the behavior of the instance.
 
 - `bool supportOfflineAuth = false`: whether the app should keep expired tokens if it's not able to contact the server.
 
@@ -154,7 +150,7 @@ settings to control the behavior of the instance.
         For detailed information about offline authentication, including security best practices, error handling, and implementation examples, see the [Offline Authentication Guide](oidc-offline-auth.md).
 
 - ID-token (and signed UserInfo / signed discovery `signed_metadata`) signature
-  verification is **always strict** (fail-closed): a token/response whose
+  verification is always strict (fail-closed): a token/response whose
   signature cannot be verified is rejected. There is no opt-out setting.
 
     !!! Info "Key rotation"
@@ -168,88 +164,83 @@ settings to control the behavior of the instance.
         sign id_tokens with `HS256`, a symmetric algorithm keyed by your
         `client_secret` rather than a JWKS-published public key. Verifying
         these requires passing `clientSecret` on your
-        `OidcClientAuthentication` — the manager registers it as the HS256
+        `OidcClientAuthentication`. The manager registers it as the HS256
         verification key during `init()`. Without a `clientSecret`, an
         HS256-signed id_token cannot be verified and login will fail-closed.
-- `Uri redirectUri`: the redirect uri that was configured with the provider.
-- `Uri? postLogoutRedirectUri`: the post logout redirect uri that was configured with the provider.
-- `Uri? frontChannelLogoutUri`: the uri of the front channel logout flow. this Uri MUST be registered with the OP first. the OP will call this Uri when it wants to logout the user.
-- `Future<String?> Function(OidcToken token) getIdToken`: pass this function to control how an idToken is fetched from a token response. This can be used to trick the user manager into using a JWT `access_token` as an `id_token` for example. 
-- `frontChannelRequestListeningOptions`: the options to use when listening for front channel logout requests.
+- `Uri redirectUri`: the redirect URI you registered with the provider.
+- `Uri? postLogoutRedirectUri`: the post-logout redirect URI you registered with the provider.
+- `Uri? frontChannelLogoutUri`: the URI the provider calls to sign the user out (front-channel logout). Register it with the provider first. Front-channel logout works on web only.
+- `Future<String?> Function(OidcToken token) getIdToken`: pass this function to control how the ID token is read from a token response. For example, you can make the manager treat a JWT `access_token` as the `id_token`.
+- `frontChannelRequestListeningOptions`: the options for listening to front-channel logout requests.
     ```dart
     frontChannelRequestListeningOptions: OidcFrontChannelRequestListeningOptions(
-        //currently only supports web.
+        // Only web is supported.
         web: OidcFrontChannelRequestListeningOptions_Web(
             broadcastChannel: 'oidc_flutter_web/request'
         )
     )
     ```
-> Note that this channel needs to be the same as the one in your [redirect.html](oidc-getting-started.md/#web) page.
+> The channel name must match the one in your [redirect.html](oidc-getting-started.md#web) page.
 
 
-- `Duration expiryTolerance`: also known as clock skew, it's a small duration that lengthens the token expiry time, to account for communication delays; default is 1 minute.
+- `Duration expiryTolerance`: also known as clock skew. It lengthens the token expiry time slightly to account for communication delays. The default is 1 minute.
 
 - `Duration? Function(OidcToken token)? refreshBefore`: a function that controls how you want the automatic refresh_token handling to work.
-    you receive a token, and you decide for it how early the token gets refreshed.
-    for example:
+    It receives a token and returns how early to refresh it. For example:
     - if `Duration.zero` is returned, the token gets refreshed once it's expired.
     - if `null` is returned, automatic refresh is disabled.
 
-    by default, this is a function that returns `Duration(minutes: 1)` for every token, which means that all tokens are refreshed 1 minute before they expire.
+    By default it returns `Duration(minutes: 1)` for every token, so tokens are refreshed 1 minute before they expire.
 
-- `Duration? Function(OidcTokenResponse tokenResponse)? getExpiresIn`: a function that overrides a token's expires_in value, it's not recommended to change this, since it's only used for testing.
+- `Duration? Function(OidcTokenResponse tokenResponse)? getExpiresIn`: a function that overrides a token's `expires_in` value. It exists for testing; leave it alone otherwise.
+
+- `Duration? httpTimeout`: the longest the manager waits for one HTTP request, from sending it to the end of the response body. It covers every request the manager makes: discovery, JWKS, token, UserInfo, revocation, pushed authorization requests, dynamic client registration and the other back-channel calls. A request that takes longer is cancelled and fails with `OidcHttpTimeoutException`, which names the method and the URL. When a wrapping call fails because of it (for example `init()` failing to fetch the discovery document), that exception is the cause. The default is `null`, which means no timeout. See [httpClient](#httpclient) for how it works with your own client.
+
+    !!! Warning "Keep it generous"
+        A timeout only stops the manager waiting; the server may still have processed the request. If a refresh-token request times out after the server already rotated the refresh token, the manager keeps the old one, the next refresh fails with `invalid_grant`, and the user has to sign in again. Use tens of seconds, not a few.
 
 - `OidcSessionManagementSettings sessionManagementSettings`: contains settings for the session management spec:
     - `bool enabled`: (default false) whether to enable checking the session.
     - `Duration interval`: (default 5 seconds) how often to check the current user session.
     - `bool stopIfErrorReceived`: (default true) whether to stop checking the current user session if the OP sends an `error` message.
-    - `Duration endSessionConfirmationTimeout`: (default 10 seconds) how long the one-off post-logout `check_session_iframe` probe waits for the OP's answer before reporting `timedOut` (see [Confirming logout at the OP](#confirming-logout-at-the-op-session-management)). It never delays logout itself.
+    - `Duration endSessionConfirmationTimeout`: (default 10 seconds) how long the one-off post-logout `check_session_iframe` probe waits for the OP's answer before reporting `timedOut` (see [Confirming logout](oidc-session-management.md#confirming-logout-at-the-provider)). It never delays logout itself.
 
-- `OidcPlatformSpecificOptions? options`: platform specific options to control auth requests:
-    - `bool allowInsecureConnections`: Whether to allow non-HTTPS endpoints; for `android` 🤖 platform only.
-    - `OidcAppAuthExternalUserAgent externalUserAgent`: Selects the strategy for opening external browser in ios📱and macos 💻:
-        - `asWebAuthenticationSession` (default)
-            Uses the [ASWebAuthenticationSession](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession) APIs where possible.
-            
-            This is the default for macOS and iOS 12 and above. On iOS 11, it will
-            use [SFAuthenticationSession](https://developer.apple.com/documentation/safariservices/sfauthenticationsession)
-            instead.
-            
-            Behind the scenes, the plugin makes use of the default external user-agent
-            provided by the AppAuth iOS SDK. This will use the best user-agent
-            available on the device. Specifically, on iOS it will use [OIDExternalUserAgentIOS](https://openid.github.io/AppAuth-iOS/docs/latest/interface_o_i_d_external_user_agent_i_o_s.html)
-            and on macOS it will use [OIDExternalUserAgentMac](https://openid.github.io/AppAuth-iOS/docs/latest/interface_o_i_d_external_user_agent_mac.html).
-            
-            Using this follows the best practices on using the appropriate native APIs
-            based on the OS version.
-        - `ephemeralAsWebAuthenticationSession`: 
-            Indicates a preference in using an ephemeral sessions by using the [ASWebAuthenticationSession](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession) APIs where possible.
-            This is only applicable to macOS and iOS 12 and above. On these platforms, the session will not share browser data with user's normal browser session and does not keep the cache.
+- `OidcPlatformSpecificOptions? options`: options that control how the auth request is launched. `OidcPlatformSpecificOptions` has one field per platform (`android`, `ios`, `macos`, `web`, `windows`, `linux`), and each has working defaults, so set only the ones you want to change. Passing `options` to a `login*` or `logout` call overrides the value here; the two aren't merged.
 
-            Like `asWebAuthenticationSession`, it fallback to use [SFAuthenticationSession](https://developer.apple.com/documentation/safariservices/sfauthenticationsession)
-            on iOS 11 where there's no support for ephemeral sessions.
-        - `sfSafariViewController`: 
-            Uses the [SFSafariViewController](https://developer.apple.com/documentation/safariservices/sfsafariviewcontroller) APIs. This does not share browser data with the user's normal browser session but keeps the cache.
+    ```dart
+    options: const OidcPlatformSpecificOptions(
+      android: OidcNativeOptionsAndroid(ephemeralBrowsing: true),
+      ios: OidcNativeOptionsApple(prefersEphemeralWebBrowserSession: true),
+    ),
+    ```
 
-            This is only applicable to iOS. On macOS, it will use the same behavior as         `asWebAuthenticationSession`.
-            One reason for using this is when applications trigger an end session request but wants to avoid the prompt that would have appeared when the [ASWebAuthenticationSession](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession) APIs are used. 
-
-            In this case, there's concern that the system-generated prompt would confuse the user as they are trying to sign out but the prompt states that it's taking the user through a sign-in flow.
-
-            Note that as this does not follow the best practices on using the appropriate native APIs based on the OS version, developers should use this at their own discretion.
-        
-    - Native options: these are options that apply to desktop 🖥️ platforms (linux $$+ windows) that use [loopback interface redirection](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3), to customize how the server responds to redirect responses:
-        - `String? successfulPageResponse`: What to return if a URI is matched
-        - `String? methodMismatchResponse`: What to return if a method other than `GET` is requested.
-        - `String? notFoundResponse`: What to return if a different path is used.
-    - Web 🌐 options:
-        - `OidcPlatformSpecificOptions_Web_NavigationMode navigationMode`: how the auth request is launched; possible values are:
-            - `samePage`: NOT RECOMMENDED; since you have to reload your app and lose current ui state.
-            - `newPage`: RECOMMENDED, navigates in a new tab.
-            - `popup`: NOT RECOMMENDED; since some browsers block popups.
-> you can also pass `popupWidth` and `popupHeight` to control the popup window dimensions.
-        - `String broadcastChannel`: The broadcast channel to use when receiving messages from the browser; defaults to: `oidc_flutter_web/redirect`
-> Note: This MUST be the same as the one in your  [redirect.html](oidc-getting-started.md/#web) page.
+    - Android, `OidcNativeOptionsAndroid`:
+        - `useAuthTab`: `OidcAuthTabMode.auto` (default) uses the Auth Tab API when the browser supports it (Chrome 137 or newer) and a Custom Tab otherwise. `force` always uses Auth Tab and fails when it's unavailable. `never` always uses a Custom Tab.
+        - `ephemeralBrowsing` (default `false`): ask for a private session that doesn't share cookies. Ignored when the browser doesn't support it.
+        - `flowTimeoutSeconds` (default `null`, no timeout): if no redirect arrives in time, the call throws an `OidcFlowTimeoutException` (an `OidcException`, not `null`, which means the user cancelled). Mainly useful for CI and unattended runs.
+        - Appearance of the Custom Tab: `colorSchemes`, `shareState`, `showTitle`, `urlBarHidingEnabled`, `closeButtonPosition`, `partialCustomTabs` (a bottom-sheet tab), and `rawIntentExtras` for serializable extras the plugin forwards to the intent.
+        - `allowInsecureConnections` has no effect on the default Custom Tabs transport, because the browser decides what TLS to accept.
+        - `preferredBrowserPackages` and `warmup` are declared but not wired up yet; setting them does nothing today.
+    - iOS and macOS, `OidcNativeOptionsApple` (set on `ios` and `macos` separately):
+        - `prefersEphemeralWebBrowserSession` (default `false`): use a private `ASWebAuthenticationSession` that doesn't share cookies with Safari.
+        - `callbackMode`: `OidcAppleCallbackMode.auto` (default) picks a custom-scheme or HTTPS callback from your `redirect_uri`. `customScheme` and `https` force one; `https` needs an Associated Domains entitlement and iOS 17.4 or macOS 14.4.
+        - `additionalHeaderFields`: extra headers for the first authorization request (iOS 17.4 and macOS 14.4 or newer; ignored before that).
+        - `flowTimeoutSeconds`: same as on Android, including the `OidcFlowTimeoutException`. Useful on simulators, where the redirect may never arrive.
+        - `navigationMode` (macOS only; iOS ignores it): `OidcAppleNavigationMode.asWebAuthenticationSession` (default) or `loopbackSystemBrowser`, which opens the default browser and catches a `http://127.0.0.1:{port}` redirect the way Windows and Linux do. With `loopbackSystemBrowser`, `successfulPageResponse`, `methodMismatchResponse` and `notFoundResponse` work as described below.
+        - `rawSessionOptions` is declared but not read yet.
+    - Windows and Linux, `OidcPlatformSpecificOptions_Native` (these platforms use a [loopback redirect](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3); see [Getting started](oidc-getting-started.md#windows-and-linux)):
+        - `String? successfulPageResponse`: the HTML the browser shows once the redirect is received.
+        - `String? methodMismatchResponse`: what to return for a request that isn't `GET` or `POST`.
+        - `String? notFoundResponse`: what to return for a request to a different path.
+        - `int? flowTimeoutSeconds`: stop waiting for the redirect after this many seconds and throw an `OidcFlowTimeoutException`. Without it, the flow waits until the redirect arrives, a new login from the same manager replaces it, or `cancelInteraction()` or `dispose()` ends it.
+    - Web, `OidcPlatformSpecificOptions_Web`:
+        - `navigationMode`:
+            - `newPage` (default, recommended): opens a new tab.
+            - `popup`: opens a popup window. Not recommended, because some browsers block popups. `popupWidth` and `popupHeight` set its size.
+            - `samePage`: navigates the current tab. Not recommended: your app reloads and loses its UI state.
+            - `hiddenIFrame`: loads the request in a hidden iframe. For silent `prompt=none` renewal only; `hiddenIframeTimeout` (default 10 seconds) bounds the wait.
+        - `String broadcastChannel`: the channel the app listens on for the redirect page's message; defaults to `oidc_flutter_web/redirect`. It must match the channel in your [redirect.html](oidc-getting-started.md#web).
+        - `int? flowTimeoutSeconds`: for `popup` and `newPage`, fail with an `OidcFlowTimeoutException` (an `OidcException`) after this many seconds if no redirect comes back.
 
 ##### Hooks
 
@@ -345,9 +336,11 @@ These are [parameters that you send with the auth request](https://openid.net/sp
 
 #### httpClient
 
-We depend on [![package:http][http_image]][http_link], and you can provide your own http client which will let you intercept and modify request/response behavior.
+We depend on [![package:http][http_image]][http_link], and you can provide your own http client which will let you intercept and modify request/response behavior. The manager sends all of its requests through it, including the JWKS fetches it makes to verify id_tokens, JARM responses and signed UserInfo responses.
 
 This is also where mutual-TLS gets its client certificate: pass the client from `OidcMtls.createHttpClient` (see [clientCredentials](#clientcredentials), item 6).
+
+If you set `settings.httpTimeout`, it applies to your client too. The manager sends each request as an abortable request and aborts it when the timeout hits. package:http's `IOClient` and `BrowserClient` support aborting and cancel the request. A client that doesn't support it may keep the request running after the manager has stopped waiting and thrown `OidcHttpTimeoutException`. The manager never closes your client.
 
 #### keyStore
 
@@ -356,41 +349,41 @@ this is used for validating the JWT signature.
 
 ### Initialization
 
-After constructing the manager with the proper settings, you MUST call the `manager.init()` function, which will do the following:
+After constructing the manager with the proper settings, you need to call `manager.init()`. It does the following:
 
-1. If the function has already been initialized (checked via the hasInit variable), it simply returns. This is because certain configurations and setups do not need to be repeated.
-2. initialize the passed store (calls `OidcStore.init()`)
-3. ensure that the discovery document has been retrieved (if the lazy constructor was used).
-4. if the discovery document contains a `jwks_uri` adds it the to the keystore.
-5. handle various state management tasks. It loads logout requests and state results (from samePage redirects), also attempts to load cached tokens if there are no state results or logout requests.
-6. If the loaded token has expired and a refresh token exists, it attempts to refresh it, otherwise the token will be removed form the store.
-7. Starts Listening to incoming Front Channel Logout requests.
-8. Starts listening to token expiry events for automatic `refresh_token` circulation.
+1. If `init()` has already run (the `hasInit` flag), it returns immediately.
+2. It initializes the store you passed (`OidcStore.init()`).
+3. It retrieves the discovery document, if you used the lazy constructor.
+4. It adds the discovery document's `jwks_uri`, if there is one, to the keystore.
+5. It loads pending logout requests and state results (from `samePage` redirects). If there are none, it tries to load cached tokens.
+6. If the loaded token has expired, it tries to refresh it when a refresh token exists. Otherwise it removes the token from the store.
+7. It starts listening for incoming front-channel logout requests.
+8. It starts listening for token expiry events, to refresh the token automatically.
 
 ### Login
 
 #### loginAuthorizationCodeFlow
 
 If you provided the [settings](#settings) earlier, there are no required parameters here, so you can just call `manager.loginAuthorizationCodeFlow()`.
-however there are some new parameters:
+These parameters are also available:
 
 - `originalUri`: mainly used for `samePage` navigation on web; this is the Uri the user will navigate to after they are redirected to the `redirect.html` page
-- `extraStateData`: arbitrary data that you want to persist in the state parameter, note that this MUST be json serializable.
+- `extraStateData`: arbitrary data that you want to persist in the state parameter, it must be JSON serializable.
 - `idTokenHintOverride`: pass an `id_token_hint`.
 - `includeIdTokenHintFromCurrentUser`: if true, will include the current `id_token` as the `idTokenHint` parameter.
 > Note that this is ignored if `idTokenHintOverride` is assigned.
-- if you pass `options` here and at the [settings](#settings), they WILL NOT get merged, and the options from the login request takes precedence. 
+- if you pass `options` here and at the [settings](#settings), they aren't merged, and the options from the login request take precedence. 
 - `extraParameters`: extra parameters that will get passed to the auth server as part of the request.
-    These ARE merged with `settings.extraAuthenticationParameters`.
+    These are merged with `settings.extraAuthenticationParameters`.
 
-- `extraTokenParameters`: extra parameters that will get passed to the auth server when making the token request. These ARE merged with `settings.extraTokenParameters`.
-- `extraTokenHeaders`: extra parameters that will get passed to the auth server when making the token request. These ARE merged with `settings.extraTokenHeaders`.
+- `extraTokenParameters`: extra parameters that will get passed to the auth server when making the token request. These are merged with `settings.extraTokenParameters`.
+- `extraTokenHeaders`: extra parameters that will get passed to the auth server when making the token request. These are merged with `settings.extraTokenHeaders`.
 
 #### loginImplicitFlow
 
-Same parameters as `loginAuthorizationCodeFlow`, but you MUST specify the `responseType`.
+Takes the same parameters as `loginAuthorizationCodeFlow`, except `extraTokenParameters` and `extraTokenHeaders` (there is no token request), and you must specify the `responseType`.
 
-possible values are in `OidcConstants_AuthorizationEndpoint_ResponseType`:
+Possible values are in `OidcConstants_AuthorizationEndpoint_ResponseType`:
 
 - `idToken`
 - `token`
@@ -399,12 +392,11 @@ possible values are in `OidcConstants_AuthorizationEndpoint_ResponseType`:
 and any combination of them.
 
 !!! Warning
-    This flow is [deprecated](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-security-topics-23#name-implicit-grant) due to security concerns, and is only available for backward-compatibility with providers that don't support invoking the token endpoint without a client_secret (like [google](https://developers.google.com/identity/protocols/oauth2/javascript-implicit-flow)).
+    A `responseType` of just `idToken` is valid OpenID Connect ([Core §3.2](https://openid.net/specs/openid-connect-core-1_0.html#ImplicitFlowAuth)) and nothing discourages it. Response types that put an access token in the front channel (`token`, or `idToken` with `token`) are a different matter. [RFC 9700 §2.1.2](https://datatracker.ietf.org/doc/html/rfc9700#section-2.1.2) says clients SHOULD NOT use them unless access token injection is prevented and the token leakage vectors are mitigated, and OAuth 2.1 drops `response_type=token`. The manager logs a warning when you request `token`. Where your provider supports it, prefer `loginAuthorizationCodeFlow`, which uses PKCE and doesn't need a `client_secret`.
 
 #### loginPassword
 
-you only need to provide the `username` and the `password`.
-you can also pass `scopeOverride` to override the scopes from `settings.scopes`.
+Pass the `username` and `password`. You can also pass `scopeOverride` to override `settings.scope`.
 
 ### Logout
 
@@ -412,13 +404,13 @@ The word "Logout" can have different behaviors depending on the context:
 
 #### Forgetting the user
 
-- this is as simple as calling `forgetUser()` which will clear the cache, and unassign the `currentUser`.
-- this DOES NOT inform the identity provider that the user has logged out, nor revoke the token.
+- Call `forgetUser()`. It clears the cache and unsets `currentUser`.
+- It doesn't tell the identity provider that the user logged out, and it doesn't revoke the token.
 
 !!! Note
-    A user that logs in after being forgotten, might not get prompted to enter their username/password again, keeping them in an infinite loop unable to change their credentials.
+    A user who signs in again after being forgotten might not be asked for their username and password, so they can't switch accounts.
 
-    To counter this, you need to specify the `prompt` parameter when logging in (e.g. `prompt: ["login"]`), or logout from the Identity provider.
+    To avoid that, pass `prompt` when logging in (for example `prompt: ['login']`), or log out at the identity provider.
 
 #### Logging out from the identity provider.
 
@@ -427,26 +419,14 @@ This can be done by calling `logout` with the following optional parameters:
 - `logoutHint`: can be the email/username or any documented value.
 - `postLogoutRedirectUriOverride`: if assigned, overrides the value passed in `settings.postLogoutRedirectUri`.
 - `originalUri`: mainly used for `samePage` navigation on web; this is the Uri the user will navigate to after they are redirected to the `redirect.html` page.
-- `extraStateData`: arbitrary data that you want to persist in the state parameter, note that this MUST be json serializable.
+- `extraStateData`: arbitrary data to persist in the state parameter. It must be JSON serializable.
 - `uiLocalesOverride`: overrides the value passed in `settings.uiLocales`.
 - `options`: platform-specific navigation options, which are the same as `settings.options`.
 - `extraParameters`: extra parameters to pass to the logout request.
 
-### Session Management
+### Session management
 
-[OpenID Connect Session Management 1.0](https://openid.net/specs/openid-connect-session-1_0.html) lets the RP poll whether the user's session at the OP is still alive, by embedding `check_session_iframe` in a frame it controls and reading back the OP's `postMessage` answer ("unchanged" / "changed" / "error"). `package:oidc` implements this **on web only** — this is a deliberate, permanent scoping decision, not a gap awaiting a native implementation:
-
-!!! Note
-    On native platforms (Android, iOS, macOS, Linux, Windows), [RFC 8252 §8.12](https://datatracker.ietf.org/doc/html/rfc8252#section-8.12) requires login to run in an **external** user-agent (the system browser), never an embedded WebView — so the app has no browser surface of its own to host `check_session_iframe` in. And even an app-controlled WebView created purely to poll the session would not work around this: [OpenID Connect Session Management 1.0 §3.2](https://openid.net/specs/openid-connect-session-1_0.html#RPiframe) computes the answer from the OP session **cookie** held by whichever user-agent is loading the iframe, and that cookie lives in the EXTERNAL browser the §8.12 login happened in — a separate, freshly-created WebView carries no such cookie and could only ever report "changed".
-
-    Detect a session that ended at the OP on native platforms through other signals instead:
-
-    - `OidcTokenRefreshFailedEvent` on `manager.events()` — a terminal automatic token-refresh failure (e.g. `invalid_grant`) surfaces the next time the token is refreshed.
-    - `OidcUserInfoFailedEvent` on `manager.events()` — a `401` from the userinfo endpoint surfaces the next time it's called.
-    - Front-Channel Logout / Back-Channel Logout, if your OP can push the logout to the app directly.
-    - [OpenID Connect Native SSO for Mobile Apps](https://openid.net/specs/openid-connect-native-sso-1_0.html), if several apps from the same vendor need to share a signed-out state.
-
-    None of these are instant the way `check_session_iframe` polling is on web — they surface on the *next* token use, not the moment the OP session actually ends.
+On web, the manager can poll the provider's `check_session_iframe` ([OpenID Connect Session Management 1.0](https://openid.net/specs/openid-connect-session-1_0.html)) and react when the user's session at the provider ends. Turn it on with `sessionManagementSettings.enabled`. It's web-only by design; on Android, iOS, macOS, Windows and Linux you detect an ended session through other signals. [Session management](oidc-session-management.md) covers how it works, why it's web-only, and what to use on native.
 
 ### Listening to currentUser changes
 
@@ -474,7 +454,7 @@ If `init()` fails, `userChangesAfterInit()` emits the error and closes. If the m
 
 Events are an advanced form of user changes, since they occur in more places than the `currentUser` stream, and help the developer hook into every flow.
 
-for example you might want to make an API call before logging out the user, then you would do:
+For example, to make an API call before the user is logged out:
 
 ```dart
 manager.events().listen((event) {
@@ -487,32 +467,9 @@ manager.events().listen((event) {
 });
 ```
 
-#### Confirming logout at the OP (Session Management)
+#### Confirming logout at the OP (session management)
 
-When session management is enabled (`sessionManagementSettings.enabled`), the OP advertises a `check_session_iframe`, and the signed-in session has a `session_state`, `logout()` asks the OP's `check_session_iframe` once more about the session it just ended, after the OP's end-session response arrives (including a web `samePage` logout resumed on the reloaded page). The answer is reported as an `OidcEndSessionConfirmationEvent`:
-
-| `outcome` | meaning |
-| --- | --- |
-| `changed` | the expected answer after a successful logout, but not proof of it (see below). |
-| `unchanged` | the OP still considers the session alive, so the OP-side logout did not take, e.g. the End-User declined to log out of the OP ([RP-Initiated Logout 1.0 §2](https://openid.net/specs/openid-connect-rpinitiated-1_0.html#RPLogout) lets the OP ask). This app is still logged out locally. |
-| `error` | the OP iframe answered `error` (or an unknown value), or the probe failed. |
-| `timedOut` | no answer within `sessionManagementSettings.endSessionConfirmationTimeout`. |
-
-Only `unchanged` is a reliable signal. `changed` also shows up when the logout did not happen: when the browser blocks third-party cookies or storage (Safari and Firefox block or partition the OP iframe's cookies by default), cookie-based OPs "might then return changed for every single call" ([Session Management 1.0 §5.1](https://openid.net/specs/openid-connect-session-1_0.html#ThirdPartyContent)), and changes to unrelated sessions can produce false positives ([§3.2](https://openid.net/specs/openid-connect-session-1_0.html#OPiframe)).
-
-The check runs in the background: the user is forgotten and `userChanges()` emits `null` without waiting for it, so the event usually arrives after that. The manager does not act on the outcome (it does not re-authenticate with `prompt=none`, which would sign the user back in); what to do, for example telling the user they are still signed in at the OP, is up to the app. The event is not emitted on platforms without session monitoring (everything except web), or if the manager is disposed or a new session starts before the OP answers.
-
-On web with the `samePage` navigation mode, the end-session response is handled during `init()` on the reloaded page, so the event is emitted there: subscribe to `events()` before calling `init()` to receive it.
-
-```dart
-manager.events().listen((event) {
-  if (event case OidcEndSessionConfirmationEvent(
-    outcome: OidcEndSessionConfirmationOutcome.unchanged,
-  )) {
-    // Logged out of this app, but still signed in at the OP.
-  }
-});
-```
+On web, with session management enabled, `logout()` asks the provider's `check_session_iframe` once whether the session it just ended is really gone, and reports the answer as an `OidcEndSessionConfirmationEvent`. Only an `unchanged` outcome is reliable. See [Confirming logout](oidc-session-management.md#confirming-logout-at-the-provider) for the outcomes and an example.
 
 ### Revoking tokens
 
@@ -539,7 +496,8 @@ await manager.revokeAccessToken(
 );
 ```
 
-**Parameters:**
+Parameters:
+
 - `discoveryDocumentOverride`: Optional discovery document to use instead of the default
 - `options`: Platform-specific options for the revocation request
 - `forgetUser`: Whether to forget the current user after successful revocation (defaults to `true`)
@@ -563,7 +521,8 @@ await manager.revokeRefreshToken(
 );
 ```
 
-**Parameters:**
+Parameters:
+
 - `discoveryDocumentOverride`: Optional discovery document to use instead of the default
 - `options`: Platform-specific options for the revocation request
 - `forgetUser`: Whether to forget the current user after successful revocation (defaults to `true`)
@@ -572,12 +531,7 @@ await manager.revokeRefreshToken(
 - `extraBodyFields`: Additional fields to include in the revocation request body
 - `headers`: Additional HTTP headers to include in the request
 
-**Behavior:**
-- Both methods return early if no current user exists
-- Both methods return early if the respective token is not available to revoke
-- Both methods return early if the authorization server doesn't provide a revocation endpoint
-- Both methods call `forgetUser()` automatically after successful revocation when `forgetUser` is `true`
-- Both methods use the hooks system to allow customization of the revocation process
+Both methods return early if there's no current user, if the token isn't available to revoke, or if the authorization server doesn't provide a revocation endpoint. After a successful revocation they call `forgetUser()` when `forgetUser` is `true`. Both run through the hooks system, so you can customize the revocation.
 
 !!! Note
     Token revocation is a best-effort operation. Some authorization servers may not support token revocation, in which case these methods will return without error. Always check your authorization server's capabilities before relying on token revocation.
@@ -625,7 +579,7 @@ final userManager = OidcUserManager.lazy(/*...*/);
 await userManager.init();
 await userManager.loginAuthorizationCodeFlow(
     discoveryDocumentOverride: userManager.discoveryDocument.copyWith(
-        authorizationEndpoint: "https://idp.com/register", //change to register url instead of login
+        authorizationEndpoint: Uri.parse('https://idp.com/register'), // the register page instead of login
     )
 );
 ```
@@ -656,6 +610,7 @@ static Future<OidcAuthorizeResponse?> getPlatformAuthorizationResponse({
     required OidcProviderMetadata metadata,
     required OidcAuthorizeRequest request,
     OidcPlatformSpecificOptions options = const OidcPlatformSpecificOptions(),
+    Map<String, dynamic> preparationResult = const {},
 });
 
 /// starts the end session flow, and returns the response.
@@ -664,6 +619,7 @@ static Future<OidcAuthorizeResponse?> getPlatformAuthorizationResponse({
 static Future<OidcEndSessionResponse?> getPlatformEndSessionResponse({
     required OidcProviderMetadata metadata,
     required OidcEndSessionRequest request,
+    required Map<String, dynamic> preparationResult,
     OidcPlatformSpecificOptions options = const OidcPlatformSpecificOptions(),
 });
 
@@ -672,7 +628,7 @@ static Future<OidcEndSessionResponse?> getPlatformEndSessionResponse({
 /// [listenTo] parameter determines which path should be listened for to receive
 /// the request.
 ///
-/// on windows/linux/macosx this starts a server on the same prt
+/// Web only. On other platforms this returns an empty stream.
 static Stream<OidcFrontChannelLogoutIncomingRequest> listenToFrontChannelLogoutRequests({
     required Uri listenTo,
     OidcFrontChannelRequestListeningOptions options = const OidcFrontChannelRequestListeningOptions(),

@@ -6,6 +6,9 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:oidc/oidc.dart';
+
+import 'browser.dart';
 
 /// Variant dimensions a plan's modules require to be stated outright.
 ///
@@ -539,9 +542,13 @@ Future<List<int>?> publishCertificationPackage({
 Future<Map<String, dynamic>> getTestSummary({
   required Dio dio,
   required String instanceId,
+  bool pollOwnsRetries = false,
 }) async {
   final uri = Uri(path: 'api/info/$instanceId');
-  final response = await dio.getUri<Map<String, dynamic>>(uri);
+  final response = await dio.getUri<Map<String, dynamic>>(
+    uri,
+    options: pollOwnsRetries ? conformancePollOptions : null,
+  );
   return response.data ?? {};
 }
 
@@ -621,6 +628,131 @@ bool isTransientConformancePollError(Object error) {
   }
 }
 
+/// Whether [error] is a connection-level failure of the conformance suite's
+/// hosted API, one that says nothing about the RP under test and is worth
+/// repeating.
+///
+/// Evidence: iOS light runs failed with `DioException [connection error]:
+/// Connection closed before full header was received, uri =
+/// https://www.certification.openid.net/api/server` -- the shared suite
+/// dropped a socket before it answered, which turned main and PR CI red with
+/// no defect anywhere in this repo.
+///
+/// Retried: [DioExceptionType.connectionError],
+/// [DioExceptionType.connectionTimeout], [DioExceptionType.receiveTimeout]
+/// (no response arrived at all) and a response of 502, 503 or 504.
+///
+/// Only a request the suite can safely see twice is retried: GET, HEAD,
+/// DELETE and OPTIONS. POST creates plans and module instances and starts
+/// runners, and PUT replaces state, so both are treated as non-idempotent and
+/// are never retried here. A `connectionError` ("Connection closed before full
+/// header was received") can follow a request the suite already acted on, and
+/// repeating it would leave an orphan plan or instance. Pass the request's
+/// [method] to get that rule; without it the idempotent rule applies.
+///
+/// Never retried: any 4xx, any other 5xx (a 500 carries the suite's own
+/// complaint, which the callers print), a cancel, a bad certificate, an
+/// `unknown` error, or anything that is not a [DioException] -- assertion
+/// failures included.
+bool isRetryableConformanceTransportError(Object error, {String? method}) {
+  if (error is! DioException) {
+    return false;
+  }
+  final idempotent = switch (method?.toUpperCase()) {
+    null || 'GET' || 'HEAD' || 'DELETE' || 'OPTIONS' => true,
+    _ => false,
+  };
+  if (!idempotent) {
+    return false;
+  }
+  switch (error.type) {
+    case DioExceptionType.connectionError:
+    case DioExceptionType.connectionTimeout:
+    case DioExceptionType.receiveTimeout:
+      return true;
+    case DioExceptionType.badResponse:
+      final statusCode = error.response?.statusCode;
+      return statusCode == 502 || statusCode == 503 || statusCode == 504;
+    case DioExceptionType.sendTimeout:
+    case DioExceptionType.cancel:
+    case DioExceptionType.badCertificate:
+    case DioExceptionType.unknown:
+    case DioExceptionType.transformTimeout:
+      return false;
+  }
+}
+
+/// Delay before retry number [retry] (1-based): 1s, 2s, 4s, ...
+Duration conformanceRetryBackoff(
+  int retry, {
+  Duration initialDelay = const Duration(seconds: 1),
+}) => initialDelay * (1 << (retry - 1));
+
+/// [Options.extra] key that marks a request whose caller owns the retries
+/// (see [retryTransientConformancePollErrors]). [ConformanceRetryInterceptor]
+/// leaves such a request alone, so one failed read is not retried by two
+/// layers (3 x 3 attempts) with their delays multiplied.
+const conformancePollOwnsRetriesKey = 'e2ePollOwnsRetries';
+
+/// Request options for a poll read whose retries are handled by
+/// [retryTransientConformancePollErrors].
+final conformancePollOptions = Options(
+  extra: {conformancePollOwnsRetriesKey: true},
+);
+
+/// Dio interceptor that repeats a request whose failure
+/// [isRetryableConformanceTransportError] calls transient, up to
+/// [maxAttempts] attempts in total, logging each retry as an `[e2e] retry`
+/// line.
+///
+/// A request whose body is a [FormData] is never retried here: a finalized
+/// `FormData` cannot be sent twice. `publishCertificationPackage` has its own
+/// loop that rebuilds the form.
+class ConformanceRetryInterceptor extends Interceptor {
+  ConformanceRetryInterceptor({
+    required this.dio,
+    this.maxAttempts = 3,
+    this.initialDelay = const Duration(seconds: 1),
+    void Function(String message)? log,
+  }) : log = log ?? print;
+
+  final Dio dio;
+  final int maxAttempts;
+  final Duration initialDelay;
+  final void Function(String message) log;
+
+  static const _attemptKey = 'e2eRetryAttempt';
+
+  @override
+  Future<void> onError(
+    DioException err,
+    ErrorInterceptorHandler handler,
+  ) async {
+    final options = err.requestOptions;
+    final attempt = (options.extra[_attemptKey] as int?) ?? 1;
+    if (options.extra[conformancePollOwnsRetriesKey] == true ||
+        attempt >= maxAttempts ||
+        options.data is FormData ||
+        !isRetryableConformanceTransportError(err, method: options.method)) {
+      return handler.next(err);
+    }
+    final delay = conformanceRetryBackoff(attempt, initialDelay: initialDelay);
+    log(
+      '[e2e] retry ${options.method} ${options.uri} after ${err.type.name}'
+      '${err.response == null ? '' : ' ${err.response?.statusCode}'} '
+      '(attempt $attempt/$maxAttempts failed, next in '
+      '${delay.inMilliseconds}ms): ${err.message}',
+    );
+    await Future<void>.delayed(delay);
+    options.extra[_attemptKey] = attempt + 1;
+    try {
+      handler.resolve(await dio.fetch<dynamic>(options));
+    } on DioException catch (e) {
+      handler.reject(e);
+    }
+  }
+}
+
 /// Retries [poll] while it fails with a transient error
 /// ([isTransientConformancePollError]), up to [maxAttempts] attempts total,
 /// waiting `initialDelay * 2^(attempt - 1)` between tries.
@@ -673,7 +805,11 @@ Future<Map<String, dynamic>> _pollSummaryTolerant({
 }) async {
   try {
     return await retryTransientConformancePollErrors(
-      () => getTestSummary(dio: dio, instanceId: instanceId),
+      () => getTestSummary(
+        dio: dio,
+        instanceId: instanceId,
+        pollOwnsRetries: true,
+      ),
     );
   } on Object catch (e) {
     return {
@@ -757,15 +893,23 @@ Uri testLogUri({required String instanceId, int? since}) => Uri(
 /// request -- is fetched and thrown away. When a module ends with no user the
 /// client can only report "no user"; this is the other half of that story.
 ///
+/// A failed read returns an empty list rather than throwing, so a retry
+/// wrapper around it never sees an error. With [pollOwnsRetries] the request
+/// is also skipped by [ConformanceRetryInterceptor], which means a failed read
+/// in [waitForSuiteLogEntry] is not retried at all: the next poll tick is the
+/// retry.
+///
 /// Never throws: it runs on the failure path, where an exception would replace
 /// the diagnosis with a second failure.
 Future<List<Map<String, dynamic>>> fetchTestLogs({
   required Dio dio,
   required String instanceId,
+  bool pollOwnsRetries = false,
 }) async {
   try {
     final response = await dio.getUri<List<dynamic>>(
       testLogUri(instanceId: instanceId),
+      options: pollOwnsRetries ? conformancePollOptions : null,
     );
     return (response.data ?? []).cast<Map<String, dynamic>>();
   } on Object {
@@ -884,6 +1028,44 @@ bool suiteLogShowsAuthorizationRequest(List<Map<String, dynamic>> suiteLog) =>
               msg.startsWith(_authorizationEndpointBlock));
     });
 
+/// The client-side outcome CONFORMANCE_FORCE_STALL_MODULE fakes: the browser
+/// was never opened.
+class ConformanceForcedStall implements Exception {
+  ///
+  const ConformanceForcedStall(this.moduleName);
+
+  /// The module whose first attempt was stalled on purpose.
+  final String moduleName;
+
+  @override
+  String toString() =>
+      'forced stall (CONFORMANCE_FORCE_STALL_MODULE=$moduleName): the browser '
+      'was never opened';
+}
+
+/// Whether [error], what the client's login threw (`null` when it returned
+/// without throwing), is what a stalled browser leaves behind: nothing at all,
+/// or the flow's own `flowTimeoutSeconds` expiring
+/// ([OidcFlowTimeoutException]). Anything else is a real client error that a
+/// rerun must not hide. See [shouldRerunModuleOnFreshInstance].
+bool isBrowserStallClientError(Object? error) =>
+    error == null ||
+    error is OidcFlowTimeoutException ||
+    error is ConformanceForcedStall;
+
+/// A GitHub Actions `::warning` workflow command announcing a module rerun,
+/// so it shows up as an annotation on the run instead of a line nobody reads.
+String conformanceRerunAnnotation({
+  required String moduleName,
+  required String platform,
+  required String note,
+}) {
+  String escape(String v) =>
+      v.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+  return '::warning title=conformance-rerun ($platform)::'
+      '${escape('$moduleName: $note')}';
+}
+
 /// The most times a module is run on a fresh instance after its browser never
 /// reached the suite. See [shouldRerunModuleOnFreshInstance].
 const maxModuleReruns = 1;
@@ -913,7 +1095,12 @@ const maxModuleReruns = 1;
 ///     refused is not mistaken for one that never came. Every negative
 ///     module's request arrives, so negative modules are never rerun;
 ///   * this is not already a rerun ([attempt] counts from 1;
-///     [maxModuleReruns] caps it).
+///     [maxModuleReruns] caps it);
+///   * the client raised no error other than the stall's own signature
+///     ([isBrowserStallClientError]). A client that THREW for any other reason
+///     (e.g. `START_FAILED`, a library bug) never reached the suite because of
+///     that error, and a rerun would hide it: that is how PR #504's 2 s
+///     watchdog passed CI (e2e-gap-audit defect 7).
 /// An empty log means it could not be read, which proves nothing, so it does
 /// not qualify either.
 bool shouldRerunModuleOnFreshInstance({
@@ -921,8 +1108,10 @@ bool shouldRerunModuleOnFreshInstance({
   required int attempt,
   required String? suiteStatus,
   required List<Map<String, dynamic>> suiteLog,
+  required Object? clientError,
 }) =>
     !loggedIn &&
+    isBrowserStallClientError(clientError) &&
     attempt <= maxModuleReruns &&
     suiteStatus == 'WAITING' &&
     suiteLog.isNotEmpty &&
@@ -983,7 +1172,11 @@ Future<bool> waitForSuiteLogEntry({
     List<Map<String, dynamic>> logs;
     try {
       logs = await retryTransientConformancePollErrors(
-        () => fetchTestLogs(dio: dio, instanceId: instanceId),
+        () => fetchTestLogs(
+          dio: dio,
+          instanceId: instanceId,
+          pollOwnsRetries: true,
+        ),
       );
     } on Object {
       logs = const [];
@@ -1085,4 +1278,55 @@ Stream<List<Map<String, dynamic>>> monitorTestLogs({
   );
 
   return controller.stream;
+}
+
+/// What a correct client does with an end-session response whose `state` is
+/// foreign (`...-other-state`) or missing (`...-no-state`).
+enum LogoutStateOutcome {
+  /// Any outcome: not one of those two modules.
+  unconstrained,
+
+  /// The waiting flow cannot attribute the response (a web popup), so it
+  /// ignores it and ends at `flowTimeoutSeconds` with an
+  /// `OidcFlowTimeoutException`.
+  timeout,
+
+  /// The only flow waiting on the loopback listener is handed the response and
+  /// the manager rejects the unknown state at once ("Didn't receive correct
+  /// state value").
+  stateMismatch,
+
+  /// Handed to the only waiting flow, which has no state to check: the logout
+  /// ends at once and the user is forgotten.
+  returnsAtOnce,
+}
+
+/// The expected [LogoutStateOutcome] of [moduleName] on [platform] (the value
+/// of `getPlatformName()`) with [browser] (this run's [conformanceBrowser] by
+/// default).
+///
+/// Linux, windows and macOS in the loopback mode have exactly one flow waiting
+/// in these modules, so the loopback listener hands it the unmatched response;
+/// the web cannot attribute a redirect to the waiting popup. Other platforms do
+/// not run the logout plans with a host-less redirect, so they stay
+/// unconstrained.
+LogoutStateOutcome expectedLogoutStateOutcome(
+  String moduleName, {
+  required String platform,
+  ConformanceBrowser? browser,
+}) {
+  final otherState = moduleName.endsWith('-other-state');
+  final noState = moduleName.endsWith('-no-state');
+  if (!otherState && !noState) {
+    return LogoutStateOutcome.unconstrained;
+  }
+  if (platform == 'Web') {
+    return LogoutStateOutcome.timeout;
+  }
+  if (usesLoopbackRedirect(platform, browser: browser ?? conformanceBrowser)) {
+    return otherState
+        ? LogoutStateOutcome.stateMismatch
+        : LogoutStateOutcome.returnsAtOnce;
+  }
+  return LogoutStateOutcome.unconstrained;
 }

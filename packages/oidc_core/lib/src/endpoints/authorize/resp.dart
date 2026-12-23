@@ -6,9 +6,6 @@ import 'package:oidc_core/src/utils.dart';
 
 part 'resp.g.dart';
 
-const _implicitWarning =
-    'This parameter is only usable in the implicit flow, which is deprecated.';
-
 /// Successful Authentication Response
 @JsonSerializable(
   createFactory: true,
@@ -26,10 +23,10 @@ class OidcAuthorizeResponse extends JsonBasedResponse {
     this.iss,
     this.nonce,
     this.scope = const [],
-    @Deprecated(_implicitWarning) this.tokenType,
-    @Deprecated(_implicitWarning) this.expiresIn,
-    @Deprecated(_implicitWarning) this.accessToken,
-    @Deprecated(_implicitWarning) this.idToken,
+    this.tokenType,
+    this.expiresIn,
+    this.accessToken,
+    this.idToken,
   });
 
   ///
@@ -74,19 +71,35 @@ class OidcAuthorizeResponse extends JsonBasedResponse {
   )
   List<String> scope;
 
-  @Deprecated(_implicitWarning)
+  /// The access token, returned directly in the authorization response.
+  ///
+  /// Only present for the implicit flow (`token`, `id_token token`) and the
+  /// hybrid response types that include `token` (`code token`,
+  /// `code id_token token`). Issuing access tokens in the front channel is
+  /// discouraged by RFC 9700 §2.1.2 unless access token injection is
+  /// prevented; prefer the authorization code flow with PKCE.
   @JsonKey(name: OidcConstants_AuthParameters.accessToken)
   String? accessToken;
 
-  @Deprecated(_implicitWarning)
+  /// The ID token, returned directly in the authorization response.
+  ///
+  /// Present for the implicit flow (`id_token`, `id_token token`) and the
+  /// hybrid response types that include `id_token`. Hybrid flows validate
+  /// `c_hash` / `at_hash` against the other values in this response.
   @JsonKey(name: OidcConstants_AuthParameters.idToken)
   String? idToken;
 
-  @Deprecated(_implicitWarning)
+  /// The access token type (e.g. `Bearer`), returned alongside [accessToken].
+  ///
+  /// Only present when the response type includes `token`, which RFC 9700
+  /// §2.1.2 discourages.
   @JsonKey(name: OidcConstants_AuthParameters.tokenType)
   String? tokenType;
 
-  @Deprecated(_implicitWarning)
+  /// Lifetime of [accessToken], returned alongside it.
+  ///
+  /// Only present when the response type includes `token`, which RFC 9700
+  /// §2.1.2 discourages.
   @JsonKey(
     name: OidcConstants_AuthParameters.expiresIn,
     readValue: OidcInternalUtilities.readDurationSeconds,

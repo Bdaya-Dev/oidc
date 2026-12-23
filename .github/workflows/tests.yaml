@@ -25,6 +25,11 @@ on:
         type: string
         default: ""
 
+# Nothing in this workflow writes to the repository: artifacts and caches use
+# the runner's own token, and Codecov its secret.
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -78,28 +83,42 @@ defaults:
 # introduces must be accounted for there, same as `unit_tests` was before).
 # ---------------------------------------------------------------------------
 jobs:
-  # Format + analyze (stable only, unchanged) + VM tests (both channels) +
-  # VM coverage formatting (stable only). The "analyze+VM" leg from the
-  # design doc: Set up 31s + Analyze 63s + Test VM 188s in the baseline.
-  # timeout-minutes (job level): measured max ~7m16s end-to-end (setup +
-  # format + analyze + VM + coverage format/upload, across several runs on
-  # both channels). 25m is ~3.4x that, with headroom above the VM step's
-  # own 12m bound for setup/format/analyze. Added after run 37486189186's
-  # unit_core (beta) job hung 85+ minutes in "Test Dart packages [VM]" with
-  # NO bound at all (GitHub's default job timeout is 360 minutes) until a
-  # human cancelled it -- every package had already printed its own
-  # "N tests passed" summary (oidc_core's, the last one, at the 4-minute
-  # mark), so the hang was melos's exec wrapper never returning after an
-  # orphaned `dart:test.dart-` process from a mid-run "Connection reset by
-  # peer" on x509_plus's VM-service websocket. See the VM step below for
-  # the matching per-step bound.
+  # VM tests (both channels), split into three serial legs per SDK (see the
+  # matrix below), plus format + analyze (stable, on the cli-jose leg) and VM
+  # coverage formatting (stable only).
+  # timeout-minutes (job level): the old single job measured ~7m end-to-end;
+  # each leg now runs a third of the packages. 25m is a backstop only: the VM
+  # step has its own bound, and tool/ci/run_vm_tests.sh bounds every package.
+  # History: run 37486189186's unit_core (beta) hung 85+ minutes after a
+  # "Connection reset by peer" on a package's VM-service websocket, and run
+  # 50746971837 hit its 10-minute bound the same way, because melos's exec
+  # wrapper never returned after every package had finished. Running the
+  # packages through a plain per-package-timeout loop removes that wrapper.
   unit_core:
+    name: unit_core (${{ matrix.sdk }}, ${{ matrix.group }})
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
+    # Three legs per SDK, each running its packages serially (one `dart test`
+    # at a time) so no two coverage-collecting VMs ever compete for the
+    # 4-core / 16 GB runner. Baseline (run 50758320193, melos exec -c 2: peak 5.0-5.2 GB used of 16 GB, >=10.8 GB always free, 4m VM step) and
+    # after numbers are in PR #529. `packages` must together cover every
+    # pure-Dart package with a test/ directory. The guard step below compares
+    # melos's package list with ALL_VM_GROUPS (a hand-kept list: keep it in
+    # sync with `packages` here); it catches a new package nobody listed.
     strategy:
       fail-fast: false
       matrix:
         sdk: [stable, beta]
+        group: [core, crypto, cli-jose]
+        include:
+          - group: core
+            packages: oidc_core oidc_loopback_listener
+          - group: crypto
+            packages: pointycastle_plus x509_plus crypto_keys_plus
+          - group: cli-jose
+            packages: oidc_cli jose_plus
+    env:
+      ALL_VM_GROUPS: oidc_core oidc_loopback_listener pointycastle_plus x509_plus crypto_keys_plus oidc_cli jose_plus
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
@@ -111,21 +130,39 @@ jobs:
       - run: |
           echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
       - name: "[Verify step] ✨ Format"
-        if: ${{ matrix.sdk == 'stable' }}
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: melos run format
       - name: "[Verify step] 🕵️ Analyze packages"
-        if: ${{ matrix.sdk == 'stable' }}
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: melos run analyze
-      # timeout -k 10 600 bounds the hang above (an orphaned `dart test`
-      # kept the step alive after every package had printed its summary).
-      # Without --foreground, GNU timeout runs melos in its own process
-      # group and signals the whole group (TERM at 600s, KILL 10s later),
-      # which reaches the per-package `dart test` children; --foreground
-      # would signal melos alone. Normal runs take well under 4 minutes.
-      # The step timeout-minutes is a backstop.
+      # Every pure-Dart package with tests must be in a group above, or its
+      # tests would silently stop running.
+      - name: "[Verify step] Every VM test package belongs to a group"
+        if: ${{ matrix.group == 'cli-jose' }}
+        run: |
+          set -eo pipefail
+          discovered="$(melos list --no-flutter --dir-exists=test --ignore="*web*" --parsable | xargs -n1 basename | sort | tr '\n' ' ')"
+          declared="$(echo "$ALL_VM_GROUPS" | tr ' ' '\n' | sort | tr '\n' ' ')"
+          echo "discovered: $discovered"
+          echo "declared:   $declared"
+          if [ "$discovered" != "$declared" ]; then
+            echo "::error::unit_core groups are out of date: add the new/removed package to the matrix and ALL_VM_GROUPS"
+            exit 1
+          fi
+      - name: "[Verify step] Artifact scrubber self-test"
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py
+      # A plain loop with a per-package `timeout`, not `melos exec`: a dropped
+      # VM-service websocket used to leave melos's exec wrapper hanging until
+      # the step bound after every package had finished, hiding the other
+      # results. The script records every package's exit code and fails at the
+      # end naming the packages that failed. It also prints per-package wall
+      # time and the peak memory over the run.
       - name: "[Verify step] Test Dart packages [VM]"
-        timeout-minutes: 12
-        run: timeout -k 10 600 melos run test:vm
+        # 3 packages x the 480s per-package bound = 24m worst case on the
+        # crypto leg; normal runs take 1.5-3m.
+        timeout-minutes: 30
+        run: bash tool/ci/run_vm_tests.sh ${{ matrix.packages }}
       - name: "[Coverage] Format VM coverage for each package"
         if: ${{ matrix.sdk == 'stable' }}
         run: |
@@ -143,11 +180,15 @@ jobs:
             cp "$f" "coverage/flat/${pkg}.info"
           done
           ls -la coverage/flat
+      # One artifact per group; unit_tests_coverage downloads
+      # `unit-coverage-*-stable` with merge-multiple, so each group's
+      # <package>.info files land in one directory (file names are distinct
+      # because the groups own disjoint packages).
       - name: Upload VM coverage
         if: ${{ matrix.sdk == 'stable' }}
         uses: actions/upload-artifact@v7
         with:
-          name: unit-coverage-vm-stable
+          name: unit-coverage-vm-${{ matrix.group }}-stable
           path: coverage/flat/*.info
           if-no-files-found: error
 
@@ -201,6 +242,15 @@ jobs:
             echo "chrome PR-scope attempt $attempt exited rc=$rc; retrying" || true
           done
           exit 1
+      # dart2js compiles `<<` to a 32-bit JS shift, so integer math in
+      # oidc_core can behave differently in the browser than on the VM (the
+      # PR-scope step above covers oidc_web_core only, and unit_wasm uses
+      # 64-bit ints). One small, pure suite keeps this cheap.
+      - name: "[Verify step] Test oidc_core retry delay [Chrome, dart2js, PR scope]"
+        if: ${{ github.event_name == 'pull_request' }}
+        timeout-minutes: 8
+        working-directory: packages/oidc_core
+        run: timeout --foreground -k 10 300 dart test --suite-load-timeout 4m --platform chrome --chain-stack-traces test/offline_retry_delay_test.dart
       # Push scope: full multi-package sweep (all web-tested Dart packages
       # except jose_plus/oidc_cli -- see test:web:single's packageFilters).
       # timeout-minutes is the backstop of last resort -- a browser wedge
@@ -481,7 +531,78 @@ jobs:
           echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
       - name: "[Verify step] Test oidc_web [Chrome]"
         timeout-minutes: 10
-        run: melos run test:oidc_web:chrome
+        run: melos run test:oidc_web:chrome:ci
+
+  # dart2wasm leg. Every other web job compiles tests with dart2js, which
+  # hides wasm-only breakage: a conditional import on a legacy
+  # dart.library.html/js condition silently falls back to its stub under
+  # dart2wasm (this is how Ed25519 used to throw UnsupportedError there,
+  # via ed25519_edwards -> adaptive_number). This job runs the published
+  # web-capable packages' tests compiled to WebAssembly in Chrome, on PRs
+  # and pushes. pana's static is:wasm-ready check for the published
+  # packages lives in pana_wasm_ready.yaml.
+  # Same flags as the dart2js jobs, minus --coverage (#372 is a coverage
+  # hang; this job collects none). jose_plus runs one file per `dart test`
+  # process like its dart2js jobs do, and honors WEB_EXCLUDE_TAGS on PRs.
+  # timeout-minutes: backstop above the step-level bounds below.
+  unit_wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [stable, beta]
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+      - name: Set up Environment
+        uses: ./.github/actions/flutter_base
+        with:
+          channel: ${{ matrix.sdk }}
+          flutter-version: ""
+      - run: |
+          echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
+      - name: "[Verify step] Test Dart packages [Chrome, dart2wasm]"
+        timeout-minutes: 25
+        run: |
+          set -e
+          for pkg in pointycastle_plus crypto_keys_plus x509_plus oidc_core oidc_web_core; do
+            echo "::group::$pkg"
+            (cd "packages/$pkg" && dart test --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces)
+            echo "::endgroup::"
+          done
+      - name: "[Verify step] Test jose_plus [Chrome, dart2wasm]"
+        timeout-minutes: 25
+        working-directory: packages/jose_plus
+        run: |
+          set -e
+          for f in test/*_test.dart; do
+            echo "::group::$f"
+            rc=0
+            dart test "$f" --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"} || rc=$?
+            echo "::endgroup::"
+            # dart test exits 79 when every test in the file is excluded by
+            # tag, which happens for the files tagged slow-web-crypto on PRs.
+            if [ "$rc" -eq 79 ] && [ -n "$WEB_EXCLUDE_TAGS" ]; then
+              echo "$f: every test is tagged $WEB_EXCLUDE_TAGS; skipped on this event"
+            elif [ "$rc" -ne 0 ]; then
+              exit "$rc"
+            fi
+          done
+      # `--platform chrome` is the only `flutter test` flag that actually
+      # runs a browser (see test:oidc_web:chrome in pubspec.yaml); `--wasm`
+      # then compiles the suite with dart2wasm instead of dart2js.
+      - name: "[Verify step] Test Flutter packages [Chrome, wasm]"
+        timeout-minutes: 15
+        run: |
+          set -e
+          for pkg in oidc_default_store oidc oidc_web; do
+            echo "::group::$pkg"
+            # run_tallied.sh: `flutter test` exits 0 when killed; see the macos job.
+            (cd "packages/$pkg" && bash "$GITHUB_WORKSPACE/packages/oidc/example/tool/run_tallied.sh" \
+              json 1 build/test-reports/wasm.json -- flutter test --platform chrome --wasm)
+            echo "::endgroup::"
+          done
 
   # Flutter-package unit tests + the example's own unit tests (the latter is
   # test signal only, not part of CI's coverage upload -- unchanged from the
@@ -512,7 +633,7 @@ jobs:
       - name: Remove dart_test.yaml Files
         run: melos run remove_dart_test_yaml
       - name: "[Verify step] Test Flutter packages"
-        run: melos run test:flutter
+        run: melos run test:flutter:ci
       - name: "[Verify step] Test the example's unit tests"
         # melos `test:flutter` filters `ignore: ["*example*"]` (pubspec.yaml),
         # and the only other thing CI runs out of packages/oidc/example is
@@ -524,7 +645,8 @@ jobs:
         # third-party server, which is exactly the code that cannot be
         # re-verified cheaply after the fact.
         working-directory: packages/oidc/example
-        run: flutter test
+        # run_tallied.sh: `flutter test` exits 0 when killed; see the macos job.
+        run: bash tool/run_tallied.sh json 1 build/test-reports/unit.json -- flutter test
       - name: "[Coverage] Flatten Flutter package coverage for upload"
         if: ${{ matrix.sdk == 'stable' }}
         run: |
@@ -707,6 +829,16 @@ jobs:
   # integration tests
   android:
     runs-on: ubuntu-latest
+    # Bound for a stuck emulator: without one, a hung leg ran for GitHub's
+    # 6-hour default (both basic legs on #543 sat about 5 hours before they
+    # were cancelled, and main's API 35 leg did the same). Green legs take 9 to
+    # 16 minutes in total (runs 50760802032, 50940249540, 51061815579; the
+    # slowest is hybrid at 16, a cold-cache run took 10 to 13), and the
+    # emulator step 4 to 9. The two step caps below add up to 45 (20 + 25) and
+    # job setup runs before them, so the job cap is 55: a stuck step then fails
+    # with its own timeout message instead of the job being cancelled first.
+    # That is 3.4x the slowest green leg.
+    timeout-minutes: 55
     # Sharded 4 ways (not 2, like ios -- see that job's comment): this job
     # runs on ubuntu-latest, drawing from GitHub's large general-purpose
     # concurrent-job pool (20-60 depending on plan), not the much smaller
@@ -730,6 +862,34 @@ jobs:
         # locked-down adb does not accept the runner's key under this job's
         # relocated ANDROID_SDK_HOME, and the AVD never finishes booting.
         target: [google_apis]
+        include:
+          # 3 GB for the API 33 legs too. At the default 2 GB the guest swaps
+          # hard under the conformance plans (1.03 of 1.51 GB swap in use) and
+          # sits at its min watermark, and then adbd's 64 KiB vsock send (an
+          # order-4 kmalloc on 5.15) fails even with free order-4 blocks
+          # around: "page allocation failure: order:4" from
+          # virtio_transport_alloc_pkt in adbd, then "write failed" and the
+          # device dropped (hybrid, run 51301971242). See the guest tuning
+          # below for the mechanism.
+          - api-level: 33
+            ram: 3072M
+          # Android 15 (API 35). The basic shard holds the lifecycle scenarios
+          # (cancel, dismiss and the queued hand-over), which depend on how the
+          # system treats background activity starts and Custom Tab relaunches.
+          #
+          # 3 GB of RAM and a 6 GB disk (the sizes patrol's own CI uses) are
+          # required here: with the AVD's default RAM this leg died after ~2.5
+          # minutes at a test boundary ("Couldn't find a binder published by
+          # androidx.test.services ... usually due to low memory", then the
+          # device went offline). A 4-way experiment on run 50919486325 showed
+          # default RAM failing with and without Android 15's cached-app
+          # freezer disabled, and 3 GB passing with and without it.
+          - shard: basic
+            api-level: 35
+            arch: x86_64
+            target: google_apis
+            ram: 3072M
+            disk: 6G
     defaults:
       run:
         working-directory: packages/oidc/example
@@ -781,12 +941,40 @@ jobs:
       # correct) fixes this: only the `basic` shard gets write access on
       # main; `implicit`/`hybrid`/`rest` are forced read-only there too, so
       # exactly one shard ever saves.
+      # The ubuntu-latest image now defaults to JDK 25, which Gradle 8.14
+      # cannot run ("Error resolving plugin flutter-plugin-loader > 25.0.5.1").
+      # JDK 21 is the one Flutter bundles with Android Studio and is supported
+      # by Gradle 8.14 and AGP 8.11.
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
       - name: Gradle cache
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: ${{ github.ref_name != github.event.repository.default_branch || matrix.shard != 'basic' }}
       - name: Run flutter precache
         run: flutter precache -v
+      # Robolectric downloads android-all-instrumented-*.jar into
+      # ~/.m2/repository at test time, and Maven Central answers 429 when the
+      # shared runner IPs hit it too often (run 50671596287). Gradle's own
+      # kotlin-stdlib resolution failed the same way (run 50677926981).
+      # setup-gradle above caches ~/.gradle/caches; these two cover what it
+      # does not store (the Robolectric jars in ~/.m2; setup-gradle also keeps
+      # its own copy of the wrapper distribution). Restore and save are split
+      # so the save can sit right after the unit-test step, which has to
+      # succeed for the jars to be whole.
+      - name: Restore Gradle wrapper and Maven (Robolectric) caches
+        id: android-deps-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: android-deps-${{ runner.os }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml') }}
+          restore-keys: |
+            android-deps-${{ runner.os }}-
       # Native (Kotlin/Robolectric) tests for the oidc_android plugin, covering
       # the redirect-capture path the Dart suite cannot reach: it mocks the
       # Pigeon channel, so OidcPlugin.kt never executes there. JVM-only, so it
@@ -800,6 +988,18 @@ jobs:
           flutter build apk --config-only
           cd android
           ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests
+      # Saved only from main and only by the basic shard, like setup-gradle's
+      # own cache above: PR-scoped saves are not shared with other PRs, and
+      # they push main's large Flutter caches out of the repository quota.
+      # PR runs restore main's entry.
+      - name: Save Gradle wrapper and Maven (Robolectric) caches
+        if: steps.android-deps-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: ${{ steps.android-deps-cache.outputs.cache-primary-key }}
       - name: AVD cache
         uses: actions/cache@v6
         id: avd-cache
@@ -808,16 +1008,21 @@ jobs:
             /mnt/.android/avd/*
             /mnt/.android/adb*
           # include arch + target to avoid reusing old 32-bit / browserless images
-          key: avd-${{ matrix.api-level }}-${{ matrix.arch }}-${{ matrix.target }}-novulkan
+          key: avd-${{ matrix.api-level }}-${{ matrix.arch }}-${{ matrix.target }}-r${{ matrix.ram }}-d${{ matrix.disk }}-novulkan
 
       - name: create AVD and generate snapshot for caching
         if: steps.avd-cache.outputs.cache-hit != 'true'
+        # Boot has its own 15-minute timeout (emulator-boot-timeout); this
+        # bounds the step around it.
+        timeout-minutes: 20
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api-level }}
           arch: ${{ matrix.arch }}
           target: ${{ matrix.target }}
           force-avd-creation: true
+          ram-size: ${{ matrix.ram }}
+          disk-size: ${{ matrix.disk }}
           # For snapshot caching, do NOT use -no-snapshot.
           emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
           disable-animations: true
@@ -826,7 +1031,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus
+        run: dart pub global activate patrol_cli_plus 5.5.2
       - name: Prepare Android integration script
         run: |
           cat <<'EOF' > android_emulator_ci.sh
@@ -838,10 +1043,13 @@ jobs:
           export PATH="$PATH:$HOME/.pub-cache/bin"
 
           echo "ADB devices before:"
-          adb devices -l || true
+          timeout -k 2 10 adb devices -l || true
 
           # Wait for a device to be 'device' (boot completed)
-          adb wait-for-device
+          if ! timeout -k 2 120 adb wait-for-device; then
+            echo "::error::no adb device appeared within 120s"
+            exit 1
+          fi
 
           # Pick the first Android device id
           EMU_ID="$(adb devices | while read -r serial state _; do if [ "$state" = "device" ]; then echo "$serial"; break; fi; done)"
@@ -859,9 +1067,10 @@ jobs:
           # and "browser present but redirect not captured" are different defects
           # with different fixes.
           echo "--- browser packages on the emulator (pre-install) ---"
-          adb -s "$EMU_ID" shell pm list packages | grep -iE 'chrome|browser|webview|firefox' || echo "NO browser/chrome/webview package matched"
+          timeout -k 2 10 adb -s "$EMU_ID" shell pm list packages > "$RUNNER_TEMP/packages.txt" 2>/dev/null < /dev/null || true
+          grep -iE 'chrome|browser|webview|firefox' "$RUNNER_TEMP/packages.txt" || echo "NO browser/chrome/webview package matched"
           echo "--- what resolves an https VIEW intent ---"
-          adb -s "$EMU_ID" shell 'cmd package resolve-activity --brief -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d https://example.com' || true
+          timeout -k 2 10 adb -s "$EMU_ID" shell 'cmd package resolve-activity --brief -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d https://example.com' || true
           echo "--- end pre-install diagnostics ---"
 
           # A first-run device shows Chrome's welcome/ToS gate, and a Custom Tab
@@ -872,18 +1081,128 @@ jobs:
           # line and discards element 0.
           # Ref: chromium.org/developers/how-tos/run-chromium-with-flags
           echo "--- suppressing Chrome first-run ---"
-          adb -s "$EMU_ID" root >/dev/null 2>&1 || true
-          adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line' || true
-          adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
-          adb -s "$EMU_ID" shell 'cat /data/local/tmp/chrome-command-line' || true
+          timeout -k 2 20 adb -s "$EMU_ID" root >/dev/null 2>&1 || true
+          # `adb root` restarts adbd, so the device goes offline for a moment.
+          # Without a wait, the next adb command runs against an offline device;
+          # the meminfo read below, which `set -e` does not forgive, failed 2 of
+          # 6 stock jobs in run 51081704049 before any test ran. Poll a shell
+          # round trip instead of `adb wait-for-device`: it proves adbd serves
+          # commands again, and it cannot return before adbd has gone down. A
+          # device that never returns stops the run here with a clear error.
+          # The 90 s limit is wall-clock ($SECONDS), not a try count: a hung
+          # `adb shell` is cut off after 10 s per try, so the poll ends by about
+          # 100 s however the tries behave.
+          adbd_back=0
+          deadline=$((SECONDS + 90))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            # Output goes to a file, not a pipe: a hung adb child that outlives
+            # `timeout` would otherwise keep a pipe open and block the read.
+            : > "$RUNNER_TEMP/boot_completed.txt"
+            if ! timeout -k 2 10 adb -s "$EMU_ID" shell getprop sys.boot_completed > "$RUNNER_TEMP/boot_completed.txt" 2>/dev/null < /dev/null; then
+              : # offline or hung: the file stays empty and the loop tries again
+            fi
+            if [ "$(tr -d '[:space:]' < "$RUNNER_TEMP/boot_completed.txt")" = "1" ]; then
+              adbd_back=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$adbd_back" -ne 1 ]; then
+            echo "::error::$EMU_ID did not answer adb shell within 90s after adb root"
+            exit 1
+          fi
+          timeout -k 2 10 adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line' || true
+          timeout -k 2 10 adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
+          timeout -k 2 10 adb -s "$EMU_ID" shell 'cat /data/local/tmp/chrome-command-line' || true
           echo "--- end Chrome first-run suppression ---"
+
+          # Keep large free blocks in the guest kernel, or adb drops the device.
+          # adbd talks to the host over virtio-vsock, and these images' guest
+          # kernels build every outgoing vsock packet in one linear buffer: a
+          # 64 KiB payload needs a 128 KiB (order-5) kmalloc on API 35's 6.6
+          # kernel and a 64 KiB (order-4) one on API 33's 5.15. When guest memory
+          # is fragmented that allocation fails (silently on 6.6, whose first try
+          # is __GFP_NOWARN; 5.15 would log a page allocation failure in dmesg),
+          # adbd's write fails, adbd shuts the transport down, and the host sees
+          # "device offline", then "device 'emulator-5554' not found" and a dead
+          # test orchestrator. A kretprobe on virtio_transport_alloc_skb caught
+          # it returning NULL in adbd's write thread 8 ms before adbd's SHUTDOWN
+          # (run 51154501195). The big guest-to-host writes are mostly the
+          # coverage report, which is why coverage made the drop frequent.
+          # Upstream Linux has since moved large vsock packets to paged buffers
+          # (Will Deacon's 2025 vsock series, in the android16-6.12 common
+          # kernel). The API 36 google_apis image still ships 6.6.66-android15
+          # and still makes one order-5 allocation per 64 KiB packet, so moving
+          # up does not help yet; drop this block once an image's kernel has
+          # the change. Until then, proactive compaction and a bigger free
+          # reserve keep those blocks available.
+          # Polled by wall clock (90 s) because adbd may still be restarting
+          # from `adb root`. Output goes to files, not a pipe, so a hung adb
+          # child that outlives `timeout` cannot hold the read open.
+          tune_out="$RUNNER_TEMP/guest-vm-tune.txt"
+          tune_err="$RUNNER_TEMP/guest-vm-tune.err"
+          : > "$tune_err"
+          tuned=""
+          deadline=$((SECONDS + 90))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            : > "$tune_out"
+            if timeout -k 2 20 adb -s "$EMU_ID" shell 'echo 100 > /proc/sys/vm/compaction_proactiveness && echo 131072 > /proc/sys/vm/min_free_kbytes && echo 1 > /proc/sys/vm/compact_memory && cat /proc/sys/vm/compaction_proactiveness /proc/sys/vm/min_free_kbytes' > "$tune_out" 2> "$tune_err" < /dev/null; then
+              tuned="$(tr -d '\r' < "$tune_out" | tr '\n' ' ')"
+              if [ "$tuned" = "100 131072 " ]; then
+                break
+              fi
+            fi
+            sleep 2
+          done
+          if [ "$tuned" != "100 131072 " ]; then
+            echo "::error::could not tune guest memory compaction within 90s (read back '$tuned', last adb stderr: '$(tr '\n' ' ' < "$tune_err")'); the adb transport would drop under fragmentation"
+            exit 1
+          fi
+          echo "guest vm: compaction_proactiveness=100 min_free_kbytes=131072"
+          if ! timeout -k 2 10 adb -s "$EMU_ID" shell 'uname -r; cat /proc/buddyinfo' < /dev/null; then
+            echo "::warning::could not read the guest kernel version and buddyinfo (diagnostic only)"
+          fi
           # Runs every patrol_test/*_test.dart (conformance + e2e + offline) on
           # the emulator and collects Dart coverage via the VM service.
           # --verbose: patrol forwards NO test stdout without it, so neither the
           # test names nor the "Total: N" summary reach the job log.
           # `set -eo pipefail` is set above, so tee preserves patrol's exit code.
+          echo "--- emulator memory ---"
+          # Diagnostic only: a failed read must not abort the run before patrol.
+          if ! timeout -k 2 10 adb -s "$EMU_ID" shell 'grep -E "MemTotal|MemAvailable" /proc/meminfo'; then
+            echo "could not read /proc/meminfo from $EMU_ID"
+          fi
           # Capture the status rather than letting `set -e` abort here: the
           # diagnostics below matter most when the run failed. Honoured at the end.
+          # Patrol's Android runner reports a failed Dart test as just
+          # `AssertionError: Dart test failed: <name>` + `null`; the Dart
+          # exception and stack only ever go to logcat (tag `flutter`), which
+          # patrol reads for the VM service URI but never prints. Capture it so
+          # a failure is diagnosable from this job's log and its artifact.
+          # -G enlarges the ring buffer: the 256 KB default rolls over within
+          # a conformance plan.
+          if ! timeout -k 2 10 adb -s "$EMU_ID" logcat -G 16M; then
+            echo "::warning::could not enlarge the logcat buffer; early lines may be lost"
+          fi
+          if ! timeout -k 2 10 adb -s "$EMU_ID" logcat -c; then
+            echo "::warning::could not clear logcat; earlier lines stay in the file"
+          fi
+          # Stream logcat to the file while patrol runs, not dump it afterwards:
+          # a leg that hangs or hits its step timeout never reaches a dump, and
+          # its artifact then had no logcat at all (the #543 basic 35 artifact
+          # held only patrol-android.log). The scrub step before the upload
+          # reads this same file.
+          adb -s "$EMU_ID" logcat -v threadtime > logcat-android.txt 2>&1 &
+          LOGCAT_PID=$!
+          # A cancelled or timed-out script must stop the stream before the
+          # scrub step reads the file.
+          stop_logcat() {
+            if [ -n "${LOGCAT_PID:-}" ]; then
+              kill "$LOGCAT_PID" 2>/dev/null
+            fi
+          }
+          trap stop_logcat EXIT
+          trap 'stop_logcat; exit 143' INT TERM
           set +e
           patrol_plus test \
             --coverage \
@@ -896,8 +1215,42 @@ jobs:
             --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN} \
             2>&1 | tee patrol-android.log
           PATROL_RC=${PIPESTATUS[0]}
+          # Let the stream drain the last lines, then stop it and wait so the
+          # file is flushed before anything reads it.
+          sleep 2
+          kill "$LOGCAT_PID" 2>/dev/null
+          wait "$LOGCAT_PID" 2>/dev/null
+          LOGCAT_PID=""
+          # If the device is still reachable, dump the ring buffer too: it
+          # recovers the lines the stream missed when it died mid-run. A second
+          # file, so the stream's own file is left as it was written.
+          if ! timeout -k 2 60 adb -s "$EMU_ID" logcat -d -v threadtime > logcat-android-dump.txt 2>/dev/null; then
+            echo "::warning::could not dump the logcat ring buffer after patrol"
+          fi
           set -e
+          # The guest tuning above must still be in place when the tests end.
+          # If the device is gone the read fails; that is reported, and the
+          # patrol status below already fails the run.
+          if timeout -k 2 10 adb -s "$EMU_ID" shell 'cat /proc/sys/vm/compaction_proactiveness /proc/sys/vm/min_free_kbytes' > "$tune_out" 2> "$tune_err" < /dev/null; then
+            held="$(tr -d '\r' < "$tune_out" | tr '\n' ' ')"
+            if [ "$held" != "100 131072 " ]; then
+              echo "::error::guest memory tuning did not hold through the tests (read back '$held')"
+              exit 1
+            fi
+            echo "guest vm tuning held through the tests: $held"
+          else
+            echo "::warning::could not re-read the guest memory tuning after the tests: '$(tr '\n' ' ' < "$tune_err")'"
+          fi
           echo "patrol exit status: $PATROL_RC"
+          if [ "$PATROL_RC" -ne 0 ]; then
+            echo "--- Dart/app side of the failure (logcat: flutter tag, crashes) ---"
+            # `flutter` is the tag Dart print/logging/uncaught errors use;
+            # AndroidRuntime/DEBUG cover a native crash.
+            if ! grep -E ' (flutter|AndroidRuntime|DEBUG|System\.err)[ ]*:|FATAL EXCEPTION|Unhandled Exception|\[e2e\]' logcat-android.txt | cut -c1-600 | tail -400; then
+              echo "no matching lines in logcat-android.txt ($(wc -l < logcat-android.txt) lines total)"
+            fi
+            echo "--- end Dart/app side of the failure ---"
+          fi
 
           # POST-INSTALL, which is the only point this means anything: patrol is what
           # builds and installs the APK, so probing before it always reports "No
@@ -940,7 +1293,7 @@ jobs:
           # step. Shard-suffixed so the 4 matrix legs' coverage files don't
           # collide once upload-coverage's merge-multiple download flattens
           # every *-integration-coverage artifact into one directory.
-          cp coverage/patrol_lcov.info "coverage/android-${CONFORMANCE_SHARD}-coverage.info"
+          cp coverage/patrol_lcov.info "coverage/android-${CONFORMANCE_SHARD}-api${API_LEVEL}-coverage.info"
 
           # Deferred above so the diagnostics always run. The count ratchet is an
           # additional gate, not a replacement: a run can execute every test and
@@ -952,15 +1305,22 @@ jobs:
           EOF
           chmod +x android_emulator_ci.sh
       - name: Run Android Emulator and Integration Tests
+        # 4 to 9 minutes when green (boot included); 25 is 2.8x the slowest.
+        # A step timeout also lets the `if: always()` diagnostics steps run, so
+        # the artifact still carries the patrol log and logcat of a hung leg.
+        timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           CONFORMANCE_SHARD: ${{ matrix.shard }}
+          API_LEVEL: ${{ matrix.api-level }}
         with:
           working-directory: packages/oidc/example
           api-level: ${{ matrix.api-level }}
           arch: ${{ matrix.arch }}
           force-avd-creation: false
+          ram-size: ${{ matrix.ram }}
+          disk-size: ${{ matrix.disk }}
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
           disable-animations: true
           emulator-boot-timeout: 900
@@ -978,13 +1338,81 @@ jobs:
           pwd
           echo "$GITHUB_WORKSPACE"
           find "$GITHUB_WORKSPACE" \( -name "*.info" -o -path "*/coverage/*" \) -type f -exec ls -l {} +
+      # Same role as the iOS diagnostics artifact: the patrol log, the full
+      # logcat (where the Dart exception and stack live) and gradle's own
+      # per-test report, kept whether the run passed or not.
+      - name: "[Security] Scrub secrets before: Upload Android diagnostics"
+        id: scrub_1
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/patrol-android.log
+            packages/oidc/example/logcat-android.txt
+            packages/oidc/example/logcat-android-dump.txt
+            packages/oidc/example/build/app/reports/androidTests/**/*.html
+      - name: Upload Android diagnostics
+        if: always() && steps.scrub_1.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-${{ matrix.shard }}-api${{ matrix.api-level }}-diagnostics
+          path: |
+            packages/oidc/example/patrol-android.log
+            packages/oidc/example/logcat-android.txt
+            packages/oidc/example/logcat-android-dump.txt
+            packages/oidc/example/build/app/reports/androidTests/**/*.html
+          if-no-files-found: warn
+      - name: "[Security] Scrub secrets before: Upload Coverage Report"
+        id: scrub_2
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/coverage/android-${{ matrix.shard }}-api${{ matrix.api-level }}-coverage.info
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
         with:
-          name: android-${{ matrix.shard }}-integration-coverage
-          path: packages/oidc/example/coverage/android-${{ matrix.shard }}-coverage.info
+          name: android-${{ matrix.shard }}-api${{ matrix.api-level }}-integration-coverage
+          path: packages/oidc/example/coverage/android-${{ matrix.shard }}-api${{ matrix.api-level }}-coverage.info
           include-hidden-files: true
           if-no-files-found: error
+
+  darwin-coordinator:
+    # #503: unit tests for the pure-Foundation iOS flow coordinator (settle gate,
+    # queue, flow timeout, multi-manager semantics). Short and unsharded. The plugin
+    # package itself cannot be `swift test`ed (its FlutterFramework dependency is
+    # generated by the flutter tool), so tool/sync.sh copies the coordinator
+    # source into a test-only package.
+    #
+    # Self-hosted Mac (label bdaya-mac) for pushes and same-repo PRs only.
+    # Fork PRs never reach it: their head repo differs, so they fall back to
+    # the hosted image. Dependabot's PRs come from branches of this repo, so
+    # they are excluded by author: they would run new dependency code (actions,
+    # pub build hooks, podspecs) as the Mac owner's user. The same guard is on
+    # `ios` and `macos`. Never switch
+    # this workflow to pull_request_target, which would hand fork code the
+    # self-hosted runner. The runner runs one job at a time; its job-completed
+    # hook deletes the workspace, CI DerivedData and CI simulators, and its
+    # job-started hook refuses to run below 19 GB free (a job uses up to about
+    # 4 GB while it runs, and the machine keeps at least 15 GB).
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && fromJSON('["self-hosted","macOS","ARM64","bdaya-mac"]') || 'macos-26' }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+      - name: Select Xcode 26.6
+        # Hosted image only; the self-hosted Mac uses its default Xcode and
+        # has no passwordless sudo.
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" != "self-hosted" ] && [ -d /Applications/Xcode_26.6.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.6.app
+          fi
+          xcodebuild -version
+      - name: Swift tests
+        run: |
+          packages/oidc_darwin/darwin/coordinator_tests/tool/sync.sh
+          swift test --package-path packages/oidc_darwin/darwin/coordinator_tests
 
   ios:
     # Gating iOS environment: macos-26 image, Xcode 26.6 (selected explicitly
@@ -1063,7 +1491,11 @@ jobs:
     # CONFORMANCE_FORCE_STALL_MODULE dart-define (workflow_dispatch input
     # ios_force_stall_module, empty by default) forces one such stall to
     # prove the path end to end.
-    runs-on: macos-26
+    #
+    # Self-hosted Mac for pushes and same-repo PRs; fork PRs stay on the
+    # hosted image (see darwin-coordinator). With one runner instance the two
+    # shards run one after the other there.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && fromJSON('["self-hosted","macOS","ARM64","bdaya-mac"]') || 'macos-26' }}
     timeout-minutes: 60
     env:
       # workflow_dispatch input; push/PR runs never pay for heavy diagnostics.
@@ -1085,8 +1517,11 @@ jobs:
         # The macos-26 image ships several Xcode versions side by side; its
         # default is 26.5. The patrol#15 XCUITest terminate flake is markedly
         # less frequent on 26.6, so select it explicitly when present.
+        # Hosted image only: the self-hosted Mac keeps its default Xcode.
         run: |
-          if [ -d /Applications/Xcode_26.6.app ]; then
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            echo "Self-hosted runner: using its default Xcode."
+          elif [ -d /Applications/Xcode_26.6.app ]; then
             sudo xcode-select -s /Applications/Xcode_26.6.app
           else
             echo "::warning::Xcode 26.6 not found; available Xcodes:"
@@ -1114,10 +1549,26 @@ jobs:
         # the step exits -- the job's later "Wait for Simulator" step is the
         # actual synchronization point (see that step for why it uses
         # `bootstatus -b`, not a `simctl list | grep Booted` poll).
+        #
+        # On the self-hosted Mac the job never touches the owner's own
+        # simulators: it creates a throwaway iPhone on the newest installed
+        # iOS runtime, named ci-<runner name>__..., which the runner's
+        # job-completed hook deletes.
         run: |
-          SIM_JSON="$(xcrun simctl list devices available --json)"
-          RUNTIME_KEY="$(echo "$SIM_JSON" | jq -r '.devices | to_entries[] | select(.key|test("SimRuntime.iOS")) | select([.value[]|select(.name|startswith("iPhone"))]|length>0) | .key' | head -n 1)"
-          UDID="$(echo "$SIM_JSON" | jq -r --arg rt "$RUNTIME_KEY" '.devices[$rt][] | select(.name|startswith("iPhone")) | .udid' | head -n 1)"
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            RUNTIME_JSON="$(xcrun simctl list runtimes available --json | jq -c '[.runtimes[] | select(.platform == "iOS" and .isAvailable)] | sort_by(.version | split(".") | map(tonumber)) | last')"
+            RUNTIME_KEY="$(echo "$RUNTIME_JSON" | jq -r '.identifier // empty')"
+            : "${RUNTIME_KEY:?No available iOS simulator runtime found}"
+            # Prefer the plain iPhone 17; else the first (newest) iPhone type listed.
+            DEVICE_TYPE="$(echo "$RUNTIME_JSON" | jq -r '[.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | (map(select(.name == "iPhone 17")) + .[0:1]) | first | .identifier')"
+            UDID="$(xcrun simctl create "ci-${RUNNER_NAME}__${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.shard }}" "$DEVICE_TYPE" "$RUNTIME_KEY")"
+          else
+            SIM_JSON="$(xcrun simctl list devices available --json)"
+            # first() inside jq, not `| head -n 1`: under pipefail, head
+            # closing the pipe early makes jq exit 141 once the list is long.
+            RUNTIME_KEY="$(echo "$SIM_JSON" | jq -r 'first(.devices | to_entries[] | select(.key|test("SimRuntime.iOS")) | select([.value[]|select(.name|startswith("iPhone"))]|length>0) | .key) // empty')"
+            UDID="$(echo "$SIM_JSON" | jq -r --arg rt "$RUNTIME_KEY" 'first(.devices[$rt][]? | select(.name|startswith("iPhone")) | .udid) // empty')"
+          fi
           OS_VER="$(echo "$RUNTIME_KEY" | sed -E 's/.*SimRuntime\.iOS-([0-9]+)-([0-9]+).*/\1.\2/')"
           : "${UDID:?No available iPhone simulator found}"
           : "${OS_VER:?Could not parse simulator OS version}"
@@ -1131,7 +1582,7 @@ jobs:
       - name: Activate Patrol CLI (patrol_cli_plus)
         # patrol_cli_plus >= 5.4.1 defaults xcodebuild -destination-timeout to 30s,
         # fixing the exit-70 device-resolution race on the slow macos-26 simulator.
-        run: dart pub global activate patrol_cli_plus
+        run: dart pub global activate patrol_cli_plus 5.5.2
       - name: Wait for Simulator to be Ready
         # `xcrun simctl boot` (kicked off above, in the background) only
         # *initiates* the boot and returns almost immediately; `simctl list
@@ -1181,15 +1632,21 @@ jobs:
           mkdir -p "$D"
           : > "$D/pids"
           touch "$D/tests-start"
-          nohup bash -c '
+          # On the self-hosted Mac the machine is the owner's laptop, so the
+          # sampler records machine-wide load and memory only, never its
+          # process list (names, paths, personal apps).
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then SAMPLE_PROCESSES=0; else SAMPLE_PROCESSES=1; fi
+          SAMPLE_PROCESSES="$SAMPLE_PROCESSES" nohup bash -c '
             while true; do
               echo "=== $(date -u +%H:%M:%S)"
               sysctl -n vm.loadavg
-              # ps, not top: top -l costs about a CPU-second per sample on a
-              # 3-vCPU runner, enough to perturb what it measures.
-              ps -Ao pcpu,rss,comm -r | head -8
-              echo "-- top RSS"
-              ps -Ao rss,pcpu,comm -m | head -8
+              if [ "$SAMPLE_PROCESSES" = 1 ]; then
+                # ps, not top: top -l costs about a CPU-second per sample on a
+                # 3-vCPU runner, enough to perturb what it measures.
+                ps -Ao pcpu,rss,comm -r | head -8
+                echo "-- top RSS"
+                ps -Ao rss,pcpu,comm -m | head -8
+              fi
               vm_stat | grep -E "Pages (free|active|wired|compressed)|Pageouts|Swapouts"
               sleep 3
             done
@@ -1212,7 +1669,8 @@ jobs:
           fi
       - name: Integration Tests (Patrol)
         run: |
-          export PATH="$PATH:$HOME/.pub-cache/bin"
+          # PUB_CACHE: the self-hosted runner keeps its own pub cache.
+          export PATH="$PATH:${PUB_CACHE:-$HOME/.pub-cache}/bin"
           # Maps this job's shard label to the CONFORMANCE_SHARD tag set
           # patrol_test/app_test.dart understands (a comma-separated set of
           # its _knownShards tags) -- see the job comment above for the
@@ -1232,17 +1690,22 @@ jobs:
           # offline-mode tests in patrol_test/offline_mode_test.dart are not
           # sharded and run in every leg (they're fast and run no network
           # conformance flow).
-          patrol_plus test \
-            --coverage \
-            --coverage-ignore="**/*.g.dart" \
-            --coverage-workspace \
-            -d "${SIMULATOR_UDID:?Simulator UDID was not exported}" \
-            --ios "${SIMULATOR_OS:?Simulator OS was not exported}" \
-            --verbose \
-            --dart-define=CI=true \
-            --dart-define=CONFORMANCE_SHARD="$CONFORMANCE_SHARD_VALUE" \
-            --dart-define=CONFORMANCE_FORCE_STALL_MODULE="${IOS_FORCE_STALL_MODULE:-}" \
-            --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN}
+          # tool/run_tallied.sh tees the output to patrol-ios.log and fails the
+          # step unless patrol printed a complete, reconciling summary with at
+          # least 4 tests (app_test + 3 offline), even if patrol exits 0 after
+          # being killed.
+          bash tool/run_tallied.sh patrol 4 patrol-ios.log -- \
+            patrol_plus test \
+              --coverage \
+              --coverage-ignore="**/*.g.dart" \
+              --coverage-workspace \
+              -d "${SIMULATOR_UDID:?Simulator UDID was not exported}" \
+              --ios "${SIMULATOR_OS:?Simulator OS was not exported}" \
+              --verbose \
+              --dart-define=CI=true \
+              --dart-define=CONFORMANCE_SHARD="$CONFORMANCE_SHARD_VALUE" \
+              --dart-define=CONFORMANCE_FORCE_STALL_MODULE="${IOS_FORCE_STALL_MODULE:-}" \
+              --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN}
           cp coverage/patrol_lcov.info "coverage/ios-${{ matrix.shard }}-coverage.info"
         working-directory: packages/oidc/example
         env:
@@ -1274,9 +1737,17 @@ jobs:
             --predicate 'process == "runningboardd" AND eventMessage CONTAINS "com.apple.WebKit.WebContent"' \
             > "$D/launches.log" 2>&1 || true
           echo "Crash reports written during the tests:"
+          # On the self-hosted Mac only the example app's own reports are
+          # listed; the owner's other apps' crash reports stay private.
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            CRASH_NAME_FILTER='^(Runner|RunnerUITests|RunnerUITests-Runner|example)$'
+          else
+            CRASH_NAME_FILTER='.'
+          fi
           find "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports \
             -newer "$D/tests-start" -type f 2>/dev/null \
-            | sed 's#.*/##' | sed -E 's/[-_][0-9].*//' | sort | uniq -c | sort -rn | head -20 || true
+            | sed 's#.*/##' | sed -E 's/[-_][0-9].*//' | grep -E "$CRASH_NAME_FILTER" \
+            | sort | uniq -c | sort -rn | head -20 || true
           python3 "$GITHUB_WORKSPACE/.github/scripts/ios_ci_metrics.py" \
             --runner-log "$D/runner.log" --launch-log "$D/launches.log" \
             --host-load "$D/host-load.log" | tee "$D/metrics.txt" || true
@@ -1288,8 +1759,19 @@ jobs:
       # Per-shard name: this job is sharded 2 ways (see the job comment
       # above), and actions/upload-artifact requires unique artifact names
       # within one workflow run.
-      - name: Upload iOS diagnostics
+      - name: "[Security] Scrub secrets before: Upload iOS diagnostics"
+        id: scrub_3
         if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            ${{ runner.temp }}/simlog/*.log.gz
+            ${{ runner.temp }}/simlog/metrics.txt
+            ${{ runner.temp }}/simlog/final.png
+            ${{ runner.temp }}/simlog/screen.mp4
+      - name: Upload iOS diagnostics
+        if: always() && steps.scrub_3.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: ios-${{ matrix.shard }}-diagnostics
@@ -1307,6 +1789,13 @@ jobs:
       - name: Run flutter doctor
         if: failure()
         run: flutter doctor -v
+      - name: "[Security] Scrub secrets before: Upload Coverage Report"
+        id: scrub_4
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/coverage/ios-${{ matrix.shard }}-coverage.info
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
         with:
@@ -1320,7 +1809,10 @@ jobs:
       fail-fast: false
       matrix:
         working-directory: ["packages/oidc/example"]
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04, which the Playwright release that
+    # patrol_cli installs rejects ("does not support chromium on
+    # ubuntu26.04-x64"). The AppArmor step below already assumes 24.04.
+    runs-on: ubuntu-24.04
     # Root cause of past web-job flakiness (see #337): the OIDC redirect URI
     # was hardcoded to localhost:22433 while this job never pinned --web-port,
     # so Flutter's web server bound to a random port. The IdP's redirect could
@@ -1374,7 +1866,7 @@ jobs:
         # supplied certificate in its own Dart-side readiness probe
         # (Bdaya-Dev/patrol#44). All three are needed to serve the RP at the
         # conformant origin the step below builds; 5.4.1 has none of them.
-        run: dart pub global activate patrol_cli_plus
+        run: dart pub global activate patrol_cli_plus 5.5.2
       # ubuntu-latest is 24.04, which restricts unprivileged user namespaces via
       # AppArmor; re-allow them so Playwright's Chromium sandbox can initialize.
       # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
@@ -1544,8 +2036,18 @@ jobs:
       # cleanup", and Playwright's own HTML report -- the one artifact that
       # names the tests it killed on timeout, which patrol's summary cannot --
       # died with the runner.
-      - name: Upload Web Test Diagnostics
+      - name: "[Security] Scrub secrets before: Upload Web Test Diagnostics"
+        id: scrub_5
         if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/patrol-web.log
+            packages/oidc/example/playwright-report
+            packages/oidc/example/test-results
+      - name: Upload Web Test Diagnostics
+        if: always() && steps.scrub_5.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: web-test-diagnostics
@@ -1556,6 +2058,13 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
 
+      - name: "[Security] Scrub secrets before: Upload Coverage Report"
+        id: scrub_6
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/coverage/web-coverage.info
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
         with:
@@ -1569,8 +2078,13 @@ jobs:
           if-no-files-found: warn
 
   macos:
-    runs-on: macos-latest
-    timeout-minutes: 60
+    # The self-hosted Mac for pushes and same-repo PRs, the hosted image for
+    # fork PRs. macos_integration.yaml picks the sign-in browser from the
+    # runner: on the Mac, the loopback flow with a pinned headless Chrome for
+    # Testing (never the owner's default browser); on hosted runners,
+    # ASWebAuthenticationSession with Safari. That native-sheet path also runs
+    # nightly on hosted macOS (macos-native-nightly.yaml).
+    #
     # Deliberately NOT sharded, unlike android/ios/linux/windows -- two
     # reasons, both confirmed live rather than assumed:
     #
@@ -1578,11 +2092,12 @@ jobs:
     #    7m51s (17:08:52 -> 17:16:43), far below ios's ~29min for the same 13
     #    plans. Most of the plans that make ios slow are either quick here or
     #    (per integration_test/shared_e2e.dart's skip logic) not runnable on
-    #    macOS at all -- e.g. the 4 logout plans skip because macOS's
-    #    com.bdayadev.oidc.example:/oauth2redirect custom scheme has no
+    #    macOS's native sheet at all -- e.g. the 4 logout plans skip because
+    #    the com.bdayadev.oidc.example:/oauth2redirect custom scheme has no
     #    authority for GenerateSessionState to build an origin from, and the
-    #    3 form-post plans skip because macOS can't receive an HTTP POST.
-    #    Sharding has nothing worth parallelizing here.
+    #    3 form-post plans skip because a custom scheme can't receive an HTTP
+    #    POST. (The self-hosted Mac's loopback mode runs those plans, as
+    #    linux and windows do.) Sharding has nothing worth parallelizing here.
     # 2. It would actively hurt. This job and `ios` are the only two
     #    consumers, in this workflow, of GitHub's *concurrent macOS jobs*
     #    pool, which is capped at 5 on Free/Pro/Team regardless of the much
@@ -1598,41 +2113,10 @@ jobs:
     #    consumer it always was, plus ios's reduced 2-way split (see that
     #    job's comment), brings this workflow's own macOS-pool demand down
     #    to 3 -- comfortably under 5.
-    defaults:
-      run:
-        working-directory: packages/oidc/example
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v7
-      - name: Set up Environment
-        uses: ./.github/actions/integration_test_base
-      - name: Run flutter precache
-        run: flutter precache -v
-      - name: Integration Tests
-        working-directory: packages/oidc/example
-        run: |
-          # Work around flaky desktop integration test runs when executing
-          # multiple test entrypoints in a single `flutter test integration_test`.
-          flutter test integration_test/app_test.dart \
-            --coverage --branch-coverage --coverage-package "^(oidc|jose_plus|x509_plus|crypto_keys_plus)" \
-            -d macos --coverage-path coverage/macos-app-coverage.info \
-            --dart-define=CI=true --dart-define=OIDC_CONFORMANCE_TOKEN=${{env.OIDC_CONFORMANCE_TOKEN}} \
-            -r expanded
-
-          flutter test integration_test/offline_mode_test.dart \
-            --coverage --branch-coverage --coverage-package "^(oidc|jose_plus|x509_plus|crypto_keys_plus)" \
-            -d macos --coverage-path coverage/macos-offline-coverage.info \
-            --dart-define=CI=true --dart-define=OIDC_CONFORMANCE_TOKEN=${{env.OIDC_CONFORMANCE_TOKEN}} \
-            -r expanded
-        env:
-          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
-      - name: Upload Coverage Report
-        uses: actions/upload-artifact@v7
-        with:
-          name: macos-integration-coverage
-          path: packages/oidc/example/coverage/macos-*-coverage.info
-          include-hidden-files: true
-          if-no-files-found: error
+    uses: ./.github/workflows/macos_integration.yaml
+    with:
+      runs_on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-latest"' }}
+    secrets: inherit
   linux:
     runs-on: ubuntu-latest
     # Sharded 4 ways like android (see that job's comment on why 4, not the
@@ -1663,7 +2147,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus
+        run: dart pub global activate patrol_cli_plus 5.5.2
       - name: Integration Tests (Patrol)
         working-directory: packages/oidc/example
         env:
@@ -1686,16 +2170,25 @@ jobs:
           # default: a failing test reports only "1 test(s) failed", with the
           # reason, the module name, and even plain print() output all dropped.
           # The ios job already runs verbose for the same reason.
-          xvfb-run --auto-servernum patrol_plus test \
-            --coverage \
-            --coverage-ignore="**/*.g.dart" \
-            --coverage-workspace \
-            -d linux \
-            --verbose \
-            --dart-define=CI=true \
-            --dart-define=CONFORMANCE_SHARD=${{ matrix.shard }} \
-            --dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN
+          # run_tallied.sh: see the ios job. At least app_test + 3 offline.
+          bash tool/run_tallied.sh patrol 4 patrol-linux.log -- \
+            xvfb-run --auto-servernum patrol_plus test \
+              --coverage \
+              --coverage-ignore="**/*.g.dart" \
+              --coverage-workspace \
+              -d linux \
+              --verbose \
+              --dart-define=CI=true \
+              --dart-define=CONFORMANCE_SHARD=${{ matrix.shard }} \
+              --dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN
           cp coverage/patrol_lcov.info "coverage/linux-${{ matrix.shard }}-coverage.info"
+      - name: "[Security] Scrub secrets before: Upload Coverage Report"
+        id: scrub_8
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/coverage/linux-${{ matrix.shard }}-coverage.info
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
         with:
@@ -1703,6 +2196,13 @@ jobs:
           path: packages/oidc/example/coverage/linux-${{ matrix.shard }}-coverage.info
           include-hidden-files: true
           if-no-files-found: error
+      - name: "[Security] Scrub secrets before: Upload Conformance Logs"
+        id: scrub_9
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/client-logs/final.zip
       - name: Upload Conformance Logs
         uses: actions/upload-artifact@v7
         with:
@@ -1730,7 +2230,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus
+        run: dart pub global activate patrol_cli_plus 5.5.2
       - name: Integration Tests (Patrol)
         working-directory: packages/oidc/example
         run: |
@@ -1747,19 +2247,28 @@ jobs:
           # --verbose to match ios/web/linux: without it patrol drops all test
           # stdout, so windows reports "Results: 4 passed" with no "[e2e]" line
           # and its conformance login count is unobservable.
-          patrol_plus.bat test \
-            --coverage \
-            --coverage-ignore="**/*.g.dart" \
-            --coverage-workspace \
-            -d windows \
-            --verbose \
-            --dart-define=CI=true \
-            --dart-define=CONFORMANCE_SHARD=${{ matrix.shard }} \
-            --dart-define=OIDC_CONFORMANCE_TOKEN=${{ env.OIDC_CONFORMANCE_TOKEN }}
+          # run_tallied.sh: see the ios job. At least app_test + 3 offline.
+          bash tool/run_tallied.sh patrol 4 patrol-windows.log -- \
+            patrol_plus.bat test \
+              --coverage \
+              --coverage-ignore="**/*.g.dart" \
+              --coverage-workspace \
+              -d windows \
+              --verbose \
+              --dart-define=CI=true \
+              --dart-define=CONFORMANCE_SHARD=${{ matrix.shard }} \
+              --dart-define=OIDC_CONFORMANCE_TOKEN=${{ env.OIDC_CONFORMANCE_TOKEN }}
           cp coverage/patrol_lcov.info "coverage/windows-${{ matrix.shard }}-coverage.info"
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
         shell: bash
+      - name: "[Security] Scrub secrets before: Upload Coverage Report"
+        id: scrub_10
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/coverage/windows-${{ matrix.shard }}-coverage.info
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
         with:
@@ -1793,6 +2302,7 @@ jobs:
         unit_jose_firefox,
         unit_webcore_coverage,
         unit_oidc_web_chrome,
+        unit_wasm,
         unit_flutter,
         unit_tests_coverage,
         android,
@@ -1811,6 +2321,7 @@ jobs:
       (needs.unit_jose_firefox.result == 'success' || needs.unit_jose_firefox.result == 'skipped') &&
       (needs.unit_webcore_coverage.result == 'success' || needs.unit_webcore_coverage.result == 'skipped') &&
       needs.unit_oidc_web_chrome.result == 'success' &&
+      needs.unit_wasm.result == 'success' &&
       needs.unit_flutter.result == 'success' &&
       needs.unit_tests_coverage.result == 'success' &&
       needs.android.result == 'success' &&

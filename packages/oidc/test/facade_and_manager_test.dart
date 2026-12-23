@@ -1,5 +1,6 @@
 // ignore_for_file: prefer_single_quotes
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:oidc/oidc.dart';
@@ -42,6 +43,8 @@ void main() {
     when(
       oidcPlatform.nativeBrowserEvents,
     ).thenAnswer((_) => const Stream.empty());
+    when(() => oidcPlatform.cancelInteraction(any())).thenAnswer((_) async {});
+    when(oidcPlatform.cancelAllInteractions).thenAnswer((_) async {});
     OidcPlatform.instance = oidcPlatform;
   });
 
@@ -384,6 +387,13 @@ void main() {
 
       await expectLater(OidcFlutter.nativeBrowserEvents(), emits(same(event)));
     });
+
+    test('cancelInteraction and cancelAllInteractions delegate', () async {
+      await OidcFlutter.cancelInteraction('owner-1');
+      await OidcFlutter.cancelAllInteractions();
+      verify(() => oidcPlatform.cancelInteraction('owner-1')).called(1);
+      verify(oidcPlatform.cancelAllInteractions).called(1);
+    });
   });
 
   group('OidcUserManager platform delegation', () {
@@ -400,8 +410,8 @@ void main() {
       );
     });
 
-    test('isWeb reflects the current platform (false under flutter test)', () {
-      expect(manager.isWeb, isFalse);
+    test('isWeb reflects the current platform', () {
+      expect(manager.isWeb, kIsWeb);
     });
 
     test('getAuthorizationResponse delegates to the platform', () async {
@@ -509,19 +519,43 @@ void main() {
       expect(result, {'ready': true});
     });
 
-    test(
-      'listenToNativeBrowserEvents delegates to the platform stream',
-      () async {
-        final event = OidcBrowserFlowCancelledEvent(at: DateTime.now());
-        when(
-          oidcPlatform.nativeBrowserEvents,
-        ).thenAnswer((_) => Stream.value(event));
+    test('listenToNativeBrowserEvents only forwards the events of this '
+        "manager's own flows", () async {
+      final now = DateTime.now();
+      final mine = OidcBrowserFlowCancelledEvent(
+        at: now,
+        flowId: '1',
+        ownerId: manager.interactionOwnerId,
+      );
+      when(oidcPlatform.nativeBrowserEvents).thenAnswer(
+        (_) => Stream.fromIterable([
+          OidcBrowserOpeningEvent(at: now, flowId: '2', ownerId: 'other'),
+          OidcBrowserOpeningEvent(at: now, flowId: '3'), // unattributed
+          mine,
+        ]),
+      );
 
-        await expectLater(
-          manager.listenToNativeBrowserEvents(),
-          emits(same(event)),
-        );
+      expect(await manager.listenToNativeBrowserEvents().toList(), [
+        same(mine),
+      ]);
+    });
+
+    test(
+      'cancelInteraction cancels only this manager on the platform',
+      () async {
+        await manager.cancelInteraction();
+        verify(
+          () => oidcPlatform.cancelInteraction(manager.interactionOwnerId),
+        ).called(1);
+        verifyNever(oidcPlatform.cancelAllInteractions);
       },
     );
+
+    test('dispose cancels this manager on the platform', () async {
+      await manager.dispose();
+      verify(
+        () => oidcPlatform.cancelInteraction(manager.interactionOwnerId),
+      ).called(1);
+    });
   });
 }

@@ -1,9 +1,11 @@
+---
+description: "oidc_cli is a command-line tool that signs in to any OpenID Connect provider with the authorization code flow and prints a fresh access token."
+---
+
 
 # [![package:oidc_cli][package_image]][package_link]
 
-`oidc_cli` is a small provider-agnostic CLI for authenticating against an OpenID Connect (OIDC) provider.
-
-It’s meant for local development and scripting.
+`oidc_cli` is a command-line tool for signing in to any OpenID Connect (OIDC) provider. It runs the authorization code flow with a local loopback redirect (see [oidc_loopback_listener](oidc_loopback_listener.md)), stores the session in a JSON file, and prints a fresh access token on request. It is meant for local development and scripting.
 
 ## Install
 
@@ -23,18 +25,18 @@ dart run melos run oidc:activate
 dart pub global activate --source path packages/oidc_cli
 ```
 
-The executable is:
-
-- `oidc`
+The executable is `oidc`. Run `oidc --help` to list the commands.
 
 ## Quickstart
 
-```bash title="Login → status → token → logout"
+```bash title="Log in, check status, get a token, log out"
 oidc login interactive --issuer https://issuer.example.com --client-id your-client-id
 oidc status
 oidc token get
 oidc logout
 ```
+
+Register `http://localhost:3000` (or the port you pass with `--redirect-port`) as a redirect URI for the client at your provider first.
 
 ## Configuration
 
@@ -44,15 +46,17 @@ oidc logout
 | --- | --- |
 | `--version`, `-v` | Print version and exit. |
 | `--[no-]verbose` | Verbose logging. |
-| `--store <path>` | Use a specific store file. |
+| `--store <path>` | Use a specific store file. Useful to keep several isolated sessions. |
 
 ### Store override
 
 | Mechanism | Notes |
 | --- | --- |
 | `--store <path>` | Highest priority. |
-| `OIDC_CLI_STORE` | Used when `--store` isn’t set. |
-| default | `~/.oidc_cli/store.json` |
+| `OIDC_CLI_STORE` | Used when `--store` isn't set. |
+| default | `~/.oidc_cli/store.json` (`%USERPROFILE%\.oidc_cli\store.json` on Windows) |
+
+If neither `HOME` nor `USERPROFILE` is set, the CLI uses `./.oidc_cli/store.json`. Run `oidc store-path` to see the resolved path.
 
 ## Commands
 
@@ -78,8 +82,9 @@ oidc login interactive --issuer <issuer> --client-id <clientId> [options]
 | `--[no-]auto-refresh` | no | enabled | Refresh if expiring soon. |
 | `--add-to-dart-pub <hostedUrl>` | no |  | Runs `dart pub token add` after login. |
 
-??? tip "If the browser doesn’t open"
-  The CLI prints a URL; copy/paste it into a browser.
+The CLI prints an authorization URL and tries to open it in your default browser (`rundll32` on Windows, `open` on macOS, `xdg-open` on Linux). If that fails, copy the URL into a browser yourself.
+
+The redirect URI is `http://localhost:<port>`, and the CLI listens on both `127.0.0.1` and `::1` so it works whichever address your browser resolves `localhost` to. With `--redirect-port 0` the OS picks a free port, but many providers only accept redirect URIs registered exactly, so check yours before using it.
 
 #### `login password`
 
@@ -90,7 +95,7 @@ oidc login password --username <username> --password <password> [options]
 ```
 
 !!! warning "Provider support varies"
-  Many providers disable this grant. Prefer `login interactive` or `login device`.
+    Many providers disable this grant. Prefer `login interactive` or `login device`.
 
 | Option | Required | Default | Notes |
 | --- | --- | --- | --- |
@@ -148,14 +153,15 @@ oidc token refresh
 oidc status
 ```
 
+Prints whether you are logged in, the user's `email` (or `sub` if there is no email), and when the token expires.
+
 ### `logout`
 
 ```bash title="Logout"
 oidc logout
 ```
 
-??? note "What logout does"
-  It attempts token revocation when possible, then clears the local session.
+Logout revokes the refresh token and then the access token, and clears the local session. It keeps your saved configuration, so you can log in again without retyping the issuer and client ID. If the provider doesn't support revocation, the command prints a warning and still clears the local session.
 
 ### `dart` / `flutter` (pub proxy)
 
@@ -171,51 +177,67 @@ oidc flutter pub <args...>
 | `--hosted-url <url>` | (saved) | Overrides saved `config.hostedUrl`. |
 | `--[no-]auto-refresh` | enabled | Refresh token before using it for pub. |
 
-??? note "No surprises"
-  If the proxied args are explicitly `pub token add`, the proxy won’t inject a token.
+The proxy uses the stored session's token, the same one `oidc token get` prints, and reads `config.issuer`, `config.clientId`, `config.clientSecret`, `config.scopes` and `config.hostedUrl` from the store. To use another session, pass the global `--store <path>`.
+
+??? note "Explicit token commands"
+    If the proxied args are explicitly `pub token add`, the proxy won't inject a token.
 
 ???+ note "Less common commands"
-  **`discovery`** (print discovery JSON)
+    `discovery` prints the provider's discovery document.
 
-  ```bash
-  oidc discovery [--issuer <issuer> | --well-known <uri>]
-  ```
+    ```bash
+    oidc discovery [--issuer <issuer> | --well-known <uri>]
+    ```
 
-  **`store-path`** (print resolved store path)
+    `store-path` prints the resolved store path.
 
-  ```bash
-  oidc store-path
-  ```
+    ```bash
+    oidc store-path
+    ```
 
-  **`update`** (update the CLI)
+    `update` updates the CLI.
 
-  ```bash
-  oidc update
-  ```
+    ```bash
+    oidc update
+    ```
 
-  **`completion`** (shell completion)
+    `completion` generates shell completion.
 
-  ```bash
-  oidc completion --help
-  ```
+    ```bash
+    oidc completion --help
+    ```
 
 ## Output (for scripts)
 
 ??? info "Token output"
-  - `oidc token get`, `oidc token refresh`, and `oidc login device` print the raw token.
-  - `oidc login interactive` and `oidc login password` print `Access Token: ...`.
+    - `oidc token get`, `oidc token refresh`, and `oidc login device` print the raw token.
+    - `oidc login interactive` and `oidc login password` print `Access Token: ...`.
 
-## Store & security
+## Store format and security
 
 !!! warning "Treat the store like a password"
-  The store is a plain JSON file and may contain refresh tokens.
+    The store is a plaintext JSON file and may contain refresh tokens. `oidc login` also prints the access token to stdout, so avoid running it where terminal output is logged.
+
+The file is a single JSON object. The `config` key holds what `login` saved:
+
+| Key | Type | Notes |
+| --- | --- | --- |
+| `issuer` | string | |
+| `clientId` | string | |
+| `clientSecret` | string or null | |
+| `scopes` | array of strings | |
+| `port` | number | |
+| `hostedUrl` | string | Only if you passed `--add-to-dart-pub`. |
+
+Session data is stored as extra top-level keys named `<namespace>/<key>`. Tokens are under `secureTokens`: `secureTokens/currentToken`, `secureTokens/userInfo` and `secureTokens/userAttributes`, each a JSON string.
 
 ## Troubleshooting
 
 !!! tip "Common fixes"
-  - Browser didn’t open automatically: copy/paste the printed URL.
-  - Redirect rejected: ensure `http://localhost:<port>` is allowed/registered by your provider.
-  - “No active session”: make sure you’re using the same store (`--store` / `OIDC_CLI_STORE`).
+    - Browser didn't open: copy the printed URL into a browser.
+    - Port already in use: pick another with `--redirect-port`.
+    - Redirect rejected: make sure `http://localhost:<port>` is registered with your provider.
+    - "No active session": run `oidc login` first, and check that you use the same store (`--store` or `OIDC_CLI_STORE`).
 
 ---
 

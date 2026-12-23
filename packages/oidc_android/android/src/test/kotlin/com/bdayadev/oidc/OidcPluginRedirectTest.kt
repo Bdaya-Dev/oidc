@@ -3,7 +3,10 @@ package com.bdayadev.oidc
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Looper
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import io.flutter.plugin.common.PluginRegistry
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -11,8 +14,10 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.Duration
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -35,16 +40,45 @@ import kotlin.test.assertTrue
 class OidcPluginRedirectTest {
 
     private lateinit var plugin: OidcPlugin
+    private lateinit var host: ActivityController<Activity>
     private lateinit var activity: Activity
+
+    /** The listener the plugin registered for the host's onNewIntent. */
+    private var newIntentListener: PluginRegistry.NewIntentListener? = null
 
     /** A non-ComponentActivity host, which is the Custom Tab path. */
     @Before
     fun setUp() {
         plugin = OidcPlugin()
-        activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        host = Robolectric.buildActivity(Activity::class.java).setup()
+        activity = host.get()
         val binding = mock(ActivityPluginBinding::class.java)
         `when`(binding.activity).thenReturn(activity)
+        org.mockito.Mockito.doAnswer {
+            newIntentListener = it.getArgument(0)
+            null
+        }.`when`(binding).addOnNewIntentListener(org.mockito.Mockito.any())
         plugin.onAttachedToActivity(binding)
+    }
+
+    /** The plugin tracks its flow in a static; a pending one must not outlive its test. */
+    @After
+    fun tearDown() {
+        plugin.cancel()
+    }
+
+    /**
+     * Delivers the host relaunch that [OidcPlugin] sent, the way Android does:
+     * through onNewIntent, which comes before the resume it causes. Everything
+     * queued before it (the browser launches) is skipped.
+     */
+    private fun deliverRelaunch() {
+        var intent = shadowOf(activity).nextStartedActivity
+        while (intent != null && !intent.getBooleanExtra("com.bdayadev.oidc.dismiss", false)) {
+            intent = shadowOf(activity).nextStartedActivity
+        }
+        assertNotNull(intent, "the plugin must have relaunched the host")
+        newIntentListener!!.onNewIntent(intent)
     }
 
     private fun startAuthorize(
@@ -150,18 +184,161 @@ class OidcPluginRedirectTest {
     }
 
     @Test
-    fun `starting a new flow supersedes the previous one`() {
+    fun `a second native call ends the first with SUPERSEDED, not USER_CANCELLED`() {
+        // Dart never sends a second call while one is pending (its
+        // OidcInteractiveFlowCoordinator queues flows). This is the safety net
+        // for anything else: the old call must be resolved, not leaked, and
+        // with a code Dart does not mistake for the user closing the browser.
         val first = startAuthorize()
         val second = startAuthorize()
 
         assertEquals(1, first.size, "the superseded flow must be resolved, not leaked")
-        assertTrue(first.single().isFailure)
+        assertEquals("SUPERSEDED", (first.single().exceptionOrNull() as? FlutterError)?.code)
         assertTrue(second.isEmpty())
 
         assertTrue(
             OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=code-2")),
         )
         assertEquals("com.example.app://callback?code=code-2", second.single().getOrNull())
+    }
+
+    @Test
+    fun `flowTimeoutSeconds expiry ends the flow with TIMEOUT, not USER_CANCELLED`() {
+        val results = mutableListOf<Result<String?>>()
+        plugin.authorize(
+            "https://op.example.com/authorize?client_id=c&state=s",
+            "com.example.app://callback",
+            "com.example.app",
+            mapOf("flowTimeoutSeconds" to 2),
+        ) { results.add(it) }
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1900))
+        assertTrue(results.isEmpty(), "not yet")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+
+        assertEquals(1, results.size)
+        assertEquals("TIMEOUT", (results.single().exceptionOrNull() as? FlutterError)?.code)
+        assertFalse(
+            OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=late")),
+            "a timed-out flow no longer consumes its redirect",
+        )
+    }
+
+    @Test
+    fun `cancel brings the host forward and clears the Custom Tab`() {
+        // Nobody closed the browser, so cancel must: otherwise the tab keeps
+        // covering the app and the next queued flow waits for the user to
+        // close a tab they no longer care about.
+        val results = startAuthorize()
+        assertNotNull(shadowOf(activity).nextStartedActivity, "sanity: the browser was launched")
+        host.pause().stop() // the Custom Tab covers the host
+
+        plugin.cancel()
+
+        assertEquals("USER_CANCELLED", (results.single().exceptionOrNull() as? FlutterError)?.code)
+        val started = shadowOf(activity).nextStartedActivity
+        assertNotNull(started, "the host must be re-launched to clear the browser above it")
+        assertEquals(activity.javaClass.name, started.component?.className)
+        assertTrue(started.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP != 0)
+        assertTrue(started.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP != 0)
+    }
+
+    @Test
+    fun `the resume that cancel causes neither cancels nor repeats anything`() {
+        val results = startAuthorize()
+        host.pause().stop()
+
+        plugin.cancel()
+        deliverRelaunch()
+        host.restart().start().resume() // the relaunch lands
+
+        assertEquals(1, results.size, "the cancelled call resolves exactly once")
+    }
+
+    @Test
+    fun `a flow started before cancel's relaunch lands is not cancelled`() {
+        // The queued flow starts once the app is resumed. Even if it starts
+        // before the relaunch's resume reaches the plugin, that resume is
+        // ours, not a closed tab, so it must not cancel the new flow.
+        val first = startAuthorize()
+        host.pause().stop()
+        plugin.cancel()
+        assertEquals("USER_CANCELLED", (first.single().exceptionOrNull() as? FlutterError)?.code)
+
+        val second = startAuthorize()
+        deliverRelaunch()
+        host.restart().start().resume() // the relaunch lands
+
+        assertTrue(second.isEmpty(), "the next flow must survive the cancel's resume")
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b")))
+        assertEquals("com.example.app://callback?code=b", second.single().getOrNull())
+    }
+
+    @Test
+    fun `a relaunch the system blocks leaves the next flow cancellable by a closed tab`() {
+        // Android 10+ can silently drop the host relaunch when the app is in
+        // the background. No resume follows, so nothing may have cleared the
+        // "host was left" state: closing the stale tab later must still end
+        // the flow that started after the cancel.
+        val first = startAuthorize()
+        host.pause().stop() // the Custom Tab covers the host
+        plugin.cancel()
+        assertEquals("USER_CANCELLED", (first.single().exceptionOrNull() as? FlutterError)?.code)
+
+        val second = startAuthorize() // the relaunch never lands
+        host.restart().start().resume() // the user closes the stale tab
+
+        assertEquals(1, second.size, "the new flow must end once its host is back")
+        assertEquals("USER_CANCELLED", (second.single().exceptionOrNull() as? FlutterError)?.code)
+    }
+
+    @Test
+    fun `a relaunch that resumes late does not cancel the next flow`() {
+        // On a slow device the relaunch can reach the host long after the next
+        // flow started. Its resume is still ours, whatever the delay.
+        val first = startAuthorize()
+        host.pause().stop()
+        plugin.cancel()
+        assertEquals("USER_CANCELLED", (first.single().exceptionOrNull() as? FlutterError)?.code)
+
+        val second = startAuthorize()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(30))
+        deliverRelaunch()
+        host.restart().start().resume()
+
+        assertTrue(second.isEmpty(), "the late relaunch's resume must not end the next flow")
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b")))
+        assertEquals("com.example.app://callback?code=b", second.single().getOrNull())
+    }
+
+    @Test
+    fun `a relaunch delivered while the host is in front swallows no later resume`() {
+        // No resume follows a relaunch to a host that never stopped. It must
+        // not be remembered, or the next real close of a tab goes unnoticed.
+        val first = startAuthorize()
+        plugin.cancel() // host never stopped
+        deliverRelaunch()
+        assertEquals(1, first.size)
+
+        val second = startAuthorize()
+        host.pause().stop() // the next tab covers the host
+        host.restart().start().resume() // the user closes it
+
+        assertEquals("USER_CANCELLED", (second.single().exceptionOrNull() as? FlutterError)?.code)
+    }
+
+    @Test
+    fun `cancel with no flow in flight relaunches nothing`() {
+        plugin.cancel()
+
+        assertNull(shadowOf(activity).nextStartedActivity)
+    }
+
+    @Test
+    fun `cancel still ends the flow with USER_CANCELLED`() {
+        val results = startAuthorize()
+        plugin.cancel()
+        assertEquals("USER_CANCELLED", (results.single().exceptionOrNull() as? FlutterError)?.code)
     }
 
     @Test
@@ -210,5 +387,431 @@ class OidcPluginRedirectTest {
             "com.example.app://logout?state=logout-state",
             results.single().getOrNull(),
         )
+    }
+
+    @Test
+    fun `a Custom Tab closed without a redirect ends the flow once the host is back`() {
+        // The Custom Tab sits above the host in its task. Closing it returns
+        // to the host with neither a redirect nor an Activity Result; the
+        // host's resume is the only sign the browser is gone (#506).
+        val results = startAuthorize()
+
+        host.pause().stop() // the Custom Tab covers the host
+        host.restart().start().resume() // the user closed it
+
+        assertEquals(1, results.size, "the flow must end once its host is back without a redirect")
+        assertEquals("USER_CANCELLED", (results.single().exceptionOrNull() as? FlutterError)?.code)
+    }
+
+    @Test
+    fun `a redirect handled before the host resumes is not cancelled`() {
+        // Consuming the redirect re-launches the host with CLEAR_TOP, which
+        // resumes it; that resume must not turn the success into a cancel.
+        val results = startAuthorize()
+        host.pause().stop()
+
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c")))
+        deliverRelaunch()
+        host.restart().start().resume()
+
+        assertEquals(1, results.size)
+        assertEquals("com.example.app://callback?code=c", results.single().getOrNull())
+    }
+
+    @Test
+    fun `a flow started before the dismissal relaunch lands is not cancelled`() {
+        // Flow A's redirect re-launches the host, but Dart can start flow B
+        // before that relaunch resumes the host. The resume is ours, not a
+        // closed tab, so it must not cancel B, and B's redirect must land.
+        val first = startAuthorize()
+        host.pause().stop() // A's tab covers the host
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=a")))
+        assertEquals("com.example.app://callback?code=a", first.single().getOrNull())
+
+        val second = startAuthorize() // before the relaunch resumes the host
+        deliverRelaunch()
+        host.restart().start().resume() // the relaunch lands
+
+        assertTrue(second.isEmpty(), "flow B must survive the dismissal resume")
+        assertTrue(
+            OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b")),
+        )
+        assertEquals("com.example.app://callback?code=b", second.single().getOrNull())
+    }
+
+    @Test
+    fun `a flow started while the host is stopped ends once the host is back`() {
+        // The app was sent to the background before the flow started (for
+        // example while a request ran), so the host stops first and never
+        // pauses again while the flow is pending.
+        host.pause().stop()
+        val results = startAuthorize()
+
+        host.restart().start().resume()
+
+        assertEquals(1, results.size, "the flow must end once its host is back without a redirect")
+        assertEquals("USER_CANCELLED", (results.single().exceptionOrNull() as? FlutterError)?.code)
+    }
+
+    @Test
+    fun `a host that only pauses keeps its flow`() {
+        // Split screen, or a partial Custom Tab, pauses the host without
+        // covering it; the browser is still open when the host resumes.
+        val results = startAuthorize()
+
+        host.pause()
+        host.resume()
+
+        assertTrue(results.isEmpty(), "the flow must stay pending while its browser is open")
+    }
+
+    // Chrome 124+ can minimize an ordinary Custom Tab into a floating window,
+    // which leaves the host in front while the tab is still open (#510). The
+    // browser says so through CustomTabsCallback.onMinimized, but only after
+    // the host has resumed: picture-in-picture is entered in two phases, and
+    // the report crosses a binder. So a resume waits for the report when a
+    // Custom Tabs session is bound.
+
+    private fun bindSession() {
+        plugin.tabsSession = androidx.browser.customtabs.CustomTabsSession
+            .createMockSessionForTesting(android.content.ComponentName("pkg", "pkg.Cls"))
+    }
+
+    private fun idleFor(ms: Long) =
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+
+    private fun minimize() = plugin.customTabsCallback.onMinimized(android.os.Bundle())
+
+    private fun cancelledCode(r: Result<String?>) = (r.exceptionOrNull() as? FlutterError)?.code
+
+    @Test
+    fun `a minimize reported after the host resumes keeps the flow alive`() {
+        bindSession()
+        val results = startAuthorize()
+        host.pause().stop() // the Custom Tab covers the host
+
+        host.restart().start().resume() // PiP phase one: the host resumes first
+        assertTrue(results.isEmpty(), "the flow waits for the report")
+        idleFor(300)
+        minimize() // PiP phase two: Chrome reports it
+        idleFor(5000)
+
+        assertTrue(results.isEmpty(), "a minimized tab is still open, not closed")
+    }
+
+    @Test
+    fun `a redirect finished in the minimized tab still reaches the flow`() {
+        bindSession()
+        val results = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume()
+        minimize()
+        idleFor(5000)
+
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c")))
+
+        assertEquals("com.example.app://callback?code=c", results.single().getOrNull())
+    }
+
+    @Test
+    fun `a closed tab ends the flow once the grace window passes`() {
+        bindSession()
+        val results = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume() // closed, and no minimize report follows
+
+        idleFor(500)
+        assertTrue(results.isEmpty(), "still inside the window")
+        idleFor(1000)
+
+        assertEquals(1, results.size)
+        assertEquals("USER_CANCELLED", cancelledCode(results.single()))
+    }
+
+    @Test
+    fun `a redirect inside the grace window wins over the closed-tab check`() {
+        bindSession()
+        val results = startAuthorize()
+        host.pause().stop()
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c")))
+        deliverRelaunch()
+        host.restart().start().resume()
+        idleFor(5000)
+
+        assertEquals("com.example.app://callback?code=c", results.single().getOrNull())
+    }
+
+    @Test
+    fun `a flow started inside the grace window is not cancelled by the old check`() {
+        bindSession()
+        val first = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume() // schedules the check for the first flow
+        OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=a"))
+        assertEquals(1, first.size)
+
+        val second = startAuthorize()
+        idleFor(5000)
+
+        assertTrue(second.isEmpty(), "the old flow's check must not end the new flow")
+    }
+
+    @Test
+    fun `closing the tab after it was expanded again still ends the flow`() {
+        bindSession()
+        val results = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume()
+        minimize()
+        idleFor(5000)
+
+        plugin.customTabsCallback.onUnminimized(android.os.Bundle())
+        host.pause().stop() // the expanded tab covers the host again
+        host.restart().start().resume() // the user closed it
+        idleFor(5000)
+
+        assertEquals("USER_CANCELLED", cancelledCode(results.single()))
+    }
+
+    @Test
+    fun `a minimize report with no flow in flight does not outlive the next flow`() {
+        bindSession()
+        minimize()
+        val results = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume()
+        idleFor(5000)
+
+        assertEquals("USER_CANCELLED", cancelledCode(results.single()))
+    }
+
+    @Test
+    fun `a flow that ended while minimized does not shield the next flow`() {
+        bindSession()
+        val first = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume()
+        minimize()
+        plugin.cancel() // the app ends the flow itself
+        assertEquals(1, first.size)
+        deliverRelaunch()
+
+        val second = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume() // closed, not minimized
+        idleFor(5000)
+
+        assertEquals("USER_CANCELLED", cancelledCode(second.single()))
+    }
+
+    @Test
+    fun `closing a minimized tab from its floating window ends the flow when Chrome reports it`() {
+        bindSession()
+        val results = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume()
+        minimize()
+
+        plugin.engagementCallback.onSessionEnded(false, android.os.Bundle())
+        idleFor(0)
+
+        assertEquals("USER_CANCELLED", cancelledCode(results.single()))
+    }
+
+    @Test
+    fun `a session end without a minimize does not end the flow`() {
+        bindSession()
+        val results = startAuthorize()
+
+        plugin.engagementCallback.onSessionEnded(false, android.os.Bundle())
+        idleFor(0)
+
+        assertTrue(results.isEmpty())
+    }
+
+    private fun startWith(options: Map<String, Any?>): MutableList<Result<String?>> {
+        val results = mutableListOf<Result<String?>>()
+        plugin.authorize(
+            "https://op.example.com/authorize?client_id=c&state=s",
+            "com.example.app://callback",
+            "com.example.app",
+            options,
+        ) { results.add(it) }
+        return results
+    }
+
+    private fun mockSession() = androidx.browser.customtabs.CustomTabsSession
+        .createMockSessionForTesting(android.content.ComponentName("pkg", "pkg.Cls"))
+
+    @Test
+    fun `a session end reported off the main thread ends the flow on the main thread once`() {
+        bindSession()
+        val results = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume()
+        minimize()
+
+        // Chrome delivers this on a binder thread.
+        val worker = Thread {
+            plugin.engagementCallback.onSessionEnded(false, android.os.Bundle())
+            plugin.engagementCallback.onSessionEnded(false, android.os.Bundle())
+        }
+        worker.start()
+        worker.join()
+        assertTrue(results.isEmpty(), "the flow must not be touched from the binder thread")
+        idleFor(0)
+
+        assertEquals(1, results.size, "the Dart reply is sent once")
+        assertEquals("USER_CANCELLED", cancelledCode(results.single()))
+    }
+
+    @Test
+    fun `a Custom Tab option the builder rejects ends the flow with START_FAILED`() {
+        val results = startWith(
+            mapOf("partialCustomTabs" to mapOf("toolbarCornerRadiusDp" to 99)),
+        )
+
+        assertEquals("START_FAILED", cancelledCode(results.single()))
+    }
+
+    @Test
+    fun `a builder failure in the deferred launch ends the flow instead of crashing`() {
+        var connection: androidx.browser.customtabs.CustomTabsServiceConnection? = null
+        plugin.startBind = { _, c -> connection = c; true }
+        val results = startWith(
+            mapOf("partialCustomTabs" to mapOf("toolbarCornerRadiusDp" to 99)),
+        )
+        assertTrue(results.isEmpty(), "the launch waits for the connection")
+
+        plugin.onTabsSession(mockSession())
+
+        assertEquals("START_FAILED", cancelledCode(results.single()))
+        assertNotNull(connection)
+    }
+
+    @Test
+    fun `the first Custom Tab opens as soon as the service connects`() {
+        plugin.startBind = { _, _ -> true }
+        startAuthorize()
+        assertNull(shadowOf(activity).nextStartedActivity, "waiting for the connection")
+
+        plugin.onTabsSession(mockSession())
+
+        assertNotNull(shadowOf(activity).nextStartedActivity, "the tab opens on connect")
+        assertNotNull(plugin.tabsSession)
+    }
+
+    @Test
+    fun `the first Custom Tab opens without a session when the service never connects`() {
+        plugin.startBind = { _, _ -> true }
+        val results = startAuthorize()
+        idleFor(400)
+        assertNull(shadowOf(activity).nextStartedActivity, "still inside the wait")
+
+        idleFor(200)
+
+        assertNotNull(shadowOf(activity).nextStartedActivity, "the wait is bounded")
+        assertNull(plugin.tabsSession)
+        assertTrue(results.isEmpty())
+    }
+
+    @Test
+    fun `the first Custom Tab opens at once when the bind does not start`() {
+        plugin.startBind = { _, _ -> false }
+
+        startAuthorize()
+
+        assertNotNull(shadowOf(activity).nextStartedActivity)
+        assertNull(plugin.tabsSession)
+    }
+
+    @Test
+    fun `a flow replaced while the bind is pending does not open the old tab`() {
+        plugin.startBind = { _, _ -> true }
+        val first = startAuthorize()
+        plugin.cancel()
+        assertEquals(1, first.size)
+
+        plugin.onTabsSession(mockSession())
+
+        var browser: Intent? = shadowOf(activity).nextStartedActivity
+        while (browser != null && browser.action != Intent.ACTION_VIEW) {
+            browser = shadowOf(activity).nextStartedActivity // skip the dismiss relaunch
+        }
+        assertNull(browser, "the cancelled flow opens no browser")
+    }
+
+    @Test
+    fun `a host stopped again inside the grace window is not cancelled by the old check`() {
+        bindSession()
+        val results = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume() // schedules the check
+        idleFor(300)
+        host.pause().stop() // a browser covers the host again
+
+        idleFor(5000)
+
+        assertTrue(results.isEmpty(), "the later resume decides, not the old check")
+    }
+
+    private fun browserLaunched(): Boolean {
+        var intent: Intent? = shadowOf(activity).nextStartedActivity
+        while (intent != null) {
+            if (intent.action == Intent.ACTION_VIEW) return true
+            intent = shadowOf(activity).nextStartedActivity
+        }
+        return false
+    }
+
+    @Test
+    fun `a session that connects after the tab opened does not delay a closed-tab cancel`() {
+        plugin.startBind = { _, _ -> true }
+        val results = startAuthorize()
+        idleFor(600) // the wait ran out: the tab opened without a session
+        plugin.onTabsSession(mockSession()) // connects too late to cover that tab
+
+        host.pause().stop()
+        host.restart().start().resume() // the user closed the tab
+
+        assertEquals(
+            "USER_CANCELLED",
+            cancelledCode(results.single()),
+            "no report can come from a tab without a session, so no grace wait",
+        )
+    }
+
+    @Test
+    fun `an earlier grace check does not cancel during a later resume's window`() {
+        bindSession()
+        val results = startAuthorize()
+        host.pause().stop()
+        host.restart().start().resume() // check 1 due at 1000
+        idleFor(600)
+        host.pause().stop()
+        host.restart().start().resume() // check 2 due at 1600
+
+        idleFor(500) // 1100: check 1 fires inside resume 2's window
+        assertTrue(results.isEmpty(), "check 1 belongs to the earlier resume")
+        minimize() // the report for resume 2 arrives in its window
+        idleFor(5000)
+
+        assertTrue(results.isEmpty(), "the minimized tab is still open")
+    }
+
+    @Test
+    fun `a bind timer from an earlier flow does not drop the next flow's hook`() {
+        plugin.startBind = { _, _ -> true }
+        val first = startAuthorize()
+        idleFor(300)
+        plugin.cancel()
+        assertEquals(1, first.size)
+        startAuthorize() // flow B waits for the connection until 800
+        idleFor(250) // 550: flow A's timer fires
+        browserLaunched() // drop the dismiss relaunch and anything earlier
+
+        plugin.onTabsSession(mockSession()) // the connection arrives for B
+
+        assertTrue(browserLaunched(), "B's hook must still be registered")
     }
 }

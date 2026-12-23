@@ -1,4 +1,4 @@
-@TestOn('js')
+@TestOn('browser')
 library;
 
 // ignore_for_file: prefer_const_constructors
@@ -67,6 +67,98 @@ OidcAuthorizeRequest _authRequest({String? state, List<String>? prompt}) =>
 void main() {
   const core = OidcWebCore();
 
+  group('cancelInteraction', () {
+    Map<String, dynamic> prep(String owner) =>
+        OidcInteractiveFlowContext(ownerId: owner).attachTo(const {});
+
+    Future<OidcAuthorizeResponse?> startIframeFlow(
+      String channel,
+      String state,
+      String? owner,
+    ) {
+      final f = core.getAuthorizationResponse(
+        _authMetadata(),
+        _authRequest(state: state, prompt: const ['none']),
+        OidcPlatformSpecificOptions_Web(
+          navigationMode:
+              OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame,
+          broadcastChannel: channel,
+          hiddenIframeTimeout: const Duration(seconds: 30),
+        ),
+        owner == null ? const {} : prep(owner),
+      );
+      // A later cancel may leave an unobserved error behind; none expected.
+      unawaited(f.then<void>((_) {}, onError: (_) {}));
+      return f;
+    }
+
+    test(
+      'ends only that owner flow with null and removes its iframe',
+      () async {
+        final a = startIframeFlow('cancel-a', 'st-a', 'm1');
+        final b = startIframeFlow('cancel-b', 'st-b', 'm2');
+        await Future<void>.delayed(Duration.zero);
+        expect(_redirectIframes(), hasLength(2));
+
+        await core.cancelInteraction('m1');
+        expect(await a.timeout(const Duration(seconds: 5)), isNull);
+        expect(_redirectIframes(), hasLength(1));
+
+        var bDone = false;
+        unawaited(b.then((_) => bDone = true));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(bDone, isFalse, reason: 'another owner is not cancelled');
+
+        await core.cancelAllInteractions();
+        expect(await b.timeout(const Duration(seconds: 5)), isNull);
+        expect(_redirectIframes(), isEmpty);
+      },
+    );
+
+    test('an unknown owner cancels nothing, a finished flow is not cancelled '
+        'again', () async {
+      const channelName = 'cancel-finished';
+      final f = startIframeFlow(channelName, 'st-fin', 'm1');
+      await Future<void>.delayed(Duration.zero);
+      await core.cancelInteraction('nobody');
+      var done = false;
+      unawaited(f.then((_) => done = true));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(done, isFalse);
+      await core.cancelInteraction('m1');
+      expect(await f, isNull);
+      // Nothing is left to cancel.
+      await core.cancelInteraction('m1');
+      await core.cancelAllInteractions();
+    });
+
+    test('closes the auth window of a popup flow and returns null '
+        '(skips when window.open is blocked)', () async {
+      final options = OidcPlatformSpecificOptions_Web(
+        navigationMode: OidcPlatformSpecificOptions_Web_NavigationMode.popup,
+        broadcastChannel: 'cancel-popup',
+      );
+      final preparation = OidcInteractiveFlowContext(
+        ownerId: 'm1',
+      ).attachTo(core.prepareForRedirectFlow(options));
+      final win = preparation['web_window'] as web.Window?;
+      if (win == null) {
+        markTestSkipped('window.open returned null (no user gesture).');
+        return;
+      }
+      final future = core.getAuthorizationResponse(
+        _authMetadata(),
+        _authRequest(state: 'popup-cancel'),
+        options,
+        preparation,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await core.cancelInteraction('m1');
+      expect(await future.timeout(const Duration(seconds: 5)), isNull);
+      expect(win.closed, isTrue);
+    });
+  });
+
   group('getAuthorizationResponse — hiddenIFrame', () {
     test('resolves the OidcAuthorizeResponse posted on the BroadcastChannel, '
         'ignoring a non-string, an unparseable, and a state-mismatch message '
@@ -115,12 +207,6 @@ void main() {
     test(
       'returns null when the hidden iframe times out with no response',
       () async {
-        // Pre-seed a stale element under the redirect-iframe id so
-        // `_createHiddenIframe` takes its "remove the previous one" branch.
-        web.document.body!.append(
-          web.document.createElement('iframe')..id = 'oidc-redirect-iframe',
-        );
-
         final options = OidcPlatformSpecificOptions_Web(
           navigationMode:
               OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame,
@@ -135,8 +221,75 @@ void main() {
           const {},
         );
         expect(resp, isNull);
+        expect(_redirectIframes(), isEmpty);
       },
     );
+
+    test('removes its iframe once the flow resolves', () async {
+      const channelName = 'flows-hidden-iframe-cleanup';
+      final options = OidcPlatformSpecificOptions_Web(
+        navigationMode:
+            OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame,
+        broadcastChannel: channelName,
+      );
+      final future = core.getAuthorizationResponse(
+        _authMetadata(),
+        _authRequest(state: 'st-cleanup', prompt: const ['none']),
+        options,
+        const {},
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(_redirectIframes(), hasLength(1));
+
+      final channel = web.BroadcastChannel(channelName);
+      // ignore: unnecessary_lambdas
+      addTearDown(() => channel.close());
+      channel.postMessage(
+        'https://app.example.com/cb?state=st-cleanup&code=c'.toJS,
+      );
+      await future.timeout(const Duration(seconds: 8));
+      expect(_redirectIframes(), isEmpty);
+    });
+
+    test('concurrent hiddenIFrame flows from different managers (distinct '
+        'state, shared broadcast channel) each resolve to their own '
+        "response and do not delete each other's iframe", () async {
+      const channelName = 'flows-hidden-concurrent';
+      final options = OidcPlatformSpecificOptions_Web(
+        navigationMode:
+            OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame,
+        broadcastChannel: channelName,
+        hiddenIframeTimeout: const Duration(seconds: 5),
+      );
+      final a = core.getAuthorizationResponse(
+        _authMetadata(),
+        _authRequest(state: 'st-a', prompt: const ['none']),
+        options,
+        const {},
+      );
+      final b = core.getAuthorizationResponse(
+        _authMetadata(),
+        _authRequest(state: 'st-b', prompt: const ['none']),
+        options,
+        const {},
+      );
+      await Future<void>.delayed(Duration.zero);
+      final ids = _redirectIframes().map((e) => e.id).toSet();
+      expect(ids, hasLength(2));
+
+      final channel = web.BroadcastChannel(channelName);
+      // ignore: unnecessary_lambdas
+      addTearDown(() => channel.close());
+      channel
+        ..postMessage('https://app.example.com/cb?state=st-b&code=code-b'.toJS)
+        ..postMessage('https://app.example.com/cb?state=st-a&code=code-a'.toJS);
+
+      final respA = await a.timeout(const Duration(seconds: 8));
+      final respB = await b.timeout(const Duration(seconds: 8));
+      expect(respA?.code, 'code-a');
+      expect(respB?.code, 'code-b');
+      expect(_redirectIframes(), isEmpty);
+    });
 
     test('throws when hiddenIFrame is used without a "none" prompt', () async {
       final options = OidcPlatformSpecificOptions_Web(
@@ -206,6 +359,31 @@ void main() {
           win.close();
         }
       }
+    });
+
+    test('each prepared popup gets a distinct window name, so a second '
+        "manager's popup never renavigates the first one's window", () {
+      const options = OidcPlatformSpecificOptions_Web(
+        navigationMode: OidcPlatformSpecificOptions_Web_NavigationMode.popup,
+      );
+      final first = core.prepareForRedirectFlow(options);
+      final second = core.prepareForRedirectFlow(options);
+      final windows = [
+        for (final prep in [first, second])
+          if (prep['web_window'] case final web.Window w) w,
+      ];
+      addTearDown(() {
+        for (final w in windows) {
+          if (!w.closed) w.close();
+        }
+      });
+      if (windows.length < 2) {
+        markTestSkipped('window.open returned null (no user gesture).');
+        return;
+      }
+      expect(windows[0], isNot(same(windows[1])));
+      expect(windows[0].name, isNot(windows[1].name));
+      expect(windows[0].name, startsWith('oidc_auth_popup_'));
     });
 
     test('full popup/newPage flow via a prepared window (skips when the '
@@ -330,11 +508,9 @@ void main() {
       await expectLater(
         future,
         throwsA(
-          isA<OidcException>().having(
-            (e) => e.extra['reason'],
-            'extra.reason',
-            'flow_timeout',
-          ),
+          isA<OidcFlowTimeoutException>()
+              .having((e) => e.extra['reason'], 'extra.reason', 'flow_timeout')
+              .having((e) => e.code, 'code', 'flow_timeout'),
         ),
       );
       // The flow must also clean up after itself on the timeout path, not
@@ -785,6 +961,17 @@ void main() {
       },
     );
   });
+}
+
+/// All hidden silent-renew iframes currently in the DOM (unique id per flow,
+/// so matched by prefix).
+List<web.Element> _redirectIframes() {
+  final nodeList = web.document.querySelectorAll(
+    'iframe[id^="oidc-redirect-iframe"]',
+  );
+  return [
+    for (var i = 0; i < nodeList.length; i++) nodeList.item(i)! as web.Element,
+  ];
 }
 
 /// All hidden `check_session_iframe`s currently owned by some

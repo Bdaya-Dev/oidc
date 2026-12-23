@@ -8,13 +8,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:oidc_example/main.dart' as example;
 
+import 'conformance/devtools_browser.dart';
+import 'conformance/manager.dart';
 import 'shared_e2e.dart';
+import 'shared_lifecycle_e2e.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   ensureLoggingConfigured();
 
   group('E2E', () {
+    // Before any sign-in: on macOS, refuse anything that would open the
+    // machine's default browser when this run uses the CI-owned one.
+    setUpAll(
+      () => conformanceBrowserPreflight(
+        macosOptions: conformancePlatformOptions.macos,
+      ),
+    );
     if (oidcConformanceToken.isEmpty) {
       testWidgets('Simple manager initializes correctly', (tester) async {
         await runManagerSmokeTest(() async {
@@ -25,6 +35,14 @@ void main() {
     } else {
       testWidgets('OIDC Conformance: Basic RP', (tester) async {
         await runOidcConformanceTest(() async {
+          example.main();
+          await tester.pumpAndSettle();
+        });
+      });
+
+      // Several managers at once; see shared_lifecycle_e2e.dart.
+      testWidgets('OIDC Lifecycle: multiple managers', (tester) async {
+        await runLifecycleConformanceTest(() async {
           example.main();
           await tester.pumpAndSettle();
         });

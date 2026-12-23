@@ -3,8 +3,8 @@ library crypto_keys;
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:ed25519_edwards/ed25519_edwards.dart' as ed;
-import 'package:pointycastle/export.dart' as pc;
+import 'package:pinenacl/ed25519.dart' as nacl;
+import 'package:pointycastle_plus/export.dart' as pc;
 
 import 'src/algorithms.dart';
 import 'src/impl.dart';

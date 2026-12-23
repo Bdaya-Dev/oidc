@@ -1,11 +1,5 @@
-@TestOn('js')
+@TestOn('browser')
 library;
-
-// `OidcAuthorizeResponse.accessToken` / `idToken` are deprecated because only
-// the implicit and hybrid flows populate them -- the two profiles this file
-// exists to cover. Asserting them is what proves the fragment survived the
-// page.
-// ignore_for_file: deprecated_member_use
 
 import 'dart:async';
 import 'dart:convert';

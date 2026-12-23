@@ -1,110 +1,82 @@
+# crypto_keys_plus
 
-[![Build Status](https://travis-ci.org/Bdaya-Dev/crypto_keys.svg?branch=master)](https://travis-ci.org/Bdaya-Dev/crypto_keys)
-[:heart: sponsor](https://github.com/sponsors/rbellens)
+A Dart library for signing and verifying data, and for encrypting and decrypting it. It exposes a smaller, more convenient API than the lower-level primitives it builds on.
 
-A library for doing cryptographic signing/verifying and encrypting/decrypting.
+`crypto_keys_plus` is a maintained fork of [`crypto_keys`](https://pub.dev/packages/crypto_keys) by Rik Bellens, kept in the [Bdaya-Dev/oidc](https://github.com/Bdaya-Dev/oidc/tree/main/packages/crypto_keys_plus) monorepo because [`jose_plus`](https://pub.dev/packages/jose_plus), and through it [`oidc`](https://pub.dev/packages/oidc), depend on it. The original BSD license and copyright notice are kept in [LICENSE](LICENSE). Thank you to the original author for the library this builds on.
 
-It uses `pointycastle` under the hood, but exposes a more convenient 
-api.
+It builds on [`pointycastle_plus`](https://pub.dev/packages/pointycastle_plus), a maintained, WASM-ready fork of `pointycastle`.
 
+If you are building an app that signs users in with OpenID Connect, depend on `oidc` instead. You don't need this package directly.
 
+## Install
+
+```sh
+dart pub add crypto_keys_plus
+```
+
+Then import it:
+
+```dart
+import 'package:crypto_keys_plus/crypto_keys.dart';
+```
+
+`package:crypto_keys_plus/crypto_keys_plus.dart` exports the same API.
 
 ## Usage
 
-### Signing 
+Both snippets are trimmed from the runnable files in [example/](example/).
 
-A simple usage example:
+### Sign and verify
 
 ```dart
-import 'package:crypto_keys/crypto_keys.dart';
 import 'dart:typed_data';
 
-main() {
-  // Create a key pair from a JWK representation
-  var keyPair = new KeyPair.fromJwk({
-    "kty": "oct",
-    "k": "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75"
-        "aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"
-  });
+import 'package:crypto_keys_plus/crypto_keys.dart';
 
-  // A key pair has a private and public key, possibly one of them is null, if
-  // required info was not available when construction
-  // The private key can be used for signing
-  var privateKey = keyPair.privateKey;
+void main() {
+  // Build a key pair from a JWK. It returns null for an unknown `kty`.
+  final keyPair = KeyPair.fromJwk({
+    'kty': 'oct',
+    'k': 'AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75'
+        'aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow',
+  })!;
 
-  // Create a signer for the key using the HMAC/SHA-256 algorithm
-  var signer = privateKey.createSigner(algorithms.signing.hmac.sha256);
+  // Either half of the pair can be null if the JWK didn't include that part.
+  final signer =
+      keyPair.privateKey!.createSigner(algorithms.signing.hmac.sha256);
+  final content = Uint8List.fromList("It's me, really me".codeUnits);
+  final signature = signer.sign(content);
 
-  // Sign some content, to be integrity protected
-  var content = "It's me, really me";
-  var signature = signer.sign("It's me, really me".codeUnits);
-
-  print("Signing '$content'");
-  print("Signature: ${signature.data}");
-
-  // The public key can be used for verifying the signature
-  var publicKey = keyPair.publicKey;
-
-  // Create a verifier for the key using the specified algorithm
-  var verifier = publicKey.createVerifier(algorithms.signing.hmac.sha256);
-
-  var verified =
-      verifier.verify(new Uint8List.fromList(content.codeUnits), signature);
-  if (verified)
-    print("Verification succeeded");
-  else
-    print("Verification failed");
+  final verifier =
+      keyPair.publicKey!.createVerifier(algorithms.signing.hmac.sha256);
+  print(verifier.verify(content, signature)); // true
 }
 ```
 
-### Encryption
-
-A simple usage example:
+### Encrypt and decrypt
 
 ```dart
-
-import 'package:crypto_keys/crypto_keys.dart';
 import 'dart:typed_data';
 
-main() {
-  // Generate a new random symmetric key pair
-  var keyPair = new KeyPair.generateSymmetric(128);
+import 'package:crypto_keys_plus/crypto_keys.dart';
 
-  // Use the public key to create an encrypter with the AES/GCM algorithm
-  var encrypter =
-      keyPair.publicKey.createEncrypter(algorithms.encryption.aes.gcm);
+void main() {
+  final keyPair = KeyPair.generateSymmetric(128);
 
-  // Encrypt the content with an additional authentication data for integrity
-  // protection
-  var content = "A very secret text";
-  var aad = "It is me";
-  var v = encrypter.encrypt(new Uint8List.fromList(content.codeUnits),
-      additionalAuthenticatedData: new Uint8List.fromList(aad.codeUnits));
+  final encrypter =
+      keyPair.publicKey!.createEncrypter(algorithms.encryption.aes.gcm);
+  final encrypted = encrypter.encrypt(
+    Uint8List.fromList('A very secret text'.codeUnits),
+    additionalAuthenticatedData: Uint8List.fromList('It is me'.codeUnits),
+  );
 
-  print("Encrypting '$content'");
-  print("Ciphertext: ${v.data}");
-  print("Authentication tag: ${v.authenticationTag}");
-
-  // Use the private key to create the decrypter
-  var decrypter =
-      keyPair.privateKey.createEncrypter(algorithms.encryption.aes.gcm);
-
-  // Decrypt and verify authentication tag
-  var decrypted = decrypter.decrypt(v);
-
-  print("Decrypted text: '${new String.fromCharCodes(decrypted)}'");
+  // Decrypting checks the authentication tag as well.
+  final decrypter =
+      keyPair.privateKey!.createEncrypter(algorithms.encryption.aes.gcm);
+  print(String.fromCharCodes(decrypter.decrypt(encrypted)));
 }
-
 ```
 
-## Features and bugs
+## Issues
 
-Please file feature requests and bugs at the [issue tracker][tracker].
-
-[tracker]: https://github.com/Bdaya-Dev/crypto_keys/issues
-
-
-## Sponsor
-
-Creating and maintaining this package takes a lot of time. If you like the result, please consider to [:heart: sponsor](https://github.com/sponsors/rbellens). 
-With your support, I will be able to further improve and support this project.
+File bugs and feature requests on the [oidc issue tracker](https://github.com/Bdaya-Dev/oidc/issues). If a bug is in the original package too, say so and we will consider sending a fix upstream.

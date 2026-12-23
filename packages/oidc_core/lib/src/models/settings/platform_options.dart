@@ -317,13 +317,20 @@ class OidcNativeOptionsAndroid implements OidcPlatformOptionsMarker {
   final bool allowInsecureConnections;
 
   /// Maximum seconds the native browser flow may wait for a redirect before
-  /// auto-cancelling with `USER_CANCELLED`.
+  /// it is ended. The call then throws `OidcFlowTimeoutException` (native code
+  /// `TIMEOUT`), so a timeout is not mistaken for the user closing the
+  /// browser, which still returns `null`.
   ///
   /// `null` (default) means no timeout — the flow waits until the user
   /// dismisses the browser or a redirect arrives. Set a value for headless CI
   /// or unattended environments where no user interaction can complete the
   /// flow. AppAuth-Android had implicit timeout behavior; this makes it
   /// explicit.
+  ///
+  /// A Custom Tab that the user minimized into a floating window and then
+  /// closed from there may not be detected: Chrome reports that only to users
+  /// who allow usage reporting. Without a timeout such a flow waits until the
+  /// next sign-in call from the same owner replaces it.
   final int? flowTimeoutSeconds;
 
   Map<String, dynamic> toJson() => _$OidcNativeOptionsAndroidToJson(this);
@@ -410,7 +417,9 @@ class OidcNativeOptionsApple implements OidcPlatformOptionsMarker {
   final Map<String, dynamic> rawSessionOptions;
 
   /// Maximum seconds the native `ASWebAuthenticationSession` flow may wait for a
-  /// redirect before auto-cancelling with `USER_CANCELLED`.
+  /// redirect before it is ended. The call then throws
+  /// `OidcFlowTimeoutException` (native code `TIMEOUT`), so a timeout is not
+  /// mistaken for the user closing the sheet, which still returns `null`.
   ///
   /// `null` (default) means no timeout — the flow waits until the user dismisses
   /// the browser or a redirect arrives. Set a finite value for headless CI /

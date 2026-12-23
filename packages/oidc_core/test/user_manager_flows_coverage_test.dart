@@ -10,6 +10,7 @@ import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jose_plus/jose.dart';
+import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
 
@@ -220,7 +221,6 @@ void main() {
         }),
       );
 
-      // ignore: deprecated_member_use_from_same_package
       final user = await manager.loginImplicitFlow(
         responseType: const ['id_token', 'token'],
       );
@@ -229,6 +229,42 @@ void main() {
       expect(user!.token.accessToken, 'at-implicit');
       expect(user.parsedIdToken.isVerified, isTrue);
       await manager.dispose();
+    });
+  });
+
+  group('loginImplicitFlow front-channel token warning', () {
+    Future<List<LogRecord>> run(List<String> responseType) async {
+      final records = <LogRecord>[];
+      final previous = Logger.root.level;
+      Logger.root.level = Level.ALL;
+      final sub = Logger.root.onRecord.listen(records.add);
+      final client = MockClient((req) async => http.Response('{}', 404));
+      final manager = await _build(client: client);
+      try {
+        await manager.loginImplicitFlow(responseType: responseType);
+      } on Object {
+        // The flow itself is not under test.
+      }
+      await sub.cancel();
+      Logger.root.level = previous;
+      await manager.dispose();
+      return records.where((r) => r.message.contains('front channel')).toList();
+    }
+
+    // A space-delimited response type is one list element, so the check has
+    // to look inside each element, not only at the list.
+    for (final responseType in const [
+      ['id_token token'],
+      ['id_token', 'token'],
+      ['code token'],
+    ]) {
+      test('warns for $responseType', () async {
+        expect(await run(responseType), isNotEmpty);
+      });
+    }
+
+    test('does not warn for a response type without token', () async {
+      expect(await run(const ['id_token']), isEmpty);
     });
   });
 
