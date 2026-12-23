@@ -750,6 +750,19 @@ class OidcConstants_AuthorizeRequest_ResponseMode {
 
   /// web_message
   static const String webMessage = 'web_message';
+
+  /// JARM `jwt`: the response is a JWT in the response type's default
+  /// encoding, `query.jwt` for `code` and `fragment.jwt` otherwise.
+  static const String jwt = 'jwt';
+
+  /// JARM `query.jwt`: the response JWT arrives in the query string.
+  static const String queryJwt = 'query.jwt';
+
+  /// JARM `fragment.jwt`: the response JWT arrives in the fragment.
+  static const String fragmentJwt = 'fragment.jwt';
+
+  /// JARM `form_post.jwt`: the response JWT arrives in a form POST body.
+  static const String formPostJwt = 'form_post.jwt';
 }
 
 /// The response_type options defined by the spec
