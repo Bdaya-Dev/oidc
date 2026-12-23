@@ -1,7 +1,8 @@
 name: "Scrub secrets from artifact files"
 description: >-
   Redacts OIDC_CONFORMANCE_TOKEN (raw, base64, -Pdart-defines) from the given
-  files and fails the job if any trace is left. Put this immediately before an
+  files, and on a self-hosted runner the machine's home path and username, and
+  fails the job if any trace is left. Put this immediately before an
   upload-artifact step and gate that upload on this step's success.
 
 inputs:
@@ -39,3 +40,21 @@ runs:
           flags+=(--allow-empty)
         fi
         "$PY" "$GITHUB_WORKSPACE/tool/ci/scrub_artifacts.py" "${flags[@]}" "${paths[@]}"
+    # The self-hosted Mac is the owner's laptop: its home path and username sit
+    # in workspace, simulator and coverage paths. Redact them and fail if any
+    # trace is left (tool/ci/scrub_host_identity.py).
+    - name: "[Security] Redact and check the self-hosted machine's identity"
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        SCRUB_PATHS: ${{ inputs.paths }}
+      run: |
+        set -eo pipefail
+        PY="$(command -v python3 || command -v python)"
+        paths=()
+        while IFS= read -r line; do
+          [ -n "$line" ] && paths+=("$line")
+        done <<< "$SCRUB_PATHS"
+        HOST_HOME="$HOME" HOST_USER="$(id -un)" \
+          "$PY" "$GITHUB_WORKSPACE/tool/ci/scrub_host_identity.py" "${paths[@]}"
