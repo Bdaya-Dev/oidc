@@ -25,8 +25,7 @@ mixin OidcDesktop on OidcPlatform {
   @override
   Map<String, dynamic> prepareForRedirectFlow(
     OidcPlatformSpecificOptions options,
-  ) =>
-      {};
+  ) => {};
 
   /// starts a listener and gets a response Uri.
   ///
@@ -106,9 +105,7 @@ mixin OidcDesktop on OidcPlatform {
       platformOpts: platformOpts,
     );
     if (!didLaunch) {
-      logger.warning(
-        'Failed to launch the $logRequestDesc request url: $uri',
-      );
+      logger.warning('Failed to launch the $logRequestDesc request url: $uri');
     }
     // wait for a response from the server listener.
     final Uri? responseUri;
@@ -122,7 +119,8 @@ mixin OidcDesktop on OidcPlatform {
         st,
       );
       throw OidcFlowTimeoutException(
-        message: 'The $logRequestDesc flow timed out after $ts seconds without '
+        message:
+            'The $logRequestDesc flow timed out after $ts seconds without '
             'receiving a redirect on the loopback listener.',
         timeout: timeout,
         internalException: e,
@@ -165,13 +163,9 @@ mixin OidcDesktop on OidcPlatform {
       );
     }
     // launch the uri
-    final launchRes = await launchUrl(
-      uri,
-    );
+    final launchRes = await launchUrl(uri);
     if (!launchRes) {
-      logger.severe(
-        'Failed to launch the $logRequestDesc request url: $uri',
-      );
+      logger.severe('Failed to launch the $logRequestDesc request url: $uri');
     } else {
       logger.info('Launched the $logRequestDesc request url: $uri');
     }
@@ -256,7 +250,7 @@ mixin OidcDesktop on OidcPlatform {
 
   @override
   Stream<OidcFrontChannelLogoutIncomingRequest>
-      listenToFrontChannelLogoutRequests(
+  listenToFrontChannelLogoutRequests(
     Uri listenOn,
     OidcFrontChannelRequestListeningOptions options,
   ) {
@@ -296,9 +290,7 @@ bool responseArrivesInFragment(Map<String, dynamic> requestParameters) {
     final String s => s.split(RegExp(r'\s+')),
     final List<dynamic> l => l.map((e) => e.toString()),
     _ => const <String>[],
-  }
-      .where((e) => e.isNotEmpty)
-      .toSet();
+  }.where((e) => e.isNotEmpty).toSet();
 
   if (types.isEmpty) {
     return false;
