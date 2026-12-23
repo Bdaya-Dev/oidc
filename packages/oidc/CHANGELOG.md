@@ -1,3 +1,34 @@
+## 6.0.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(oidc_web_core,oidc): redirect.html prefers a JARM JWT's state, as lookupState does. ([e216fdfc](https://github.com/Bdaya-Dev/oidc/commit/e216fdfcf2816c6716f01e0a1111029e2f4958e2))
+ - **FIX**(oidc_web_core,oidc): JARM sign-in works on web. ([dff8e321](https://github.com/Bdaya-Dev/oidc/commit/dff8e321c8e8170cfb99a009f382c388ce484931))
+ - **FIX**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): return the raw redirect so JARM responses verify. ([b8466533](https://github.com/Bdaya-Dev/oidc/commit/b8466533fa0bf09e87857ce35745b5d41af86d8b))
+ - **FIX**(oidc): let the poll helper own retries for conformance poll reads. ([cc161138](https://github.com/Bdaya-Dev/oidc/commit/cc16113866b40c8096e046141e6cc91fe8e5155e))
+ - **FIX**(oidc): never retry POST or PUT conformance requests on connection errors. ([dff57454](https://github.com/Bdaya-Dev/oidc/commit/dff5745458236b8be0af2a2e95361dcf73ac29f8))
+ - **FIX**(oidc_example): keep lifting old pod targets for Flutter 3.41. ([21bbb0ce](https://github.com/Bdaya-Dev/oidc/commit/21bbb0ce8346402fe0870cb7355e0bad6803686a))
+ - **FIX**(oidc_example): leave pod targets and MinimumOSVersion to Flutter. ([7545c67a](https://github.com/Bdaya-Dev/oidc/commit/7545c67afe386738fda054e30968ba4f72cf659b))
+ - **FIX**(oidc_example): raise the example to macOS 12.0 and iOS 15.0. ([a3f6ba36](https://github.com/Bdaya-Dev/oidc/commit/a3f6ba36a80e72891202fb8f7a7e5f59b93abd53))
+ - **FIX**(oidc_loopback_listener): a redirect with a wrong or missing state goes to the sole waiting flow. ([7e3eef32](https://github.com/Bdaya-Dev/oidc/commit/7e3eef32277634d10ce1dccb09a30063ad3464f5))
+ - **FIX**(oidc_example): the lifecycle next-manager logs out so its logout module finishes; web skips the stopped-instance timeout scenario. ([7a9afcb1](https://github.com/Bdaya-Dev/oidc/commit/7a9afcb1314d343e9cb7b4bf1b0dbd1e333fa543))
+ - **FIX**(oidc_example): lifecycle dead-flow scenarios init the manager before stopping its instance; desktop shared-port test registers no skipped tests. ([332efa25](https://github.com/Bdaya-Dev/oidc/commit/332efa25f62290ddf85b95d769bc705dfe1e73cd))
+ - **FIX**(oidc_darwin): iOS: resolve a flow only after its sheet is dismissed, and start the next only once it is gone ([#503](https://github.com/Bdaya-Dev/oidc/issues/503)) ([#504](https://github.com/Bdaya-Dev/oidc/issues/504)). ([52033987](https://github.com/Bdaya-Dev/oidc/commit/52033987c6499e198cbf5cf156f0e04dfb6bd3d0))
+ - **FIX**(oidc_core): stop deprecating the implicit and hybrid response fields. ([740c260f](https://github.com/Bdaya-Dev/oidc/commit/740c260f53a92487339d51566cd42740e49bb76f))
+ - **FEAT**(oidc_android): cancel() dismisses the Custom Tab or Auth Tab so a queued flow starts. ([8981a539](https://github.com/Bdaya-Dev/oidc/commit/8981a539ae7706426baeccfbce6418f87c106560))
+ - **FEAT**(oidc_web_core): cancelInteraction() and dispose() end the manager's open web flow with null. ([3f35c04e](https://github.com/Bdaya-Dev/oidc/commit/3f35c04e8b8fd82bd3e8adf13ecf2fdbadf22b56))
+ - **FEAT**(oidc_loopback_listener): a same-owner flow replaces the owner's earlier flow on port 0 too. ([d622b0a1](https://github.com/Bdaya-Dev/oidc/commit/d622b0a18e62b5689d56c73db79ba4c06f231eb0))
+ - **FEAT**(oidc_example): multiple managers page. ([32a6a086](https://github.com/Bdaya-Dev/oidc/commit/32a6a0864218ea401384dbfbd9cc553cb13c0184))
+ - **FEAT**(oidc): per-manager native browser events and interactive flow cancel. ([e5199e35](https://github.com/Bdaya-Dev/oidc/commit/e5199e35ff91b7b8041511cdf2435fcf1eb26150))
+ - **DOCS**: fix final-review findings (WASM claims, popup mode, fork metadata). ([824943de](https://github.com/Bdaya-Dev/oidc/commit/824943de353e22b3864367bd2133f5112c66f431))
+ - **DOCS**: native flow queue, flow timeouts and native signInSilent. ([0e81dba7](https://github.com/Bdaya-Dev/oidc/commit/0e81dba758435965fe5e43aa4beb1e8b5a18b0f2))
+ - **DOCS**: fix default-store token claims, web redirect snippet and advisories. ([5e1adc2a](https://github.com/Bdaya-Dev/oidc/commit/5e1adc2ab6a6e56e1edcc7f646586843051c5b4b))
+ - **DOCS**: load the OpenID certification badge over https. ([0fbb2364](https://github.com/Bdaya-Dev/oidc/commit/0fbb2364f30cafb05f5382e808b029c8157f5508))
+ - **DOCS**: stop claiming tokens are encrypted without secure storage. ([a5f62910](https://github.com/Bdaya-Dev/oidc/commit/a5f629108fccc4c1cad5b41acbe506143f100074))
+ - **DOCS**(oidc): rewrite README for pub.dev readers. ([e2cb6db3](https://github.com/Bdaya-Dev/oidc/commit/e2cb6db35e47169da54f1c5252ce7ff0f78488b6))
+ - **BREAKING** **FEAT**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): sign-in goes through getAuthorizationRedirect, so JARM responses are verified. ([a6d0d47b](https://github.com/Bdaya-Dev/oidc/commit/a6d0d47b51c64c33ee3e73aaa0d0dd158302ff7a))
+ - **BREAKING** **FEAT**(crypto_keys_plus): make the oidc packages WASM-ready ([#516](https://github.com/Bdaya-Dev/oidc/issues/516)). ([dc0ef808](https://github.com/Bdaya-Dev/oidc/commit/dc0ef8088842b8672ea2595bd44d8c553fea8d9b))
+
 ## 5.0.2
 
  - **FIX**(ci): respect GitHub's 5-concurrent-macOS-jobs cap, un-shard macos. ([79e50312](https://github.com/Bdaya-Dev/oidc/commit/79e50312fe385d5cf27f1c304c2bf0ee989d2254))
