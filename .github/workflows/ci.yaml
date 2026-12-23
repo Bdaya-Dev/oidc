@@ -4,6 +4,9 @@ on:
   pull_request:
     branches:
       - main
+    # `edited` re-runs the title checks (the semantic title in `build` and
+    # the changelog title gate below) when only the PR title changes.
+    types: [opened, synchronize, reopened, edited]
 
 jobs:
   build:
@@ -27,13 +30,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Self-test the checker
+        if: github.event.action != 'edited'
         run: python3 -m unittest tool/ci/test_check_changelog_commits.py
+      # On `edited` only the title (or body) changed, so only the title is
+      # checked; the commit warnings were already reported for this head.
       - name: Check the PR title and commits
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_TITLE: ${{ github.event.pull_request.title }}
-        run: python3 tool/ci/check_changelog_commits.py "$BASE_SHA" "$HEAD_SHA" --title "$PR_TITLE"
+          TITLE_ONLY: ${{ github.event.action == 'edited' && '--title-only' || '' }}
+        run: python3 tool/ci/check_changelog_commits.py "$BASE_SHA" "$HEAD_SHA" --title "$PR_TITLE" $TITLE_ONLY
   # spellcheck:
   #   runs-on: 'ubuntu-latest'
   #   steps:

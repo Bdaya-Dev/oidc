@@ -30,9 +30,12 @@ nothing needs a rebase. Each commit is checked too, but commit problems are
 warnings only, with what they mean for each merge method: pushed commits are
 never required to change.
 
+`--title-only` (with `--title`) skips the commit checks. CI uses it when
+only the PR title or description was edited.
+
 Without `--title` (local use, before pushing), commit problems fail.
 
-Usage: check_changelog_commits.py <base-ref> <head-ref> [--title <PR title>]
+Usage: check_changelog_commits.py <base-ref> <head-ref> [--title <PR title>] [--title-only]
 
 Exit codes: 0 no problems or warnings only, 1 problems found, 2 usage or git
 error.
@@ -263,33 +266,37 @@ def write_summary(lines: list[str]) -> None:
 
 
 def parse_args(argv: list[str]):
-    """Returns (base, head, title) or None on a usage error."""
+    """Returns (base, head, title, title_only) or None on a usage error."""
     args = list(argv[1:])
     title = None
+    title_only = "--title-only" in args
+    if title_only:
+        args.remove("--title-only")
     if "--title" in args:
         at = args.index("--title")
         if at + 1 >= len(args):
             return None
         title = args[at + 1]
         del args[at:at + 2]
-    if len(args) != 2:
+    if len(args) != 2 or (title_only and title is None):
         return None
-    return args[0], args[1], title
+    return args[0], args[1], title, title_only
 
 
 def main(argv: list[str]) -> int:
     parsed = parse_args(argv)
     if parsed is None:
         print(
-            "usage: check_changelog_commits.py <base-ref> <head-ref> [--title <PR title>]",
+            "usage: check_changelog_commits.py <base-ref> <head-ref> "
+            "[--title <PR title>] [--title-only]",
             file=sys.stderr,
         )
         return 2
-    base, head, title = parsed
+    base, head, title, title_only = parsed
     try:
         root = git("rev-parse", "--show-toplevel").strip()
         package_dirs = discover_package_dirs(root)
-        commits = load_commits(base, head)
+        commits = [] if title_only else load_commits(base, head)
         pr_files = changed_files(base, head) if title is not None else []
     except (subprocess.CalledProcessError, OSError) as error:
         print(f"git failed: {error}", file=sys.stderr)
@@ -300,7 +307,10 @@ def main(argv: list[str]) -> int:
     if title is not None:
         title_problem = check_commit(Commit("PR title", title, pr_files), package_dirs)
 
-    print(f"Checked {len(commits)} commit(s) against {len(package_dirs)} published packages.")
+    if title_only:
+        print(f"Checked the PR title against {len(package_dirs)} published packages.")
+    else:
+        print(f"Checked {len(commits)} commit(s) against {len(package_dirs)} published packages.")
     summary = ["## Changelog check", ""]
 
     if title is not None:
@@ -346,7 +356,9 @@ def main(argv: list[str]) -> int:
         print("\n" + ADVICE)
 
     if title is not None:
-        if commit_problems:
+        if title_only:
+            summary.append("- Commits: not checked (only the title or description changed).")
+        elif commit_problems:
             how = (
                 "squash-merge it and use the PR title as the commit subject"
                 if single_commit
@@ -362,7 +374,7 @@ def main(argv: list[str]) -> int:
 
     if title_problem or (title is None and commit_problems):
         return 1
-    if not commit_problems:
+    if not commit_problems and not title_only:
         print("No commit would put CI or test-only work in a package CHANGELOG.")
     return 0
 

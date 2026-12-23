@@ -253,6 +253,25 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("touches oidc_core", result.stdout)
 
+    def test_title_only_skips_commits(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
+        self.commit("fix(oidc_core): flaky test")
+        result = self.run_script("--title", "test(oidc_core): deflake a test", "--title-only")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("::warning", result.stdout)
+        self.assertIn("Checked the PR title", result.stdout)
+
+    def test_title_only_still_fails_a_bad_title(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
+        self.commit("test(oidc_core): cover a case")
+        result = self.run_script("--title", "fix(ci): deflake", "--title-only")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_title_only_without_title_exits_2(self):
+        self.assertEqual(self.run_script("--title-only").returncode, 2)
+
     def test_missing_title_value_exits_2(self):
         self.assertEqual(self.run_script("--title").returncode, 2)
 
