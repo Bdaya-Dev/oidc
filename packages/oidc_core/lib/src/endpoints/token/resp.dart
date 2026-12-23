@@ -5,11 +5,16 @@ import 'package:oidc_core/src/models/json_based_object.dart';
 
 part 'resp.g.dart';
 
+/// A successful response from the token endpoint (RFC 6749, section 5.1).
+///
+/// Typed members read the standard parameters; [src] keeps the full response,
+/// including members this class does not model.
 @JsonSerializable(
   createFactory: true,
   createToJson: false,
 )
 class OidcTokenResponse extends JsonBasedResponse {
+  /// Creates a response from [src] and the already-parsed parameters.
   OidcTokenResponse({
     required super.src,
     this.tokenType,
@@ -21,9 +26,14 @@ class OidcTokenResponse extends JsonBasedResponse {
     this.sessionState,
   });
 
+  /// Parses a token endpoint response from its JSON object [src].
   factory OidcTokenResponse.fromJson(Map<String, dynamic> src) =>
       _$OidcTokenResponseFromJson(src);
 
+  /// The `scope` parameter (RFC 6749, section 5.1), split on spaces.
+  ///
+  /// Null when the server omitted it. Per the RFC, omission means the granted
+  /// scope equals the requested scope.
   @JsonKey(
     name: OidcConstants_AuthParameters.scope,
     fromJson: OidcInternalUtilities.splitSpaceDelimitedStringNullable,
@@ -50,6 +60,7 @@ class OidcTokenResponse extends JsonBasedResponse {
   @JsonKey(name: OidcConstants_AuthParameters.idToken)
   String? idToken;
 
+  /// Whether the response carries a non-empty [idToken].
   bool get isOidc => idToken?.isNotEmpty ?? false;
 
   /// RECOMMENDED.

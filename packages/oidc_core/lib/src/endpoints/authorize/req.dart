@@ -329,6 +329,14 @@ class OidcAuthorizeRequest extends JsonBasedRequest {
     ...super.toMap(),
   };
 
+  /// Returns [authorizationEndpoint] with this request's parameters added to its
+  /// query.
+  ///
+  /// With a [requestUri] (pushed authorization request) only `client_id` and
+  /// `request_uri` are added. With a [request] object, `client_id`,
+  /// `response_type`, `scope` and `request` are added. Otherwise the full
+  /// parameter set is serialized. Throws if the request needs a `nonce` and has
+  /// none.
   Uri generateUri(Uri authorizationEndpoint) {
     final requestUri = this.requestUri;
     final request = this.request;

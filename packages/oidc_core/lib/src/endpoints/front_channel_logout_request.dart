@@ -4,6 +4,8 @@ import 'package:oidc_core/src/models/json_based_object.dart';
 
 part 'front_channel_logout_request.g.dart';
 
+/// The query parameters of a front-channel logout request that an OP sends to
+/// the RP's logout URI (OpenID Connect Front-Channel Logout 1.0).
 @JsonSerializable(
   createToJson: false,
   createFactory: true,
@@ -17,10 +19,14 @@ class OidcFrontChannelLogoutIncomingRequest extends JsonBasedResponse {
     this.managerId,
   });
 
+  /// Parses the query parameters of an incoming front-channel logout request.
   factory OidcFrontChannelLogoutIncomingRequest.fromJson(
     Map<String, dynamic> src,
   ) => _$OidcFrontChannelLogoutIncomingRequestFromJson(src);
 
+  /// The `iss` parameter: the issuer identifier of the OP that sent the request.
+  ///
+  /// Null when the OP did not include it.
   @JsonKey(name: OidcConstants_AuthParameters.iss)
   final Uri? iss;
 
@@ -41,6 +47,10 @@ class OidcFrontChannelLogoutIncomingRequest extends JsonBasedResponse {
   @JsonKey(name: OidcConstants_JWTClaims.sid)
   final String? sid;
 
+  /// The identifier of the user manager that should handle this logout.
+  ///
+  /// Not an OP parameter. It is read from the `managerId` query parameter and is
+  /// null when absent.
   @JsonKey(name: OidcConstants_Store.managerId)
   final String? managerId;
 }

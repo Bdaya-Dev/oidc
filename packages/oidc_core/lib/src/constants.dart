@@ -4,7 +4,9 @@
 // This file was collected from https://www.iana.org/assignments/oauth-parameters/oauth-parameters.xhtml  ||
 //==========================================================================================================
 
-///
+/// Values of the `operationDiscriminator` field of a stored state (see
+/// [OidcConstants_Store.operationDiscriminator]), which say which kind of
+/// operation the state belongs to.
 class OidcConstants_OperationDiscriminators {
   /// for redirect-based auth
   static const authorize = 'auth';
@@ -13,6 +15,9 @@ class OidcConstants_OperationDiscriminators {
   static const endSession = 'end_session';
 }
 
+/// Values of the `token_type` response member of a token response.
+///
+/// The values come from the IANA OAuth Access Token Types registry.
 class OidcConstants_AccessTokenTypes {
   /// Bearer
   static const bearer = 'Bearer';
@@ -49,11 +54,29 @@ class OidcConstants_TokenExchange_TokenType {
   static const jwt = 'urn:ietf:params:oauth:token-type:jwt';
 }
 
+/// Client authentication methods for the token endpoint.
+///
+/// These are the values of the `token_endpoint_auth_method` client metadata
+/// field and of the `token_endpoint_auth_methods_supported` provider metadata
+/// field.
 class OidcConstants_ClientAuthenticationMethods {
+  /// The client secret is sent in an HTTP Basic `Authorization` header (RFC
+  /// 6749, section 2.3.1).
   static const clientSecretBasic = 'client_secret_basic';
+
+  /// The client id and secret are sent as `client_id` and `client_secret` form
+  /// parameters in the request body.
   static const clientSecretPost = 'client_secret_post';
+
+  /// The client sends a JWT signed with HMAC, using its client secret as the
+  /// key (OpenID Connect Core 1.0, section 9).
   static const clientSecretJwt = 'client_secret_jwt';
+
+  /// The client sends a JWT signed with its own private key (OpenID Connect
+  /// Core 1.0, section 9).
   static const privateKeyJwt = 'private_key_jwt';
+
+  /// The client does not authenticate, as is usual for public clients.
   static const none = 'none';
 
   /// RFC 8705 §2.1: mutual-TLS client authentication using the PKI method (the
@@ -85,29 +108,57 @@ class OidcConstants_ApplicationType {
   static const native = 'native';
 }
 
+/// Values of the `client_assertion_type` parameter, which says what kind of
+/// assertion `client_assertion` holds.
 class OidcConstants_ClientAssertionTypes {
+  /// The assertion is a JWT (RFC 7523).
   static const jwtBearer =
       'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
 
+  /// The assertion is a SAML 2.0 assertion (RFC 7522).
   static const saml2Bearer =
       'urn:ietf:params:oauth:client-assertion-type:saml2-bearer';
 }
 
+/// Values of the `grant_type` token request parameter, and of the `grant_types`
+/// client metadata field.
 class OidcConstants_GrantType {
+  /// The implicit grant (RFC 6749, section 4.2). It has no token request, so
+  /// this is only a client metadata value.
   static const String implicit = 'implicit';
+
+  /// The authorization code grant (RFC 6749, section 4.1).
   static const String authorizationCode = 'authorization_code';
+
+  /// The resource owner password credentials grant (RFC 6749, section 4.3).
   static const String password = 'password';
+
+  /// The client credentials grant (RFC 6749, section 4.4).
   static const String clientCredentials = 'client_credentials';
+
+  /// Refreshing an access token with a refresh token (RFC 6749, section 6).
   static const String refreshToken = 'refresh_token';
+
+  /// The device authorization grant (RFC 8628).
   static const String deviceCode =
       'urn:ietf:params:oauth:grant-type:device_code';
+
+  /// Token exchange (RFC 8693).
   static const String tokenExchange =
       'urn:ietf:params:oauth:grant-type:token-exchange';
+
+  /// Using a SAML 2.0 assertion as an authorization grant (RFC 7522).
   static const String saml2Bearer =
       'urn:ietf:params:oauth:grant-type:saml2-bearer';
+
+  /// Client-initiated backchannel authentication (OpenID Connect CIBA Core
+  /// 1.0).
   static const String ciba = 'urn:openid:params:grant-type:ciba';
 
+  /// Using a JWT as an authorization grant (RFC 7523).
   static const String jwtBearer = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
+
+  /// The User-Managed Access (UMA 2.0) permission ticket grant.
   static const String umaTicket = 'urn:ietf:params:oauth:grant-type:uma-ticket';
 }
 
@@ -137,14 +188,31 @@ class OidcConstants_DeviceAuthorizationPolling {
   static const slowDownIncrement = Duration(seconds: 5);
 }
 
+/// Scope values defined by OpenID Connect Core 1.0.
 class OidcConstants_Scopes {
+  /// Requests OpenID Connect authentication and an id token. It is required in
+  /// every OpenID Connect authentication request (OpenID Connect Core 1.0,
+  /// section 3.1.2.1).
   static const openid = 'openid';
+
+  /// Requests access to the End-User's default profile claims, such as `name`
+  /// and `picture` (OpenID Connect Core 1.0, section 5.4).
   static const profile = 'profile';
+
+  /// Requests access to the `email` and `email_verified` claims (OpenID Connect
+  /// Core 1.0, section 5.4).
   static const email = 'email';
+
+  /// Requests access to the `address` claim (OpenID Connect Core 1.0, section
+  /// 5.4).
   static const address = 'address';
+
+  /// Requests access to the `phone_number` and `phone_number_verified` claims
+  /// (OpenID Connect Core 1.0, section 5.4).
   static const phone = 'phone';
 }
 
+/// Claim names and values that appear in the JWTs this package reads.
 class OidcConstants_JWTClaims {
   ///	Session ID
   static const sid = 'sid';
@@ -170,6 +238,9 @@ class OidcConstants_JWTClaims {
   static const claimSources = '_claim_sources';
 }
 
+/// Names of the OAuth 2.0 and OpenID Connect request and response parameters.
+///
+/// Many of the per-constant docs list the messages each parameter appears in.
 class OidcConstants_AuthParameters {
   /// authorization request, token request
   static const clientId = 'client_id';
@@ -434,6 +505,8 @@ class OidcConstants_RevocationParameters {
   static const String callback = 'callback';
 }
 
+/// Names of the fields in an OpenID Provider's discovery document (OpenID
+/// Connect Discovery 1.0, section 3, and RFC 8414).
 class OidcConstants_ProviderMetadata {
   ///Authorization server's issuer identifier URL
   static const issuer = 'issuer';
@@ -738,6 +811,8 @@ class OidcConstants_WebFinger_Link {
   static const properties = 'properties';
 }
 
+/// Values of the `response_mode` authorization request parameter, which sets
+/// how the authorization response is returned.
 class OidcConstants_AuthorizeRequest_ResponseMode {
   /// query
   static const String query = 'query';
@@ -834,6 +909,8 @@ class OidcConstants_AuthorizeRequest_Prompt {
   static const String selectAccount = 'select_account';
 }
 
+/// Values of the `code_challenge_method` authorization request parameter (RFC
+/// 7636, section 4.3).
 class OidcConstants_AuthorizeRequest_CodeChallengeMethod {
   /// code_challenge = code_verifier
   static const String plain = 'plain';
@@ -842,8 +919,14 @@ class OidcConstants_AuthorizeRequest_CodeChallengeMethod {
   static const String s256 = 'S256';
 }
 
+/// Keys and field names this package uses when it persists state or reads it
+/// back.
 class OidcConstants_Store {
+  /// The name `expiresAt`. Nothing in this package reads or writes it.
   static const expiresAt = 'expiresAt';
+
+  /// Key in a stored token's JSON for the time the token was created, which
+  /// `expires_in` counts from (see `OidcToken.creationTime`).
   static const expiresInReferenceDate = 'expiresInReferenceDate';
 
   /// Key in a stored token's extra fields that records that its id_token was
@@ -852,19 +935,51 @@ class OidcConstants_Store {
   /// getter and is kept so sessions persisted by earlier versions still read
   /// correctly.
   static const allowExpiredIdToken = 'allowExpiredIdToken';
+
+  /// Key under which the current user's JSON-encoded `OidcUser.attributes` are
+  /// saved in `OidcStoreNamespace.secureTokens`.
   static const currentUserAttributes = 'userAttributes';
+
+  /// Key under which the current user's JSON-encoded `OidcUser.userInfo` is
+  /// saved in `OidcStoreNamespace.secureTokens`.
   static const currentUserInfo = 'userInfo';
+
+  /// The `original_uri` field of a stored authorization or end session state:
+  /// the uri to go back to after the redirect is processed (see
+  /// `OidcAuthorizeState.originalUri` and `OidcEndSessionState.originalUri`).
   static const originalUri = 'original_uri';
+
+  /// The field of a stored state that says which kind of operation it belongs
+  /// to, using the values in [OidcConstants_OperationDiscriminators].
   static const operationDiscriminator = 'operationDiscriminator';
 
+  /// The field of a stored authorization or end session state that holds the
+  /// request options (see `OidcAuthorizeState.options`).
   static const options = 'options';
+
+  /// The field of a stored authorization state that holds the extra token
+  /// request parameters (see `OidcAuthorizeState.extraTokenParams`).
   static const extraTokenParams = 'extraTokenParams';
+
+  /// The field of a stored authorization state that holds the extra token
+  /// request headers (see `OidcAuthorizeState.extraTokenHeaders`).
   static const extraTokenHeaders = 'extraTokenHeaders';
+
+  /// Key under which the current user's JSON-encoded `OidcToken` is saved in
+  /// `OidcStoreNamespace.secureTokens`.
   static const currentToken = 'currentToken';
 
+  /// Query parameter that marks the kind of a stored incoming request. A
+  /// front-channel logout request carries [frontChannelLogout] here.
   static const requestType = 'requestType';
+
+  /// The `front-channel-logout` value of [requestType]. It is also the key the
+  /// pending front-channel logout request is stored under in
+  /// `OidcStoreNamespace.request`.
   static const frontChannelLogout = 'front-channel-logout';
 
+  /// The field of a stored state, or of a front-channel logout request, that
+  /// names the manager the state belongs to (see `OidcState.managerId`).
   static const managerId = 'managerId';
 
   // static const latestToken = 'latest';
@@ -873,11 +988,25 @@ class OidcConstants_Store {
   // static const refreshToken = 'refresh_token';
 }
 
+/// Keys used in `OidcException.extra`.
 class OidcConstants_Exception {
+  /// The discovery document uri involved in the failure.
   static const discoveryDocumentUri = 'discoveryDocumentUri';
+
+  /// The name `idToken`. Nothing in this package currently sets it in
+  /// `OidcException.extra`.
   static const idToken = 'idToken';
+
+  /// The name `request`. Nothing in this package currently sets it in
+  /// `OidcException.extra`.
   static const request = 'request';
+
+  /// The name `response`. Nothing in this package currently sets it in
+  /// `OidcException.extra`.
   static const response = 'response';
+
+  /// The name `statusCode`. Nothing in this package currently sets it in
+  /// `OidcException.extra`.
   static const statusCode = 'statusCode';
 }
 

@@ -35,12 +35,20 @@ class OidcAuthorizeState extends OidcState {
   factory OidcAuthorizeState.fromJson(Map<String, dynamic> src) =>
       _$OidcAuthorizeStateFromJson(src);
 
+  /// Extra HTTP headers to send with the token request that follows this
+  /// authorization.
   @JsonKey(name: OidcConstants_Store.extraTokenHeaders)
   Map<String, String>? extraTokenHeaders;
 
+  /// Extra parameters to send with the token request that follows this
+  /// authorization.
   @JsonKey(name: OidcConstants_Store.extraTokenParams)
   Map<String, dynamic>? extraTokenParams;
 
+  /// A serializable subset of the platform options the sign-in was started with.
+  ///
+  /// On web it holds `webLaunchMode`, which the redirect page reads to decide
+  /// whether to return to the original URI. On other platforms it is empty.
   @JsonKey(name: OidcConstants_Store.options)
   Map<String, dynamic>? options;
 
@@ -53,6 +61,7 @@ class OidcAuthorizeState extends OidcState {
   @JsonKey(name: OidcConstants_AuthParameters.redirectUri)
   Uri redirectUri;
 
+  /// The `client_id` that was sent in the authorization request.
   @JsonKey(name: OidcConstants_AuthParameters.clientId)
   String clientId;
 
@@ -61,6 +70,8 @@ class OidcAuthorizeState extends OidcState {
   @JsonKey(name: OidcConstants_Store.originalUri)
   Uri? originalUri;
 
+  /// The `nonce` that was sent in the authorization request, checked against the
+  /// returned ID token.
   @JsonKey(name: OidcConstants_AuthParameters.nonce)
   String nonce;
 

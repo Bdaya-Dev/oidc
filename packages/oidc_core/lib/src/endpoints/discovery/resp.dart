@@ -128,6 +128,11 @@ class OidcProviderMetadata extends JsonBasedResponse {
     name: OidcConstants_ProviderMetadata.grantTypesSupported,
   )
   final List<String>? grantTypesSupported;
+
+  /// [grantTypesSupported], or the default when the OP omitted it.
+  ///
+  /// The default is `authorization_code` and `implicit`, as OpenID Connect
+  /// Discovery 1.0 defines.
   List<String> get grantTypesSupportedOrDefault =>
       grantTypesSupported ??
       [
@@ -291,6 +296,8 @@ class OidcProviderMetadata extends JsonBasedResponse {
   /// `true` when the OP supports use of the `claims` parameter.
   @JsonKey(name: OidcConstants_ProviderMetadata.claimsParameterSupported)
   final bool? claimsParameterSupported;
+
+  /// [claimsParameterSupported], or `false` when the OP omitted it.
   bool get claimsParameterSupportedOrDefault =>
       claimsParameterSupported ?? false;
 
@@ -302,6 +309,8 @@ class OidcProviderMetadata extends JsonBasedResponse {
         .authorizationResponseIssParameterSupported,
   )
   final bool? authorizationResponseIssParameterSupported;
+
+  /// [authorizationResponseIssParameterSupported], or `false` when the OP omitted it.
   bool get authorizationResponseIssParameterSupportedOrDefault =>
       authorizationResponseIssParameterSupported ?? false;
 
@@ -312,6 +321,8 @@ class OidcProviderMetadata extends JsonBasedResponse {
   /// `true` when the OP supports use of the `requestUri` parameter.
   @JsonKey(name: OidcConstants_ProviderMetadata.requestUriParameterSupported)
   final bool? requestUriParameterSupported;
+
+  /// [requestUriParameterSupported], or `true` when the OP omitted it.
   bool get requestUriParameterSupportedOrDefault =>
       requestUriParameterSupported ?? true;
 
@@ -362,6 +373,8 @@ class OidcProviderMetadata extends JsonBasedResponse {
   /// specified by OpenID Connect Front-Channel Logout 1.0. Absent ⇒ `false`.
   @JsonKey(name: OidcConstants_ProviderMetadata.frontchannelLogoutSupported)
   final bool? frontchannelLogoutSupported;
+
+  /// [frontchannelLogoutSupported], or `false` when the OP omitted it.
   bool get frontchannelLogoutSupportedOrDefault =>
       frontchannelLogoutSupported ?? false;
 
@@ -372,6 +385,8 @@ class OidcProviderMetadata extends JsonBasedResponse {
     name: OidcConstants_ProviderMetadata.frontchannelLogoutSessionSupported,
   )
   final bool? frontchannelLogoutSessionSupported;
+
+  /// [frontchannelLogoutSessionSupported], or `false` when the OP omitted it.
   bool get frontchannelLogoutSessionSupportedOrDefault =>
       frontchannelLogoutSessionSupported ?? false;
 
@@ -379,6 +394,8 @@ class OidcProviderMetadata extends JsonBasedResponse {
   /// OpenID Connect Back-Channel Logout 1.0. Absent ⇒ `false`.
   @JsonKey(name: OidcConstants_ProviderMetadata.backchannelLogoutSupported)
   final bool? backchannelLogoutSupported;
+
+  /// [backchannelLogoutSupported], or `false` when the OP omitted it.
   bool get backchannelLogoutSupportedOrDefault =>
       backchannelLogoutSupported ?? false;
 
@@ -389,6 +406,8 @@ class OidcProviderMetadata extends JsonBasedResponse {
     name: OidcConstants_ProviderMetadata.backchannelLogoutSessionSupported,
   )
   final bool? backchannelLogoutSessionSupported;
+
+  /// [backchannelLogoutSessionSupported], or `false` when the OP omitted it.
   bool get backchannelLogoutSessionSupportedOrDefault =>
       backchannelLogoutSessionSupported ?? false;
 
@@ -465,6 +484,8 @@ class OidcProviderMetadata extends JsonBasedResponse {
     name: OidcConstants_ProviderMetadata.requirePushedAuthorizationRequests,
   )
   final bool? requirePushedAuthorizationRequests;
+
+  /// [requirePushedAuthorizationRequests], or `false` when the OP omitted it.
   bool get requirePushedAuthorizationRequestsOrDefault =>
       requirePushedAuthorizationRequests ?? false;
 
