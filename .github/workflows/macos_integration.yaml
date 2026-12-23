@@ -214,12 +214,17 @@ jobs:
           rm -rf "$profile" "$RUNNER_TEMP/cft" "$RUNNER_TEMP/cft.pid" "$RUNNER_TEMP/cft.log" "$RUNNER_TEMP/cft-version.json"
           # The example app's sandbox preferences hold this run's test tokens;
           # a failed delete must fail the step.
+          # `defaults read` can't tell: cfprefsd leaves an empty plist behind
+          # that still reads back as `{}`, so check the plist for keys.
           domain="$HOME/Library/Containers/com.example.myplugin.example/Data/Library/Preferences/com.example.myplugin.example"
-          if defaults read "$domain" > /dev/null 2>&1; then
+          has_keys() {
+            [ -f "$domain.plist" ] && python3 -c               'import plistlib,sys; sys.exit(0 if plistlib.load(open(sys.argv[1],"rb")) else 1)'               "$domain.plist"
+          }
+          if has_keys; then
             defaults delete "$domain"
           fi
-          if defaults read "$domain" > /dev/null 2>&1; then
-            echo "::error::the example app's preferences are still present after deleting them"
+          if has_keys; then
+            echo "::error::the example app's preferences still hold keys after deleting them"
             exit 1
           fi
 
