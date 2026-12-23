@@ -1057,11 +1057,14 @@ jobs:
           # (run 51154501195). The big guest-to-host writes are mostly the
           # coverage report, which is why coverage made the drop frequent.
           # Upstream Linux has since moved large vsock packets to paged buffers
-          # (Will Deacon's 2025 vsock series); until the system images carry
-          # that, proactive compaction and a bigger free reserve keep those
-          # blocks available.
-          # Polled by wall clock, like the wait after `adb root` above: adbd may
-          # still be restarting. Output goes to files, not a pipe, so a hung adb
+          # (Will Deacon's 2025 vsock series, in the android16-6.12 common
+          # kernel). The API 36 google_apis image still ships 6.6.66-android15
+          # and still makes one order-5 allocation per 64 KiB packet, so moving
+          # up does not help yet; drop this block once an image's kernel has
+          # the change. Until then, proactive compaction and a bigger free
+          # reserve keep those blocks available.
+          # Polled by wall clock (90 s) because adbd may still be restarting
+          # from `adb root`. Output goes to files, not a pipe, so a hung adb
           # child that outlives `timeout` cannot hold the read open.
           tune_out="$RUNNER_TEMP/guest-vm-tune.txt"
           tune_err="$RUNNER_TEMP/guest-vm-tune.err"
