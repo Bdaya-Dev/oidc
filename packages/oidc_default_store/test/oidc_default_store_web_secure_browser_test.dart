@@ -174,6 +174,22 @@ void main() {
       expect(web.window.localStorage.getItem(rawKey), isNull);
     });
 
+    test('reading a 2.x plaintext token while encryption is unavailable '
+        'throws and keeps the plaintext', () async {
+      // What a 2.x store left in localStorage.
+      web.window.localStorage.setItem(rawKey, secret);
+      OidcWebCrypto.debugForceUnavailable = true;
+      final store = secureStore();
+      await store.init();
+
+      await expectLater(
+        store.get(tokens, key: 'access_token'),
+        throwsA(isA<OidcException>()),
+      );
+      // Not deleted, so the user is still signed in once encryption works.
+      expect(web.window.localStorage.getItem(rawKey), secret);
+    });
+
     test(
       'an injected FlutterSecureStorage wins over the encrypted store',
       () async {

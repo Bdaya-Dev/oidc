@@ -55,6 +55,8 @@ OidcDefaultStore(sharedPreferencesAsync: SharedPreferencesAsync());
 
 Without `sharedPreferencesAsync`, the first `init()` copies this store's keys (the ones under `storagePrefix`) from the legacy `SharedPreferences` into `SharedPreferencesAsync`, which is where the removed parameter had written them. If you pass your own `SharedPreferencesAsync`, the store doesn't migrate anything, so copy the keys yourself first.
 
+The `secureStorage` field is read-only. Pass the storage as `secureStorageInstance` instead of assigning it after construction.
+
 ### Migrating existing plaintext tokens
 
 The default store migrates on read. If a key has no value in secure storage but a plaintext copy exists, the value is written to secure storage first, and the plaintext copy is deleted only after that write succeeds. If the write fails the plaintext stays and an `OidcException` is thrown, so an upgrade does not log users out. Every write or removal also clears a stale plaintext copy, including the one the pre-async `shared_preferences` API left under a `flutter.` prefix.
@@ -90,7 +92,7 @@ The default store migrates on read. If a key has no value in secure storage but 
 
 ### Web
 
-Unless you pass `secureStorageInstance`, the default store on web hands `secureTokens` to a private `OidcWebStore(encryption: OidcWebStoreEncryption.required)` from `oidc_web_core`. It encrypts with AES-GCM using a non-extractable key stored in IndexedDB, so `localStorage` only holds `oidcenc.v1.` ciphertext. Plaintext written earlier is re-written encrypted the first time it is read. If WebCrypto or IndexedDB is unavailable (plain `http` outside `localhost`, some private-browsing modes) it throws an `OidcException`; use `.insecure()` if you accept plaintext there.
+Unless you pass `secureStorageInstance`, the default store on web hands `secureTokens` to a private `OidcWebStore(encryption: OidcWebStoreEncryption.required)` from `oidc_web_core`. It encrypts with AES-GCM using a non-extractable key stored in IndexedDB, so `localStorage` only holds `oidcenc.v1.` ciphertext. Plaintext written earlier is re-written encrypted the first time it is read. If WebCrypto or IndexedDB is unavailable (plain `http` outside `localhost`, some private-browsing modes), it throws an `OidcException` on the first token write, or on the first read of a token stored in plaintext, which stays where it was. `init()` itself doesn't throw. Use `.insecure()` if you accept plaintext there.
 
 This protects against disk, profile and backup scraping only. Script running in your origin can still ask the browser to decrypt, so for high-value apps prefer a backend-for-frontend with tokens in HttpOnly cookies.
 

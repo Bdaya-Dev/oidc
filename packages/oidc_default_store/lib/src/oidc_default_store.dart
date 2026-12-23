@@ -1,5 +1,6 @@
 // ignore_for_file: lines_longer_than_80_chars
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:async/async.dart';
@@ -158,15 +159,17 @@ class OidcDefaultStore implements OidcStore {
     required this.storagePrefix,
     required this.webSessionManagementLocation,
     required bool strictSecure,
-    this.secureStorage,
+    FlutterSecureStorage? secureStorage,
     bool explicitSecureStorage = true,
     SharedPreferencesAsync? sharedPreferencesAsync,
   }) : _strictSecure = strictSecure,
+       _secureStorage = secureStorage,
        _explicitSecureStorage = explicitSecureStorage,
        _injectedSharedPreferencesAsync = sharedPreferencesAsync;
 
-  /// False only for [OidcDefaultStore.insecure]. When true, [init] refuses to
-  /// run without secure storage or the encrypted web store.
+  /// False only for [OidcDefaultStore.insecure]. When true, every
+  /// secureTokens operation goes to secure storage or the encrypted web store,
+  /// or throws: nothing can switch a strict store to plaintext.
   final bool _strictSecure;
 
   /// False when the constructor created its own hardened storage.
@@ -252,7 +255,60 @@ class OidcDefaultStore implements OidcStore {
   /// On web `localStorage` is readable by any injected script (Browser-Based
   /// Apps BCP §8), and `flutter_secure_storage` there only obfuscates. Prefer a
   /// BFF (tokens behind HttpOnly cookies) for high-value apps.
-  FlutterSecureStorage? secureStorage;
+  ///
+  /// Read-only: pass a storage to the constructor instead. A setter would let
+  /// code turn a secure store into a plaintext one after construction.
+  FlutterSecureStorage? get secureStorage => _secureStorage;
+  FlutterSecureStorage? _secureStorage;
+
+  /// The tail of the last secureTokens operation on each storage key; see
+  /// [_serializeSecureTokens].
+  final Map<String, Future<void>> _secureTokenOps = {};
+
+  /// Runs [op] after every earlier secureTokens operation that touches one of
+  /// [keys] (for [managerId]) has finished, and makes later ones wait for it.
+  ///
+  /// A read can migrate a value (plaintext into secure storage, or plaintext
+  /// into an encrypted web entry). Without this, a write that overlaps that
+  /// migration can finish first and then be overwritten by the migrated, older
+  /// value. The tails only ever complete normally, so one caller's error never
+  /// reaches another; [op]'s own error goes to its caller.
+  Future<T> _serializeSecureTokens<T>(
+    Iterable<String> keys,
+    String? managerId,
+    Future<T> Function() op,
+  ) async {
+    final storageKeys = {
+      for (final key in keys)
+        _getKey(OidcStoreNamespace.secureTokens, key, managerId),
+    };
+    final previous = <Future<void>>[
+      for (final key in storageKeys)
+        if (_secureTokenOps[key] case final tail?) tail,
+    ];
+    final done = Completer<void>();
+    for (final key in storageKeys) {
+      _secureTokenOps[key] = done.future;
+    }
+    try {
+      await Future.wait(previous);
+      return await op();
+    } finally {
+      done.complete();
+      // Drop the tails this call still owns, so the map doesn't grow; a later
+      // call that queued behind it has already replaced them.
+      _secureTokenOps.removeWhere((key, tail) => identical(tail, done.future));
+    }
+  }
+
+  /// Thrown when a strict store has neither secure storage nor the encrypted
+  /// web store. [init] already refuses that state; this covers operations
+  /// that run before [init].
+  OidcException _noSecureBackend() => const OidcException(
+    'OidcDefaultStore: neither a FlutterSecureStorage nor an encrypted web '
+    'store is available, so secure tokens cannot be stored without writing '
+    'them in plaintext.',
+  );
 
   /// One-shot guard so the plaintext note is logged once, not per op.
   bool _notedInsecureSecureTokens = false;
@@ -326,18 +382,14 @@ class OidcDefaultStore implements OidcStore {
         // flutter_secure_storage on web only obfuscates (its key sits in the
         // same localStorage), so encrypt through OidcWebStore instead. The
         // factory returns null off the web (conditional import).
-        secureStorage = null;
+        _secureStorage = null;
         _webSecureTokens = web_tokens.createWebSecureTokensStore(
           storagePrefix: storagePrefix,
         );
         await _webSecureTokens?.init();
       }
-      if (_strictSecure && secureStorage == null && _webSecureTokens == null) {
-        throw const OidcException(
-          'OidcDefaultStore: neither a FlutterSecureStorage nor an '
-          'encrypted web store is available, so secure tokens cannot be '
-          'stored without writing them in plaintext.',
-        );
+      if (_strictSecure && _secureStorage == null && _webSecureTokens == null) {
+        throw _noSecureBackend();
       }
       _backend ??= await _resolveBackend();
     });
@@ -723,14 +775,19 @@ class OidcDefaultStore implements OidcStore {
   }) async {
     switch (namespace) {
       case OidcStoreNamespace.secureTokens:
-        if (_webSecureTokens case final web?) {
-          return web.getMany(namespace, keys: keys, managerId: managerId);
-        }
-        if (secureStorage case final secureStorage?) {
-          return _strictGetMany(secureStorage, namespace, keys, managerId);
-        }
-        _noteInsecureSecureTokens();
-        return _defaultGetMany(namespace, keys, managerId);
+        return _serializeSecureTokens(keys, managerId, () {
+          if (!_strictSecure) {
+            _noteInsecureSecureTokens();
+            return _defaultGetMany(namespace, keys, managerId);
+          }
+          if (_webSecureTokens case final web?) {
+            return web.getMany(namespace, keys: keys, managerId: managerId);
+          }
+          if (_secureStorage case final storage?) {
+            return _strictGetMany(storage, namespace, keys, managerId);
+          }
+          throw _noSecureBackend();
+        });
       case OidcStoreNamespace.session:
         if (testIsWeb &&
             webSessionManagementLocation ==
@@ -765,16 +822,19 @@ class OidcDefaultStore implements OidcStore {
 
     switch (namespace) {
       case OidcStoreNamespace.secureTokens:
-        if (_webSecureTokens case final web?) {
-          await web.setMany(namespace, values: values, managerId: managerId);
-          return;
-        }
-        if (secureStorage case final secureStorage?) {
-          await _strictSetMany(secureStorage, namespace, values, managerId);
-          return;
-        }
-        _noteInsecureSecureTokens();
-        return _defaultSetMany(namespace, values, managerId);
+        return _serializeSecureTokens(values.keys, managerId, () {
+          if (!_strictSecure) {
+            _noteInsecureSecureTokens();
+            return _defaultSetMany(namespace, values, managerId);
+          }
+          if (_webSecureTokens case final web?) {
+            return web.setMany(namespace, values: values, managerId: managerId);
+          }
+          if (_secureStorage case final storage?) {
+            return _strictSetMany(storage, namespace, values, managerId);
+          }
+          throw _noSecureBackend();
+        });
 
       case OidcStoreNamespace.session:
         if (testIsWeb &&
@@ -807,16 +867,19 @@ class OidcDefaultStore implements OidcStore {
     // final mappedKeys = keys.map((e) => _getKey(namespace, e)).toSet();
     switch (namespace) {
       case OidcStoreNamespace.secureTokens:
-        if (_webSecureTokens case final web?) {
-          await web.removeMany(namespace, keys: keys, managerId: managerId);
-          return;
-        }
-        if (secureStorage case final secureStorage?) {
-          await _strictRemoveMany(secureStorage, namespace, keys, managerId);
-          return;
-        }
-        _noteInsecureSecureTokens();
-        await _defaultRemoveMany(namespace, keys, managerId);
+        await _serializeSecureTokens(keys, managerId, () {
+          if (!_strictSecure) {
+            _noteInsecureSecureTokens();
+            return _defaultRemoveMany(namespace, keys, managerId);
+          }
+          if (_webSecureTokens case final web?) {
+            return web.removeMany(namespace, keys: keys, managerId: managerId);
+          }
+          if (_secureStorage case final storage?) {
+            return _strictRemoveMany(storage, namespace, keys, managerId);
+          }
+          throw _noSecureBackend();
+        });
       case OidcStoreNamespace.session:
         if (testIsWeb &&
             webSessionManagementLocation ==

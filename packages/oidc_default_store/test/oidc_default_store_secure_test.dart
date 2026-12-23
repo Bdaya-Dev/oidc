@@ -6,6 +6,8 @@
 @TestOn('vm')
 library;
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -451,6 +453,101 @@ void main() {
       expect(await store.get(tokens, key: 'k'), 'v');
       expect(secure.data['oidc.secureTokens.k'], 'v');
       expect(await prefs.getString('oidc.secureTokens.k'), isNull);
+    });
+
+    test('secureStorage is read-only, so nothing can switch a strict store to '
+        'plaintext', () async {
+      final secure = _FlakySecureStorage();
+      final store = OidcDefaultStore(
+        secureStorageInstance: secure,
+        sharedPreferencesAsync: prefs,
+      );
+      await store.init();
+      // 2.x code could assign this field; 3.0.0 has no setter.
+      expect(
+        () => (store as dynamic).secureStorage = null,
+        throwsNoSuchMethodError,
+      );
+      await store.set(tokens, key: 'k', value: 'v');
+      expect(secure.data['oidc.secureTokens.k'], 'v');
+      expect(await prefs.getString('oidc.secureTokens.k'), isNull);
+    });
+  });
+
+  group('secureTokens operations on one key run in order', () {
+    test('a write that overlaps the first-read migration of the same key is '
+        'not lost', () async {
+      // 2.x left a plaintext refresh token behind.
+      await prefs.setString('oidc.secureTokens.refresh_token', 'old-rt');
+      final migrationStarted = Completer<void>();
+      final releaseMigration = Completer<void>();
+      var writes = 0;
+      final secure = _FlakySecureStorage(
+        onWrite: () async {
+          // Hold the migration's secure write (the first one) until the new
+          // value has been set.
+          if (writes++ == 0) {
+            migrationStarted.complete();
+            await releaseMigration.future;
+          }
+        },
+      );
+      final store = OidcDefaultStore(
+        secureStorageInstance: secure,
+        sharedPreferencesAsync: prefs,
+      );
+      await store.init();
+
+      // The first read migrates old-rt into secure storage.
+      final read = store.get(tokens, key: 'refresh_token');
+      await migrationStarted.future;
+      // A refresh lands while the migration is still in flight.
+      final write = store.set(tokens, key: 'refresh_token', value: 'new-rt');
+      // Let the write run as far as it can before the migration finishes.
+      await Future<void>.delayed(Duration.zero);
+      releaseMigration.complete();
+
+      expect(await read, 'old-rt');
+      await write;
+      expect(secure.data['oidc.secureTokens.refresh_token'], 'new-rt');
+      expect(await store.get(tokens, key: 'refresh_token'), 'new-rt');
+      expect(await prefs.getString('oidc.secureTokens.refresh_token'), isNull);
+    });
+
+    test(
+      'a failed operation does not block the next one on the same key',
+      () async {
+        final secure = _FlakySecureStorage(failWrite: true);
+        final store = OidcDefaultStore(
+          secureStorageInstance: secure,
+          sharedPreferencesAsync: prefs,
+        );
+        await store.init();
+        await expectLater(
+          store.set(tokens, key: 'k', value: 'v'),
+          throwsA(isA<OidcException>()),
+        );
+        expect(await store.get(tokens, key: 'k'), isNull);
+      },
+    );
+
+    test('operations on different keys do not wait for each other', () async {
+      final release = Completer<void>();
+      final secure = _FlakySecureStorage(
+        onWrite: () async {
+          if (!release.isCompleted) await release.future;
+        },
+      );
+      final store = OidcDefaultStore(
+        secureStorageInstance: secure,
+        sharedPreferencesAsync: prefs,
+      );
+      await store.init();
+      final blocked = store.set(tokens, key: 'a', value: '1');
+      // Reading another key finishes while the write to 'a' is held.
+      expect(await store.get(tokens, key: 'b'), isNull);
+      release.complete();
+      await blocked;
     });
   });
 }
