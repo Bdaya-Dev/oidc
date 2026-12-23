@@ -61,7 +61,11 @@ settings: OidcUserManagerSettings(
 
 Shorter retry delays make the app recover sooner when the connection returns. Longer ones save battery and server load.
 
-The manager keeps one retry scheduled at a time. While it waits, `getAccessToken()` returns the cached token without calling the token endpoint, so the delay you return here limits how often the manager asks the server, however often your app requests a token. `getAccessToken(forceRefresh: true)` and `signInSilent()` still contact the server right away. If that attempt fails, it replaces the scheduled retry instead of adding another one. A successful refresh, a sign-out or `dispose()` cancels the scheduled retry.
+The manager keeps one retry scheduled at a time, and never waits less than 1 second between retries. A successful refresh, a sign-out or `dispose()` cancels the scheduled retry.
+
+While a retry is scheduled, `getAccessToken()` returns the cached token. If that token hasn't expired yet, it returns it without calling the token endpoint. Once it has expired, `getAccessToken()` tries the token endpoint again if the last attempt was at least 30 seconds ago, so your app gets a fresh token within about 30 seconds of the server becoming reachable, and sends at most about 120 refresh requests an hour however often it asks for a token. `getAccessToken(forceRefresh: true)` and `signInSilent()` always contact the server. A failed attempt replaces the scheduled retry instead of adding another one.
+
+During an outage the cached access token can be expired, and a resource server will reject it. Check `isInOfflineMode` or the token's expiry if your app needs to know, and when a request comes back with a 401, call `getAccessToken(forceRefresh: true)` before you treat the user as signed out.
 
 ## How it works
 
@@ -323,7 +327,7 @@ Either `supportOfflineAuth` is `false`, the error isn't network related (a 401, 
 
 ### Token refresh loops
 
-The refresh token may have expired, the server may keep returning errors, or the network may be unstable. Check when the refresh token expires and how stable the connection is. If you override `offlineRefreshRetryDelay`, use a delay that grows with each failure, and cap it without letting it overflow: the callback can be called with large failure counts during a long outage, and a zero or negative delay retries at once.
+The refresh token may have expired, the server may keep returning errors, or the network may be unstable. Check when the refresh token expires and how stable the connection is. If you override `offlineRefreshRetryDelay`, use a delay that grows with each failure, and cap it without letting it overflow: the callback can be called with large failure counts during a long outage. The manager raises any delay shorter than 1 second to 1 second.
 
 ### Stale user data
 

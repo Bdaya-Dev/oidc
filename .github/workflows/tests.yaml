@@ -237,6 +237,15 @@ jobs:
             echo "chrome PR-scope attempt $attempt exited rc=$rc; retrying" || true
           done
           exit 1
+      # dart2js compiles `<<` to a 32-bit JS shift, so integer math in
+      # oidc_core can behave differently in the browser than on the VM (the
+      # PR-scope step above covers oidc_web_core only, and unit_wasm uses
+      # 64-bit ints). One small, pure suite keeps this cheap.
+      - name: "[Verify step] Test oidc_core retry delay [Chrome, dart2js, PR scope]"
+        if: ${{ github.event_name == 'pull_request' }}
+        timeout-minutes: 8
+        working-directory: packages/oidc_core
+        run: timeout --foreground -k 10 300 dart test --suite-load-timeout 4m --platform chrome --chain-stack-traces test/offline_retry_delay_test.dart
       # Push scope: full multi-package sweep (all web-tested Dart packages
       # except jose_plus/oidc_cli -- see test:web:single's packageFilters).
       # timeout-minutes is the backstop of last resort -- a browser wedge

@@ -432,6 +432,23 @@ abstract class OidcUserManagerBase {
   /// already queued when its timer got replaced or cancelled does nothing.
   int _offlineRetryGeneration = 0;
 
+  /// When the last automatic or [getAccessToken] refresh started. While an
+  /// offline retry is pending and the cached access token has already
+  /// expired, [getAccessToken] goes to the server again once this is at least
+  /// [_expiredTokenRetryInterval] old.
+  DateTime? _lastAutoRefreshAttemptAt;
+
+  /// How often [getAccessToken] may try the token endpoint during offline
+  /// backoff when it can only hand back an expired token. This keeps the
+  /// request rate at about 120 an hour however often the app calls, and gets a
+  /// fresh token within this interval once the server is reachable again.
+  static const _expiredTokenRetryInterval = Duration(seconds: 30);
+
+  /// The shortest delay [calculateRetryDelay] returns, so a custom
+  /// [OidcUserManagerSettings.offlineRefreshRetryDelay] that returns zero or a
+  /// negative duration can't retry in a tight loop.
+  static const _minOfflineRefreshRetryDelay = Duration(seconds: 1);
+
   /// #201: while a cache-first background revalidation owns the refresh of the
   /// just-restored (possibly already-expired) cached token, the expiry-driven
   /// auto-refresh ([handleTokenExpiring] / [handleTokenExpired]) is suppressed.
@@ -2530,11 +2547,16 @@ abstract class OidcUserManagerBase {
   ///   usable (if stale) token instead of an exception — otherwise every
   ///   `getAccessToken`/[signInSilent] call while offline would throw, which
   ///   would defeat the point of enabling offline auth support.
-  /// * Returns the cached access token WITHOUT a request while offline mode is
-  ///   waiting to retry a failed refresh of this token (see
-  ///   [OidcUserManagerSettings.offlineRefreshRetryDelay]). The scheduled retry
-  ///   makes the next attempt, so calling this before every API request cannot
-  ///   flood the token endpoint during an outage. [forceRefresh] skips the wait.
+  /// * While offline mode is waiting to retry a failed refresh of this token
+  ///   (see [OidcUserManagerSettings.offlineRefreshRetryDelay]), returns the
+  ///   cached access token WITHOUT a request as long as it hasn't expired.
+  ///   Once it has expired, the call tries the server again if the last
+  ///   attempt is at least 30 seconds old, and otherwise returns the expired
+  ///   cached token. Calling this before every API request therefore sends at
+  ///   most one request every 30 seconds during an outage, and gets a fresh
+  ///   token within about 30 seconds of the server coming back. Check
+  ///   [isInOfflineMode] or the token's expiry when that matters, and use
+  ///   [forceRefresh] (which skips the wait) after a 401.
   ///
   /// [minValidity] is the freshness margin: a token expiring sooner than this is
   /// refreshed first. [forceRefresh] refreshes unconditionally, ignoring
@@ -2588,8 +2610,23 @@ abstract class OidcUserManagerBase {
     // a refresh would return during the outage, instead of sending another
     // request that the backoff is meant to hold off. `forceRefresh` asks the
     // server anyway.
+    //
+    // Once the cached access token has expired, waiting for the retry (up to
+    // the full retry delay) would keep returning a token the resource server
+    // rejects after the network is back. So an expired token goes to the
+    // server again when the last attempt is at least
+    // [_expiredTokenRetryInterval] old. A success cancels the pending retry; a
+    // failure reschedules the single retry timer.
     if (!forceRefresh && _isOfflineRetryPendingFor(token)) {
-      return token.accessToken;
+      final lastAttempt = _lastAutoRefreshAttemptAt;
+      final mayRetryNow =
+          token.isAccessTokenExpired() &&
+          (lastAttempt == null ||
+              clock.now().difference(lastAttempt) >=
+                  _expiredTokenRetryInterval);
+      if (!mayRetryNow) {
+        return token.accessToken;
+      }
     }
 
     final outcome = await _autoRefresh(
@@ -2866,6 +2903,7 @@ abstract class OidcUserManagerBase {
     OidcTokenRefreshSource source = OidcTokenRefreshSource.autoExpiry,
   }) async {
     OidcUser? newUser;
+    _lastAutoRefreshAttemptAt = clock.now();
     //try getting a new token.
     try {
       final credentials = clientCredentials;
@@ -3026,8 +3064,13 @@ abstract class OidcUserManagerBase {
 
   /// Calculates retry delay using the configured callback
   @protected
+  ///
+  /// The result is never shorter than [_minOfflineRefreshRetryDelay].
   Duration calculateRetryDelay() {
-    return settings.offlineRefreshRetryDelay(consecutiveRefreshFailures);
+    final delay = settings.offlineRefreshRetryDelay(consecutiveRefreshFailures);
+    return delay < _minOfflineRefreshRetryDelay
+        ? _minOfflineRefreshRetryDelay
+        : delay;
   }
 
   /// Arms the manager's single offline retry for [token], replacing any retry
@@ -3036,7 +3079,9 @@ abstract class OidcUserManagerBase {
   /// refresh again.
   void _scheduleOfflineRetry(OidcToken token, Duration delay) {
     _cancelOfflineRetry();
-    if (_isDisposed) {
+    // A refresh that started for an earlier session can fail after a new one
+    // was published. Its retry would have nothing to do, so don't arm it.
+    if (_isDisposed || !identical(currentUser?.token, token)) {
       return;
     }
     final generation = _offlineRetryGeneration;

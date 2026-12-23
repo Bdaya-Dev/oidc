@@ -30,6 +30,10 @@ final JsonWebKey _signingKey = JsonWebKey.generate('RS256');
 /// error that ends every retry chain.
 const _breaker = 20000;
 
+/// With an expired cached token, `getAccessToken()` may reach the server once
+/// every 30 seconds: 120 an hour, plus the first attempt.
+const _expiredTokenHourlyBound = 121;
+
 class _TestManager extends OidcUserManagerBase {
   _TestManager({
     required super.discoveryDocument,
@@ -119,11 +123,15 @@ class _TokenEndpoint {
   final bool Function()? up;
   int requests = 0;
 
+  /// When set, token requests wait for it before answering.
+  Completer<void>? hold;
+
   late final http.Client client = MockClient((req) async {
     if (!req.url.path.endsWith('/token')) {
       return http.Response('{}', 404);
     }
     requests++;
+    await hold?.future;
     if (requests > _breaker) {
       return _json({'error': 'invalid_grant'}, 400);
     }
@@ -207,11 +215,13 @@ int _scheduleBound(
 }
 
 /// Signs in, takes the token endpoint down, and calls `getAccessToken()` every
-/// 30 seconds for an hour (the reporter's scenario). Returns the token request
-/// count and the largest number of retry timers seen alive at once.
+/// [every] for an hour (the reporter's scenario uses 30 seconds). Returns the
+/// token request count and the largest number of retry timers seen alive at
+/// once.
 ({int requests, int maxRetryTimers, int calls, List<String?> tokens})
 _simulateOutageHour(
   FakeAsync async, {
+  Duration every = const Duration(seconds: 30),
   OidcOfflineRefreshRetryDelayCallback retryDelay =
       defaultOfflineRefreshRetryDelay,
 }) {
@@ -220,12 +230,13 @@ _simulateOutageHour(
   var maxRetryTimers = 0;
   var calls = 0;
   final tokens = <String?>[];
-  for (var i = 0; i < 120; i++) {
+  final steps = const Duration(hours: 1).inSeconds ~/ every.inSeconds;
+  for (var i = 0; i < steps; i++) {
     calls++;
     unawaited(
       manager.getAccessToken().then(tokens.add, onError: (Object _) {}),
     );
-    async.elapse(const Duration(seconds: 30));
+    async.elapse(every);
     final alive = _retryTimers(async);
     if (alive > maxRetryTimers) {
       maxRetryTimers = alive;
@@ -246,69 +257,18 @@ _simulateOutageHour(
 }
 
 void main() {
-  group('defaultOfflineRefreshRetryDelay', () {
-    test('follows the documented schedule for the first failures', () {
-      expect(defaultOfflineRefreshRetryDelay(1), const Duration(seconds: 30));
-      expect(defaultOfflineRefreshRetryDelay(2), const Duration(minutes: 1));
-      expect(defaultOfflineRefreshRetryDelay(3), const Duration(minutes: 2));
-      expect(defaultOfflineRefreshRetryDelay(4), const Duration(minutes: 4));
-      expect(defaultOfflineRefreshRetryDelay(5), const Duration(minutes: 5));
-    });
-
-    test('stays at the 5 minute cap however many failures pile up', () {
-      for (final failures in [
-        6,
-        39,
-        40,
-        41,
-        58,
-        63,
-        64,
-        65,
-        1000,
-        1 << 31,
-        1 << 62,
-      ]) {
-        expect(
-          defaultOfflineRefreshRetryDelay(failures),
-          const Duration(minutes: 5),
-          reason: 'after $failures consecutive failures',
-        );
-      }
-    });
-
-    test('never returns less than the base delay', () {
-      for (var failures = -2; failures <= 200; failures++) {
-        final delay = defaultOfflineRefreshRetryDelay(failures);
-        expect(
-          delay.inMicroseconds,
-          inInclusiveRange(
-            const Duration(seconds: 30).inMicroseconds,
-            const Duration(minutes: 5).inMicroseconds,
-          ),
-          reason: 'after $failures consecutive failures (got $delay)',
-        );
-      }
-    });
-  });
-
   group('offline refresh retries during a token endpoint outage', () {
     test(
-      'getAccessToken() every 30s for an hour stays within the default '
-      'backoff schedule, with one retry timer at a time',
+      'getAccessToken() every 30s for an hour sends at most one request per '
+      '30s once the token has expired, with one retry timer at a time',
       () {
         fakeAsync((async) {
           final result = _simulateOutageHour(async);
-          final bound = _scheduleBound(
-            defaultOfflineRefreshRetryDelay,
-            const Duration(hours: 1),
-          );
           expect(
             result.requests,
-            inInclusiveRange(bound - 1, bound),
+            inInclusiveRange(110, _expiredTokenHourlyBound),
             reason:
-                'one attempt per backoff step (bound $bound for the hour), '
-                'not one retry chain per getAccessToken() call; '
+                'one retry chain, at most one request per 30s; '
                 '${result.calls} calls simulated',
           );
           expect(result.maxRetryTimers, 1);
@@ -320,18 +280,135 @@ void main() {
     );
 
     test(
-      'a constant 5 minute retry delay gives about 12 requests an hour',
+      'the hourly bound holds however often the app calls getAccessToken()',
+      () {
+        fakeAsync((async) {
+          final result = _simulateOutageHour(
+            async,
+            every: const Duration(seconds: 1),
+          );
+          expect(result.calls, 3600);
+          expect(result.requests, lessThanOrEqualTo(_expiredTokenHourlyBound));
+          expect(result.maxRetryTimers, 1);
+        }, initialTime: DateTime.utc(2024));
+      },
+    );
+
+    test(
+      'with no getAccessToken() calls, a constant 5 minute delay gives one '
+      'request per 5 minutes',
       () {
         Duration constant(int _) => const Duration(minutes: 5);
         fakeAsync((async) {
-          final result = _simulateOutageHour(async, retryDelay: constant);
-          final bound = _scheduleBound(constant, const Duration(hours: 1));
+          final endpoint = _TokenEndpoint();
+          final manager = _build(async, endpoint.client, retryDelay: constant);
+          async.elapse(_expiringAt + const Duration(hours: 1));
           expect(
-            result.requests,
-            inInclusiveRange(bound - 1, bound),
-            reason: '${result.calls} calls simulated',
+            endpoint.requests,
+            _scheduleBound(constant, const Duration(hours: 1)),
           );
-          expect(result.maxRetryTimers, 1);
+          expect(_retryTimers(async), 1);
+          unawaited(manager.dispose());
+          async.flushMicrotasks();
+        }, initialTime: DateTime.utc(2024));
+      },
+    );
+
+    test(
+      'a fresh token arrives within 30s of the server coming back, even '
+      'while a long retry delay is pending',
+      () {
+        fakeAsync((async) {
+          final upAt = clock.now().add(const Duration(minutes: 9));
+          final endpoint = _TokenEndpoint(
+            up: () => !clock.now().isBefore(upAt),
+          );
+          final manager = _build(async, endpoint.client);
+          DateTime? freshAt;
+          var expiredReturnsAfterUp = 0;
+          for (var i = 0; i < 90 && freshAt == null; i++) {
+            unawaited(
+              manager.getAccessToken().then((t) {
+                if (t != 'at-cached') {
+                  freshAt ??= clock.now();
+                } else if (!clock.now().isBefore(upAt)) {
+                  expiredReturnsAfterUp++;
+                }
+              }, onError: (Object _) {}),
+            );
+            async.elapse(const Duration(seconds: 10));
+          }
+          expect(freshAt, isNotNull);
+          expect(
+            freshAt!.difference(upAt),
+            lessThanOrEqualTo(const Duration(seconds: 30)),
+          );
+          expect(expiredReturnsAfterUp, lessThanOrEqualTo(3));
+          expect(manager.isInOfflineMode, isFalse);
+          expect(_retryTimers(async), 0);
+          unawaited(manager.dispose());
+          async.flushMicrotasks();
+        }, initialTime: DateTime.utc(2024));
+      },
+    );
+
+    test('a custom retry delay of zero or less is floored at 1 second', () {
+      for (final custom in [Duration.zero, const Duration(seconds: -5)]) {
+        fakeAsync((async) {
+          final endpoint = _TokenEndpoint();
+          final manager = _build(
+            async,
+            endpoint.client,
+            retryDelay: (_) => custom,
+          );
+          async.elapse(_expiringAt + const Duration(minutes: 1));
+          expect(
+            endpoint.requests,
+            inInclusiveRange(55, 61),
+            reason: 'about one retry per second with a $custom delay',
+          );
+          expect(_retryTimers(async), 1);
+          unawaited(manager.dispose());
+          async.flushMicrotasks();
+        }, initialTime: DateTime.utc(2024));
+      }
+    });
+
+    test(
+      'a refresh that fails after another session signed in arms no retry',
+      () {
+        fakeAsync((async) {
+          final endpoint = _TokenEndpoint();
+          final manager = _build(async, endpoint.client);
+          endpoint.hold = Completer<void>();
+          unawaited(
+            manager
+                .getAccessToken(forceRefresh: true)
+                .then((_) {}, onError: (Object _) {}),
+          );
+          async.flushMicrotasks();
+          expect(endpoint.requests, 1);
+
+          unawaited(
+            OidcUser.fromIdToken(
+              token: OidcToken(
+                creationTime: clock.now(),
+                idToken: _signIdToken(),
+                accessToken: 'at-other',
+                refreshToken: 'rt-other',
+                tokenType: 'Bearer',
+                expiresIn: const Duration(hours: 1),
+              ),
+            ).then(manager.seed),
+          );
+          async.flushMicrotasks();
+
+          endpoint.hold!.complete();
+          async.flushMicrotasks();
+          expect(_retryTimers(async), 0);
+
+          unawaited(manager.dispose());
+          async.flushMicrotasks();
         }, initialTime: DateTime.utc(2024));
       },
     );

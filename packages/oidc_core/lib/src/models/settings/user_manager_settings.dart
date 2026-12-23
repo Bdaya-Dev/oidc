@@ -433,11 +433,12 @@ class OidcUserManagerSettings {
   ///
   /// This helps reduce battery usage and server load during extended outages.
   ///
-  /// The manager keeps a single retry scheduled at a time. While it waits,
+  /// The manager keeps a single retry scheduled at a time, and raises any
+  /// delay shorter than 1 second to 1 second. While the retry waits,
   /// [OidcUserManagerBase.getAccessToken] returns the cached token without a
-  /// request, so this delay bounds the request rate however often the app asks
-  /// for a token. A custom callback may be called with large failure counts
-  /// during a long outage; it should keep returning a positive, capped delay.
+  /// request until it expires, and after that tries the server at most once
+  /// every 30 seconds. A custom callback may be called with large failure
+  /// counts during a long outage, so it should return a capped delay.
   final OidcOfflineRefreshRetryDelayCallback offlineRefreshRetryDelay;
 
   /// The number of consecutive refresh failures before emitting a warning.
