@@ -66,19 +66,38 @@ delete_ci_simulators() {
 # The example app's sandbox preferences, which hold a macOS test run's tokens.
 # The macOS job deletes them itself; this covers a job that died before that.
 EXAMPLE_PREFS_DOMAIN="$HOME/Library/Containers/com.example.myplugin.example/Data/Library/Preferences/com.example.myplugin.example"
-# Exit 0 when the domain's plist holds keys. `defaults read` can't tell: after a
+# 0 when the domain's plist holds keys, 1 when it is empty or absent, 2 when it
+# can't be read (never treated as empty). `defaults read` can't tell: after a
 # delete, cfprefsd leaves an empty plist that still reads back as `{}`.
-example_prefs_have_keys() {
+# Same contract as tool/ci/plist_has_keys.py, inlined because the hooks must
+# not depend on a job's checkout.
+example_prefs_state() {
   [ -f "$EXAMPLE_PREFS_DOMAIN.plist" ] || return 1
-  /usr/bin/python3 -c 'import plistlib,sys; sys.exit(0 if plistlib.load(open(sys.argv[1],"rb")) else 1)'     "$EXAMPLE_PREFS_DOMAIN.plist" 2>/dev/null
+  /usr/bin/python3 - "$EXAMPLE_PREFS_DOMAIN.plist" <<'PY'
+import plistlib, sys
+try:
+    with open(sys.argv[1], "rb") as f:
+        data = plistlib.load(f)
+except Exception:
+    sys.exit(2)
+sys.exit(0 if data else 1)
+PY
 }
 delete_example_prefs() {
-  example_prefs_have_keys || return 0
+  local rc=0
+  example_prefs_state || rc=$?
+  if [ "$rc" -eq 2 ]; then
+    echo "::error::runner hook: could not read the example app's preferences ($EXAMPLE_PREFS_DOMAIN.plist)"
+    return 0
+  fi
+  [ "$rc" -eq 0 ] || return 0
   defaults delete "$EXAMPLE_PREFS_DOMAIN" 2>/dev/null
-  if example_prefs_have_keys; then
-    echo "::error::runner hook: could not delete the example app's preferences ($EXAMPLE_PREFS_DOMAIN)"
-  else
+  rc=0
+  example_prefs_state || rc=$?
+  if [ "$rc" -eq 1 ]; then
     log "deleted the example app's preferences"
+  else
+    echo "::error::runner hook: the example app's preferences still hold keys, or can't be read, after deleting them (state $rc)"
   fi
 }
 
