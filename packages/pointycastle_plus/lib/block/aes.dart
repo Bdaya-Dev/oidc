@@ -1338,8 +1338,8 @@ class AESEngine extends BaseBlockCipher {
     return _BLOCK_SIZE;
   }
 
-  void _encryptBlock(
-      input, int inOff, Uint8List out, int outOff, List<List<int>> KW) {
+  void _encryptBlock(Uint8List input, int inOff, Uint8List out, int outOff,
+      List<List<int>> KW) {
     var C0 = unpack32(input, inOff + 0, Endian.little);
     var C1 = unpack32(input, inOff + 4, Endian.little);
     var C2 = unpack32(input, inOff + 8, Endian.little);
@@ -1444,8 +1444,8 @@ class AESEngine extends BaseBlockCipher {
     pack32(C3, out, outOff + 12, Endian.little);
   }
 
-  void _decryptBlock(
-      input, int inOff, Uint8List out, int outOff, List<List<int>> KW) {
+  void _decryptBlock(Uint8List input, int inOff, Uint8List out, int outOff,
+      List<List<int>> KW) {
     var C0 = unpack32(input, inOff + 0, Endian.little);
     var C1 = unpack32(input, inOff + 4, Endian.little);
     var C2 = unpack32(input, inOff + 8, Endian.little);

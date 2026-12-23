@@ -1,4 +1,6 @@
 @TestOn('browser')
+library;
+
 import 'package:pointycastle_plus/src/platform_check/platform_check.dart';
 import 'package:test/test.dart';
 
