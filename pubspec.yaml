@@ -354,7 +354,10 @@ melos:
     # CI variant of test:oidc_web:chrome; see test:flutter:ci for why.
     test:oidc_web:chrome:ci:
       name: oidc_web browser-platform suite (Chrome, CI, checks the run completed)
-      exec: bash "$MELOS_ROOT_PATH/packages/oidc/example/tool/run_tallied.sh" json 1 build/test-reports/chrome.json -- flutter test --platform chrome
+      # The first-suite bound, the verbose log and the Chrome process snapshot
+      # are diagnostics for a Chrome that never starts a suite; see the
+      # unit_oidc_web_chrome job in tests.yaml.
+      exec: bash "$MELOS_ROOT_PATH/packages/oidc/example/tool/run_tallied.sh" json 1 build/test-reports/chrome.json --first-suite-timeout 180 --output-log build/test-reports/flutter-verbose.log --stall-snapshot build/test-reports/chrome-processes.txt --stall-pattern chrome -- flutter test --platform chrome -v
       packageFilters:
         scope:
           - oidc_web

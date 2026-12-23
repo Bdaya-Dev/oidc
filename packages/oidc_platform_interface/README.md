@@ -1,5 +1,7 @@
 # oidc_platform_interface
 
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
+
 The common platform interface for [`oidc`](https://pub.dev/packages/oidc). App developers don't use this package. It matters if you write or maintain a platform implementation of `oidc`.
 
 It contains:
@@ -27,15 +29,32 @@ class MyOidcPlatform extends OidcPlatform {
   ) => {};
 
   @override
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async {
+    // Send the user to metadata.authorizationEndpoint and capture the
+    // redirect. Return it raw (null if the user cancelled); the user manager
+    // parses it.
+    throw UnimplementedError();
+  }
+
+  @override
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
     OidcProviderMetadata metadata,
     OidcAuthorizeRequest request,
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
   ) async {
-    // Send the user to metadata.authorizationEndpoint, capture the redirect,
-    // then parse it with OidcEndpoints.parseAuthorizeResponse.
-    throw UnimplementedError();
+    final redirect = await getAuthorizationRedirect(
+      metadata,
+      request,
+      options,
+      preparationResult,
+    );
+    return redirect?.resolve();
   }
 
   @override
@@ -62,5 +81,7 @@ class MyOidcPlatform extends OidcPlatform {
 ```
 
 Declare the class in your `pubspec.yaml` under `flutter: plugin: implements: oidc`, with `dartPluginClass` for your platform. `nativeBrowserEvents()` is optional and defaults to an empty stream.
+
+`getAuthorizationRedirect` returns the redirect as the browser delivered it, wrapped in `OidcAuthorizeRedirect.uri`. Put anything only your platform knows in `overrides`, such as the `redirect_uri` a loopback listener actually bound. `OidcUserManager` parses the redirect itself, so it can verify a JARM (`response_mode=jwt`) `response` JWT with the provider's keys; a platform has no key store to do that with. `getAuthorizationResponse` is the older entry point. An implementation that only overrides `getAuthorizationResponse` still works, because the default `getAuthorizationRedirect` calls it, but it can't support JARM.
 
 The existing implementations are good references: [`oidc_desktop`](https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_desktop) for a Dart-only one, [`oidc_web`](https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_web) for a thin wrapper.
