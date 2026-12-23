@@ -813,7 +813,8 @@ class OidcPlugin :
                 is Map<*, *> -> intent.putExtra(name, HashMap(value))
                 else -> emit(
                     "rawIntentExtraSkipped",
-                    mapOf("key" to name, "type" to value.javaClass.simpleName),
+                    // Not "type": emit() merges this map over the event's own "type".
+                    mapOf("key" to name, "valueType" to value.javaClass.simpleName),
                 )
             }
         }
