@@ -1,3 +1,21 @@
+## 4.0.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(oidc_android): tie the minimize grace check and bind hook to their own launch. ([3b04cfc9](https://github.com/Bdaya-Dev/oidc/commit/3b04cfc98bc694ec23545e30b45dc2877408e065))
+ - **FIX**(oidc_android): keep the minimize handling on the main thread and fail launches cleanly. ([ed9afb5b](https://github.com/Bdaya-Dev/oidc/commit/ed9afb5b0a6f58dda1eff72fbd4125296de6e9f2))
+ - **FIX**(oidc_android): wait for the minimize report after the host resumes. ([379405ce](https://github.com/Bdaya-Dev/oidc/commit/379405ce2d9ee148b9b9f482a5176fa047141478))
+ - **FIX**(oidc_android): a minimized Custom Tab keeps the flow alive. ([39af39a3](https://github.com/Bdaya-Dev/oidc/commit/39af39a3ccdd9f329d61e857f6face554c274c57))
+ - **FIX**(oidc_android): a failed Auth Tab launch ends the flow with START_FAILED; the relaunch is recognised by onNewIntent, not a clock. ([a3ee0e09](https://github.com/Bdaya-Dev/oidc/commit/a3ee0e09bde5d4dadbb7b577e4e224847ab9c770))
+ - **FIX**(oidc_android): ignore a dismissed Auth Tab's late result; keep hostLeft until the relaunch lands. ([37030911](https://github.com/Bdaya-Dev/oidc/commit/370309119d96492407560adecc2052f20ffe1e1c))
+ - **FIX**(oidc_android): end a flow whose host resumes without a redirect or result ([#506](https://github.com/Bdaya-Dev/oidc/issues/506)) ([#508](https://github.com/Bdaya-Dev/oidc/issues/508)). ([72ee1f62](https://github.com/Bdaya-Dev/oidc/commit/72ee1f62310381a0477ce9d9785c0e93c1918c0b))
+ - **FIX**(oidc_android): share one native-events stream across managers. ([ce9adae5](https://github.com/Bdaya-Dev/oidc/commit/ce9adae510dd91bd5258d0bc956655e2c7c52c55))
+ - **FEAT**(oidc_android): cancel() dismisses the Custom Tab or Auth Tab so a queued flow starts. ([8981a539](https://github.com/Bdaya-Dev/oidc/commit/8981a539ae7706426baeccfbce6418f87c106560))
+ - **DOCS**: fix front-channel logout, web core id, loopback page and Android description. ([51143037](https://github.com/Bdaya-Dev/oidc/commit/511430373c46585c5d965f250f428b1fb3857f40))
+ - **DOCS**: rewrite federated implementation READMEs for pub.dev readers. ([3c475164](https://github.com/Bdaya-Dev/oidc/commit/3c4751642424fe6fe9888599e75526efe1b3ce36))
+ - **DOCS**: lengthen short pubspec descriptions for pub.dev. ([b37ff60d](https://github.com/Bdaya-Dev/oidc/commit/b37ff60d7bfd2211d10cd2a043fcd93a0e52c242))
+ - **BREAKING** **FEAT**(oidc_android): queue native browser flows across managers; distinct TIMEOUT and SUPERSEDED results. ([0210de63](https://github.com/Bdaya-Dev/oidc/commit/0210de6372c27c1628d1a9d4f265f6d0c1db3dc5))
+
 ## 3.0.1
 
  - Update a dependency to the latest release.
