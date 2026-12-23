@@ -7,7 +7,10 @@ username: the workspace is /Users/<user>/actions-runners/..., and simulator
 and coverage files embed it. Artifacts are public on a public repository.
 
 Usage:
-  scrub_host_identity.py [--check-only] PATH...
+  scrub_host_identity.py [--check-only] [--allow-empty] PATH...
+
+--allow-empty: a path list that matches no file passes instead of failing
+(for uploads that tolerate missing files).
 
 PATH may be a file, a directory (walked recursively, hidden files included) or
 a glob. HOST_HOME (the home directory, e.g. /Users/alice) and HOST_USER (the
@@ -89,7 +92,8 @@ def shown(path: str) -> str:
 
 def main(argv: list[str]) -> int:
     check_only = "--check-only" in argv
-    paths = [a for a in argv if a != "--check-only"]
+    allow_empty = "--allow-empty" in argv
+    paths = [a for a in argv if a not in ("--check-only", "--allow-empty")]
     home = os.environ.get("HOST_HOME", "").rstrip("/").encode()
     user = os.environ.get("HOST_USER", "").encode()
     if not home or not user:
@@ -98,6 +102,9 @@ def main(argv: list[str]) -> int:
     home_re, user_re = patterns(home, user)
     files = expand(paths)
     if not files:
+        if allow_empty:
+            print("scrub_host_identity: no files matched; nothing to check (--allow-empty)")
+            return 0
         print("::error::scrub_host_identity: none of the given paths matched a file")
         return 1
     findings = 0
@@ -105,7 +112,9 @@ def main(argv: list[str]) -> int:
         try:
             data = read(path)
         except (OSError, EOFError, gzip.BadGzipFile) as e:
-            print(f"::error::scrub_host_identity: cannot read {shown(path)}: {e}")
+            # The exception's own text carries the full path, home included:
+            # print only its type.
+            print(f"::error::scrub_host_identity: cannot read {shown(path)}: {type(e).__name__}")
             findings += 1
             continue
         binary = path.endswith(BINARY_SUFFIXES)

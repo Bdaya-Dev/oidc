@@ -67,11 +67,30 @@ class ScrubHostIdentityTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("matched", r.stdout)
 
-    def test_log_never_names_the_home_path(self):
-        p = self.path("h.txt", f"{HOME}\n".encode())
-        r = run(p)
+    def test_allow_empty_passes_when_no_path_matches(self):
+        r = run("--allow-empty", os.path.join(self.dir.name, "nothing-*.log"))
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertNotIn(HOME, r.stdout)
+
+    def test_log_never_names_the_home_path(self):
+        # The files sit under the "home" itself, so a log line that printed a
+        # path as given would contain it.
+        home = os.path.realpath(self.dir.name)
+        p = self.path("h.txt", f"{home}/x\n".encode())
+        r = run(p, home=home)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("h.txt", r.stdout)
+        self.assertNotIn(home, r.stdout)
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs a POSIX non-root user")
+    def test_unreadable_file_is_a_finding_and_its_path_stays_out_of_the_log(self):
+        home = os.path.realpath(self.dir.name)
+        p = self.path("locked.log", b"x")
+        os.chmod(p, 0)
+        self.addCleanup(os.chmod, p, 0o600)
+        r = run(p, home=home)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("cannot read locked.log: PermissionError", r.stdout)
+        self.assertNotIn(home, r.stdout)
 
     def test_refuses_to_run_without_identity(self):
         p = self.path("m.txt", b"x")
