@@ -3739,7 +3739,13 @@ abstract class OidcUserManagerBase {
                 : null,
           );
 
-          logger.info('UserInfo response: ${userInfoResp.src}');
+          // Claim names only: the values are personal data, and
+          // `_claim_sources` (OIDC Core §5.6.2) can hold the access tokens of
+          // distributed claim providers.
+          logger.info(
+            'UserInfo response received with claims: '
+            '${userInfoResp.src.keys.join(', ')}',
+          );
           // OIDC Core §5.3.2: `sub` is REQUIRED in the UserInfo response; a
           // response omitting it MUST be rejected, not silently accepted.
           if (userInfoResp.sub != actualUser.claims.subject) {
