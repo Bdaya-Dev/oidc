@@ -1321,6 +1321,14 @@ jobs:
             echo "::error::this job's shell does not fail a failing pipe (no pipefail); set defaults.run.shell"
             exit 1
           fi
+      # Baseline for the tripwire below: every SDK package this job installed
+      # itself is on disk by now, each with its source.properties.
+      - name: "[Guard] Record the installed SDK packages"
+        shell: bash
+        run: |
+          set -eo pipefail
+          find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-before-gradle.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/sdk-packages-before-gradle.txt") SDK packages installed"
       - name: "[Verify step] Native Android unit tests (oidc_android)"
         # gradlew / gradle-wrapper.jar are gitignored repo-wide (only
         # gradle-wrapper.properties is tracked), so a fresh checkout has no
@@ -1330,17 +1338,26 @@ jobs:
           flutter build apk --config-only 2>&1 | tee "$RUNNER_TEMP/first-gradle.log"
           cd android
           ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests 2>&1 | tee -a "$RUNNER_TEMP/first-gradle.log"
-      # Tripwire, not a test-result gate: AGP prints `Preparing "Install <pkg>"`
-      # when it downloads an SDK package itself. Everything this job needs is
-      # installed above, so seeing that line means a new package went missing
-      # from the image, and it should fail here with the package name instead
-      # of later as a truncated-download flake.
+      # Tripwire, not a test-result gate: when AGP downloads an SDK package
+      # itself, a new <package>/source.properties appears under $ANDROID_HOME.
+      # Everything this job needs is installed above, so a new one means a
+      # package went missing from the image, and it should fail here with the
+      # package path instead of later as a truncated-download flake.
       - name: "[Guard] AGP installed no SDK package during the first Gradle step"
         if: always()
         shell: bash
         run: |
-          if [ -f "$RUNNER_TEMP/first-gradle.log" ] && grep -F 'Preparing "Install' "$RUNNER_TEMP/first-gradle.log"; then
-            echo "::error::AGP installed an SDK package on its own (lines above). Install it in the 'Install the NDK and CMake' step."
+          set -eo pipefail
+          before="$RUNNER_TEMP/sdk-packages-before-gradle.txt"
+          if [ ! -f "$before" ]; then
+            echo "::error::no SDK package baseline ($before); the record step did not run"
+            exit 1
+          fi
+          find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-after-gradle.txt"
+          LC_ALL=C comm -13 "$before" "$RUNNER_TEMP/sdk-packages-after-gradle.txt" > "$RUNNER_TEMP/sdk-packages-new-in-gradle.txt"
+          if [ -s "$RUNNER_TEMP/sdk-packages-new-in-gradle.txt" ]; then
+            cat "$RUNNER_TEMP/sdk-packages-new-in-gradle.txt"
+            echo "::error::AGP installed SDK packages on its own (listed above). Install them in the 'Install the NDK and CMake' step."
             exit 1
           fi
       - name: AVD cache
@@ -1556,6 +1573,10 @@ jobs:
           }
           trap stop_logcat EXIT
           trap 'stop_logcat; exit 143' INT TERM
+          # Baseline for the tripwire after the run: the SDK packages present
+          # before patrol builds the app (the emulator action's installs are
+          # done by now).
+          find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-before-patrol.txt"
           set +e
           patrol_plus test \
             --coverage \
@@ -1630,9 +1651,11 @@ jobs:
           # Same tripwire as after the first Gradle step, for the build patrol runs (the native CMake build of jni
           # happens there): a package AGP installs itself is a failure. Placed after
           # the failure diagnostics so a failed run still prints them first.
-          if grep -qF 'Preparing "Install' patrol-android.log; then
-            grep -F 'Preparing "Install' patrol-android.log
-            echo "::error::AGP installed an SDK package on its own during the patrol build (lines above); install it in the workflow's NDK and CMake step."
+          find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-after-patrol.txt"
+          LC_ALL=C comm -13 "$RUNNER_TEMP/sdk-packages-before-patrol.txt" "$RUNNER_TEMP/sdk-packages-after-patrol.txt" > "$RUNNER_TEMP/sdk-packages-new-in-patrol.txt"
+          if [ -s "$RUNNER_TEMP/sdk-packages-new-in-patrol.txt" ]; then
+            cat "$RUNNER_TEMP/sdk-packages-new-in-patrol.txt"
+            echo "::error::AGP installed SDK packages on its own during the patrol build (listed above); install them in the workflow's NDK and CMake step."
             exit 1
           fi
 
@@ -1704,14 +1727,35 @@ jobs:
       # earlier save (run 51043682795: 1662 restored, 185 more downloaded) is
       # incomplete. Gradle prints "Starting N tests on <device>" only after it
       # has resolved everything, which marks a complete set even when a test
-      # then fails. Saved only from main and only by the basic shard: PR-scoped
+      # then fails. The evidence is structured: connectedDebugAndroidTest's
+      # JUnit XML holding at least one test case, which it only writes once
+      # tests ran. Saved only from main and only by the basic shard: PR-scoped
       # saves are not shared with other PRs and push main's large Flutter caches
       # out of the repository quota. PR runs restore main's entry.
       - name: "[Deps] Is the dependency set complete?"
         id: deps-complete
         if: always() && steps.android-deps-cache.outputs.cache-hit != 'true'
+        shell: bash
         run: |
-          if grep -q "tests on emulator" patrol-android.log 2>/dev/null; then
+          set -eo pipefail
+          cases="$(python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          total = 0
+          for path in glob.glob(
+              'build/app/outputs/androidTest-results/connected/**/*.xml',
+              recursive=True,
+          ):
+              try:
+                  root = ET.parse(path).getroot()
+              except ET.ParseError:
+                  continue
+              total += sum(1 for _ in root.iter('testcase'))
+          print(total)
+          PY
+          )"
+          echo "JUnit test cases from connectedDebugAndroidTest: $cases"
+          if [ "$cases" -gt 0 ]; then
             echo "complete=true" >> "$GITHUB_OUTPUT"
           else
             echo "the run never reached test execution; not saving a partial dependency set"
