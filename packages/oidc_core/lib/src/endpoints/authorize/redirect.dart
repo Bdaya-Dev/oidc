@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:http/http.dart' as http;
 import 'package:jose_plus/jose.dart';
 import 'package:logging/logging.dart';
@@ -33,11 +35,17 @@ sealed class OidcAuthorizeRedirect {
   ///
   /// [onProcessed] is called once after the parse, see
   /// [OidcAuthorizeRedirectProcessed].
+  ///
+  /// [expectedState] is the `state` the platform matched this redirect to its
+  /// flow by, typically found with [lookupState]. When set, the parsed (for
+  /// JARM, verified) response's `state` must equal it, or the redirect is
+  /// refused.
   const factory OidcAuthorizeRedirect.uri(
     Uri responseUri, {
     String? responseMode,
     Map<String, dynamic> overrides,
     OidcAuthorizeRedirectProcessed? onProcessed,
+    String? expectedState,
   }) = OidcAuthorizeRedirectUri;
 
   /// A [response] the platform has already parsed.
@@ -75,6 +83,37 @@ sealed class OidcAuthorizeRedirect {
     Duration jarmExpiryTolerance = Duration.zero,
   });
 
+  /// The `state` to match a redirect to its flow by, from its resolved
+  /// [parameters] (see [OidcEndpoints.resolveAuthorizeResponseParameters]).
+  ///
+  /// For a JARM response this is the `state` claim of the `response` JWT,
+  /// read WITHOUT verifying the JWT; otherwise the plain `state` parameter.
+  /// It is a lookup key and nothing more: pass it as
+  /// [OidcAuthorizeRedirect.uri]'s `expectedState`, so the response is refused
+  /// unless the verified `state` equals it.
+  static String? lookupState(Map<String, dynamic> parameters) {
+    final jwt = parameters[OidcConstants_AuthParameters.response];
+    if (jwt is! String) {
+      final plain = parameters[OidcConstants_AuthParameters.state];
+      return plain is String ? plain : null;
+    }
+    final parts = jwt.split('.');
+    if (parts.length != 3) {
+      return null;
+    }
+    try {
+      final claims = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+      );
+      final state = claims is Map
+          ? claims[OidcConstants_AuthParameters.state]
+          : null;
+      return state is String ? state : null;
+    } on Object {
+      return null;
+    }
+  }
+
   /// Whether [responseMode] asks for a JARM response: `jwt`, `query.jwt`,
   /// `fragment.jwt` or `form_post.jwt`.
   static bool isJarmResponseMode(String? responseMode) =>
@@ -96,6 +135,7 @@ final class OidcAuthorizeRedirectUri extends OidcAuthorizeRedirect {
     this.responseMode,
     this.overrides = const {},
     this.onProcessed,
+    this.expectedState,
   }) : super._();
 
   /// The redirect the browser came back with.
@@ -109,6 +149,10 @@ final class OidcAuthorizeRedirectUri extends OidcAuthorizeRedirect {
 
   /// Called once after the parse, see [OidcAuthorizeRedirectProcessed].
   final OidcAuthorizeRedirectProcessed? onProcessed;
+
+  /// The `state` the platform matched this redirect to its flow by; the
+  /// response's `state` must equal it. See [OidcAuthorizeRedirect.uri].
+  final String? expectedState;
 
   @override
   Future<OidcAuthorizeResponse> resolve({
@@ -132,6 +176,15 @@ final class OidcAuthorizeRedirectUri extends OidcAuthorizeRedirect {
         requestedResponseMode: requestedResponseMode,
         jarmExpiryTolerance: jarmExpiryTolerance,
       );
+      final expected = expectedState;
+      if (expected != null && response.state != expected) {
+        // The redirect was routed to this flow by a lookup key (for JARM, an
+        // unverified claim); the verified response must agree with it.
+        throw OidcException(
+          'The authorization response `state` does not match the state its '
+          'redirect was matched to ($expected); refusing it.',
+        );
+      }
     } on Object catch (e) {
       _notify(e);
       rethrow;
