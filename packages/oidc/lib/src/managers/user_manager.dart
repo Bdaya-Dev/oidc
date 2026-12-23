@@ -27,6 +27,11 @@ class OidcUserManager extends OidcUserManagerBase {
     super.id,
   }) : super.lazy();
 
+  /// Not used by sign-in: the manager calls [getAuthorizationRedirect], which
+  /// hands it the raw redirect so it can verify a JARM response. A subclass
+  /// that overrides this method to customise sign-in must override
+  /// [getAuthorizationRedirect] instead; an override of this method is no
+  /// longer called.
   @override
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
     OidcProviderMetadata metadata,
@@ -35,6 +40,21 @@ class OidcUserManager extends OidcUserManagerBase {
     Map<String, dynamic> preparationResult,
   ) {
     return OidcFlutter.getPlatformAuthorizationResponse(
+      metadata: metadata,
+      request: request,
+      options: options,
+      preparationResult: preparationResult,
+    );
+  }
+
+  @override
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) {
+    return OidcFlutter.getPlatformAuthorizationRedirect(
       metadata: metadata,
       request: request,
       options: options,

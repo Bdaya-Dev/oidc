@@ -779,6 +779,11 @@ abstract class OidcUserManagerBase {
 
   /// Returns the authorization response.
   /// may throw an [OidcException].
+  ///
+  /// The manager calls [getAuthorizationRedirect]; this method is only reached
+  /// through its default implementation, by a subclass that does not override
+  /// it. A response parsed here cannot be JARM-verified, since the platform has
+  /// no key store; override [getAuthorizationRedirect] to support JARM.
   @protected
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
     OidcProviderMetadata metadata,
@@ -786,6 +791,85 @@ abstract class OidcUserManagerBase {
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
   );
+
+  /// Runs the interactive authorization request and returns what the platform
+  /// came back with, or `null` when the user cancelled it.
+  /// may throw an [OidcException].
+  ///
+  /// Return [OidcAuthorizeRedirect.uri] with the raw redirect: the manager
+  /// then parses it and verifies a JARM `response` JWT with its [keyStore] and
+  /// HTTP client. The default implementation calls [getAuthorizationResponse]
+  /// and wraps its result in [OidcAuthorizeRedirect.parsed], so a subclass
+  /// written before this method existed keeps working as it did.
+  @protected
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async {
+    final response = await getAuthorizationResponse(
+      metadata,
+      request,
+      options,
+      preparationResult,
+    );
+    return response == null ? null : OidcAuthorizeRedirect.parsed(response);
+  }
+
+  /// The algorithms a JARM `response` JWT may be signed with: the OP's
+  /// `authorization_signing_alg_values_supported`, or, when it doesn't
+  /// advertise one, its `id_token_signing_alg_values_supported`. `none` is
+  /// removed later, whatever the list says.
+  @visibleForTesting
+  static List<String>? jarmSigningAlgorithms(OidcProviderMetadata metadata) {
+    final advertised =
+        metadata.src[OidcConstants_ProviderMetadata
+            .authorizationSigningAlgValuesSupported];
+    if (advertised is List && advertised.isNotEmpty) {
+      return advertised.map((e) => e.toString()).toList();
+    }
+    return metadata.idTokenSigningAlgValuesSupported;
+  }
+
+  /// Turns [redirect] into a response, verifying a JARM `response` JWT
+  /// against the provider keys. This is the one place an interactive
+  /// authorization response is parsed; [loadStateResult] uses the same key
+  /// arguments for a stored one.
+  ///
+  /// When [request] asked for a JARM `response_mode`, a redirect without a
+  /// `response` JWT is refused (see [OidcJarmResponseMissingException]).
+  Future<OidcAuthorizeResponse?> _resolveAuthorizeRedirect(
+    OidcAuthorizeRedirect? redirect,
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+  ) async {
+    if (redirect == null) {
+      return null;
+    }
+    try {
+      return await redirect.resolve(
+        keyStore: keyStore,
+        allowedAlgorithms: jarmSigningAlgorithms(metadata),
+        expectedAudience: clientCredentials.clientId,
+        client: requestClient,
+        jarmExpiryTolerance: settings.expiryTolerance,
+        requestedResponseMode: request
+            .toMap()[OidcConstants_AuthParameters.responseMode]
+            ?.toString(),
+      );
+    } on OidcException {
+      rethrow;
+    } catch (e, st) {
+      // The Flutter facade wrapped anything else the platform's own parse
+      // threw the same way.
+      throw OidcException(
+        'Failed to authorize user',
+        internalException: e,
+        internalStackTrace: st,
+      );
+    }
+  }
 
   /// Returns the end session response for an RP initiated logout request.
   /// may throw an [OidcException].
@@ -1185,12 +1269,17 @@ abstract class OidcUserManagerBase {
     final OidcAuthorizeResponse? response;
     try {
       response = await (settings.hooks?.authorization).execute(
-        defaultExecution: (request) {
-          return getAuthorizationResponse(
+        defaultExecution: (request) async {
+          final redirect = await getAuthorizationRedirect(
             request.metadata,
             request.request,
             request.options,
             request.preparationResult,
+          );
+          return _resolveAuthorizeRedirect(
+            redirect,
+            request.metadata,
+            request.request,
           );
         },
         request: OidcAuthorizationHookRequest(
@@ -5965,9 +6054,13 @@ abstract class OidcUserManagerBase {
               // provider keys (never `alg:none`) and its `iss`/`aud`/`exp` are
               // enforced before its inner parameters are used.
               keyStore: keyStore,
-              allowedAlgorithms:
-                  discoveryDocument.idTokenSigningAlgValuesSupported,
+              allowedAlgorithms: jarmSigningAlgorithms(discoveryDocument),
               expectedAudience: clientCredentials.clientId,
+              jarmExpiryTolerance: settings.expiryTolerance,
+              // A request that asked for JARM is held to it here too: the
+              // parameters at the location its mode pins must be a JARM
+              // response, or the stored redirect is refused.
+              requestedResponseMode: stateData.responseMode,
               // RFC 9207: validate `iss` (incl. on error redirects) before the
               // server-error throw; require it when the AS advertises support.
               expectedIssuer: discoveryDocument.issuer,

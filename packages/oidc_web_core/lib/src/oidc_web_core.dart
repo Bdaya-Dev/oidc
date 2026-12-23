@@ -426,7 +426,33 @@ class OidcWebCore {
 
   /// Returns the authorization response.
   /// may throw an [OidcException].
+  ///
+  /// Parsed here without a key store, so a JARM response is refused. The user
+  /// managers call [getAuthorizationRedirect] and verify it instead, so they
+  /// no longer go through this method.
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions_Web options,
+    Map<String, dynamic> preparationResult,
+  ) async {
+    final redirect = await getAuthorizationRedirect(
+      metadata,
+      request,
+      options,
+      preparationResult,
+    );
+    return redirect?.resolve();
+  }
+
+  /// Runs the authorization request and returns the raw redirect, or `null`
+  /// when it can't be awaited (same-page navigation) or was cancelled.
+  /// may throw an [OidcException].
+  ///
+  /// The redirect page is told whether sign-in succeeded once the redirect
+  /// has been parsed (and, for JARM, verified):
+  /// [OidcAuthorizeRedirectUri.onProcessed] sends that acknowledgement.
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
     OidcProviderMetadata metadata,
     OidcAuthorizeRequest request,
     OidcPlatformSpecificOptions_Web options,
@@ -458,27 +484,27 @@ class OidcWebCore {
     if (respUri == null) {
       return null;
     }
-    try {
-      final response = await OidcEndpoints.parseAuthorizeResponse(
-        responseUri: respUri,
-        responseMode: request.responseMode,
-      );
-      // Structured wire v2 (#116): acknowledge that the app accepted the
-      // response, so `redirect.html` renders success only after the app-side
-      // processing actually succeeded — not unconditionally.
-      _postRedirectAck(options.broadcastChannel, ok: true);
-      return response;
-    } on Object {
-      // The response was delivered but couldn't be processed — an OP error
-      // redirect (RFC 6749 §4.1.2.1), a JARM/`iss` failure, etc. Tell the page
-      // to render an error state instead of success, then surface the failure.
-      _postRedirectAck(
-        options.broadcastChannel,
-        ok: false,
-        message: 'Sign-in could not be completed.',
-      );
-      rethrow;
-    }
+    return OidcAuthorizeRedirect.uri(
+      respUri,
+      responseMode: request.responseMode,
+      onProcessed: (error) {
+        if (error == null) {
+          // Structured wire v2 (#116): acknowledge that the app accepted the
+          // response, so `redirect.html` renders success only after the
+          // app-side processing actually succeeded — not unconditionally.
+          _postRedirectAck(options.broadcastChannel, ok: true);
+        } else {
+          // The response was delivered but couldn't be processed — an OP
+          // error redirect (RFC 6749 §4.1.2.1), a JARM failure, etc. Tell the
+          // page to render an error state instead of success.
+          _postRedirectAck(
+            options.broadcastChannel,
+            ok: false,
+            message: 'Sign-in could not be completed.',
+          );
+        }
+      },
+    );
   }
 
   /// Returns the end session response for an RP initiated logout request.
