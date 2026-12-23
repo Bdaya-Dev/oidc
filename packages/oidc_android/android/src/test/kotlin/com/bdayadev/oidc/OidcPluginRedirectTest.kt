@@ -289,6 +289,9 @@ class OidcPluginRedirectTest {
         assertEquals("USER_CANCELLED", (first.single().exceptionOrNull() as? FlutterError)?.code)
 
         val second = startAuthorize() // the relaunch never lands
+        // Past the window in which a resume may still be our own relaunch (a
+        // host that does not forward onNewIntent), so this is a real close.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(5_001))
         host.restart().start().resume() // the user closes the stale tab
 
         assertEquals(1, second.size, "the new flow must end once its host is back")
@@ -328,6 +331,72 @@ class OidcPluginRedirectTest {
         host.restart().start().resume() // the user closes it
 
         assertEquals("USER_CANCELLED", (second.single().exceptionOrNull() as? FlutterError)?.code)
+    }
+
+    // A host that does not forward onNewIntent to the engine (a FlutterFragment
+    // in an add-to-app activity) never lets the plugin see its own relaunch, so
+    // the resume it causes must be recognised by time instead: a heuristic that
+    // covers a short window after the relaunch was requested and nothing else.
+
+    @Test
+    fun `a resume just inside the relaunch window is our own relaunch`() {
+        val first = startAuthorize()
+        host.pause().stop()
+        plugin.cancel()
+        assertEquals(1, first.size)
+        val second = startAuthorize()
+
+        // onNewIntent is never delivered to the plugin.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(4_999))
+        host.restart().start().resume()
+
+        assertTrue(second.isEmpty(), "the relaunch's resume must not end the next flow")
+    }
+
+    @Test
+    fun `a resume just after the relaunch window is a real close`() {
+        val first = startAuthorize()
+        host.pause().stop()
+        plugin.cancel()
+        assertEquals(1, first.size)
+        val second = startAuthorize()
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(5_001))
+        host.restart().start().resume()
+
+        assertEquals("USER_CANCELLED", (second.single().exceptionOrNull() as? FlutterError)?.code)
+    }
+
+    @Test
+    fun `a relaunch window set by flow A does not swallow flow B's real close`() {
+        val first = startAuthorize()
+        plugin.cancel() // the host never stopped, so no resume will follow
+        assertEquals(1, first.size)
+
+        val second = startAuthorize()
+        host.pause().stop() // B's tab covers the host
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1)) // still inside A's window
+        host.restart().start().resume() // the user closes B's tab
+
+        assertEquals("USER_CANCELLED", (second.single().exceptionOrNull() as? FlutterError)?.code)
+    }
+
+    @Test
+    fun `a host that was left on a previous activity does not end a flow on the next one`() {
+        val first = startAuthorize()
+        host.pause().stop() // the old host is covered: hostLeft is now set
+        plugin.cancel()
+        assertEquals(1, first.size)
+        plugin.onDetachedFromActivity()
+
+        val next = Robolectric.buildActivity(Activity::class.java).setup()
+        val binding = mock(ActivityPluginBinding::class.java)
+        `when`(binding.activity).thenReturn(next.get())
+        plugin.onAttachedToActivity(binding)
+        val second = startAuthorize()
+        next.pause().resume() // a pause and resume with no stop is no closed tab
+
+        assertTrue(second.isEmpty(), "state from the previous activity must not leak in")
     }
 
     @Test
@@ -651,6 +720,24 @@ class OidcPluginRedirectTest {
         idleFor(5000)
 
         assertTrue(results.isEmpty(), "A's tab closing must not end B")
+    }
+
+    @Test
+    fun `an unminimize reported by an earlier flow's tab does not clear the next flow's minimize`() {
+        bindSession()
+        startAuthorize()
+        val stale = launches.last() // flow A's tab
+        plugin.cancel()
+        deliverRelaunch()
+        val results = startAuthorize() // flow B
+        host.pause().stop()
+        host.restart().start().resume() // B's tab went to a floating window
+        minimize() // B's own report
+
+        stale.callback.onUnminimized(android.os.Bundle()) // A's tab expands
+        idleFor(5000)
+
+        assertTrue(results.isEmpty(), "A's tab expanding says nothing about B's tab")
     }
 
     @Test
