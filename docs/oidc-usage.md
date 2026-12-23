@@ -226,13 +226,13 @@ Settings that control the behavior of the instance.
         - `callbackMode`: `OidcAppleCallbackMode.auto` (default) picks a custom-scheme or HTTPS callback from your `redirect_uri`. `customScheme` and `https` force one; `https` needs an Associated Domains entitlement and iOS 17.4 or macOS 14.4.
         - `additionalHeaderFields`: extra headers for the first authorization request (iOS 17.4 and macOS 14.4 or newer; ignored before that).
         - `flowTimeoutSeconds`: same as on Android, including the `OidcFlowTimeoutException`. Useful on simulators, where the redirect may never arrive.
-        - `navigationMode` (macOS only; iOS ignores it): `OidcAppleNavigationMode.asWebAuthenticationSession` (default) or `loopbackSystemBrowser`, which opens the default browser and catches a `http://127.0.0.1:{port}` redirect the way Windows and Linux do. With `loopbackSystemBrowser`, `successfulPageResponse`, `methodMismatchResponse` and `notFoundResponse` work as described below.
+        - `navigationMode` (macOS only; iOS ignores it): `OidcAppleNavigationMode.asWebAuthenticationSession` (default) or `loopbackSystemBrowser`, which opens the default browser and catches a `http://127.0.0.1:{port}` redirect the way Windows and Linux do. With `loopbackSystemBrowser`, `successfulPageResponse`, `methodMismatchResponse` and `notFoundResponse` work as described below, and a browser that can't be opened fails the sign-in at once with an `OidcBrowserLaunchException` instead of waiting for `flowTimeoutSeconds`.
         - `rawSessionOptions` is declared but not read yet.
     - Windows and Linux, `OidcPlatformSpecificOptions_Native` (these platforms use a [loopback redirect](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3); see [Getting started](oidc-getting-started.md#windows-and-linux)):
         - `String? successfulPageResponse`: the HTML the browser shows once the redirect is received.
         - `String? methodMismatchResponse`: what to return for a request that isn't `GET` or `POST`.
         - `String? notFoundResponse`: what to return for a request to a different path.
-        - `int? flowTimeoutSeconds`: stop waiting for the redirect after this many seconds and throw an `OidcFlowTimeoutException`. Without it, the flow waits until the redirect arrives, a new login from the same manager replaces it, or `cancelInteraction()` or `dispose()` ends it.
+        - `int? flowTimeoutSeconds`: stop waiting for the redirect after this many seconds and throw an `OidcFlowTimeoutException`. Without it, the flow waits until the redirect arrives, a new login from the same manager replaces it, or `cancelInteraction()` or `dispose()` ends it. If the browser can't be opened (the launcher throws or reports `false`), the flow doesn't wait for either: it frees the redirect port and fails at once, with an `OidcBrowserLaunchException` (code `browser_launch_failed`) or the launcher's own error.
     - Web, `OidcPlatformSpecificOptions_Web`:
         - `navigationMode`:
             - `newPage` (default, recommended): opens a new tab.

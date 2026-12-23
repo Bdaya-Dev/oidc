@@ -45,7 +45,7 @@ In this mode:
 
 - Use a loopback `redirect_uri` such as `http://127.0.0.1:0/callback` and register it with your OpenID Provider. Port `0` binds a free port at runtime and writes it into the request. Providers that follow RFC 8252 usually accept any port on a registered `127.0.0.1` redirect. A fixed port, such as `http://127.0.0.1:8080/callback`, binds exactly that port.
 - Prefer `127.0.0.1` over `localhost`. RFC 8252 section 8.3 recommends the literal address because it does not depend on name resolution. A `localhost` redirect also works, because the listener serves both `127.0.0.1` and `::1`.
-- A timeout from `flowTimeoutSeconds` surfaces as an `OidcException`.
+- A timeout from `flowTimeoutSeconds` surfaces as an `OidcFlowTimeoutException`. A browser that can't be opened fails at once with an `OidcBrowserLaunchException` instead of waiting for the timeout.
 - A sandboxed app also needs the server entitlement, so it can accept the redirect, next to the client entitlement above:
 
 ```xml

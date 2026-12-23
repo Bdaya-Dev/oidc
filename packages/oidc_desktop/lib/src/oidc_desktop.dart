@@ -76,11 +76,15 @@ mixin OidcDesktop on OidcPlatform {
     try {
       server = await serverCompleter.future;
     } on SocketException catch (e, st) {
-      final h = originalRedirectUri.host;
+      // The listener only ever binds loopback, so for a redirect host such as
+      // `[::]` the failed address is the SocketException's, not the host's.
+      final h = e.address?.address ?? originalRedirectUri.host;
+      final failedPort =
+          (e.port != null && e.port! > 0) ? e.port! : originalRedirectUri.port;
       throw OidcException(
         'Could not bind the loopback redirect listener on '
         '${h.contains(':') ? '[$h]' : h}:'
-        '${originalRedirectUri.port}; is another app using that port?',
+        '$failedPort; is another app using that port?',
         internalException: e,
         internalStackTrace: st,
       );
@@ -100,15 +104,31 @@ mixin OidcDesktop on OidcPlatform {
       },
     );
 
-    final didLaunch = await launchAuthUrl(
-      uri,
-      logRequestDesc: logRequestDesc,
-      platformOpts: platformOpts,
-    );
+    final bool didLaunch;
+    try {
+      didLaunch = await launchAuthUrl(
+        uri,
+        logRequestDesc: logRequestDesc,
+        platformOpts: platformOpts,
+      );
+    } on Object {
+      // Free the port, then let the original error (and its stack) escape.
+      await _abandonFlow(listener, responseUriFuture, logRequestDesc);
+      rethrow;
+    }
     if (!didLaunch) {
       logger.warning(
         'Failed to launch the $logRequestDesc request url: $uri',
       );
+      // Some launchers report false after the browser did open, so a redirect
+      // or a cancel that already ended the flow keeps its result.
+      if (listener.cancel()) {
+        await _awaitReleased(responseUriFuture, logRequestDesc);
+        throw OidcBrowserLaunchException(
+          message: 'The browser could not be opened for the $logRequestDesc '
+              'request.',
+        );
+      }
     }
     // wait for a response from the server listener.
     final Uri? responseUri;
@@ -138,6 +158,37 @@ mixin OidcDesktop on OidcPlatform {
       //try bringing the window to front, swallow errors if it fails.
     }
     return responseUri;
+  }
+
+  /// Stops the flow [listener] started and waits until its socket is released.
+  /// Only that flow is touched, never a newer one from the same owner. A failure here is logged, so it can never replace the error
+  /// the caller is about to raise.
+  Future<void> _abandonFlow(
+    OidcLoopbackListener listener,
+    Future<Uri?> responseUriFuture,
+    String logRequestDesc,
+  ) async {
+    listener.cancel();
+    await _awaitReleased(responseUriFuture, logRequestDesc);
+  }
+
+  /// Waits until the flow's listener is released. The flow's own error (such
+  /// as a timeout that fired during a slow launch) is logged, never thrown, so
+  /// it can't replace the error the caller is about to raise.
+  Future<void> _awaitReleased(
+    Future<Uri?> responseUriFuture,
+    String logRequestDesc,
+  ) async {
+    try {
+      await responseUriFuture;
+    } on Object catch (e, st) {
+      logger.info(
+        'The $logRequestDesc flow had already ended with an error when its '
+        'browser launch failed.',
+        e,
+        st,
+      );
+    }
   }
 
   @override

@@ -235,6 +235,13 @@ void main() {
       },
     );
 
+    test('OidcBrowserLaunchException has its own code and names the cause', () {
+      const e = OidcBrowserLaunchException();
+      expect(e, isA<OidcException>());
+      expect(e.code, 'browser_launch_failed');
+      expect(e.toString(), contains('could not be opened'));
+    });
+
     test('OidcFlowTimeoutException has a distinct code', () {
       const e = OidcFlowTimeoutException(timeout: Duration(seconds: 5));
       expect(e, isA<OidcException>());
