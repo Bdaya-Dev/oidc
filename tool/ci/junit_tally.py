@@ -7,7 +7,7 @@ Dart test is one <testcase>. This reads those files instead of the "Total: N"
 line patrol prints.
 
 Usage:
-  junit_tally.py [--min-tests N] [--json PATH] PATH...
+  junit_tally.py [--min-tests N] [--min-file FILE=N]... [--json PATH] PATH...
 
 PATH is a JUnit XML file or a directory searched recursively for *.xml.
 
@@ -18,7 +18,11 @@ The run passes when:
     present, agree with the <testcase> elements it contains;
   * no <testcase> has a <failure> or <error>;
   * at least N test cases ran (passed or failed; skipped ones don't count),
-    because a run that executes nothing reports success too.
+    because a run that executes nothing reports success too;
+  * for each --min-file FILE=N, at least N of the cases that ran came from
+    that Dart test file. PatrolJUnitRunner names each case
+    `runDartTest[<file> <test name>]`, and the file is the first word inside
+    the brackets. An overall floor alone can be met by the wrong files.
 
 Exit codes: 0 pass, 1 a check failed, 64 bad arguments. Failures are printed as
 GitHub ::error:: annotations, and a Markdown table is appended to
@@ -31,10 +35,19 @@ import argparse
 import json
 import os
 import sys
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
 SCHEMA = "oidc.junit_tally/1"
+
+_PATROL_CASE = re.compile(r"^runDartTest\[(\S+)\s")
+
+
+def dart_test_file(case_name: str) -> str | None:
+    """The Dart test file a PatrolJUnitRunner case came from, or None."""
+    m = _PATROL_CASE.match(case_name)
+    return m.group(1) if m else None
 
 
 @dataclass
@@ -126,7 +139,9 @@ def _case(suite: str, elem: ET.Element) -> Case:
     return Case(suite, classname, name, "passed", "", seconds)
 
 
-def tally(paths: list[str], min_tests: int) -> Tally:
+def tally(
+    paths: list[str], min_tests: int, min_per_file: dict[str, int] | None = None
+) -> Tally:
     result = Tally()
     files, errors = find_reports(paths)
     result.files = files
@@ -174,6 +189,18 @@ def tally(paths: list[str], min_tests: int) -> Tally:
             detail = f": {c.message.splitlines()[0]}" if c.message else ""
             result.errors.append(f"{c.outcome}: {c.classname}.{c.name}{detail}")
 
+    if files:
+        for test_file, floor in (min_per_file or {}).items():
+            ran = sum(
+                1
+                for c in result.cases
+                if c.outcome != "skipped" and dart_test_file(c.name) == test_file
+            )
+            if ran < floor:
+                result.errors.append(
+                    f"{ran} test(s) from {test_file} ran, expected at least {floor}"
+                )
+
     if files and result.executed < min_tests:
         result.errors.append(
             f"{result.executed} test(s) ran, expected at least {min_tests}. A run "
@@ -206,6 +233,7 @@ def render_markdown(t: Tally) -> str:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--min-tests", type=int, default=1)
+    parser.add_argument("--min-file", action="append", default=[], metavar="FILE=N")
     parser.add_argument("--json", dest="json_path")
     parser.add_argument("paths", nargs="*")
     try:
@@ -213,7 +241,15 @@ def main(argv: list[str]) -> int:
     except SystemExit as e:
         return 64 if e.code else 0
 
-    t = tally(args.paths, args.min_tests)
+    min_per_file: dict[str, int] = {}
+    for spec in args.min_file:
+        name, sep, count = spec.partition("=")
+        if not sep or not name or not count.isdigit():
+            print(f"junit_tally: --min-file needs FILE=N, got {spec!r}", file=sys.stderr)
+            return 64
+        min_per_file[name] = int(count)
+
+    t = tally(args.paths, args.min_tests, min_per_file)
     print(
         f"JUnit tally: {len(t.cases)} test(s), {t.count('passed')} passed, "
         f"{t.count('failed')} failed, {t.count('error')} error, "

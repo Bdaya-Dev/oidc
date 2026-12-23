@@ -11,7 +11,7 @@ MANIFEST.xml is the decoded XML manifest, for example the output of
 `apkanalyzer manifest print app.apk`. The output is one JSON object:
 
   {"activity_suffix": "...", "activities": [
-     {"name": "...", "exported": "true",
+     {"name": "...", "exported": "true", ("alias_of": "..." for an alias)
       "intent_filters": [{"actions": [...], "categories": [...],
                           "data": [{"scheme": "...", "host": "..."}]}]}]}
 
@@ -41,7 +41,12 @@ def redirects(manifest_xml: str, activity_suffix: str) -> dict:
         if act.tag not in ("activity", "activity-alias"):
             continue
         name = _attr(act, "name") or ""
-        if not name.endswith(activity_suffix):
+        # An <activity-alias> routes its intent filters to targetActivity, so
+        # it counts when its target is the activity, whatever its own name.
+        target = _attr(act, "targetActivity") if act.tag == "activity-alias" else None
+        if not name.endswith(activity_suffix) and not (
+            target and target.endswith(activity_suffix)
+        ):
             continue
         filters = []
         for f in act.findall("intent-filter"):
@@ -59,9 +64,10 @@ def redirects(manifest_xml: str, activity_suffix: str) -> dict:
                     ],
                 }
             )
-        activities.append(
-            {"name": name, "exported": _attr(act, "exported"), "intent_filters": filters}
-        )
+        entry = {"name": name, "exported": _attr(act, "exported"), "intent_filters": filters}
+        if act.tag == "activity-alias":
+            entry["alias_of"] = target
+        activities.append(entry)
     return {"activity_suffix": activity_suffix, "activities": activities}
 
 

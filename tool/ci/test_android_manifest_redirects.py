@@ -60,6 +60,27 @@ class RedirectsTest(unittest.TestCase):
             act["intent_filters"][0]["categories"],
         )
 
+    def test_finds_an_alias_that_targets_the_activity(self) -> None:
+        manifest = MANIFEST.replace(
+            "  </application>",
+            """    <activity-alias android:name="com.bdayadev.oidc.example.LegacyRedirect"
+        android:targetActivity="com.bdayadev.oidc_android.OidcRedirectActivity"
+        android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <data android:scheme="legacy.scheme" />
+      </intent-filter>
+    </activity-alias>
+  </application>""",
+        )
+        r = amr.redirects(manifest, "OidcRedirectActivity")
+        self.assertEqual(len(r["activities"]), 2)
+        alias = r["activities"][1]
+        self.assertEqual(alias["name"], "com.bdayadev.oidc.example.LegacyRedirect")
+        self.assertEqual(alias["alias_of"], "com.bdayadev.oidc_android.OidcRedirectActivity")
+        self.assertEqual(alias["intent_filters"][0]["data"], [{"scheme": "legacy.scheme"}])
+        self.assertNotIn("alias_of", r["activities"][0])
+
     def test_reports_no_activity(self) -> None:
         r = amr.redirects(MANIFEST, "NoSuchActivity")
         self.assertEqual(r["activities"], [])

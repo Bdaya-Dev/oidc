@@ -160,6 +160,87 @@ class TallyTest(unittest.TestCase):
         self.assertEqual(t.errors, [])
         self.assertEqual(len(t.files), 2)
 
+    def test_floor_met_without_app_test_fails_the_file_floor(self) -> None:
+        # desktop_shared_port_test's placeholder passes on every shard, so it
+        # and the 3 offline tests reach a floor of 4 with no app_test case.
+        self.write(
+            "a.xml",
+            suite(
+                case("desktop_shared_port_test placeholder")
+                + case("offline_mode_test a")
+                + case("offline_mode_test b")
+                + case("offline_mode_test c"),
+                tests="4",
+            ),
+        )
+        self.assertEqual(junit_tally.tally([self.dir.name], min_tests=4).errors, [])
+        t = junit_tally.tally(
+            [self.dir.name],
+            min_tests=4,
+            min_per_file={"app_test": 1, "offline_mode_test": 3},
+        )
+        self.assertEqual(
+            t.errors, ["0 test(s) from app_test ran, expected at least 1"]
+        )
+
+    def test_file_floor_passes_and_ignores_skipped_cases(self) -> None:
+        self.write(
+            "a.xml",
+            suite(
+                case("app_test OIDC conformance basic")
+                + case("app_test OIDC conformance config", "<skipped />")
+                + case("offline_mode_test a")
+                + case("offline_mode_test b")
+                + case("offline_mode_test c"),
+                tests="5",
+                skipped="1",
+            ),
+        )
+        self.assertEqual(
+            junit_tally.tally(
+                [self.dir.name],
+                min_tests=4,
+                min_per_file={"app_test": 1, "offline_mode_test": 3},
+            ).errors,
+            [],
+        )
+        self.assertEqual(
+            junit_tally.tally(
+                [self.dir.name], min_tests=1, min_per_file={"app_test": 2}
+            ).errors,
+            ["1 test(s) from app_test ran, expected at least 2"],
+        )
+
+    def test_dart_test_file(self) -> None:
+        self.assertEqual(
+            junit_tally.dart_test_file("runDartTest[app_test OIDC Conformance Test]"),
+            "app_test",
+        )
+        self.assertIsNone(junit_tally.dart_test_file("someOtherTest"))
+        self.assertIsNone(junit_tally.dart_test_file("runDartTest[app_test]"))
+
+    def test_nested_suite_cases_count_once(self) -> None:
+        inner = (
+            '  <testsuite name="inner" tests="2">\n'
+            + case("b")
+            + case("c")
+            + "  </testsuite>\n"
+        )
+        self.write("a.xml", suite(case("a") + inner, tests="3"))
+        t = junit_tally.tally([self.dir.name], min_tests=1)
+        self.assertEqual(t.errors, [])
+        self.assertEqual([c.name for c in t.cases], [
+            "runDartTest[a]", "runDartTest[b]", "runDartTest[c]",
+        ])
+
+    def test_testsuites_root_over_nested_suites_counts_once(self) -> None:
+        inner = '<testsuite name="inner" tests="1">' + case("b") + "</testsuite>"
+        body = suite(case("a") + inner, tests="2").split("?>\n", 1)[1]
+        self.write("a.xml", "<testsuites>" + body + "</testsuites>")
+        t = junit_tally.tally([self.dir.name], min_tests=1)
+        self.assertEqual(t.errors, [])
+        self.assertEqual(len(t.cases), 2)
+
     def test_json_report(self) -> None:
         self.write("a.xml", FOUR_PASSED)
         data = junit_tally.tally([self.dir.name], min_tests=4).to_json()
@@ -205,6 +286,11 @@ class CommandLineTest(unittest.TestCase):
     def test_bad_arguments(self) -> None:
         r = self.run_tool("--min-tests", "lots", "x")
         self.assertEqual(r.returncode, 64)
+
+    def test_bad_min_file(self) -> None:
+        for spec in ("app_test", "app_test=", "=1", "app_test=one"):
+            r = self.run_tool("--min-file", spec, "x")
+            self.assertEqual(r.returncode, 64, spec)
 
 
 if __name__ == "__main__":

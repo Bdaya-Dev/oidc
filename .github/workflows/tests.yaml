@@ -1323,11 +1323,17 @@ jobs:
 
           # Gradle's JUnit XML decides how many tests ran and whether any
           # failed, and names each failed test, which patrol's summary does not.
-          # The floor (app_test + 3 offline_mode_test) is what makes a green job
-          # mean the tests ran: a run that executes nothing also exits 0.
+          # The floors are what make a green job mean the tests ran, since a
+          # run that executes nothing also exits 0. They are per file, because
+          # desktop_shared_port_test's placeholder passes on every shard and
+          # with the 3 offline tests would meet a plain floor of 4 with no
+          # conformance plan at all. Every shard registers at least one
+          # app_test plan (app_test.dart fails a shard that selects none).
           TALLY_RC=0
           python3 "$GITHUB_WORKSPACE/tool/ci/junit_tally.py" \
             --min-tests 4 \
+            --min-file app_test=1 \
+            --min-file offline_mode_test=3 \
             --json junit-tally.json \
             build/app/outputs/androidTest-results || TALLY_RC=$?
 
