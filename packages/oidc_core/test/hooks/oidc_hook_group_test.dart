@@ -1,5 +1,4 @@
 import 'package:oidc_core/src/_exports.dart';
-import 'package:oidc_core/src/hooks/oidc_hook_mixin.dart';
 import 'package:test/test.dart';
 
 class MockRequestModifierHook

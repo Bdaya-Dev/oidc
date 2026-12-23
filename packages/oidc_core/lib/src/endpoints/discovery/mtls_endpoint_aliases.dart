@@ -1,5 +1,4 @@
 import 'package:oidc_core/oidc_core.dart';
-import 'package:oidc_core/src/models/json_based_object.dart';
 
 /// RFC 8705 §5 `mtls_endpoint_aliases`: a JSON object of alternative
 /// authorization-server endpoints that a client doing mutual TLS uses in
