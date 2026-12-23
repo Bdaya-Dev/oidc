@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs one test command and fails unless the run provably completed.
 #
-#   tool/run_tallied.sh json   <min-tests> <report.json> -- flutter test <args>
+#   tool/run_tallied.sh json   <min-tests> <report.json> [options] -- flutter test <args>
 #   tool/run_tallied.sh patrol <min-tests> <output.log>  -- patrol_plus test <args>
 #
 # json: appends `--file-reporter json:<report.json>` and checks it with
@@ -15,17 +15,65 @@
 # running command returns, so a cancelled step can't fall through to a pass.
 # `flutter test` itself exits 0 when killed, which is why the tally exists.
 #
+# Options, json only, all off by default:
+#   --first-suite-timeout <seconds>  fail with status 124 when no suite has
+#     started (no `group` event in the report, checked by
+#     tool/test_json_first_group.dart) within that many seconds of starting
+#     the command, and stop the command. A browser that never loads the test
+#     runner's page otherwise waits for the whole step timeout.
+#   --output-log <file>  also write the command's output to <file>.
+#   --stall-snapshot <file> --stall-pattern <pattern>  on a stall, write
+#     `pgrep -a -f <pattern>` (Linux procps) to <file> before the command is
+#     stopped.
+#
 # Must run with macOS's bash 3.2: no `wait -n`, no `${var,,}`, no mapfile.
 set -uo pipefail
 
-if [ "$#" -lt 5 ] || [ "$4" != "--" ]; then
-  echo "usage: $0 json|patrol <min-tests> <report> -- <command...>" >&2
+usage() {
+  echo "usage: $0 json|patrol <min-tests> <report> [options] -- <command...>" >&2
   exit 64
+}
+if [ "$#" -lt 5 ]; then
+  usage
 fi
 kind="$1"
 min="$2"
 report="$3"
-shift 4
+shift 3
+
+first_suite_timeout=""
+output_log=""
+stall_snapshot=""
+stall_pattern=""
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+  if [ "$#" -lt 2 ]; then
+    usage
+  fi
+  case "$1" in
+    --first-suite-timeout) first_suite_timeout="$2" ;;
+    --output-log) output_log="$2" ;;
+    --stall-snapshot) stall_snapshot="$2" ;;
+    --stall-pattern) stall_pattern="$2" ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+if [ "$#" -lt 2 ] || [ "$1" != "--" ]; then
+  usage
+fi
+shift
+if [ "$kind" != json ] && { [ -n "$first_suite_timeout" ] || [ -n "$output_log" ] || [ -n "$stall_snapshot" ]; }; then
+  echo "the options are only supported for json" >&2
+  exit 64
+fi
+case "$first_suite_timeout" in
+  "" | *[!0-9]*)
+    if [ -n "$first_suite_timeout" ]; then
+      echo "--first-suite-timeout needs a whole number of seconds" >&2
+      exit 64
+    fi
+    ;;
+esac
 
 here="$(cd "$(dirname "$0")" && pwd)"
 
@@ -35,10 +83,99 @@ trap 'interrupted=1' TERM INT HUP
 mkdir -p "$(dirname "$report")"
 rm -f "$report"
 
+stalled=""
+
+# Sends TERM to pid $1, then KILL if it is still running 15s later.
+stop_pid() {
+  if kill -TERM "$1" 2>/dev/null; then
+    waited=0
+    while kill -0 "$1" 2>/dev/null && [ "$waited" -lt 15 ]; do
+      sleep 1
+      waited=$((waited + 1))
+    done
+    if kill -0 "$1" 2>/dev/null; then
+      kill -KILL "$1" 2>/dev/null
+    fi
+  fi
+}
+
+# Writes `pgrep -a -f $stall_pattern` to $stall_snapshot. pgrep exits 1 when
+# nothing matches, which is a valid snapshot; anything above 1 is an error.
+snapshot_processes() {
+  if [ -z "$stall_snapshot" ] || [ -z "$stall_pattern" ]; then
+    return 0
+  fi
+  mkdir -p "$(dirname "$stall_snapshot")" || return 1
+  pgrep -a -f "$stall_pattern" > "$stall_snapshot"
+  pgrep_rc=$?
+  if [ "$pgrep_rc" -eq 1 ]; then
+    echo "no process matched '$stall_pattern'" > "$stall_snapshot"
+  elif [ "$pgrep_rc" -ne 0 ]; then
+    echo "::warning::pgrep exited with status $pgrep_rc; no process snapshot"
+    return 1
+  fi
+  echo "process snapshot ('$stall_pattern'):"
+  cat "$stall_snapshot"
+}
+
+# Runs "$@" in the background, watched by test_json_first_group.dart when a
+# first-suite timeout is set, and sets rc. Sets stalled when no suite started
+# in time.
+run_json_watched() {
+  if [ -n "$output_log" ]; then
+    mkdir -p "$(dirname "$output_log")" || return 1
+    "$@" --file-reporter "json:$report" > >(tee "$output_log") 2>&1 &
+  else
+    "$@" --file-reporter "json:$report" &
+  fi
+  cmd_pid=$!
+  watch_pid=""
+  if [ -n "$first_suite_timeout" ]; then
+    dart "$here/test_json_first_group.dart" "$report" \
+      --timeout-seconds "$first_suite_timeout" &
+    watch_pid=$!
+  fi
+  while kill -0 "$cmd_pid" 2>/dev/null && [ -z "$interrupted" ]; do
+    if [ -n "$watch_pid" ] && ! kill -0 "$watch_pid" 2>/dev/null; then
+      wait "$watch_pid"
+      watch_rc=$?
+      watch_pid=""
+      if [ "$watch_rc" -eq 3 ]; then
+        stalled=1
+        snapshot_processes
+        break
+      elif [ "$watch_rc" -ne 0 ]; then
+        echo "::error::the first-suite watchdog exited with status $watch_rc; stopping the run."
+        stalled=1
+        break
+      fi
+    fi
+    sleep 1
+  done
+  if [ -n "$stalled" ] || [ -n "$interrupted" ]; then
+    stop_pid "$cmd_pid"
+  fi
+  if [ -n "$watch_pid" ]; then
+    stop_pid "$watch_pid"
+    wait "$watch_pid"
+  fi
+  wait "$cmd_pid"
+  rc=$?
+}
+
 case "$kind" in
   json)
-    "$@" --file-reporter "json:$report"
-    rc=$?
+    if [ -n "$first_suite_timeout" ] || [ -n "$output_log" ]; then
+      run_json_watched "$@"
+      watched_rc=$?
+      if [ "$watched_rc" -ne 0 ]; then
+        echo "::error::could not create the directory for $output_log"
+        exit "$watched_rc"
+      fi
+    else
+      "$@" --file-reporter "json:$report"
+      rc=$?
+    fi
     tally="$here/test_json_tally.dart"
     ;;
   patrol)
@@ -55,6 +192,10 @@ esac
 if [ -n "$interrupted" ]; then
   echo "::error::$kind run was interrupted by a signal (command exit status $rc); failing the step."
   exit 143
+fi
+if [ -n "$stalled" ]; then
+  echo "::error::no test suite started within ${first_suite_timeout}s; stopped the run (command exit status $rc)."
+  exit 124
 fi
 
 dart run "$tally" "$report" --minimum-tests "$min"
