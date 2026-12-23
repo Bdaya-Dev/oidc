@@ -535,9 +535,29 @@ jobs:
           flutter-version: ""
       - run: |
           echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
+      # The script runs `flutter test -v` and stops the run when no suite has
+      # started 180s after it began (normally about 25s): in job 158229948300
+      # Chrome never loaded the test runner's page and the step waited out its
+      # 10 minutes with no output. The verbose log, the JSON report and, on a
+      # stall, a snapshot of the Chrome processes go to build/test-reports.
       - name: "[Verify step] Test oidc_web [Chrome]"
         timeout-minutes: 10
         run: melos run test:oidc_web:chrome:ci
+      - name: "[Security] Scrub secrets before: Upload oidc_web Chrome diagnostics"
+        id: scrub_web_chrome
+        if: failure()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc_web/build/test-reports
+      - name: Upload oidc_web Chrome diagnostics
+        if: failure() && steps.scrub_web_chrome.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: oidc-web-chrome-${{ matrix.sdk }}-diagnostics
+          path: packages/oidc_web/build/test-reports
+          if-no-files-found: warn
 
   # dart2wasm leg. Every other web job compiles tests with dart2js, which
   # hides wasm-only breakage: a conditional import on a legacy
@@ -605,10 +625,37 @@ jobs:
           for pkg in oidc_default_store oidc oidc_web; do
             echo "::group::$pkg"
             # run_tallied.sh: `flutter test` exits 0 when killed; see the macos job.
+            # A suite normally starts within 15s; see the oidc_web Chrome job
+            # for the stall the 180s first-suite bound and the logs are for.
             (cd "packages/$pkg" && bash "$GITHUB_WORKSPACE/packages/oidc/example/tool/run_tallied.sh" \
-              json 1 build/test-reports/wasm.json -- flutter test --platform chrome --wasm)
+              json 1 build/test-reports/wasm.json \
+              --first-suite-timeout 180 \
+              --output-log build/test-reports/wasm-flutter-verbose.log \
+              --stall-snapshot build/test-reports/wasm-chrome-processes.txt \
+              --stall-pattern chrome \
+              -- flutter test --platform chrome --wasm -v)
             echo "::endgroup::"
           done
+      - name: "[Security] Scrub secrets before: Upload wasm Chrome diagnostics"
+        id: scrub_wasm_chrome
+        if: failure()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc_default_store/build/test-reports
+            packages/oidc/build/test-reports
+            packages/oidc_web/build/test-reports
+      - name: Upload wasm Chrome diagnostics
+        if: failure() && steps.scrub_wasm_chrome.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: wasm-chrome-${{ matrix.sdk }}-diagnostics
+          path: |
+            packages/oidc_default_store/build/test-reports
+            packages/oidc/build/test-reports
+            packages/oidc_web/build/test-reports
+          if-no-files-found: warn
 
   # Flutter-package unit tests + the example's own unit tests (the latter is
   # test signal only, not part of CI's coverage upload -- unchanged from the
