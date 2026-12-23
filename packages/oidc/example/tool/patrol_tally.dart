@@ -29,7 +29,15 @@
 //
 // Usage (CI):
 //   dart run tool/patrol_tally.dart <log-file> --minimum-tests <n>
-// Exits 1 and prints `::error::` annotations when the run does not reconcile.
+//       [--require-test <name>]...
+// Exits 1 and prints `::error::` annotations when the run does not reconcile,
+// or when a test named with --require-test did not pass.
+//
+// --require-test exists because a count can't prove WHICH tests ran: a file
+// that falls back to a placeholder test (see patrol_test/chain_503_test.dart)
+// keeps the total the same or raises it. It still reads patrol's printed
+// lifecycle lines, not a machine report; moving the iOS gate to xcresult JSON
+// is a tracked follow-up.
 
 import 'dart:io';
 
@@ -53,6 +61,7 @@ class PatrolTallyResult {
     required this.skipped,
     required this.started,
     required this.reported,
+    required this.passed,
     required this.errors,
   });
 
@@ -67,6 +76,9 @@ class PatrolTallyResult {
 
   /// Test names seen on a `✅` / `❌` / `⏩` line.
   final List<String> reported;
+
+  /// Test names seen on a `✅` line.
+  final List<String> passed;
 
   /// Human-readable reasons this run must not be treated as green. Empty means
   /// the run reconciles.
@@ -173,14 +185,20 @@ int? _lastCount(List<String> lines, String label) {
 /// [minimumTests] is a ratchet: patrol reports a run that executed nothing as a
 /// clean pass, so a floor is the only way a green result can mean "the tests
 /// ran". It mirrors the Android job's existing `Total:` gate.
+///
+/// Each name in [requiredTests] must appear on a `✅` line. Names are compared
+/// after the same normalization as the lifecycle lines, so a name that ends in
+/// a parenthesised group such as `(#503)` still matches.
 PatrolTallyResult reconcilePatrolTally(
   String log, {
   required int minimumTests,
+  List<String> requiredTests = const [],
 }) {
   final lines = log.split('\n');
 
   final started = <String>[];
   final reported = <String>[];
+  final passed = <String>[];
   for (final rawLine in lines) {
     final line = rawLine.replaceAll(_ansi, '').trim();
     // The summary block reuses the same emojis as prefixes for its counters
@@ -194,12 +212,12 @@ PatrolTallyResult reconcilePatrolTally(
         _normalizeName(line.substring(_startMarker.length), hasFileToken: true),
       );
     } else if (line.startsWith(_successMarker)) {
-      reported.add(
-        _normalizeName(
-          line.substring(_successMarker.length),
-          hasFileToken: false,
-        ),
+      final name = _normalizeName(
+        line.substring(_successMarker.length),
+        hasFileToken: false,
       );
+      reported.add(name);
+      passed.add(name);
     } else if (line.startsWith(_failureMarker)) {
       reported.add(
         _normalizeName(
@@ -239,6 +257,7 @@ PatrolTallyResult reconcilePatrolTally(
     skipped: skipped,
     started: started,
     reported: reported,
+    passed: passed,
     errors: [],
   );
 
@@ -258,6 +277,20 @@ PatrolTallyResult reconcilePatrolTally(
     result.errors.add(
       'patrol reported $failed failed test(s). Treated as a FAILURE here even '
       'if patrol exited 0.',
+    );
+  }
+
+  for (final required in requiredTests) {
+    final name = _normalizeName(required, hasFileToken: false);
+    if (passed.contains(name)) continue;
+    final status = reported.contains(name)
+        ? 'it failed or was skipped'
+        : started.contains(name)
+        ? 'it started and never reported'
+        : 'it never ran';
+    result.errors.add(
+      'required test "$required" did not pass: $status. A placeholder test or '
+      'a lost --dart-define can replace a test without lowering the total.',
     );
   }
 
@@ -306,20 +339,63 @@ String formatFindings(PatrolTallyResult result) {
       .join('\n');
 }
 
+/// The command line of this tool, parsed.
+typedef PatrolTallyArgs = ({
+  String logPath,
+  int minimumTests,
+  List<String> requiredTests,
+});
+
+/// Parses `<log-file> [--minimum-tests <n>] [--require-test <name>]...`.
+///
+/// `--require-test` may be repeated. Throws [FormatException] on an unknown
+/// option, a missing value or a second log file.
+PatrolTallyArgs parsePatrolTallyArgs(List<String> args) {
+  String? logPath;
+  var minimumTests = 1;
+  final requiredTests = <String>[];
+  for (var i = 0; i < args.length; i++) {
+    final arg = args[i];
+    if (arg == '--minimum-tests' || arg == '--require-test') {
+      if (i + 1 >= args.length) {
+        throw FormatException('$arg needs a value');
+      }
+      final value = args[++i];
+      if (arg == '--minimum-tests') {
+        minimumTests = int.parse(value);
+      } else {
+        requiredTests.add(value);
+      }
+    } else if (arg.startsWith('--')) {
+      throw FormatException('unknown option $arg');
+    } else if (logPath == null) {
+      logPath = arg;
+    } else {
+      throw FormatException('unexpected argument $arg');
+    }
+  }
+  if (logPath == null) {
+    throw const FormatException('missing <log-file>');
+  }
+  return (
+    logPath: logPath,
+    minimumTests: minimumTests,
+    requiredTests: requiredTests,
+  );
+}
+
 void main(List<String> args) {
-  if (args.isEmpty) {
+  final PatrolTallyArgs parsed;
+  try {
+    parsed = parsePatrolTallyArgs(args);
+  } on FormatException catch (e) {
     stderr.writeln(
-      'usage: dart run tool/patrol_tally.dart <log-file> '
-      '[--minimum-tests <n>]',
+      '${e.message}\nusage: dart run tool/patrol_tally.dart <log-file> '
+      '[--minimum-tests <n>] [--require-test <name>]...',
     );
     exit(64);
   }
-  final logPath = args.first;
-  var minimumTests = 1;
-  final minIndex = args.indexOf('--minimum-tests');
-  if (minIndex != -1 && minIndex + 1 < args.length) {
-    minimumTests = int.parse(args[minIndex + 1]);
-  }
+  final logPath = parsed.logPath;
 
   final file = File(logPath);
   if (!file.existsSync()) {
@@ -332,7 +408,8 @@ void main(List<String> args) {
 
   final result = reconcilePatrolTally(
     file.readAsStringSync(),
-    minimumTests: minimumTests,
+    minimumTests: parsed.minimumTests,
+    requiredTests: parsed.requiredTests,
   );
 
   stdout.writeln(

@@ -1730,8 +1730,12 @@ jobs:
           # its _knownShards tags) -- see the job comment above for the
           # 2-way, time-balanced split and why it's 2 shards, not 4.
           case "${{ matrix.shard }}" in
-            heavy) CONFORMANCE_SHARD_VALUE="hybrid,implicit" ;;
-            light) CONFORMANCE_SHARD_VALUE="basic,rest" ;;
+            heavy) CONFORMANCE_SHARD_VALUE="hybrid,implicit"; CHAIN_503_VALUE=false ;;
+            # The #503 chain test (patrol_test/chain_503_test.dart) runs in the
+            # light shard only: it needs no conformance server and that shard
+            # is the shorter one. It uses ephemeral sessions, which show no
+            # consent alert, so nothing has to tap Continue.
+            light) CONFORMANCE_SHARD_VALUE="basic,rest"; CHAIN_503_VALUE=true ;;
             *)
               echo "::error::unknown matrix.shard '${{ matrix.shard }}' - expected heavy or light"
               exit 1
@@ -1759,7 +1763,23 @@ jobs:
               --dart-define=CI=true \
               --dart-define=CONFORMANCE_SHARD="$CONFORMANCE_SHARD_VALUE" \
               --dart-define=CONFORMANCE_FORCE_STALL_MODULE="${IOS_FORCE_STALL_MODULE:-}" \
+              --dart-define=CHAIN_503="$CHAIN_503_VALUE" \
+              --dart-define=CHAIN_WAIT_S=60 \
               --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN}
+          # CHAIN_WAIT_S=60 (default 20): the chain tests report a call as
+          # hung after this long, and CI simulators have taken 2.6 to 35 s to
+          # show a sheet. The tests' own timeouts grow with it.
+          #
+          # The count above can't tell whether the chain tests ran: with
+          # CHAIN_503 lost, chain_503_test.dart registers a placeholder and
+          # the total goes up. So the light shard also requires each of them
+          # by name. The names must match shared_chain_503.dart.
+          if [ "$CHAIN_503_VALUE" = true ]; then
+            dart run tool/patrol_tally.dart patrol-ios.log --minimum-tests 4 \
+              --require-test 'ephemeral: end-session then authorize chain completes (#503)' \
+              --require-test 'ephemeral: two managers, concurrent and chained flows all complete (#503)' \
+              --require-test 'non-ephemeral: consent alert is never cancelled by the plugin (#503)'
+          fi
           cp coverage/patrol_lcov.info "coverage/ios-${{ matrix.shard }}-coverage.info"
         working-directory: packages/oidc/example
         env:
