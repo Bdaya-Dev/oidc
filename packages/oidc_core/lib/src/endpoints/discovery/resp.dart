@@ -10,6 +10,8 @@ part 'resp.g.dart';
 /// This also includes some metadata that are defined by other extensions
 ///
 /// see https://www.iana.org/assignments/oauth-parameters/oauth-parameters.xhtml
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createToJson: false,
   converters: OidcInternalUtilities.commonConverters,

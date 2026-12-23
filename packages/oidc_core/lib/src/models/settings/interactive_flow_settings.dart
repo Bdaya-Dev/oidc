@@ -14,6 +14,8 @@ import 'package:oidc_core/oidc_core.dart';
 /// with [OidcInteractionInProgressException] when the browser is busy.
 ///
 /// Web and the desktop loopback flows do not use this setting.
+///
+/// {@category Configuration}
 enum OidcInteractiveFlowMode {
   /// Wait in line (first in, first out) until the other flows have ended.
   /// Bounded by [OidcUserManagerSettings.interactiveFlowMaxWait] when set.
@@ -40,6 +42,8 @@ enum OidcInteractiveFlowMode {
 /// back with [of]. Calls that do not come from a manager (for example
 /// `OidcFlutter.getPlatformAuthorizationResponse` used directly) carry none,
 /// and the platform treats them as one anonymous owner.
+///
+/// {@category Configuration}
 class OidcInteractiveFlowContext {
   ///
   const OidcInteractiveFlowContext({

@@ -5,6 +5,8 @@ import 'package:oidc_core/oidc_core.dart';
 /// the rest.
 ///
 /// this is a simpler version of [OidcAuthorizeRequest].
+///
+/// {@category Protocol endpoints}
 class OidcSimpleImplicitFlowRequest {
   /// Creates a simple authorization code request.
   OidcSimpleImplicitFlowRequest({

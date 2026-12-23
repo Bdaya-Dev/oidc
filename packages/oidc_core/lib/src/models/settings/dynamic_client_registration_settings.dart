@@ -79,6 +79,8 @@ typedef OidcClientRegistrationRequestBuilder =
 /// back-channel calls present the latest secret and the next launch restores
 /// the rotated identity. `OidcUserManagerBase.forgetClientRegistration` is the
 /// escape hatch out of all of them.
+///
+/// {@category Configuration}
 class OidcDynamicClientRegistrationSettings {
   ///
   const OidcDynamicClientRegistrationSettings({

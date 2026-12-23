@@ -6,6 +6,8 @@ part 'front_channel_logout_request.g.dart';
 
 /// The query parameters of a front-channel logout request that an OP sends to
 /// the RP's logout URI (OpenID Connect Front-Channel Logout 1.0).
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createToJson: false,
   createFactory: true,

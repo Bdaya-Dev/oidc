@@ -25,6 +25,8 @@ import 'oidc_hook_base.dart';
 ///   ),
 /// );
 /// ```
+///
+/// {@category Hooks}
 class OidcHook<TRequest, TResponse> extends OidcHookBase<TRequest, TResponse> {
   /// Creates a hook from optional [modifyRequest], [modifyExecution] and
   /// [modifyResponse] callbacks.

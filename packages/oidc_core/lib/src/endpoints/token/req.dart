@@ -4,6 +4,8 @@ import 'package:oidc_core/src/models/json_based_object.dart';
 part 'req.g.dart';
 
 /// See https://developer.okta.com/docs/reference/api/oidc/
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: false,
   includeIfNull: false,

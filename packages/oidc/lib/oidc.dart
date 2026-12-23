@@ -1,3 +1,7 @@
+// The library doc comment links to classes this library exports. dartdoc
+// resolves those links; the analyzer only sees imported names.
+// ignore_for_file: comment_references
+
 /// An OpenID Connect and OAuth 2.0 client for Flutter apps on Android, iOS,
 /// macOS, Windows, Linux and the web.
 ///

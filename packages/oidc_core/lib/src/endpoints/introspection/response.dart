@@ -8,6 +8,8 @@ part 'response.g.dart';
 ///
 /// Only [active] is REQUIRED; all other members are OPTIONAL and read from
 /// [src], which also exposes any non-standard members the server returned.
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: true,
   createToJson: false,

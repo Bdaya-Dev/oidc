@@ -17,6 +17,8 @@ final Codec<String, String> _utf8ThenBase64 = utf8.fuse(base64);
 /// registered for the client decides which one to use. The request code puts
 /// the credentials in an `Authorization` header or in the form body, depending
 /// on the method.
+///
+/// {@category Configuration}
 @JsonSerializable(
   createFactory: false,
   includeIfNull: false,

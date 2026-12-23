@@ -5,6 +5,8 @@ import 'oidc_hook_mixin.dart';
 /// and response.
 ///
 /// See `OidcHook` for a ready-made implementation built from callbacks.
+///
+/// {@category Hooks}
 abstract class OidcHookBase<TRequest, TResponse>
     with
         OidcHookMixin<TRequest, TResponse>,

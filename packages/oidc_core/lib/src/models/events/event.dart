@@ -24,6 +24,8 @@ import 'package:clock/clock.dart';
 /// ```
 ///
 /// The `default` case is needed because this class is not sealed.
+///
+/// {@category Events}
 abstract class OidcEvent {
   ///
   const OidcEvent({

@@ -7,6 +7,8 @@ import 'package:oidc_core/src/utils.dart';
 part 'resp.g.dart';
 
 /// Successful Authentication Response
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: true,
   createToJson: false,

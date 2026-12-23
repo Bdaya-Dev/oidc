@@ -68,6 +68,8 @@ import 'package:oidc_core/oidc_core.dart';
 ///   }
 /// });
 /// ```
+///
+/// {@category Events}
 class OidcUserInfoFailedEvent extends OidcEvent {
   ///
   const OidcUserInfoFailedEvent({

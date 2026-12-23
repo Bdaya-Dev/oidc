@@ -7,6 +7,8 @@ typedef OidcHookExecution<TRequest, TResponse> =
     Future<TResponse> Function(TRequest request);
 
 /// A hook that can replace or wrap the default execution of a request.
+///
+/// {@category Hooks}
 mixin OidcExecutionHookMixin<TRequest, TResponse> {
   /// Runs the request and returns the response.
   ///

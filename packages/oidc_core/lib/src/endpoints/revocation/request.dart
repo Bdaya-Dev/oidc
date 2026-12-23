@@ -5,6 +5,8 @@ import 'package:oidc_core/src/models/json_based_object.dart';
 part 'request.g.dart';
 
 /// A token revocation request (RFC 7009, section 2.1).
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: false,
   includeIfNull: false,

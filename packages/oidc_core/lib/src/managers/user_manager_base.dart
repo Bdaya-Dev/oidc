@@ -160,6 +160,9 @@ class _OidcClientSecretKeyStore extends JsonWebKeyStore {
 /// 5. Sign out with [logout], which ends the session at the provider. Use
 ///    [forgetUser] to only clear the local session.
 /// 6. Call [dispose] when the manager is no longer needed.
+///
+/// {@category Get started}
+/// {@category User manager}
 abstract class OidcUserManagerBase {
   /// Create a new UserManager from [OidcProviderMetadata].
   ///

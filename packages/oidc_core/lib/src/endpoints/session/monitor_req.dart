@@ -3,6 +3,8 @@
 ///
 /// Used by the user manager to start polling the iframe for session changes
 /// (OpenID Connect Session Management 1.0).
+///
+/// {@category Protocol endpoints}
 class OidcMonitorSessionStatusRequest {
   /// Creates a session monitoring request.
   const OidcMonitorSessionStatusRequest({

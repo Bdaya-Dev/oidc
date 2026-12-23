@@ -51,6 +51,8 @@ String? _tryGetUnverifiedIssuer(String idToken) {
 ///   print('access token: ${user.token.accessToken}');
 /// }
 /// ```
+///
+/// {@category User manager}
 class OidcUser {
   ///
   OidcUser._({

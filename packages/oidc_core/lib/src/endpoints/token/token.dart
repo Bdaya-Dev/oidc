@@ -8,6 +8,9 @@ part 'token.g.dart';
 ///
 /// The only thing required for this token is its [creationTime], which
 /// represents the reference date of the [expiresIn] duration.
+///
+/// {@category User manager}
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: true,
   createToJson: true,

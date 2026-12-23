@@ -10,6 +10,8 @@ part 'platform_options.g.dart';
 /// The launch path stays type-erased; each platform package owns its fully
 /// typed object so platform-specific types never leak across packages
 /// (the `flutter_custom_tabs` `PlatformOptions` pattern).
+///
+/// {@category Configuration}
 abstract interface class OidcPlatformOptionsMarker {}
 
 /// Per-platform options for the interactive browser flows.
@@ -19,6 +21,8 @@ abstract interface class OidcPlatformOptionsMarker {}
 /// [ios] or [macos], `oidc_web` and `oidc_web_core` read [web], and
 /// `oidc_windows` and `oidc_linux` pick [windows] or [linux] and hand it to
 /// `oidc_desktop`. The other fields are ignored.
+///
+/// {@category Configuration}
 @JsonSerializable(explicitToJson: true)
 class OidcPlatformSpecificOptions {
   /// Creates options, with every platform at its defaults.
@@ -71,6 +75,8 @@ class OidcPlatformSpecificOptions {
 // =============================================================================
 
 /// Color scheme for the Custom Tab (maps to `setColorScheme`).
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcColorScheme {
   /// Follow the system setting.
@@ -85,6 +91,8 @@ enum OidcColorScheme {
 
 /// Whether the Custom Tab shows a default share action
 /// (maps to `setShareState`).
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcCustomTabsShareState {
   /// Let the browser decide.
@@ -98,6 +106,8 @@ enum OidcCustomTabsShareState {
 }
 
 /// Where the close button sits (maps to `setCloseButtonPosition`).
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcCustomTabsCloseButtonPosition {
   /// Browser default.
@@ -111,6 +121,8 @@ enum OidcCustomTabsCloseButtonPosition {
 }
 
 /// Resize behavior of a partial (bottom-sheet) Custom Tab.
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcPartialTabResizeBehavior {
   /// Browser default.
@@ -124,6 +136,8 @@ enum OidcPartialTabResizeBehavior {
 }
 
 /// Selects the redirect-capture model on Android.
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcAuthTabMode {
   /// Use the Auth Tab API when available (Chrome 137+), else fall back to the
@@ -142,6 +156,8 @@ enum OidcAuthTabMode {
 /// NOTE: auth URLs are frequently single-use / nonce-bound, so prefetch benefit
 /// can be marginal, and `mayLaunch` must receive the actual authorize URL to
 /// help. Defaults to [none].
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcCustomTabsWarmup {
   /// No pre-warming.
@@ -158,6 +174,8 @@ enum OidcCustomTabsWarmup {
 ///
 /// Colors are 32-bit ARGB ints (e.g. `0xFF2196F3`); the native side reads them
 /// as 64-bit and applies opaque alpha where required.
+///
+/// {@category Configuration}
 @JsonSerializable()
 class OidcColorSchemeParams {
   /// Creates the colors for one scheme; null leaves a color to the browser.
@@ -190,6 +208,8 @@ class OidcColorSchemeParams {
 
 /// Color configuration for the Custom Tab (maps to `setColorScheme` +
 /// `setColorSchemeParams` / `setDefaultColorSchemeParams`).
+///
+/// {@category Configuration}
 @JsonSerializable(explicitToJson: true)
 class OidcCustomTabsColorSchemes {
   /// Creates a color configuration that follows the system scheme by default.
@@ -221,6 +241,8 @@ class OidcCustomTabsColorSchemes {
 }
 
 /// Partial (bottom-sheet) Custom Tab configuration.
+///
+/// {@category Configuration}
 @JsonSerializable()
 class OidcPartialCustomTabs {
   /// Creates a partial tab configuration; a null height or radius leaves the
@@ -254,6 +276,8 @@ class OidcPartialCustomTabs {
 }
 
 /// Android options for the first-party Chrome Custom Tabs flow.
+///
+/// {@category Configuration}
 @JsonSerializable(explicitToJson: true)
 class OidcNativeOptionsAndroid implements OidcPlatformOptionsMarker {
   /// Creates Android options, with every field at its default.
@@ -361,6 +385,8 @@ class OidcNativeOptionsAndroid implements OidcPlatformOptionsMarker {
 // =============================================================================
 
 /// Selects the `ASWebAuthenticationSession` callback type.
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcAppleCallbackMode {
   /// Derive from the `redirect_uri` scheme (https -> Universal Link, otherwise
@@ -381,6 +407,8 @@ enum OidcAppleCallbackMode {
 /// iOS ignores this setting — [asWebAuthenticationSession] is the only
 /// mechanism iOS supports (there is no iOS equivalent of opening the default
 /// system browser and binding a loopback listener).
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcAppleNavigationMode {
   /// Default. Preserves the current behavior: the flow runs inside an in-app
@@ -401,6 +429,8 @@ enum OidcAppleNavigationMode {
 }
 
 /// iOS / macOS options for the first-party `ASWebAuthenticationSession` flow.
+///
+/// {@category Configuration}
 @JsonSerializable()
 class OidcNativeOptionsApple implements OidcPlatformOptionsMarker {
   /// Creates iOS and macOS options, with every field at its default.
@@ -500,6 +530,8 @@ class OidcNativeOptionsApple implements OidcPlatformOptionsMarker {
 ///
 /// The app opens the authorization URL in the system browser and receives the
 /// redirect on a local HTTP listener.
+///
+/// {@category Configuration}
 @JsonSerializable()
 class OidcPlatformSpecificOptions_Native {
   /// Creates desktop options, with the built-in success page, empty error responses and no timeout.
@@ -552,6 +584,8 @@ class OidcPlatformSpecificOptions_Native {
 }
 
 /// The possible navigation modes to use for web.
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcPlatformSpecificOptions_Web_NavigationMode {
   /// NOT RECOMMENDED, since you have to reload your app and lose current ui state.
@@ -588,6 +622,8 @@ enum OidcPlatformSpecificOptions_Web_NavigationMode {
 
 /// Web options: how the authorization page is opened and how the redirect
 /// returns to the app.
+///
+/// {@category Configuration}
 @JsonSerializable()
 class OidcPlatformSpecificOptions_Web {
   /// Creates web options, using the recommended new-page navigation mode.

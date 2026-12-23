@@ -23,6 +23,8 @@ import 'package:oidc_core/oidc_core.dart';
 ///   print('${e.message} (OAuth error: ${e.errorResponse?.error})');
 /// }
 /// ```
+///
+/// {@category Errors}
 class OidcException implements Exception {
   /// Creates an exception for a failure that is not an error response from
   /// the server.
@@ -209,6 +211,8 @@ class OidcException implements Exception {
 ///
 /// Being a subclass, every existing `on OidcException` catch keeps matching it.
 /// [kind] is always [OidcTokenRefreshFailureKind.terminal].
+///
+/// {@category Errors}
 class OidcInteractionRequiredException extends OidcException {
   ///
   const OidcInteractionRequiredException({
@@ -271,6 +275,8 @@ class OidcInteractionRequiredException extends OidcException {
 /// [errorResponse]: the OP was not asked. Check for this type, or for [code],
 /// to tell "this platform cannot renew silently" apart from "the OP says the
 /// user must sign in again".
+///
+/// {@category Errors}
 class OidcSilentSignInUnavailableException
     extends OidcInteractionRequiredException {
   ///
@@ -306,6 +312,8 @@ class OidcSilentSignInUnavailableException
 ///
 /// It is not an [OidcInteractionRequiredException]: the user does not need to
 /// sign in again, the call can simply be retried once the other flow ends.
+///
+/// {@category Errors}
 class OidcInteractionInProgressException extends OidcException {
   ///
   const OidcInteractionInProgressException({
@@ -342,6 +350,8 @@ class OidcInteractionInProgressException extends OidcException {
 ///
 /// The native plugins also report this (`SUPERSEDED`) if a second native call
 /// ever reaches them while one is still in flight.
+///
+/// {@category Errors}
 class OidcInteractionSupersededException extends OidcException {
   ///
   const OidcInteractionSupersededException({
@@ -375,6 +385,8 @@ class OidcInteractionSupersededException extends OidcException {
 ///
 /// A user who closes the browser still ends the flow with a `null` result;
 /// this exception exists so that a timeout is not mistaken for that.
+///
+/// {@category Errors}
 class OidcFlowTimeoutException extends OidcException {
   ///
   const OidcFlowTimeoutException({
@@ -411,6 +423,8 @@ class OidcFlowTimeoutException extends OidcException {
 /// tokens; [uri] keeps the full URL. [kind] is
 /// [OidcTokenRefreshFailureKind.transient]: a timeout says nothing about
 /// whether the grant is still valid, so a retry can succeed.
+///
+/// {@category Errors}
 class OidcHttpTimeoutException extends OidcException {
   /// Creates the exception for a [method] request to [uri] that exceeded
   /// [timeout].

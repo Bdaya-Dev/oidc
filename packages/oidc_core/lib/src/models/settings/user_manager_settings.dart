@@ -45,6 +45,8 @@ typedef OidcShouldRemoveInvalidTokenCallback =
 ///
 /// **This changes the DEFAULT `init()` semantics** (see [OidcInitMode.cacheFirst]
 /// vs [OidcInitMode.blockingValidate]).
+///
+/// {@category Configuration}
 enum OidcInitMode {
   /// **The new default.** `init()` restores the cached user by a PURE local
   /// deserialize (no network) and completes immediately, then revalidates in
@@ -121,6 +123,8 @@ Duration defaultOfflineRefreshRetryDelay(int consecutiveFailures) {
 /// so parameters added by the `authorization` hook do NOT reach the server.
 /// Supply such parameters via `extraAuthenticationParameters` instead — those
 /// are part of the pushed request body.
+///
+/// {@category Configuration}
 enum OidcPushedAuthorizationRequestsMode {
   /// Use PAR only when the authorization server requires it via discovery
   /// metadata (`require_pushed_authorization_requests` == true). Servers that
@@ -155,6 +159,9 @@ enum OidcPushedAuthorizationRequestsMode {
 ///   httpTimeout: const Duration(seconds: 30),
 /// );
 /// ```
+///
+/// {@category Get started}
+/// {@category Configuration}
 class OidcUserManagerSettings {
   /// Creates the settings. See the fields of this class for what each option
   /// does.
@@ -719,6 +726,8 @@ class OidcUserManagerSettings {
 }
 
 ///
+///
+/// {@category Configuration}
 class OidcUserInfoSettings {
   ///
   const OidcUserInfoSettings({
@@ -778,6 +787,8 @@ class OidcUserInfoSettings {
 }
 
 ///
+///
+/// {@category Configuration}
 class OidcSessionManagementSettings {
   ///
   const OidcSessionManagementSettings({

@@ -17,6 +17,8 @@ import 'oidc_hook_mixin.dart';
 ///   executionHook: myExecutionHook,
 /// );
 /// ```
+///
+/// {@category Hooks}
 class OidcHookGroup<TRequest, TResponse>
     with
         OidcHookMixin<TRequest, TResponse>,
