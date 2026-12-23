@@ -20,6 +20,7 @@ nav:
       - 'Session management': 'oidc-session-management.md'
     - 'Migration guides':
       - 'Overview': migration/index.md
+      - 'Upgrading to oidc 6.0': migration/oidc-6.md
       - 'Upgrading to oidc 5.0': migration/oidc-5.md
       - 'Upgrading to oidc 4.0': migration/oidc-4.md
       - 'Upgrading to oidc 3.0': migration/oidc-3.md
@@ -63,6 +64,7 @@ plugins:
           - oidc-session-management.md: Detecting a session ended at the provider
         Migration guides:
           - migration/index.md: Which page to read when upgrading
+          - migration/oidc-6.md: Upgrading to oidc 6.0
           - migration/oidc-5.md: Upgrading to oidc 5.0
           - migration/oidc-4.md: Upgrading to oidc 4.0
           - migration/oidc-3.md: Upgrading to oidc 3.0

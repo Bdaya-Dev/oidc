@@ -4,6 +4,7 @@ Each major release of `oidc` has a page that lists its breaking changes and what
 
 | Upgrading to | Main changes |
 | --- | --- |
+| [oidc 6.0](oidc-6.md) | `signInSilent()` no longer opens a browser on native platforms; managers queue for the native browser; flow timeouts and browser launch failures throw; JARM responses are verified on every sign-in; three deprecated members are removed. |
 | [oidc 5.0](oidc-5.md) | Discovery documents with a mismatched issuer are rejected; `oidc_default_store` moves to `flutter_secure_storage` 11 (Android `minSdkVersion` 24); id_token validation methods take a context object. |
 | [oidc 4.0](oidc-4.md) | Android Custom Tabs options take effect; the registered `token_endpoint_auth_method` wins; the PKCE verifier only comes from secure storage. |
 | [oidc 3.0](oidc-3.md) | Android needs the `oidcRedirectScheme` placeholder again and `minSdkVersion` 23. |
