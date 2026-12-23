@@ -368,7 +368,8 @@ final class OidcBrowserNativeWarningEvent extends OidcNativeBrowserEvent {
   ///   (for example `showTitle`).
   /// - `rawIntentExtraSkipped`: a `rawIntentExtras` entry had a value type
   ///   that cannot be put on the intent; `details['key']` and
-  ///   `details['valueType']` identify it.
+  ///   `details['valueType']` (the JVM simple class name, e.g. `byte[]`)
+  ///   identify it.
   final String code;
 
   /// The native payload of the warning beyond `type`, `flowId` and

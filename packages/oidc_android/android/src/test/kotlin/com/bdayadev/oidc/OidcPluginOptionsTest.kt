@@ -244,7 +244,7 @@ class OidcPluginOptionsTest {
     @Test
     fun `a raw extra of an unsupported type is reported with its value type`() {
         val events = captureEvents()
-        // Pigeon delivers a Uint8List as a ByteArray, which has no Intent branch.
+        // Pigeon delivers a Uint8List as a ByteArray (a JVM byte[]), which has no Intent branch.
         launchWith(
             mapOf("rawIntentExtras" to mapOf("com.example.BYTES" to byteArrayOf(1, 2))),
         )
