@@ -353,6 +353,32 @@ class OidcFlowTimeoutException extends OidcException {
       '${timeout == null ? '' : ' (after $timeout)'}';
 }
 
+/// Thrown when an interactive flow could not open the browser.
+///
+/// The loopback flows of `oidc_desktop` and `oidc_darwin` raise it as soon as
+/// the configured `launchUrl` (or `url_launcher`) reports that it did not open
+/// the authorization or end-session URL, instead of waiting for a redirect
+/// that can no longer arrive. The loopback listener is closed first, so the
+/// redirect port is free again.
+class OidcBrowserLaunchException extends OidcException {
+  ///
+  const OidcBrowserLaunchException({
+    String message = 'The browser could not be opened.',
+    super.extra,
+    super.internalException,
+    super.internalStackTrace,
+  }) : super(message);
+
+  /// The stable [code] of this exception.
+  static const String errorCode = 'browser_launch_failed';
+
+  /// Always [errorCode].
+  String get code => errorCode;
+
+  @override
+  String toString() => 'OidcBrowserLaunchException: $message';
+}
+
 /// Thrown when a request the manager sent got no complete response within
 /// [OidcUserManagerSettings.httpTimeout].
 ///
