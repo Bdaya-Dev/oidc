@@ -297,6 +297,17 @@ melos:
         dirExists: test
         ignore:
           - "*example*"
+    # CI runs this instead of test:flutter. `flutter test` exits 0 when it is
+    # killed mid-run, and melos then reports the package as a SUCCESS, so the
+    # wrapper checks the run's JSON report for a completed, passing run.
+    test:flutter:ci:
+      name: Flutter tests (CI, checks the run completed)
+      exec: bash "$MELOS_ROOT_PATH/packages/oidc/example/tool/run_tallied.sh" json 1 build/test-reports/flutter.json -- flutter test --coverage --branch-coverage
+      packageFilters:
+        flutter: true
+        dirExists: test
+        ignore:
+          - "*example*"
     test:oidc_web:chrome:
       name: oidc_web browser-platform suite (Chrome)
       # #370: lib/oidc_web.dart (the real OidcWeb plugin class) imports
@@ -337,6 +348,13 @@ melos:
       packageFilters:
         scope:
           - oidc_web
+    # CI variant of test:oidc_web:chrome; see test:flutter:ci for why.
+    test:oidc_web:chrome:ci:
+      name: oidc_web browser-platform suite (Chrome, CI, checks the run completed)
+      exec: bash "$MELOS_ROOT_PATH/packages/oidc/example/tool/run_tallied.sh" json 1 build/test-reports/chrome.json -- flutter test --platform chrome
+      packageFilters:
+        scope:
+          - oidc_web
     test:oidc_default_store:web:chrome:
       name: oidc_default_store browser suite (Chrome)
       # `OidcDefaultStore.secure()` on web encrypts through the real WebCrypto
@@ -348,6 +366,14 @@ melos:
       # test:oidc_web:chrome above for why `--platform chrome` and why this is
       # Linux-only (it hangs on Windows, flutter/flutter#162798).
       exec: flutter test --platform chrome test/oidc_default_store_web_secure_browser_test.dart
+      packageFilters:
+        scope:
+          - oidc_default_store
+    # CI variant of test:oidc_default_store:web:chrome; see test:flutter:ci
+    # for why.
+    test:oidc_default_store:web:chrome:ci:
+      name: oidc_default_store browser suite (Chrome, CI, checks the run completed)
+      exec: bash "$MELOS_ROOT_PATH/packages/oidc/example/tool/run_tallied.sh" json 1 build/test-reports/chrome.json -- flutter test --platform chrome test/oidc_default_store_web_secure_browser_test.dart
       packageFilters:
         scope:
           - oidc_default_store

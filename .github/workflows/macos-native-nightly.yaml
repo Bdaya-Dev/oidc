@@ -1,0 +1,60 @@
+# Nightly end-to-end run of the macOS native sign-in sheet
+# (ASWebAuthenticationSession) on a hosted runner, where Safari is the default
+# browser. PRs from this repo run the macOS suites on the self-hosted Mac in the
+# loopback mode instead (see macos_integration.yaml), so this is what keeps the
+# native path covered. Not a PR gate.
+name: macOS native sheet (nightly)
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    uses: ./.github/workflows/macos_integration.yaml
+    with:
+      runs_on: '"macos-latest"'
+    secrets: inherit
+
+  # Opens, or comments on, one tracking issue when a scheduled run fails.
+  # Off until the repository variable NIGHTLY_MACOS_ISSUE is "true", so nothing
+  # posts publicly before that is switched on. GitHub also emails the failure
+  # of a scheduled workflow to whoever last changed its cron.
+  report-failure:
+    needs: macos
+    if: ${{ always() && needs.macos.result == 'failure' && github.event_name == 'schedule' && vars.NIGHTLY_MACOS_ISSUE == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Nightly macOS native sign-in sheet run failing"
+          number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --label nightly-macos-native --json number,title \
+            --jq "map(select(.title == \"$title\")) | first | .number // empty")"
+          body="The nightly macOS native-sheet run failed: $RUN_URL"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            has_label="$(gh label list --repo "$GITHUB_REPOSITORY" --search nightly-macos-native \
+              --json name --jq 'map(select(.name == "nightly-macos-native")) | length')"
+            if [ "$has_label" = "0" ]; then
+              gh label create nightly-macos-native --repo "$GITHUB_REPOSITORY" \
+                --color B60205 --description "Nightly macOS native-sheet run"
+            fi
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --label nightly-macos-native --body "$body"
+          fi

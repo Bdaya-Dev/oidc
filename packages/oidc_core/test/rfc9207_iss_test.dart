@@ -1,6 +1,7 @@
 @TestOn('vm')
 library;
 
+import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
@@ -25,10 +26,15 @@ class _TestManager extends OidcUserManagerBase {
     required super.store,
     required super.settings,
     required this.buildErrorResponse,
+    this.buildSuccessResponse,
     super.httpClient,
   });
 
   final OidcErrorResponse Function(String? state) buildErrorResponse;
+
+  /// When set, the platform "returns" this authorization SUCCESS response
+  /// instead of throwing [buildErrorResponse].
+  final OidcAuthorizeResponse Function(String? state)? buildSuccessResponse;
 
   @override
   bool get isWeb => false;
@@ -39,6 +45,10 @@ class _TestManager extends OidcUserManagerBase {
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
   ) async {
+    final success = buildSuccessResponse;
+    if (success != null) {
+      return success(request.state);
+    }
     throw OidcException.serverError(
       errorResponse: buildErrorResponse(request.state),
     );
@@ -79,6 +89,8 @@ OidcProviderMetadata _metadata({required bool issSupported}) =>
 Future<_TestManager> _buildManager({
   required bool issSupported,
   required OidcErrorResponse Function(String? state) buildErrorResponse,
+  OidcAuthorizeResponse Function(String? state)? buildSuccessResponse,
+  http.Client? httpClient,
 }) async {
   final manager = _TestManager(
     discoveryDocument: _metadata(issSupported: issSupported),
@@ -86,13 +98,16 @@ Future<_TestManager> _buildManager({
       clientId: 'client-1',
     ),
     store: OidcMemoryStore(),
-    httpClient: MockClient(
-      (_) async => throw UnimplementedError('no HTTP calls expected'),
-    ),
+    httpClient:
+        httpClient ??
+        MockClient(
+          (_) async => throw UnimplementedError('no HTTP calls expected'),
+        ),
     settings: OidcUserManagerSettings(
       redirectUri: Uri.parse('com.example.app://cb'),
     ),
     buildErrorResponse: buildErrorResponse,
+    buildSuccessResponse: buildSuccessResponse,
   );
   await manager.init();
   return manager;
@@ -291,6 +306,51 @@ void main() {
           );
         },
       );
+    },
+  );
+
+  group(
+    'RFC 9207 iss check does not apply to token endpoint errors (#509)',
+    () {
+      Future<_TestManager> tokenErrorManager({
+        required bool issSupported,
+      }) => _buildManager(
+        issSupported: issSupported,
+        buildErrorResponse: (_) => throw StateError('unused'),
+        buildSuccessResponse: (state) => OidcAuthorizeResponse.fromJson({
+          'code': 'good-code',
+          'iss': _issuer.toString(),
+          'state': ?state,
+        }),
+        httpClient: MockClient(
+          (_) async => http.Response(
+            '{"error":"invalid_grant","error_description":"Code not valid"}',
+            400,
+            headers: {'content-type': 'application/json'},
+          ),
+        ),
+      );
+
+      for (final issSupported in [true, false]) {
+        test(
+          'token endpoint invalid_grant propagates unchanged '
+          '(iss advertised: $issSupported)',
+          () async {
+            final manager = await tokenErrorManager(issSupported: issSupported);
+            await expectLater(
+              manager.loginAuthorizationCodeFlow(),
+              throwsA(
+                predicate(
+                  (e) =>
+                      e is OidcException &&
+                      !e.toString().contains('mix-up') &&
+                      e.errorResponse?.error == 'invalid_grant',
+                ),
+              ),
+            );
+          },
+        );
+      }
     },
   );
 }
