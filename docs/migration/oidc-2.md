@@ -70,5 +70,5 @@ Copy the new page from the example project if you want the accurate messages. Th
 
 - `oidc_default_store` stores its non-secret values with `SharedPreferencesAsync`. On first run it copies its own keys from the legacy store, so existing data carries over. The `sharedPreferences` constructor parameter still works and is deprecated in favour of `sharedPreferencesAsync`.
 - The PKCE `code_verifier` is kept in the encrypted token namespace instead of the plaintext state namespace. A login that was already in flight during the upgrade still completes.
-- A refresh that fails emits `OidcTokenRefreshFailedEvent`, and a UserInfo 401 while resuming a session tries one refresh and then emits `OidcUserInfoFailedEvent`.
+- A refresh that fails emits `OidcTokenRefreshFailedEvent`, and a UserInfo 401 while resuming a session tries one refresh. If that doesn't recover the session, it emits `OidcUserInfoFailedEvent`.
 - When `expectedIssuer` is set, id_tokens are now checked against it, which pins the issuer for multi-tenant Microsoft Entra ID.

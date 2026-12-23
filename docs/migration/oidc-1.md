@@ -154,7 +154,7 @@ macOS no longer uses `flutter_appauth` either, and neither platform needs the `C
 
 `oidc_core`, `oidc_web_core` and `oidc` no longer depend on `rxdart`. The public API did not change: `userChanges()` still returns `Stream<OidcUser?>` and `currentUser` still works. If your own code imports `package:rxdart`, add it to your `pubspec.yaml`.
 
-Only code that subclasses `OidcUserManagerBase` notices more. The protected `userSubject` is now an `OidcValueStream<OidcUser?>`, so `userSubject.valueOrNull` becomes `userSubject.value`. `OidcValueStream` is not itself a `Stream`: code that listened to `userSubject` directly listens to `userSubject.stream`.
+Only code that subclasses `OidcUserManagerBase` notices more. The protected `userSubject` is now an `OidcValueStream<OidcUser?>`, so `userSubject.valueOrNull` becomes `userSubject.value`. `OidcValueStream` has its own `listen`, but it is not a `Stream`, so code that used `Stream` operators such as `.map` or `.where` on `userSubject` uses `userSubject.stream`.
 
 ## Other changes worth knowing
 
