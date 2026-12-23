@@ -1,5 +1,7 @@
 # oidc_darwin
 
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
+
 The iOS and macOS implementation of [`oidc`](https://pub.dev/packages/oidc). You normally depend on `oidc`, not on this package. It is endorsed, so Flutter adds it to your iOS and macOS builds automatically.
 
 It opens the authorization and end-session URLs in an [`ASWebAuthenticationSession`](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession) and returns the captured redirect to Dart. The OIDC logic (PKCE, `state`, `nonce`, response parsing) lives in `oidc_core`. One Swift source, one `Package.swift`, and one podspec serve both platforms, and both Swift Package Manager and CocoaPods work.
@@ -44,8 +46,8 @@ const OidcPlatformSpecificOptions(
 In this mode:
 
 - Use a loopback `redirect_uri` such as `http://127.0.0.1:0/callback` and register it with your OpenID Provider. Port `0` binds a free port at runtime and writes it into the request. Providers that follow RFC 8252 usually accept any port on a registered `127.0.0.1` redirect. A fixed port, such as `http://127.0.0.1:8080/callback`, binds exactly that port.
-- Use `127.0.0.1`, not `localhost`. The listener binds the IPv4 loopback address only.
-- A timeout from `flowTimeoutSeconds` surfaces as an `OidcException`.
+- Prefer `127.0.0.1` over `localhost`. RFC 8252 section 8.3 recommends the literal address because it does not depend on name resolution. A `localhost` redirect also works, because the listener serves both `127.0.0.1` and `::1`.
+- A timeout from `flowTimeoutSeconds` surfaces as an `OidcFlowTimeoutException`. A browser that can't be opened fails at once with an `OidcBrowserLaunchException` instead of waiting for the timeout.
 - A sandboxed app also needs the server entitlement, so it can accept the redirect, next to the client entitlement above:
 
 ```xml

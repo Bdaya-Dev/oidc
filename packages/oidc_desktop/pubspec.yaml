@@ -23,6 +23,8 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  http: ^1.5.0
+  jose_plus: ^1.0.1
   # Test helpers shared through the pub workspace; never published.
   oidc_test_support:
     path: ../oidc_test_support

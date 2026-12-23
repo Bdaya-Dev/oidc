@@ -245,6 +245,8 @@ The app still accepts the older bare-URL message, so an outdated page keeps work
 
 `redirect.html` is copied into your project, so `flutter pub upgrade` never updates it. After you upgrade `oidc`, copy the page again from the example so both sides speak the same version.
 
+If you use JARM (`response_mode=jwt` and its variants) with the `samePage` launch mode, you need a copy of the page that can read the `state` from the signed `response` JWT. An older copy finds no `state` in the URL and stores nothing, so the sign-in never completes. Popup and new-tab flows work with any copy.
+
 ### Troubleshooting
 
 If the tab stays blank, or your host or proxy shows a `502` or `504`, the `redirect_uri` isn't serving the page, and the app never hears back. Check that your host or reverse proxy serves `redirect.html` at the exact `redirect_uri` path in every environment. Meanwhile, the pending login stays unresolved; return to the app to cancel it, or let it time out, and retry once the page loads.
@@ -259,7 +261,8 @@ If the tab stays blank, or your host or proxy shows a `502` or `504`, the `redir
 
 Desktop sign-in opens the default browser and catches the redirect on a small HTTP server the app starts on the loopback interface ([RFC 8252 §7.3](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3)). There's nothing to configure in the project, but you do have to choose and register the redirect URI.
 
-Use the literal address `127.0.0.1`, not `localhost`; the listener binds IPv4 loopback only:
+Prefer the literal address `127.0.0.1` over `localhost` ([RFC 8252 §8.3](https://datatracker.ietf.org/doc/html/rfc8252#section-8.3)), because it does not depend on name resolution. A `localhost` redirect also works: the listener then serves both `127.0.0.1` and `::1`.
+
 
 ```dart
 redirectUri: Uri.parse('http://127.0.0.1:0/callback'),
