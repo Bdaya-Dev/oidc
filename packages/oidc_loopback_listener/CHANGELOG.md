@@ -1,3 +1,15 @@
+## 1.2.0
+
+ - **FIX**(oidc_loopback_listener): serve localhost redirects on both 127.0.0.1 and ::1 ([#534](https://github.com/Bdaya-Dev/oidc/issues/534)). ([5d06f9f7](https://github.com/Bdaya-Dev/oidc/commit/5d06f9f7ca4228fdc61558a4169128b6581a8ba8))
+ - **FIX**(oidc_loopback_listener): a redirect with a wrong or missing state goes to the sole waiting flow. ([7e3eef32](https://github.com/Bdaya-Dev/oidc/commit/7e3eef32277634d10ce1dccb09a30063ad3464f5))
+ - **FIX**(oidc_loopback_listener): the port is released before a settled flow returns; format and lint touch-ups. ([87fb9f7a](https://github.com/Bdaya-Dev/oidc/commit/87fb9f7a88cdf1dac99247d8a2f6fa2a92781023))
+ - **FIX**(oidc_loopback_listener): fail serverCompleter when the loopback bind fails. ([adcd1045](https://github.com/Bdaya-Dev/oidc/commit/adcd1045941e3bc20564ffc830b9c63bcbfce0f9))
+ - **FIX**(oidc_loopback_listener): queue flows that share a fixed loopback port. ([9858fd90](https://github.com/Bdaya-Dev/oidc/commit/9858fd90534d9b9e98e8c664282ab8bf84c80f22))
+ - **FEAT**(oidc_loopback_listener): a same-owner flow replaces the owner's earlier flow on port 0 too. ([d622b0a1](https://github.com/Bdaya-Dev/oidc/commit/d622b0a18e62b5689d56c73db79ba4c06f231eb0))
+ - **FEAT**(oidc_desktop,oidc_darwin,oidc_cli): flow timeout throws OidcFlowTimeoutException; loopback flows are owner-aware and cancellable. ([471ac283](https://github.com/Bdaya-Dev/oidc/commit/471ac28320e1ef5d2d2107aa450cc7336e835068))
+ - **FEAT**(oidc_loopback_listener): route redirects on a shared port by state. ([06d2d6c7](https://github.com/Bdaya-Dev/oidc/commit/06d2d6c719d678176d40bc9a3981194be7514d16))
+ - **DOCS**: rewrite library package READMEs and docs pages (batch F). ([9669b240](https://github.com/Bdaya-Dev/oidc/commit/9669b240a9429768e394964dd8e9b5f4845d81c9))
+
 ## 1.1.1
 
  - **FIX**(oidc_loopback_listener): never relay a POST; its body is the response. ([db4381a7](https://github.com/Bdaya-Dev/oidc/commit/db4381a70c2063ffacad25b49531ca894b8981f1))
