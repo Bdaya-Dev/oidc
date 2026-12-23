@@ -1,4 +1,6 @@
 // coverage:ignore-file
+import 'dart:async';
+
 import 'package:http/http.dart' as http;
 import 'package:oidc_core/oidc_core.dart';
 
@@ -304,4 +306,58 @@ class OidcFlowTimeoutException extends OidcException {
   String toString() =>
       'OidcFlowTimeoutException: $message'
       '${timeout == null ? '' : ' (after $timeout)'}';
+}
+
+/// Thrown when a request the manager sent got no complete response within
+/// [OidcUserManagerSettings.httpTimeout].
+///
+/// [method] and [uri] name the request. [internalException] is a
+/// [TimeoutException] with the same details, so code that logs or inspects
+/// the cause sees which endpoint stalled. The message and the cause show the
+/// URL without its query, fragment or user info, since a query can carry
+/// tokens; [uri] keeps the full URL. [kind] is
+/// [OidcTokenRefreshFailureKind.transient]: a timeout says nothing about
+/// whether the grant is still valid, so a retry can succeed.
+class OidcHttpTimeoutException extends OidcException {
+  /// Creates the exception for a [method] request to [uri] that exceeded
+  /// [timeout].
+  OidcHttpTimeoutException({
+    required this.method,
+    required this.uri,
+    required this.timeout,
+  }) : super(
+         'The $method request to ${_printable(uri)} got no complete response '
+         'within $timeout.',
+         internalException: TimeoutException(
+           '$method ${_printable(uri)} timed out',
+           timeout,
+         ),
+         kind: OidcTokenRefreshFailureKind.transient,
+       );
+
+  /// [url] with only scheme, host, port and path.
+  static String _printable(Uri url) => Uri(
+    scheme: url.scheme,
+    host: url.host,
+    port: url.hasPort ? url.port : null,
+    path: url.path,
+  ).toString();
+
+  /// The stable [code] of this exception.
+  static const String errorCode = 'http_timeout';
+
+  /// Always [errorCode].
+  String get code => errorCode;
+
+  /// The HTTP method of the request that timed out.
+  final String method;
+
+  /// The URL of the request that timed out.
+  final Uri uri;
+
+  /// The timeout that expired.
+  final Duration timeout;
+
+  @override
+  String toString() => 'OidcHttpTimeoutException: $message';
 }

@@ -194,6 +194,11 @@ Settings that control the behavior of the instance.
 
 - `Duration? Function(OidcTokenResponse tokenResponse)? getExpiresIn`: a function that overrides a token's `expires_in` value. It exists for testing; leave it alone otherwise.
 
+- `Duration? httpTimeout`: the longest the manager waits for one HTTP request, from sending it to the end of the response body. It covers every request the manager makes: discovery, JWKS, token, UserInfo, revocation, pushed authorization requests, dynamic client registration and the other back-channel calls. A request that takes longer is cancelled and fails with `OidcHttpTimeoutException`, which names the method and the URL. When a wrapping call fails because of it (for example `init()` failing to fetch the discovery document), that exception is the cause. The default is `null`, which means no timeout. See [httpClient](#httpclient) for how it works with your own client.
+
+    !!! Warning "Keep it generous"
+        A timeout only stops the manager waiting; the server may still have processed the request. If a refresh-token request times out after the server already rotated the refresh token, the manager keeps the old one, the next refresh fails with `invalid_grant`, and the user has to sign in again. Use tens of seconds, not a few.
+
 - `OidcSessionManagementSettings sessionManagementSettings`: contains settings for the session management spec:
     - `bool enabled`: (default false) whether to enable checking the session.
     - `Duration interval`: (default 5 seconds) how often to check the current user session.
@@ -334,6 +339,8 @@ These are [parameters that you send with the auth request](https://openid.net/sp
 We depend on [![package:http][http_image]][http_link], and you can provide your own http client which will let you intercept and modify request/response behavior. The manager sends all of its requests through it, including the JWKS fetches it makes to verify id_tokens, JARM responses and signed UserInfo responses.
 
 This is also where mutual-TLS gets its client certificate: pass the client from `OidcMtls.createHttpClient` (see [clientCredentials](#clientcredentials), item 6).
+
+If you set `settings.httpTimeout`, it applies to your client too. The manager sends each request as an abortable request and aborts it when the timeout hits. package:http's `IOClient` and `BrowserClient` support aborting and cancel the request. A client that doesn't support it may keep the request running after the manager has stopped waiting and thrown `OidcHttpTimeoutException`. The manager never closes your client.
 
 #### keyStore
 
