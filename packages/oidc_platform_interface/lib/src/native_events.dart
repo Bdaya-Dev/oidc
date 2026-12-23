@@ -175,7 +175,7 @@ sealed class OidcNativeBrowserEvent extends OidcEvent {
             flowId: flowId,
             ownerId: ownerId,
             code: e.code,
-            details: e.details,
+            details: Map.unmodifiable(e.details),
           ),
       };
 
@@ -246,7 +246,7 @@ sealed class OidcNativeBrowserEvent extends OidcEvent {
         // could not apply. They surface as warnings, not as new event
         // subtypes, so an exhaustive `switch` over OidcNativeBrowserEvent in
         // app code keeps compiling. The native type is the warning code and
-        // its payload (`option`, or `key`/`type`) is in `details`.
+        // its payload (`option`, or `key`/`valueType`) is in `details`.
         return OidcBrowserNativeWarningEvent(
           at: at,
           flowId: flowId,
@@ -374,16 +374,20 @@ final class OidcBrowserNativeWarningEvent extends OidcNativeBrowserEvent {
   /// The native payload of the warning beyond `type`, `flowId` and
   /// `timestampMs`, for example `{'option': 'showTitle'}`. Empty when the
   /// platform sent nothing more.
+  ///
+  /// Events parsed from native maps, and their [withOwner] copies, hold an
+  /// unmodifiable map. Code that constructs the event directly should pass an
+  /// unmodifiable map too.
   final Map<String, Object?> details;
 }
 
-Map<String, Object?> _details(Map<Object?, Object?> map) => {
+Map<String, Object?> _details(Map<Object?, Object?> map) => Map.unmodifiable({
       for (final entry in map.entries)
         if (entry.key is String &&
             !_envelopeKeys.contains(entry.key) &&
             !(entry.key == 'code' && map['type'] == 'warning'))
           entry.key! as String: entry.value,
-    };
+    });
 
 const _envelopeKeys = {'type', 'flowId', 'timestampMs'};
 

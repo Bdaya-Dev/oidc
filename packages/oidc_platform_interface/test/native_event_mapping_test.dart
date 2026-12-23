@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
+final _epoch = DateTime.fromMillisecondsSinceEpoch(0);
+
 void main() {
   group('Android events that report an ignored option', () {
     test('optionIgnoredOnAuthTab is a warning carrying the option name', () {
@@ -38,6 +40,41 @@ void main() {
           .withOwner('owner-1') as OidcBrowserNativeWarningEvent;
       expect(w.ownerId, 'owner-1');
       expect(w.details, {'option': 'shareState'});
+    });
+
+    test('details cannot be mutated, and a withOwner copy equals it', () {
+      final w = OidcNativeBrowserEvent.fromMap(const {
+        'type': 'optionIgnoredOnAuthTab',
+        'option': 'shareState',
+      })! as OidcBrowserNativeWarningEvent;
+      expect(() => w.details['option'] = 'x', throwsUnsupportedError);
+      expect(() => w.details['new'] = 'x', throwsUnsupportedError);
+      final copy = w.withOwner('o') as OidcBrowserNativeWarningEvent;
+      expect(copy.details, equals(w.details));
+      expect(() => copy.details['option'] = 'x', throwsUnsupportedError);
+      expect(w.details, {'option': 'shareState'});
+    });
+
+    test('a withOwner copy is independent of a mutable source map', () {
+      final source = <String, Object?>{'option': 'shareState'};
+      final original = OidcBrowserNativeWarningEvent(
+        at: DateTime(2026),
+        code: 'optionIgnoredOnAuthTab',
+        details: source,
+      );
+      final copy = original.withOwner('o') as OidcBrowserNativeWarningEvent;
+      source['option'] = 'changed';
+      expect(copy.details, {'option': 'shareState'});
+      expect(() => copy.details['x'] = 1, throwsUnsupportedError);
+    });
+
+    test('the default details is empty and unmodifiable', () {
+      final e = OidcBrowserNativeWarningEvent(
+        at: _epoch,
+        code: 'c',
+      );
+      expect(e.details, isEmpty);
+      expect(() => e.details['x'] = 1, throwsUnsupportedError);
     });
 
     test('a plain warning keeps its extra payload too', () {

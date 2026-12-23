@@ -182,10 +182,11 @@ class OidcPlugin :
     private fun emit(type: String, extra: Map<String, Any?> = emptyMap()) {
         val sink = eventSink ?: return
         val event = HashMap<String, Any?>()
+        event.putAll(extra)
+        // The envelope goes last, so no payload key can overwrite it.
         event["type"] = type
         event["flowId"] = flowId
         event["timestampMs"] = System.currentTimeMillis()
-        event.putAll(extra)
         mainHandler.post { sink.success(event) }
     }
 
