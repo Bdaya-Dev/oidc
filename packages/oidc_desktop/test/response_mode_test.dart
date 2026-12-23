@@ -62,7 +62,8 @@ void main() {
       );
     });
 
-    test('JARM modes: fragment.jwt, and jwt on a non-code type, use the '
+    test(
+        'JARM modes: fragment.jwt, and jwt on a non-code type, use the '
         'fragment', () {
       // JARM section 2.3.4: `jwt` means the type's default encoding, which is
       // `fragment.jwt` for every type except `code` (and `none`). Missing
