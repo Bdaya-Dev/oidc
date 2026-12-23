@@ -1048,31 +1048,44 @@ jobs:
           # kernels build every outgoing vsock packet in one linear buffer: a
           # 64 KiB payload needs a 128 KiB (order-5) kmalloc on API 35's 6.6
           # kernel and a 64 KiB (order-4) one on API 33's 5.15. When guest memory
-          # is fragmented that allocation fails without a log line, adbd's write
-          # fails, adbd shuts the transport down, and the host sees "device
-          # offline", then "device 'emulator-5554' not found" and a dead test
-          # orchestrator. A kretprobe on virtio_transport_alloc_skb caught it
-          # returning NULL in adbd's write thread 8 ms before adbd's SHUTDOWN
+          # is fragmented that allocation fails (silently on 6.6, whose first try
+          # is __GFP_NOWARN; 5.15 would log a page allocation failure in dmesg),
+          # adbd's write fails, adbd shuts the transport down, and the host sees
+          # "device offline", then "device 'emulator-5554' not found" and a dead
+          # test orchestrator. A kretprobe on virtio_transport_alloc_skb caught
+          # it returning NULL in adbd's write thread 8 ms before adbd's SHUTDOWN
           # (run 51154501195). The big guest-to-host writes are mostly the
           # coverage report, which is why coverage made the drop frequent.
           # Upstream Linux has since moved large vsock packets to paged buffers
           # (Will Deacon's 2025 vsock series); until the system images carry
           # that, proactive compaction and a bigger free reserve keep those
           # blocks available.
+          # Polled by wall clock, like the wait after `adb root` above: adbd may
+          # still be restarting. Output goes to files, not a pipe, so a hung adb
+          # child that outlives `timeout` cannot hold the read open.
+          tune_out="$RUNNER_TEMP/guest-vm-tune.txt"
+          tune_err="$RUNNER_TEMP/guest-vm-tune.err"
+          : > "$tune_err"
           tuned=""
-          for _ in $(seq 1 30); do
-            tuned="$(timeout -k 2 20 adb -s "$EMU_ID" shell 'echo 100 > /proc/sys/vm/compaction_proactiveness && echo 131072 > /proc/sys/vm/min_free_kbytes && echo 1 > /proc/sys/vm/compact_memory && cat /proc/sys/vm/compaction_proactiveness /proc/sys/vm/min_free_kbytes' 2>/dev/null < /dev/null | tr -d '\r' | tr '\n' ' ' || true)"
-            if [ "$tuned" = "100 131072 " ]; then
-              break
+          deadline=$((SECONDS + 90))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            : > "$tune_out"
+            if timeout -k 2 20 adb -s "$EMU_ID" shell 'echo 100 > /proc/sys/vm/compaction_proactiveness && echo 131072 > /proc/sys/vm/min_free_kbytes && echo 1 > /proc/sys/vm/compact_memory && cat /proc/sys/vm/compaction_proactiveness /proc/sys/vm/min_free_kbytes' > "$tune_out" 2> "$tune_err" < /dev/null; then
+              tuned="$(tr -d '\r' < "$tune_out" | tr '\n' ' ')"
+              if [ "$tuned" = "100 131072 " ]; then
+                break
+              fi
             fi
             sleep 2
           done
           if [ "$tuned" != "100 131072 " ]; then
-            echo "::error::could not tune guest memory compaction (got '$tuned'); the adb transport would drop under fragmentation"
+            echo "::error::could not tune guest memory compaction within 90s (read back '$tuned', last adb stderr: '$(tr '\n' ' ' < "$tune_err")'); the adb transport would drop under fragmentation"
             exit 1
           fi
           echo "guest vm: compaction_proactiveness=100 min_free_kbytes=131072"
-          timeout -k 2 10 adb -s "$EMU_ID" shell 'uname -r; cat /proc/buddyinfo' < /dev/null || true
+          if ! timeout -k 2 10 adb -s "$EMU_ID" shell 'uname -r; cat /proc/buddyinfo' < /dev/null; then
+            echo "::warning::could not read the guest kernel version and buddyinfo (diagnostic only)"
+          fi
           # Runs every patrol_test/*_test.dart (conformance + e2e + offline) on
           # the emulator and collects Dart coverage via the VM service.
           # --verbose: patrol forwards NO test stdout without it, so neither the
@@ -1107,6 +1120,19 @@ jobs:
           PATROL_RC=${PIPESTATUS[0]}
           adb -s "$EMU_ID" logcat -d -v threadtime > logcat-android.txt
           set -e
+          # The guest tuning above must still be in place when the tests end.
+          # If the device is gone the read fails; that is reported, and the
+          # patrol status below already fails the run.
+          if timeout -k 2 10 adb -s "$EMU_ID" shell 'cat /proc/sys/vm/compaction_proactiveness /proc/sys/vm/min_free_kbytes' > "$tune_out" 2> "$tune_err" < /dev/null; then
+            held="$(tr -d '\r' < "$tune_out" | tr '\n' ' ')"
+            if [ "$held" != "100 131072 " ]; then
+              echo "::error::guest memory tuning did not hold through the tests (read back '$held')"
+              exit 1
+            fi
+            echo "guest vm tuning held through the tests: $held"
+          else
+            echo "::warning::could not re-read the guest memory tuning after the tests: '$(tr '\n' ' ' < "$tune_err")'"
+          fi
           echo "patrol exit status: $PATROL_RC"
           if [ "$PATROL_RC" -ne 0 ]; then
             echo "--- Dart/app side of the failure (logcat: flutter tag, crashes) ---"
