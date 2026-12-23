@@ -1,7 +1,6 @@
 import 'package:json_annotation/json_annotation.dart';
 import 'package:oidc_core/oidc_core.dart';
 
-
 part 'req.g.dart';
 
 /// A class that describes an /authorize request.
