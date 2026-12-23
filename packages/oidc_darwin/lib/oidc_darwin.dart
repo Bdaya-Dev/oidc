@@ -310,6 +310,10 @@ class OidcDarwin extends OidcPlatform {
       successfulPageResponse: appleOptions.successfulPageResponse,
       methodMismatchResponse: appleOptions.methodMismatchResponse,
       notFoundResponse: appleOptions.notFoundResponse,
+      // A fragment never reaches the loopback server (the browser strips it),
+      // so hybrid and implicit responses need the listener's relay. Only those
+      // flows pay for it; a code flow answers on the first request.
+      captureFragment: responseArrivesInFragment(requestParameters),
       // Route redirects sharing a fixed port by the flow's own `state`.
       state: requestParameters['state']?.toString(),
       // A retry from the same manager replaces its own abandoned flow, on a
@@ -388,6 +392,36 @@ class OidcDarwin extends OidcPlatform {
       }
     }
     return responseUri;
+  }
+
+  /// Whether the authorization response for [requestParameters] arrives in the
+  /// URI fragment rather than the query string.
+  ///
+  /// OAuth 2.0 Multiple Response Type Encoding Practices, section 2: `code`
+  /// alone defaults to the query encoding; every other response type defaults
+  /// to the fragment encoding. An explicit `response_mode` overrides that
+  /// default. Same rule as `oidc_desktop`'s loopback flow.
+  @visibleForTesting
+  static bool responseArrivesInFragment(
+    Map<String, dynamic> requestParameters,
+  ) {
+    final mode = requestParameters[OidcConstants_AuthParameters.responseMode];
+    if (mode is String && mode.isNotEmpty) {
+      return mode == OidcConstants_AuthorizeRequest_ResponseMode.fragment;
+    }
+    final rawType =
+        requestParameters[OidcConstants_AuthParameters.responseType];
+    final types = switch (rawType) {
+      final String s => s.split(RegExp(r'\s+')),
+      final List<dynamic> l => l.map((e) => e.toString()),
+      _ => const <String>[],
+    }.where((e) => e.isNotEmpty).toSet();
+    if (types.isEmpty) {
+      return false;
+    }
+    // `code` alone -> query. `none` alone -> nothing to capture either way.
+    return !(types.length == 1 &&
+        (types.contains('code') || types.contains('none')));
   }
 
   /// Opens [uri] for the loopback flow.

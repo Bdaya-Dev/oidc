@@ -8,6 +8,8 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:oidc/oidc.dart';
 
+import 'browser.dart';
+
 /// Variant dimensions a plan's modules require to be stated outright.
 ///
 /// The suite defaults some dimensions and demands others, and which is which
@@ -1266,27 +1268,31 @@ enum LogoutStateOutcome {
 }
 
 /// The expected [LogoutStateOutcome] of [moduleName] on [platform] (the value
-/// of `getPlatformName()`).
+/// of `getPlatformName()`) with [browser] (this run's [conformanceBrowser] by
+/// default).
 ///
-/// Linux and windows have exactly one flow waiting in these modules, so the
-/// loopback listener hands it the unmatched response; the web cannot attribute
-/// a redirect to the waiting popup. Other platforms do not run the logout
-/// plans with a host-less redirect, so they stay unconstrained.
+/// Linux, windows and macOS in the loopback mode have exactly one flow waiting
+/// in these modules, so the loopback listener hands it the unmatched response;
+/// the web cannot attribute a redirect to the waiting popup. Other platforms do
+/// not run the logout plans with a host-less redirect, so they stay
+/// unconstrained.
 LogoutStateOutcome expectedLogoutStateOutcome(
   String moduleName, {
   required String platform,
+  ConformanceBrowser? browser,
 }) {
   final otherState = moduleName.endsWith('-other-state');
   final noState = moduleName.endsWith('-no-state');
   if (!otherState && !noState) {
     return LogoutStateOutcome.unconstrained;
   }
-  return switch (platform) {
-    'Web' => LogoutStateOutcome.timeout,
-    'linux' || 'windows' =>
-      otherState
-          ? LogoutStateOutcome.stateMismatch
-          : LogoutStateOutcome.returnsAtOnce,
-    _ => LogoutStateOutcome.unconstrained,
-  };
+  if (platform == 'Web') {
+    return LogoutStateOutcome.timeout;
+  }
+  if (usesLoopbackRedirect(platform, browser: browser ?? conformanceBrowser)) {
+    return otherState
+        ? LogoutStateOutcome.stateMismatch
+        : LogoutStateOutcome.returnsAtOnce;
+  }
+  return LogoutStateOutcome.unconstrained;
 }
