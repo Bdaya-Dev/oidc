@@ -77,19 +77,12 @@ class OidcState {
   ///
   String toStorageString() => jsonEncode(toJson());
 
-  /// How old a stored state must be before it counts as abandoned. The stale
-  /// sweep ([clearStaleState]) and the init-time redirect read both use it.
-  static const Duration staleAge = Duration(days: 1);
-
-  /// Whether this state was created more than [age] ago.
-  bool isOlderThan(Duration age) =>
-      createdAt.isBefore(clock.now().toUtc().subtract(age));
-
   ///
   static Future<void> clearStaleState({
     required OidcStore store,
     required Duration age,
   }) async {
+    final cutoff = clock.now().toUtc().subtract(age);
     final keys = await store.getAllKeys(OidcStoreNamespace.state);
     final pending = <Future<void>>[];
     for (final key in keys) {
@@ -98,7 +91,7 @@ class OidcState {
       if (item != null) {
         try {
           final state = OidcState.fromStorageString(item);
-          if (state.isOlderThan(age)) {
+          if (state.createdAt.isBefore(cutoff)) {
             remove = true;
           }
         } on Object {

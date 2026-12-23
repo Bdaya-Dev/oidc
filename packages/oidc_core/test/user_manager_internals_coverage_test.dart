@@ -965,6 +965,144 @@ void main() {
     );
   });
 
+  group('loadStateResult (corrupt stored state)', () {
+    test(
+      'an unparseable stored state is dropped without logging its value, and '
+      'the valid pending result after it is still processed',
+      () async {
+        final store = _SlowRemoveStore();
+        await store.init();
+        String? validState;
+        final client = MockClient((req) async => http.Response('{}', 404));
+        OidcUserManagerSettings settings() => OidcUserManagerSettings(
+          redirectUri: Uri.parse('com.example.app://cb'),
+          userInfoSettings: const OidcUserInfoSettings(
+            sendUserInfoRequest: false,
+          ),
+        );
+        final first = _make(
+          client: client,
+          store: store,
+          settings: settings(),
+          onAuthorize: (request) async {
+            validState = request.state;
+            await store.setStateResponseData(
+              state: request.state!,
+              stateData: Uri.parse('com.example.app://cb')
+                  .replace(
+                    queryParameters: {
+                      'error': 'temporarily_unavailable',
+                      'state': request.state,
+                      'iss': _issuer,
+                    },
+                  )
+                  .toString(),
+            );
+            return null;
+          },
+        );
+        await first.init();
+        await first.loginAuthorizationCodeFlow();
+        await first.dispose();
+        // Re-insert the valid state behind the corrupt one, so the read loop
+        // meets the corrupt entry first.
+        final validData = await store.getStateData(validState!);
+        final validResponse = await store.getStateResponseData(validState!);
+        await store.setStateData(state: validState!, stateData: null);
+        await store.setStateResponseData(state: validState!, stateData: null);
+        await store.setStateData(
+          state: 'corrupt',
+          stateData: 'SECRET-not-json',
+        );
+        await store.setStateResponseData(
+          state: 'corrupt',
+          stateData: 'com.example.app://cb?code=SECRET-code',
+        );
+        await store.setStateCodeVerifier(
+          state: 'corrupt',
+          codeVerifier: 'SECRET-verifier',
+        );
+        await store.setStateData(state: validState!, stateData: validData);
+        await store.setStateResponseData(
+          state: validState!,
+          stateData: validResponse,
+        );
+
+        final records = <LogRecord>[];
+        final previous = Logger.root.level;
+        Logger.root.level = Level.ALL;
+        final sub = Logger.root.onRecord.listen(records.add);
+        addTearDown(() async {
+          await sub.cancel();
+          Logger.root.level = previous;
+        });
+
+        final second = _make(
+          client: client,
+          store: store,
+          settings: settings(),
+        );
+        // The corrupt state is skipped; the valid error redirect behind it
+        // is still reported.
+        await expectLater(
+          second.init(),
+          throwsA(
+            isA<OidcException>().having(
+              (e) => e.errorResponse?.error,
+              'error',
+              'temporarily_unavailable',
+            ),
+          ),
+        );
+        await second.dispose();
+
+        expect(await store.getStateData('corrupt'), isNull);
+        expect(await store.getStateResponseData('corrupt'), isNull);
+        expect(await store.getStateCodeVerifier('corrupt'), isNull);
+        expect(await store.getStateData(validState!), isNull);
+        expect(
+          records.any((r) => r.level >= Level.WARNING),
+          isTrue,
+          reason: 'the corrupt state is logged as a warning',
+        );
+        expect(
+          records.map((r) => '${r.message} ${r.error}').join('\n'),
+          isNot(contains('SECRET')),
+        );
+      },
+    );
+
+    test('a corrupt state does not abort the stale sweep', () async {
+      final store = OidcMemoryStore();
+      await store.init();
+      await store.setStateData(state: 'corrupt', stateData: 'not-json');
+      final old = OidcAuthorizeState(
+        createdAt: clock.now().subtract(const Duration(days: 3)),
+        redirectUri: Uri.parse('com.example.app://cb'),
+        codeChallenge: 'c',
+        originalUri: null,
+        nonce: 'n',
+        clientId: 'client-1',
+        extraTokenParams: const {},
+        extraTokenHeaders: const {},
+        options: const {},
+      );
+      await store.setStateData(
+        state: 'old',
+        stateData: old.toStorageString(),
+      );
+      final manager = _make(
+        client: MockClient((req) async => http.Response('{}', 404)),
+        store: store,
+      );
+      await manager.init();
+      await manager.staleStateSweep;
+      expect(await store.getStateData('corrupt'), isNull);
+      expect(await store.getStateData('old'), isNull);
+      await manager.dispose();
+    });
+  });
+
   group('loadStateResult cleanup failures (#507 follow-ups)', () {
     test(
       'a failing cleanup delete keeps the original error and leaves the '

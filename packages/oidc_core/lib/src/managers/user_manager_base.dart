@@ -5923,11 +5923,27 @@ abstract class OidcUserManagerBase {
         continue;
       }
 
-      final stateData = OidcState.fromStorageString(stateDataRaw);
+      final OidcState stateData;
+      try {
+        stateData = OidcState.fromStorageString(stateDataRaw);
+      } on Object catch (e, st) {
+        // An unreadable state can never complete a flow, and one bad entry
+        // must not stop init() or hide the valid results behind it. The raw
+        // value is not logged: it may hold secrets.
+        logger.warning(
+          'Dropping an unreadable stored state ${entry.key}.',
+          e.runtimeType,
+          st,
+        );
+        await _removeStoredState(entry.key);
+        continue;
+      }
       if (stateData.managerId != id) {
         continue; // this state is not for this manager.
       }
-      if (stateData.isOlderThan(OidcState.staleAge)) {
+      if (stateData.createdAt.isBefore(
+        clock.now().toUtc().subtract(_staleStateAge),
+      )) {
         // Abandoned flow: the background stale sweep would remove it, but it
         // may not have finished (or may have lost the race) by the time init()
         // reads here, and an old error redirect must not make init() throw.
@@ -6105,11 +6121,15 @@ abstract class OidcUserManagerBase {
   @visibleForTesting
   Future<void>? staleStateSweep;
 
+  /// How old a stored state must be before it counts as abandoned. The sweep
+  /// and [loadStateResult] share it.
+  static const _staleStateAge = Duration(days: 1);
+
   Future<void> _sweepStaleStates() async {
     try {
       await OidcState.clearStaleState(
         store: store,
-        age: OidcState.staleAge,
+        age: _staleStateAge,
       );
     } on Object catch (e, st) {
       logger.warning('Failed to clear stale authorization state.', e, st);
