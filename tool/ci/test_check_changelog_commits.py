@@ -79,6 +79,24 @@ class CheckCommitTest(unittest.TestCase):
         self.assertIsNone(check("fix(oidc_core): bump a dependency", "packages/oidc_core/pubspec.yaml"))
         self.assertIsNone(check("fix(oidc_core): broken link", "packages/oidc_core/README.md"))
 
+    def test_web_redirect_page_ships(self):
+        # Apps copy example/web/redirect.html; a fix there is user-facing.
+        self.assertIsNone(
+            check(
+                "fix(oidc_web_core,oidc): redirect.html prefers a JARM JWT's state",
+                "packages/oidc/example/web/redirect.html",
+                "packages/oidc_core/test/jarm_redirect_html_test.dart",
+            )
+        )
+
+    def test_pub_dev_example_file_ships(self):
+        self.assertIsNone(check("fix(oidc_core): correct the example", "packages/oidc_core/example/main.dart"))
+        self.assertIsNone(check("fix(oidc_core): correct the example", "packages/oidc_core/example/oidc_core_example.dart"))
+
+    def test_other_example_files_do_not_ship(self):
+        self.assertIsNotNone(check("fix(oidc): conformance page", "packages/oidc/example/lib/pages/conformance.dart"))
+        self.assertIsNotNone(check("fix(oidc): web shell", "packages/oidc/example/web/index.html"))
+
     def test_nested_package_counts_for_its_parent(self):
         p = check("fix(ci): example only", "packages/oidc/example/lib/main.dart")
         self.assertEqual(p.packages, ["oidc"])
@@ -124,13 +142,119 @@ class EndToEndTest(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", message)
 
-    def run_script(self):
+    def run_script(self, *extra):
         return subprocess.run(
-            [sys.executable, os.path.join(HERE, "check_changelog_commits.py"), "main", "HEAD"],
+            [sys.executable, os.path.join(HERE, "check_changelog_commits.py"), "main", "HEAD", *extra],
             cwd=self.root,
             capture_output=True,
             text=True,
         )
+
+    def test_title_mode_only_warns_about_commits(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
+        self.commit("fix(oidc_core): flaky test")
+        result = self.run_script("--title", "test(oidc_core): deflake a test")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("::warning", result.stdout)
+        self.assertNotIn("::error", result.stdout)
+
+    def test_title_mode_fails_a_bad_title(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
+        self.commit("test(oidc_core): cover a case")
+        result = self.run_script("--title", "fix(oidc_core): deflake a test")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error title=PR title", result.stdout)
+
+    def test_title_is_checked_against_the_whole_diff(self):
+        # One commit touches lib/, so a fix title is right for the PR as a whole.
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
+        self.commit("test(oidc_core): cover a case")
+        self.write("packages/oidc_core/lib/a.dart", "void a() {}\n")
+        self.commit("fix(oidc_core): a real fix")
+        result = self.run_script("--title", "fix(oidc_core): a real fix")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_title_mode_writes_a_step_summary(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/lib/a.dart", "void a() {}\n")
+        self.commit("fix(oidc_core): a real fix")
+        summary = os.path.join(self.root, "summary.md")
+        result = subprocess.run(
+            [sys.executable, os.path.join(HERE, "check_changelog_commits.py"), "main", "HEAD",
+             "--title", "fix(oidc_core): a real fix"],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "GITHUB_STEP_SUMMARY": summary},
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with open(summary) as f:
+            self.assertIn("PR title: passes", f.read())
+
+    def test_single_commit_warning_explains_the_squash_subject(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
+        self.commit("fix(oidc_core): flaky test")
+        result = self.run_script("--title", "test(oidc_core): deflake a test")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("replace the suggested subject with the PR title", result.stdout)
+
+    def test_multi_commit_warning_points_at_squash_merge(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
+        self.commit("fix(oidc_core): flaky test")
+        self.write("packages/oidc_core/test/b_test.dart", "void main() {}\n")
+        self.commit("test(oidc_core): another case")
+        result = self.run_script("--title", "test(oidc_core): deflake tests")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("A squash merge uses the PR title instead", result.stdout)
+        self.assertNotIn("rebase", result.stdout)
+        self.assertNotIn("force", result.stdout)
+
+    def test_merge_from_main_is_not_checked(self):
+        # main gains a bad commit after the branch starts; the branch merges main.
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/lib/a.dart", "void a() {}\n")
+        self.commit("fix(oidc_core): a real fix")
+        self.git("checkout", "-q", "main")
+        self.write("packages/oidc_core/test/m_test.dart", "void main() {}\n")
+        self.commit("fix(oidc_core): flaky test on main")
+        self.git("checkout", "-q", "topic")
+        self.git("merge", "-q", "--no-edit", "main")
+        result = self.run_script("--title", "fix(oidc_core): a real fix")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("flaky test on main", result.stdout)
+        self.assertIn("Checked 1 commit(s)", result.stdout)
+
+    def test_title_ignores_files_merged_in_from_main(self):
+        # The PR only adds a test, so a fix title fails even though main's merged
+        # commit changed lib/.
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
+        self.commit("test(oidc_core): cover a case")
+        self.git("checkout", "-q", "main")
+        self.write("packages/oidc_core/lib/m.dart", "void m() {}\n")
+        self.commit("fix(oidc_core): on main")
+        self.git("checkout", "-q", "topic")
+        self.git("merge", "-q", "--no-edit", "main")
+        result = self.run_script("--title", "fix(oidc_core): cover a case")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_non_ascii_path_is_matched(self):
+        # Without -z, git prints this path quoted and octal-escaped, and it would
+        # never match the package folder.
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/test/café_test.dart", "void main() {}\n")
+        self.commit("fix(oidc_core): flaky test")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("touches oidc_core", result.stdout)
+
+    def test_missing_title_value_exits_2(self):
+        self.assertEqual(self.run_script("--title").returncode, 2)
 
     def test_flags_a_test_only_fix_on_a_branch(self):
         self.git("checkout", "-q", "-b", "topic")

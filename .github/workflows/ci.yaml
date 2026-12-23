@@ -9,11 +9,12 @@ jobs:
   build:
     uses: VeryGoodOpenSource/very_good_workflows/.github/workflows/semantic_pull_request.yml@v1
 
-  # melos writes package CHANGELOGs from the individual commits of a merged
-  # PR, and lists every feat/fix/perf/refactor/revert/docs commit that
-  # touches a package folder. This fails a PR whose commits would put CI,
-  # test or example-only work into a CHANGELOG (see CONTRIBUTING.md,
-  # "Commits and changelogs").
+  # melos writes package CHANGELOGs from commit subjects and lists every
+  # feat/fix/perf/refactor/revert/docs subject that touches a package
+  # folder. This fails a PR whose title (the squash-merge subject) would put
+  # CI, test or example-only work into a CHANGELOG, and warns, without
+  # failing, about branch commits that would do so if the PR is merged with
+  # a merge commit. See CONTRIBUTING.md, "Commits and changelogs".
   changelog-commits:
     name: Commit types match what ships
     runs-on: ubuntu-latest
@@ -27,11 +28,12 @@ jobs:
           persist-credentials: false
       - name: Self-test the checker
         run: python3 -m unittest tool/ci/test_check_changelog_commits.py
-      - name: Check this PR's commits
+      - name: Check the PR title and commits
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 tool/ci/check_changelog_commits.py "$BASE_SHA" "$HEAD_SHA"
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: python3 tool/ci/check_changelog_commits.py "$BASE_SHA" "$HEAD_SHA" --title "$PR_TITLE"
   # spellcheck:
   #   runs-on: 'ubuntu-latest'
   #   steps:
