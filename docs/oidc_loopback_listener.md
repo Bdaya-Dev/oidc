@@ -32,6 +32,8 @@ final responseUri = await responseFuture; // path and query, no host
 
 `listenForSingleResponse` answers the first request that matches `path`, shows the user a "Please return to the app" page (it redirects to google.com after 10 seconds; override it with `successfulPageResponse`), closes the socket, and returns the request URI. Requests with another path get a 404 and requests with a method other than `GET` or `POST` get a 405, and neither ends the wait. `POST` is accepted for `response_mode=form_post`. When you set `timeout`, a `TimeoutException` is thrown if nothing arrives in time, and the socket is always released.
 
+The browser loads these pages at a URL that holds the authorization response, so every response is sent with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. That covers your own `successfulPageResponse` too: whatever it loads or links to gets no Referer, so the code or tokens in the URL don't leak to another site.
+
 ## Options
 
 | Option | Default | What it does |
@@ -45,7 +47,7 @@ final responseUri = await responseFuture; // path and query, no host
 
 ### Fragment responses
 
-The `id_token` and `code id_token` response types use `response_mode=fragment` by default. A browser never sends the fragment to a server, so a plain listener would receive an empty query. With `captureFragment: true`, the listener answers the first request with a page that moves the fragment into the query string and requests again, and it completes on that second request. It costs one extra round trip and only works when the client is a real browser running JavaScript.
+The `id_token` and `code id_token` response types use `response_mode=fragment` by default. A browser never sends the fragment to a server, so a plain listener would receive an empty query. With `captureFragment: true`, the listener answers the first request with a page that reads the fragment and sends it back to the same path in a form POST, and it completes on that second request. For implicit and hybrid flows the fragment holds the tokens, so the page never copies it into another URL: it removes it from the address bar and posts it in the request body. It costs one extra round trip and only works when the client is a real browser running JavaScript.
 
 [package_link]: https://pub.dev/packages/oidc_loopback_listener
 [package_image]: https://img.shields.io/badge/package-oidc__loopback__listener-0175C2?logo=dart&logoColor=white

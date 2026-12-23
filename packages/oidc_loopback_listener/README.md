@@ -47,7 +47,9 @@ Future<void> main() async {
 
 `listenForSingleResponse` answers one matching `GET` (or `POST`, for `response_mode=form_post`) request, closes the socket, and returns the request URI. If you set `timeout`, it throws a `TimeoutException` when nothing arrives in time.
 
-Set `captureFragment: true` if you use `response_mode=fragment`, which is the default for the `id_token` and `code id_token` response types. Browsers never send the fragment to a server, so the listener serves a short page that moves it into the query string and requests again. This only works when the client is a real browser.
+Set `captureFragment: true` if you use `response_mode=fragment`, which is the default for the `id_token` and `code id_token` response types. Browsers never send the fragment to a server, so the listener serves a short page that sends it back in a form POST. It never copies the fragment, which holds the tokens, into another URL. This only works when the client is a real browser.
+
+Every page the listener serves is sent with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, because the browser loads it at a URL that holds the authorization response.
 
 You can also set the pages shown to the user with `successfulPageResponse`, `notFoundResponse` and `methodMismatchResponse`.
 
