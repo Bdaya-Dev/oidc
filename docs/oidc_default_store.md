@@ -33,9 +33,28 @@ final store = OidcDefaultStore(
 Constructor options:
 
 - `secureStorageInstance`: the `FlutterSecureStorage` used for tokens.
-- `sharedPreferencesAsync`: share a `SharedPreferencesAsync` with the rest of your app. By default the store creates one and migrates its own keys once from the legacy `SharedPreferences`. The `sharedPreferences` parameter is deprecated.
+- `sharedPreferencesAsync`: share a `SharedPreferencesAsync` with the rest of your app. By default the store creates one and migrates its own keys once from the legacy `SharedPreferences`.
 - `storagePrefix`: prefix for every key, `oidc` by default.
 - `webSessionManagementLocation`: where the `session` namespace lives on web, `sessionStorage` by default.
+
+### Migrating from 2.x
+
+The `sharedPreferences` parameter, which took the legacy synchronous `SharedPreferences`, is gone. Remove the argument, or
+pass a `SharedPreferencesAsync` as `sharedPreferencesAsync` if the rest of your app shares one:
+
+```dart
+// before
+OidcDefaultStore(sharedPreferences: await SharedPreferences.getInstance());
+// after
+OidcDefaultStore();
+// or
+OidcDefaultStore(sharedPreferencesAsync: SharedPreferencesAsync());
+```
+
+Signed-in users stay signed in. Without `sharedPreferencesAsync`, the first `init()` copies this store's keys (the ones under
+`storagePrefix`) from the legacy `SharedPreferences` into `SharedPreferencesAsync`, which is where the removed parameter had
+written them. If you pass your own `SharedPreferencesAsync`, the store doesn't migrate anything, so copy the keys yourself
+first.
 
 Platform setup for `flutter_secure_storage` is in the [getting started guide](oidc-getting-started.md). For a store that doesn't need Flutter, see [OidcWebStore](oidc_web_store.md) (web) and [OidcMemoryStore](oidc_memory_store.md) (tests and CLIs).
 
