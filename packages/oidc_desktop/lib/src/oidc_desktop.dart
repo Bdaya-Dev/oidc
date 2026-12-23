@@ -181,6 +181,24 @@ mixin OidcDesktop on OidcPlatform {
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
   ) async {
+    // Parsed here without a key store, so a JARM response is refused; the user
+    // manager calls getAuthorizationRedirect and verifies it instead.
+    final redirect = await getAuthorizationRedirect(
+      metadata,
+      request,
+      options,
+      preparationResult,
+    );
+    return redirect?.resolve();
+  }
+
+  @override
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async {
     final authEndpoint = metadata.authorizationEndpoint;
     if (authEndpoint == null) {
       throw const OidcException(
@@ -202,8 +220,8 @@ mixin OidcDesktop on OidcPlatform {
     if (responseUri == null) {
       return null;
     }
-    return OidcEndpoints.parseAuthorizeResponse(
-      responseUri: responseUri,
+    return OidcAuthorizeRedirect.uri(
+      responseUri,
       overrides: {
         OidcConstants_AuthParameters.redirectUri:
             (await redirectUriCompleter.future).toString(),

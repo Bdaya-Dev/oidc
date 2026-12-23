@@ -45,6 +45,21 @@ class OidcUserManagerWeb extends OidcUserManagerBase {
   }
 
   @override
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) {
+    return _coreInstance.getAuthorizationRedirect(
+      metadata,
+      request,
+      options.web,
+      preparationResult,
+    );
+  }
+
+  @override
   Future<OidcEndSessionResponse?> getEndSessionResponse(
     OidcProviderMetadata metadata,
     OidcEndSessionRequest request,

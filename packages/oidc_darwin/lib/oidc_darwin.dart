@@ -159,6 +159,24 @@ class OidcDarwin extends OidcPlatform {
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
   ) async {
+    // Parsed here without a key store, so a JARM response is refused; the user
+    // manager calls getAuthorizationRedirect and verifies it instead.
+    final redirect = await getAuthorizationRedirect(
+      metadata,
+      request,
+      options,
+      preparationResult,
+    );
+    return redirect?.resolve();
+  }
+
+  @override
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async {
     final authorizationEndpoint = metadata.authorizationEndpoint;
     if (authorizationEndpoint == null) {
       throw const OidcException(
@@ -180,8 +198,8 @@ class OidcDarwin extends OidcPlatform {
       if (responseUri == null) {
         return null;
       }
-      return OidcEndpoints.parseAuthorizeResponse(
-        responseUri: responseUri,
+      return OidcAuthorizeRedirect.uri(
+        responseUri,
         overrides: {
           OidcConstants_AuthParameters.redirectUri:
               (await redirectUriCompleter.future).toString(),
@@ -212,8 +230,8 @@ class OidcDarwin extends OidcPlatform {
     if (responseUrl == null) {
       return null;
     }
-    return OidcEndpoints.parseAuthorizeResponse(
-      responseUri: Uri.parse(responseUrl),
+    return OidcAuthorizeRedirect.uri(
+      Uri.parse(responseUrl),
       overrides: {
         OidcConstants_AuthParameters.redirectUri: request.redirectUri
             .toString(),

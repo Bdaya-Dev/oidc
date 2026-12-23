@@ -43,6 +43,21 @@ class OidcUserManager extends OidcUserManagerBase {
   }
 
   @override
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) {
+    return OidcFlutter.getPlatformAuthorizationRedirect(
+      metadata: metadata,
+      request: request,
+      options: options,
+      preparationResult: preparationResult,
+    );
+  }
+
+  @override
   Future<OidcEndSessionResponse?> getEndSessionResponse(
     OidcProviderMetadata metadata,
     OidcEndSessionRequest request,

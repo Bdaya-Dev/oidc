@@ -146,6 +146,24 @@ class OidcAndroid extends OidcPlatform {
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
   ) async {
+    // Parsed here without a key store, so a JARM response is refused; the user
+    // manager calls getAuthorizationRedirect and verifies it instead.
+    final redirect = await getAuthorizationRedirect(
+      metadata,
+      request,
+      options,
+      preparationResult,
+    );
+    return redirect?.resolve();
+  }
+
+  @override
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async {
     final authorizationEndpoint = metadata.authorizationEndpoint;
     if (authorizationEndpoint == null) {
       throw const OidcException(
@@ -184,8 +202,8 @@ class OidcAndroid extends OidcPlatform {
     if (responseUrl == null) {
       return null;
     }
-    return OidcEndpoints.parseAuthorizeResponse(
-      responseUri: Uri.parse(responseUrl),
+    return OidcAuthorizeRedirect.uri(
+      Uri.parse(responseUrl),
       overrides: {
         OidcConstants_AuthParameters.redirectUri: request.redirectUri
             .toString(),
