@@ -4,7 +4,31 @@ import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'package:oidc_core/oidc_core.dart';
 
+/// The exception the oidc packages throw when an OpenID Connect operation fails.
+///
+/// It covers errors returned by the identity provider ([errorResponse] is set,
+/// see [OidcException.serverError]), transport and parsing failures
+/// ([internalException] holds the cause), and validation failures such as a
+/// rejected ID token. Subclasses such as
+/// [OidcInteractionRequiredException] mark failures that need a specific
+/// reaction.
+///
+/// ```dart
+/// try {
+///   final accessToken = await manager.getAccessToken();
+///   // Send accessToken with the API request.
+/// } on OidcInteractionRequiredException {
+///   // The session can't be renewed silently, so ask the user to sign in.
+/// } on OidcException catch (e) {
+///   print('${e.message} (OAuth error: ${e.errorResponse?.error})');
+/// }
+/// ```
 class OidcException implements Exception {
+  /// Creates an exception for a failure that is not an error response from
+  /// the server.
+  ///
+  /// [errorResponse] is always null. Use [OidcException.serverError] when the
+  /// server returned an OAuth `error`.
   const OidcException(
     this.message, {
     this.extra = const {},
@@ -15,6 +39,11 @@ class OidcException implements Exception {
     this.kind,
   }) : errorResponse = null;
 
+  /// Creates an exception for an OAuth error response from the server, such as
+  /// `invalid_grant` from the token endpoint.
+  ///
+  /// [message] defaults to `'Server sent an error response'`.
+  /// [internalException] and [internalStackTrace] are always null.
   const OidcException.serverError({
     required OidcErrorResponse this.errorResponse,
     this.extra = const {},
@@ -45,12 +74,31 @@ class OidcException implements Exception {
     this.kind,
   });
 
+  /// A description of what failed.
   final String message;
+
+  /// Additional details about the failure.
+  ///
+  /// The keys depend on where the exception was thrown. It is empty when
+  /// there are none.
   final Map<String, dynamic> extra;
+
+  /// The parsed OAuth error response (RFC 6749, section 5.2) when the server
+  /// returned one, otherwise null.
   final OidcErrorResponse? errorResponse;
+
+  /// The error that caused this exception, such as a network or parsing
+  /// error, or null when there is none.
   final Object? internalException;
+
+  /// The stack trace of [internalException], when one was captured.
   final StackTrace? internalStackTrace;
+
+  /// The HTTP request that failed, when the failure came from an HTTP call.
   final http.Request? rawRequest;
+
+  /// The HTTP response that was received, when the failure came from an HTTP
+  /// call that got a response.
   final http.Response? rawResponse;
 
   /// The classification of this failure, when the library could derive one.
