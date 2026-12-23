@@ -3,9 +3,52 @@ import 'package:flutter/foundation.dart';
 import 'package:oidc/src/facade.dart';
 import 'package:oidc_core/oidc_core.dart';
 
-/// The flutter implementation of OidcUserManagerBase
+/// The flutter implementation of [OidcUserManagerBase].
+///
+/// It opens the system browser (or a popup on the web) for sign-in and
+/// sign-out. Create one manager for the app, call [init] once, then sign in.
+/// See [OidcUserManagerBase] for the full life cycle.
+///
+/// ```dart
+/// final manager = OidcUserManager.lazy(
+///   discoveryDocumentUri: OidcUtils.getOpenIdConfigWellKnownUri(
+///     Uri.parse('https://idp.example.com'),
+///   ),
+///   clientCredentials: const OidcClientAuthentication.none(
+///     clientId: 'my_client_id',
+///   ),
+///   store: OidcDefaultStore(
+///     secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
+///   ),
+///   settings: OidcUserManagerSettings(
+///     redirectUri: Uri.parse('com.my.app://oauth2redirect'),
+///     postLogoutRedirectUri: Uri.parse('com.my.app://logout'),
+///   ),
+/// );
+///
+/// // Call init() once, before anything else.
+/// await manager.init();
+///
+/// // Fires on sign-in, sign-out and every token refresh.
+/// final subscription = manager.userChanges().listen((user) {
+///   print('current user: ${user?.uid}');
+/// });
+///
+/// // Opens the system browser. Returns null if the user closes it.
+/// await manager.loginAuthorizationCodeFlow();
+///
+/// // Ends the session at the provider and forgets the user locally.
+/// await manager.logout();
+///
+/// // When the manager is no longer needed:
+/// await subscription.cancel();
+/// await manager.dispose();
+/// ```
 class OidcUserManager extends OidcUserManagerBase {
+  /// Creates a manager from an already loaded [discoveryDocument].
   ///
+  /// Use [OidcUserManager.lazy] when you only have the discovery document's
+  /// URI.
   OidcUserManager({
     required super.discoveryDocument,
     required super.clientCredentials,
@@ -16,7 +59,8 @@ class OidcUserManager extends OidcUserManagerBase {
     super.id,
   });
 
-  ///
+  /// Creates a manager that loads the discovery document from
+  /// [discoveryDocumentUri] when [init] is called.
   OidcUserManager.lazy({
     required super.discoveryDocumentUri,
     required super.clientCredentials,

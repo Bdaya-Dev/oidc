@@ -19,7 +19,16 @@ Uri cacheBustJwksUri(Uri uri) => uri.replace(
   },
 );
 
+/// A [JsonWebKeySetLoader] that persists each fetched key set in an
+/// [OidcStore] and falls back to that copy when the live `jwks_uri` fetch
+/// fails.
+///
+/// The fallback is only served while it is younger than [staleCacheMaxAge].
 class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
+  /// Creates a loader that persists key sets in [store].
+  ///
+  /// [cacheExpiry] and [httpClient] are passed to the underlying
+  /// [DefaultJsonWebKeySetLoader].
   OidcJwksStoreLoader({
     required this.store,
     this.staleCacheMaxAge = const Duration(days: 1),
@@ -129,6 +138,8 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
 /// generous `Cache-Control`/`Expires`) can otherwise mask a just-rotated
 /// signing key for its full cache lifetime.
 class OidcForceFreshJwksLoader extends DefaultJsonWebKeySetLoader {
+  /// Creates a loader that sends requests through [httpClient], or through a
+  /// default client when it is omitted.
   OidcForceFreshJwksLoader({super.httpClient});
 
   @override
