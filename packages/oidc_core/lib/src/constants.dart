@@ -4,8 +4,9 @@
 // This file was collected from https://www.iana.org/assignments/oauth-parameters/oauth-parameters.xhtml  ||
 //==========================================================================================================
 
-/// Values of the `operation_discriminator` field of a stored state, which say
-/// which kind of operation the state belongs to.
+/// Values of the `operationDiscriminator` field of a stored state (see
+/// [OidcConstants_Store.operationDiscriminator]), which say which kind of
+/// operation the state belongs to.
 class OidcConstants_OperationDiscriminators {
   /// for redirect-based auth
   static const authorize = 'auth';
