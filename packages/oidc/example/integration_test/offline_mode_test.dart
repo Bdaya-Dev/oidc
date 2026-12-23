@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:oidc_example/main.dart' as example;
 
+import 'conformance/devtools_browser.dart';
+import 'conformance/manager.dart';
 import 'shared_offline.dart';
 
 var _appStarted = false;
@@ -16,6 +18,13 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   group('Offline mode integration', () {
+    // Before any sign-in: on macOS, refuse anything that would open the
+    // machine's default browser when this run uses the CI-owned one.
+    setUpAll(
+      () => conformanceBrowserPreflight(
+        macosOptions: conformancePlatformOptions.macos,
+      ),
+    );
     Future<void> launch(WidgetTester tester) async {
       if (!_appStarted) {
         example.main();
