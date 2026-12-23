@@ -43,6 +43,13 @@ env:
   # workflow `env:` is documented to support.
   WEB_EXCLUDE_TAGS: ${{ github.event_name == 'pull_request' && 'slow-web-crypto' || '' }}
 
+# A job-level `defaults.run` REPLACES this block wholesale, shell included: a
+# job that only sets `working-directory` fell back to GitHub's default
+# `bash -e {0}`, which has no pipefail, so `cmd | tee file` exited 0 when `cmd`
+# failed. Every job-level `defaults.run` below therefore repeats a `shell:`
+# (`bash` = `bash --noprofile --norc -eo pipefail {0}`; not the `-l` login form
+# here, which on the macOS runners would reorder PATH). tool/ci/check_workflow_shell.py
+# fails CI if one forgets.
 defaults:
   run:
     shell: bash -leo pipefail {0}
@@ -124,6 +131,15 @@ jobs:
           flutter-version: ""
       - run: |
           echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
+      # A job-level defaults.run replaces the workflow default, shell included;
+      # a job that dropped pipefail turned `build | tee log` into a step that
+      # passes when the build fails. See tool/ci/check_workflow_shell.py.
+      - name: "[Verify step] Workflow shells keep pipefail"
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet 'pyyaml==6.0.2'
+          python3 tool/ci/check_workflow_shell.py --self-test
+          python3 tool/ci/check_workflow_shell.py
       - name: "[Verify step] ✨ Format"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: melos run format
@@ -326,6 +342,7 @@ jobs:
         shard: [1, 2, 3, 4]
     defaults:
       run:
+        shell: bash
         working-directory: packages/jose_plus
     steps:
       - name: Checkout Code
@@ -393,6 +410,7 @@ jobs:
         shard: [1, 2, 3, 4]
     defaults:
       run:
+        shell: bash
         working-directory: packages/jose_plus
     env:
       MOZ_HEADLESS: "1"
@@ -855,6 +873,7 @@ jobs:
             disk: 6G
     defaults:
       run:
+        shell: bash
         working-directory: packages/oidc/example
     steps:
       - name: Checkout Code
@@ -1008,6 +1027,13 @@ jobs:
             echo "::error::could not read the default ndkVersion from $file"
             exit 1
           fi
+          # These values become a directory name that the install step removes.
+          for v in "$version" "$CMAKE_VERSION"; do
+            if ! printf '%s' "$v" | grep -Eq '^[0-9]+(\.[0-9]+)+$'; then
+              echo "::error::refusing the version string '$v': not dotted numbers"
+              exit 1
+            fi
+          done
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "dir=$ANDROID_HOME/ndk/$version" >> "$GITHUB_OUTPUT"
           echo "cmake_version=$CMAKE_VERSION" >> "$GITHUB_OUTPUT"
@@ -1107,6 +1133,14 @@ jobs:
       # the redirect-capture path the Dart suite cannot reach: it mocks the
       # Pigeon channel, so OidcPlugin.kt never executes there. JVM-only, so it
       # needs no emulator and fails fast, ahead of one.
+      - name: "[Guard] a failing command in a pipe fails the step"
+        run: |
+          # If this job's shell lost pipefail, the `| tee` steps below would
+          # report success for a failing build. Prove the shell has it.
+          if (false | cat) 2>/dev/null; then
+            echo "::error::this job's shell does not fail a failing pipe (no pipefail); set defaults.run.shell"
+            exit 1
+          fi
       - name: "[Verify step] Native Android unit tests (oidc_android)"
         # gradlew / gradle-wrapper.jar are gitignored repo-wide (only
         # gradle-wrapper.properties is tracked), so a fresh checkout has no
@@ -1243,13 +1277,6 @@ jobs:
           adb -s "$EMU_ID" logcat -d -v threadtime > logcat-android.txt
           set -e
           echo "patrol exit status: $PATROL_RC"
-          # Same tripwire for the build patrol runs (the native CMake build of jni
-          # happens there): a package AGP installs itself is a failure.
-          if grep -qF 'Preparing "Install' patrol-android.log; then
-            grep -F 'Preparing "Install' patrol-android.log
-            echo "::error::AGP installed an SDK package on its own during the patrol build (lines above); install it in the workflow's NDK and CMake step."
-            exit 1
-          fi
           if [ "$PATROL_RC" -ne 0 ]; then
             echo "--- Dart/app side of the failure (logcat: flutter tag, crashes) ---"
             # `flutter` is the tag Dart print/logging/uncaught errors use;
@@ -1282,6 +1309,14 @@ jobs:
             fi
           fi
           echo "--- end post-run diagnostics ---"
+          # Same tripwire as after the first Gradle step, for the build patrol runs (the native CMake build of jni
+          # happens there): a package AGP installs itself is a failure. Placed after
+          # the failure diagnostics so a failed run still prints them first.
+          if grep -qF 'Preparing "Install' patrol-android.log; then
+            grep -F 'Preparing "Install' patrol-android.log
+            echo "::error::AGP installed an SDK package on its own during the patrol build (lines above); install it in the workflow's NDK and CMake step."
+            exit 1
+          fi
 
           # patrol_cli_plus exits 0 on a run that executed nothing, because its
           # android backend only inspects gradle's exit code. Until a release
@@ -1531,6 +1566,7 @@ jobs:
         shard: [heavy, light]
     defaults:
       run:
+        shell: bash
         working-directory: packages/oidc/example
     steps:
       - name: Checkout Code
@@ -2092,6 +2128,7 @@ jobs:
     #    to 3 -- comfortably under 5.
     defaults:
       run:
+        shell: bash
         working-directory: packages/oidc/example
     steps:
       - name: Checkout Code
@@ -2157,6 +2194,7 @@ jobs:
     #   options: --user root
     defaults:
       run:
+        shell: bash
         working-directory: packages/oidc/example
     steps:
       - name: Checkout Code
@@ -2243,6 +2281,7 @@ jobs:
         shard: [basic, implicit, hybrid, rest]
     defaults:
       run:
+        shell: bash
         working-directory: packages/oidc/example
     steps:
       - name: Checkout Code
