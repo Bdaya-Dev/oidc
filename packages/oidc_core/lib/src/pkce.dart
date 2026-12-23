@@ -28,6 +28,11 @@ class OidcPkcePair {
   /// padding removed as per the spec.
   final String codeChallenge;
 
+  /// Generates a random `code_verifier` (RFC 7636, section 4.1).
+  ///
+  /// The verifier is [length] random bytes from a cryptographically secure
+  /// generator, encoded as unpadded base64url. Throws an [ArgumentError] when
+  /// [length] is not between 32 and 96, inclusive.
   static String generateVerifier({int length = 32}) {
     if (length < 32 || length > 96) {
       throw ArgumentError.value(
@@ -43,12 +48,19 @@ class OidcPkcePair {
     ).split('=').first;
   }
 
+  /// Returns the `S256` `code_challenge` for [verifier] (RFC 7636, section
+  /// 4.2).
+  ///
+  /// The challenge is the unpadded base64url encoding of the SHA-256 hash of
+  /// the ASCII bytes of [verifier].
   static String generateS256Challenge(String verifier) {
     return base64UrlEncode(
       sha256.convert(ascii.encode(verifier)).bytes,
     ).split('=').first;
   }
 
+  /// Returns the `plain` `code_challenge` for [verifier], which is [verifier]
+  /// itself (RFC 7636, section 4.2).
   static String generatePlainChallenge(String verifier) {
     return verifier;
   }

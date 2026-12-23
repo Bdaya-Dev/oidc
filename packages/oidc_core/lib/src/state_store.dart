@@ -1,5 +1,7 @@
 import 'package:oidc_core/oidc_core.dart';
 
+/// The groups a store keeps its entries in, so keys of different kinds never
+/// collide.
 enum OidcStoreNamespace {
   /// Stores ephemeral information, such as the current state id.
   session('session'),
@@ -31,6 +33,8 @@ enum OidcStoreNamespace {
 
   const OidcStoreNamespace(this.value);
 
+  /// The name of this namespace, which store implementations use as part of the
+  /// storage key.
   final String value;
 }
 
@@ -40,12 +44,24 @@ enum OidcStoreNamespace {
 ///
 /// or `OidcMemoryStore` for a memory-only store (for CI/CD or CLI apps).
 abstract interface class OidcReadOnlyStore {
+  /// Prepares the store for use.
+  ///
+  /// Call it before any other method.
   Future<void> init();
+
+  /// Returns every key saved in [namespace].
+  ///
+  /// When [managerId] is given, only the keys saved for that manager are
+  /// returned.
   Future<Set<String>> getAllKeys(
     OidcStoreNamespace namespace, {
     String? managerId,
   });
 
+  /// Returns the values saved in [namespace] for [keys].
+  ///
+  /// Keys with no saved value are left out of the result. When [managerId] is
+  /// given, only the values saved for that manager are read.
   Future<Map<String, String>> getMany(
     OidcStoreNamespace namespace, {
     required Set<String> keys,
@@ -59,11 +75,19 @@ abstract interface class OidcReadOnlyStore {
 ///
 /// or `OidcMemoryStore` for a memory-only store (for CI/CD or CLI apps).
 abstract interface class OidcStore extends OidcReadOnlyStore {
+  /// Saves each entry of [values] in [namespace], replacing any value already
+  /// saved under the same key.
+  ///
+  /// When [managerId] is given, the entries are saved for that manager.
   Future<void> setMany(
     OidcStoreNamespace namespace, {
     required Map<String, String> values,
     String? managerId,
   });
+
+  /// Removes [keys] from [namespace].
+  ///
+  /// When [managerId] is given, the keys are removed for that manager.
   Future<void> removeMany(
     OidcStoreNamespace namespace, {
     required Set<String> keys,
@@ -71,6 +95,7 @@ abstract interface class OidcStore extends OidcReadOnlyStore {
   });
 }
 
+/// Convenience reads for the data this package keeps in an [OidcReadOnlyStore].
 extension OidcReadOnlyStoreExt on OidcReadOnlyStore {
   /// gets a single key from a namespace.
   Future<String?> get(
@@ -133,6 +158,11 @@ extension OidcReadOnlyStoreExt on OidcReadOnlyStore {
     key: OidcConstants_Store.frontChannelLogout,
   );
 
+  /// Returns every saved state that has an authorization response, keyed by
+  /// state id.
+  ///
+  /// Each entry pairs the state data with the unprocessed response saved for
+  /// it. Response entries whose state data no longer exists are left out.
   Future<Map<String, ({String stateData, String stateResponse})>>
   getStatesWithResponses() async {
     final responseKeys = await getAllKeys(OidcStoreNamespace.stateResponse);
@@ -160,6 +190,7 @@ extension OidcReadOnlyStoreExt on OidcReadOnlyStore {
   }
 }
 
+/// Convenience writes for the data this package keeps in an [OidcStore].
 extension OidcStoreExt on OidcStore {
   /// Sets a single key to the store.
   Future<void> set(

@@ -6,7 +6,13 @@ Map<dynamic, dynamic> readSrcMap(Map<dynamic, dynamic> src, String key) {
   return src;
 }
 
+/// A base class for a request whose parameters are serialized to a json map.
+///
+/// Subclasses add their own fields to [toMap]; anything in [extra] is added
+/// too.
 abstract class JsonBasedRequest {
+  /// Creates a request with the given [extra] parameters, or none when it is
+  /// null.
   const JsonBasedRequest({
     Map<String, dynamic>? extra,
   }) : extra = extra ?? const {};
@@ -18,10 +24,15 @@ abstract class JsonBasedRequest {
   )
   final Map<String, dynamic> extra;
 
+  /// Sets the extra parameter [key] to [value].
+  ///
+  /// The value is written to [extra] and is sent along with the request.
   void operator []=(String key, dynamic value) => extra[key] = value;
 
   @mustCallSuper
   @mustBeOverridden
+  /// Returns the request parameters as a json map, starting with everything in
+  /// [extra].
   Map<String, dynamic> toMap() => {...extra};
 }
 

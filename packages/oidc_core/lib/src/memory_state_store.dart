@@ -5,6 +5,8 @@ import 'state_store.dart';
 ///
 /// for a persistent store, consider using (oidc_default_store)[https://pub.dev/packages/oidc_default_store]
 class OidcMemoryStore implements OidcStore {
+  /// The map key that stands in for a null `managerId`, so data saved without a
+  /// manager id has its own bucket.
   static const Object nullToken = Object();
   final _namespaces = <OidcStoreNamespace, Map<Object, Map<String, String>>>{};
 

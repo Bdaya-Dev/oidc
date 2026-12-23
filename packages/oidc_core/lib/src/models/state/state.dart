@@ -63,6 +63,8 @@ class OidcState {
     includeToJson: true,
     includeFromJson: true,
   )
+  /// The id of the manager that created this state, or null when it was created
+  /// without one.
   final String? managerId;
 
   /// custom "state", which can be used by a caller to have "data" round tripped
