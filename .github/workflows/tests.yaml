@@ -149,9 +149,11 @@ jobs:
             echo "::error::unit_core groups are out of date: add the new/removed package to the matrix and ALL_VM_GROUPS"
             exit 1
           fi
-      - name: "[Verify step] Artifact scrubber self-test"
+      - name: "[Verify step] Python CI tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py
+        # Every tool/ci/test_*.py: the artifact and host-identity scrubbers,
+        # the plist check, the JUnit tally and the manifest reader.
+        run: python3 -m unittest discover -s tool/ci -p 'test_*.py'
       # A plain loop with a per-package `timeout`, not `melos exec`: a dropped
       # VM-service websocket used to leave melos's exec wrapper hanging until
       # the step bound after every package had finished, hiding the other
@@ -1036,14 +1038,16 @@ jobs:
         run: |
           cat <<'EOF' > android_emulator_ci.sh
           #!/usr/bin/env bash
-          set -eo pipefail
+          set -euo pipefail
 
           # patrol_cli_plus installs the `patrol_plus` executable into the pub
           # cache bin; make sure it's resolvable inside the emulator-runner shell.
           export PATH="$PATH:$HOME/.pub-cache/bin"
 
           echo "ADB devices before:"
-          timeout -k 2 10 adb devices -l || true
+          if ! timeout -k 2 10 adb devices -l; then
+            echo "::warning::adb devices -l failed or timed out"
+          fi
 
           # Wait for a device to be 'device' (boot completed)
           if ! timeout -k 2 120 adb wait-for-device; then
@@ -1065,12 +1069,23 @@ jobs:
           # The conformance leg needs a browser that lacks Auth Tab support to
           # be meaningful, so record what this image actually ships. "No browser"
           # and "browser present but redirect not captured" are different defects
-          # with different fixes.
+          # with different fixes. `pm list packages <filter>` does the matching
+          # itself and prints nothing when no package matches. Output goes to a
+          # file, not a pipe: a hung adb child that outlives `timeout` would
+          # otherwise keep a pipe open and block the read.
           echo "--- browser packages on the emulator (pre-install) ---"
-          timeout -k 2 10 adb -s "$EMU_ID" shell pm list packages > "$RUNNER_TEMP/packages.txt" 2>/dev/null < /dev/null || true
-          grep -iE 'chrome|browser|webview|firefox' "$RUNNER_TEMP/packages.txt" || echo "NO browser/chrome/webview package matched"
+          for filter in chrome browser webview firefox; do
+            echo "pm list packages $filter:"
+            if timeout -k 2 10 adb -s "$EMU_ID" shell pm list packages "$filter" > "$RUNNER_TEMP/packages.txt" 2>/dev/null < /dev/null; then
+              cat "$RUNNER_TEMP/packages.txt"
+            else
+              echo "::warning::pm list packages $filter failed or timed out on $EMU_ID"
+            fi
+          done
           echo "--- what resolves an https VIEW intent ---"
-          timeout -k 2 10 adb -s "$EMU_ID" shell 'cmd package resolve-activity --brief -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d https://example.com' || true
+          if ! timeout -k 2 10 adb -s "$EMU_ID" shell 'cmd package resolve-activity --brief -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d https://example.com' < /dev/null; then
+            echo "::warning::cmd package resolve-activity failed or timed out on $EMU_ID"
+          fi
           echo "--- end pre-install diagnostics ---"
 
           # A first-run device shows Chrome's welcome/ToS gate, and a Custom Tab
@@ -1081,17 +1096,21 @@ jobs:
           # line and discards element 0.
           # Ref: chromium.org/developers/how-tos/run-chromium-with-flags
           echo "--- suppressing Chrome first-run ---"
-          timeout -k 2 20 adb -s "$EMU_ID" root >/dev/null 2>&1 || true
+          # The round-trip poll below decides whether adbd came back, and the
+          # guest memory tuning further down fails the run if root is missing,
+          # so a non-zero exit here is reported rather than fatal.
+          if ! timeout -k 2 20 adb -s "$EMU_ID" root > "$RUNNER_TEMP/adb_root.txt" 2>&1 < /dev/null; then
+            echo "::warning::adb root exited non-zero: $(tr '\n' ' ' < "$RUNNER_TEMP/adb_root.txt")"
+          fi
           # `adb root` restarts adbd, so the device goes offline for a moment.
           # Without a wait, the next adb command runs against an offline device;
-          # the meminfo read below, which `set -e` does not forgive, failed 2 of
-          # 6 stock jobs in run 51081704049 before any test ran. Poll a shell
-          # round trip instead of `adb wait-for-device`: it proves adbd serves
-          # commands again, and it cannot return before adbd has gone down. A
-          # device that never returns stops the run here with a clear error.
-          # The 90 s limit is wall-clock ($SECONDS), not a try count: a hung
-          # `adb shell` is cut off after 10 s per try, so the poll ends by about
-          # 100 s however the tries behave.
+          # the meminfo read below failed 2 of 6 stock jobs in run 51081704049
+          # before any test ran. Poll a shell round trip instead of
+          # `adb wait-for-device`: it proves adbd serves commands again, and it
+          # cannot return before adbd has gone down. A device that never returns
+          # stops the run here with a clear error. The 90 s limit is wall-clock
+          # ($SECONDS), not a try count: a hung `adb shell` is cut off after 10 s
+          # per try, so the poll ends by about 100 s however the tries behave.
           adbd_back=0
           deadline=$((SECONDS + 90))
           while [ "$SECONDS" -lt "$deadline" ]; do
@@ -1111,9 +1130,28 @@ jobs:
             echo "::error::$EMU_ID did not answer adb shell within 90s after adb root"
             exit 1
           fi
-          timeout -k 2 10 adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line' || true
-          timeout -k 2 10 adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
-          timeout -k 2 10 adb -s "$EMU_ID" shell 'cat /data/local/tmp/chrome-command-line' || true
+          # Every command here must succeed and the file must read back exactly.
+          # On a device where the gate is still up, the browser flows fail much
+          # later with nothing that points back here.
+          CHROME_FLAGS='_ --no-first-run --disable-fre --no-default-browser-check'
+          if ! timeout -k 2 10 adb -s "$EMU_ID" shell "echo '$CHROME_FLAGS' > /data/local/tmp/chrome-command-line" < /dev/null; then
+            echo "::error::could not write /data/local/tmp/chrome-command-line on $EMU_ID"
+            exit 1
+          fi
+          if ! timeout -k 2 10 adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' < /dev/null; then
+            echo "::error::am set-debug-app --persistent com.android.chrome failed on $EMU_ID"
+            exit 1
+          fi
+          if ! timeout -k 2 10 adb -s "$EMU_ID" shell cat /data/local/tmp/chrome-command-line > "$RUNNER_TEMP/chrome-command-line.txt" 2>/dev/null < /dev/null; then
+            echo "::error::could not read /data/local/tmp/chrome-command-line back from $EMU_ID"
+            exit 1
+          fi
+          written="$(tr -d '\r' < "$RUNNER_TEMP/chrome-command-line.txt")"
+          if [ "$written" != "$CHROME_FLAGS" ]; then
+            echo "::error::/data/local/tmp/chrome-command-line reads back as '$written', expected '$CHROME_FLAGS'"
+            exit 1
+          fi
+          echo "chrome-command-line: $written"
           echo "--- end Chrome first-run suppression ---"
 
           # Keep large free blocks in the guest kernel, or adb drops the device.
@@ -1164,16 +1202,13 @@ jobs:
           fi
           # Runs every patrol_test/*_test.dart (conformance + e2e + offline) on
           # the emulator and collects Dart coverage via the VM service.
-          # --verbose: patrol forwards NO test stdout without it, so neither the
-          # test names nor the "Total: N" summary reach the job log.
-          # `set -eo pipefail` is set above, so tee preserves patrol's exit code.
+          # --verbose: patrol forwards NO test stdout without it, so the test
+          # names never reach the job log.
           echo "--- emulator memory ---"
           # Diagnostic only: a failed read must not abort the run before patrol.
           if ! timeout -k 2 10 adb -s "$EMU_ID" shell 'grep -E "MemTotal|MemAvailable" /proc/meminfo'; then
             echo "could not read /proc/meminfo from $EMU_ID"
           fi
-          # Capture the status rather than letting `set -e` abort here: the
-          # diagnostics below matter most when the run failed. Honoured at the end.
           # Patrol's Android runner reports a failed Dart test as just
           # `AssertionError: Dart test failed: <name>` + `null`; the Dart
           # exception and stack only ever go to logcat (tag `flutter`), which
@@ -1187,6 +1222,9 @@ jobs:
           if ! timeout -k 2 10 adb -s "$EMU_ID" logcat -c; then
             echo "::warning::could not clear logcat; earlier lines stay in the file"
           fi
+          # Gradle writes its JUnit XML here. Clear it first so the tally below
+          # can only read this run's reports.
+          rm -rf build/app/outputs/androidTest-results
           # Stream logcat to the file while patrol runs, not dump it afterwards:
           # a leg that hangs or hits its step timeout never reaches a dump, and
           # its artifact then had no logcat at all (the #543 basic 35 artifact
@@ -1194,16 +1232,32 @@ jobs:
           # reads this same file.
           adb -s "$EMU_ID" logcat -v threadtime > logcat-android.txt 2>&1 &
           LOGCAT_PID=$!
-          # A cancelled or timed-out script must stop the stream before the
-          # scrub step reads the file.
+          # Stops the stream and waits for it, so the file is flushed before
+          # anything reads it. The stream may already have died with the
+          # device, so it is only signalled while alive. 143 is the stream
+          # exiting on that SIGTERM, which is the expected end.
           stop_logcat() {
             if [ -n "${LOGCAT_PID:-}" ]; then
-              kill "$LOGCAT_PID" 2>/dev/null
+              if ! kill "$LOGCAT_PID" 2>/dev/null; then
+                echo "the logcat stream had already exited"
+              fi
+              logcat_rc=0
+              wait "$LOGCAT_PID" 2>/dev/null || logcat_rc=$?
+              if [ "$logcat_rc" -ne 0 ] && [ "$logcat_rc" -ne 143 ]; then
+                echo "::warning::the logcat stream exited with status $logcat_rc"
+              fi
+              LOGCAT_PID=""
             fi
           }
+          # A cancelled or timed-out script must stop the stream before the
+          # scrub step reads the file.
           trap stop_logcat EXIT
           trap 'stop_logcat; exit 143' INT TERM
-          set +e
+          # patrol's status is recorded instead of letting `set -e` stop the
+          # script here: the diagnostics below matter most when the run failed.
+          # It decides the result at the end. With pipefail the pipeline's
+          # status is patrol's, since tee succeeds.
+          PATROL_RC=0
           patrol_plus test \
             --coverage \
             --coverage-ignore="**/*.g.dart" \
@@ -1213,21 +1267,23 @@ jobs:
             --dart-define=CI=true \
             --dart-define=CONFORMANCE_SHARD=${CONFORMANCE_SHARD} \
             --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN} \
-            2>&1 | tee patrol-android.log
-          PATROL_RC=${PIPESTATUS[0]}
-          # Let the stream drain the last lines, then stop it and wait so the
-          # file is flushed before anything reads it.
+            2>&1 | tee patrol-android.log || PATROL_RC=$?
+          # Let the stream drain the last lines, then stop it.
           sleep 2
-          kill "$LOGCAT_PID" 2>/dev/null
-          wait "$LOGCAT_PID" 2>/dev/null
-          LOGCAT_PID=""
+          stop_logcat
           # If the device is still reachable, dump the ring buffer too: it
           # recovers the lines the stream missed when it died mid-run. A second
           # file, so the stream's own file is left as it was written.
-          if ! timeout -k 2 60 adb -s "$EMU_ID" logcat -d -v threadtime > logcat-android-dump.txt 2>/dev/null; then
+          if ! timeout -k 2 60 adb -s "$EMU_ID" logcat -d -v threadtime > logcat-android-dump.txt 2>/dev/null < /dev/null; then
             echo "::warning::could not dump the logcat ring buffer after patrol"
           fi
-          set -e
+          # The app's side only, selected by logcat itself: `flutter` is the tag
+          # Dart print/logging/uncaught errors use, AndroidRuntime/DEBUG cover a
+          # native crash, and the crash buffer keeps the FATAL EXCEPTION records.
+          if ! timeout -k 2 60 adb -s "$EMU_ID" logcat -d -v threadtime -b main -b crash \
+            -s flutter:V AndroidRuntime:V DEBUG:V System.err:V > logcat-app.txt 2>/dev/null < /dev/null; then
+            echo "::warning::could not dump the app's logcat tags from $EMU_ID"
+          fi
           # The guest tuning above must still be in place when the tests end.
           # If the device is gone the read fails; that is reported, and the
           # patrol status below already fails the run.
@@ -1243,12 +1299,8 @@ jobs:
           fi
           echo "patrol exit status: $PATROL_RC"
           if [ "$PATROL_RC" -ne 0 ]; then
-            echo "--- Dart/app side of the failure (logcat: flutter tag, crashes) ---"
-            # `flutter` is the tag Dart print/logging/uncaught errors use;
-            # AndroidRuntime/DEBUG cover a native crash.
-            if ! grep -E ' (flutter|AndroidRuntime|DEBUG|System\.err)[ ]*:|FATAL EXCEPTION|Unhandled Exception|\[e2e\]' logcat-android.txt | cut -c1-600 | tail -400; then
-              echo "no matching lines in logcat-android.txt ($(wc -l < logcat-android.txt) lines total)"
-            fi
+            echo "--- Dart/app side of the failure (logcat-app.txt, last 400 of $(wc -l < logcat-app.txt) lines) ---"
+            tail -n 400 logcat-app.txt
             echo "--- end Dart/app side of the failure ---"
           fi
 
@@ -1256,52 +1308,61 @@ jobs:
           # builds and installs the APK, so probing before it always reports "No
           # activity found" whether or not the manifest is wired.
           #
-          # Direct check that the merged manifest registered OidcRedirectActivity
-          # for the app's redirect scheme. If it resolves, capture is wired and a
-          # remaining failure is browser or flow side; if not, the wiring is.
-          # Read the manifest from the APK patrol built, not from the device:
-          # patrol uninstalls the app when it finishes, so an adb probe afterwards
-          # always reports it missing. This reads the bytes that were installed.
-          echo "--- APK manifest: which scheme is OidcRedirectActivity registered for? ---"
-          APK="$(find build/app/outputs -name 'app-debug.apk' -print -quit 2>/dev/null || true)"
-          echo "apk: ${APK:-<none found>}"
-          if [ -n "$APK" ]; then
-            AAPT2="$(find "$ANDROID_SDK_ROOT/build-tools" "$ANDROID_HOME/build-tools" -name aapt2 -type f 2>/dev/null | sort | tail -1)"
-            echo "aapt2: ${AAPT2:-<none found>}"
-            if [ -n "$AAPT2" ]; then
-              "$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" 2>/dev/null \
-                | grep -A 12 'OidcRedirectActivity' | head -20 || echo "OidcRedirectActivity NOT in the APK manifest"
-            fi
+          # Which schemes the merged manifest routes to OidcRedirectActivity. If
+          # it is registered, capture is wired and a remaining failure is browser
+          # or flow side; if not, the wiring is. Read from the APK patrol built,
+          # not from the device: patrol uninstalls the app when it finishes, so
+          # an adb probe afterwards always reports it missing.
+          echo "--- APK manifest: which schemes reach OidcRedirectActivity? ---"
+          APK=""
+          if [ -d build/app/outputs ]; then
+            APK="$(find build/app/outputs -name 'app-debug.apk' -print -quit)"
+          fi
+          APKANALYZER="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/cmdline-tools/latest/bin/apkanalyzer"
+          if [ -z "$APK" ]; then
+            echo "no app-debug.apk under build/app/outputs"
+          elif [ ! -x "$APKANALYZER" ]; then
+            echo "::warning::apkanalyzer not found at $APKANALYZER"
+          elif ! "$APKANALYZER" manifest print "$APK" > apk-manifest.xml; then
+            echo "::warning::apkanalyzer could not print the manifest of $APK"
+          elif ! python3 "$GITHUB_WORKSPACE/tool/ci/android_manifest_redirects.py" apk-manifest.xml; then
+            echo "::warning::OidcRedirectActivity is not in the APK manifest"
           fi
           echo "--- end post-run diagnostics ---"
 
-          # patrol_cli_plus exits 0 on a run that executed nothing, because its
-          # android backend only inspects gradle's exit code. Until a release
-          # carries the upstream guard, assert the count here so a green job
-          # cannot mean "no tests ran".
-          TOTAL="$(grep -oE 'Total:[[:space:]]*[0-9]+' patrol-android.log | tail -1 | grep -oE '[0-9]+' || true)"
-          echo "Android patrol executed ${TOTAL:-<no Total line>} test(s)."
-          if [ -z "$TOTAL" ]; then
-            echo "::error::patrol printed no 'Total:' line - cannot prove any test ran."
-            exit 1
-          fi
-          if [ "$TOTAL" -lt 4 ]; then
-            echo "::error::patrol executed $TOTAL test(s), expected at least 4 (app_test + 3 offline_mode_test)."
-            exit 1
-          fi
+          # Gradle's JUnit XML decides how many tests ran and whether any
+          # failed, and names each failed test, which patrol's summary does not.
+          # The floors are what make a green job mean the tests ran, since a
+          # run that executes nothing also exits 0. They are per file, because
+          # desktop_shared_port_test's placeholder passes on every shard and
+          # with the 3 offline tests would meet a plain floor of 4 with no
+          # conformance plan at all. Every shard registers at least one
+          # app_test plan (app_test.dart fails a shard that selects none).
+          TALLY_RC=0
+          python3 "$GITHUB_WORKSPACE/tool/ci/junit_tally.py" \
+            --min-tests 4 \
+            --min-file app_test=1 \
+            --min-file offline_mode_test=3 \
+            --json junit-tally.json \
+            build/app/outputs/androidTest-results || TALLY_RC=$?
+
           # patrol writes coverage/patrol_lcov.info; rename for the combine
           # step. Shard-suffixed so the 4 matrix legs' coverage files don't
           # collide once upload-coverage's merge-multiple download flattens
-          # every *-integration-coverage artifact into one directory.
-          cp coverage/patrol_lcov.info "coverage/android-${CONFORMANCE_SHARD}-api${API_LEVEL}-coverage.info"
+          # every *-integration-coverage artifact into one directory. A missing
+          # file fails the coverage upload step (if-no-files-found: error).
+          if [ -f coverage/patrol_lcov.info ]; then
+            cp coverage/patrol_lcov.info "coverage/android-${CONFORMANCE_SHARD}-api${API_LEVEL}-coverage.info"
+          fi
 
-          # Deferred above so the diagnostics always run. The count ratchet is an
-          # additional gate, not a replacement: a run can execute every test and
-          # still fail one.
+          # Deferred above so the diagnostics always run. The tally is an
+          # additional gate: patrol can fail outside any test (build, install,
+          # coverage), and the XML only covers tests.
           if [ "$PATROL_RC" -ne 0 ]; then
             echo "::error::patrol reported failure (exit $PATROL_RC); see the test output above."
             exit "$PATROL_RC"
           fi
+          exit "$TALLY_RC"
           EOF
           chmod +x android_emulator_ci.sh
       - name: Run Android Emulator and Integration Tests
@@ -1351,6 +1412,10 @@ jobs:
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
             packages/oidc/example/logcat-android-dump.txt
+            packages/oidc/example/logcat-app.txt
+            packages/oidc/example/junit-tally.json
+            packages/oidc/example/apk-manifest.xml
+            packages/oidc/example/build/app/outputs/androidTest-results/**/*.xml
             packages/oidc/example/build/app/reports/androidTests/**/*.html
       - name: Upload Android diagnostics
         if: always() && steps.scrub_1.outcome == 'success'
@@ -1361,6 +1426,10 @@ jobs:
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
             packages/oidc/example/logcat-android-dump.txt
+            packages/oidc/example/logcat-app.txt
+            packages/oidc/example/junit-tally.json
+            packages/oidc/example/apk-manifest.xml
+            packages/oidc/example/build/app/outputs/androidTest-results/**/*.xml
             packages/oidc/example/build/app/reports/androidTests/**/*.html
           if-no-files-found: warn
       - name: "[Security] Scrub secrets before: Upload Coverage Report"

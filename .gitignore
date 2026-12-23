@@ -58,3 +58,7 @@ pubspec_overrides.yaml
 .claude/
 # Session handoff artifacts (local deliverables, not repo content)
 session-artifacts/
+
+# Python bytecode (tool/ci self-tests)
+__pycache__/
+*.pyc
