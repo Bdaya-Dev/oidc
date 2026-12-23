@@ -483,47 +483,119 @@ void main() {
       },
     );
 
-    test('getAuthorizationResponse still completes (via the timeout-free path) '
-        'when the launcher reports a failed launch but the redirect still '
-        'arrives', () async {
-      var launchAttempted = false;
+    group('browser launch failure', () {
+      Future<int> freePort() async {
+        final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final port = s.port;
+        await s.close();
+        return port;
+      }
 
-      final response = await OidcDarwin().getAuthorizationResponse(
-        metadata,
-        authRequest(),
-        OidcPlatformSpecificOptions(
-          macos: OidcNativeOptionsApple(
-            navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
-            launchUrl: (uri) async {
-              launchAttempted = true;
-              final redirectUri = Uri.parse(
-                uri.queryParameters['redirect_uri']!,
-              );
-              final client = HttpClient();
-              try {
-                final callbackUri = redirectUri.replace(
-                  queryParameters: {
-                    ...redirectUri.queryParameters,
-                    'code': 'auth-code-fallback',
-                    'state': 'state-1',
-                  },
-                );
-                final getRequest = await client.getUrl(callbackUri);
-                await (await getRequest.close()).drain<void>();
-              } finally {
-                client.close(force: true);
-              }
-              // Simulate a failed launch (e.g. no browser available).
-              return false;
-            },
-          ),
-        ),
-        const {},
+      OidcAuthorizeRequest requestOn(int port, {String host = '127.0.0.1'}) =>
+          OidcAuthorizeRequest(
+            clientId: 'client-1',
+            redirectUri: Uri(
+              scheme: 'http',
+              host: host,
+              port: port,
+              path: '/cb',
+            ),
+            responseType: const [
+              OidcConstants_AuthorizationEndpoint_ResponseType.code,
+            ],
+            scope: const ['openid'],
+            state: 'state-1',
+          );
+
+      Future<Object?> run(
+        Future<bool> Function(Uri) launch,
+        OidcAuthorizeRequest r,
+      ) async {
+        try {
+          await OidcDarwin()
+              .getAuthorizationResponse(
+                metadata,
+                r,
+                OidcPlatformSpecificOptions(
+                  macos: OidcNativeOptionsApple(
+                    navigationMode:
+                        OidcAppleNavigationMode.loopbackSystemBrowser,
+                    launchUrl: launch,
+                  ),
+                ),
+                const {},
+              )
+              // No flow timeout is configured: only the fix ends this early.
+              .timeout(const Duration(seconds: 10));
+        } on Object catch (e) {
+          return e;
+        }
+        return null;
+      }
+
+      /// Binding throws while the listener still holds the port.
+      Future<void> expectPortFree(int port) async {
+        final probe = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+        await probe.close(force: true);
+      }
+
+      tearDown(OidcLoopbackListener.cancelAll);
+
+      test('launchUrl throwing rethrows the original error and frees the '
+          'port', () async {
+        final port = await freePort();
+        final original = StateError('no browser');
+        final caught = await run(
+          (uri) async => throw original,
+          requestOn(port),
+        );
+
+        expect(caught, same(original));
+        await expectPortFree(port);
+      });
+
+      test(
+        'launchUrl returning false throws OidcBrowserLaunchException '
+        'right away, with no timeout configured, and frees the port',
+        () async {
+          final port = await freePort();
+          final caught = await run((uri) async => false, requestOn(port));
+
+          expect(
+            caught,
+            isA<OidcBrowserLaunchException>().having(
+              (e) => e.message,
+              'message',
+              contains('could not be opened'),
+            ),
+          );
+          await expectPortFree(port);
+        },
       );
 
-      expect(launchAttempted, isTrue);
-      expect(response, isNotNull);
-      expect(response!.code, 'auth-code-fallback');
+      test('a failed bind names the address that failed, not the redirect '
+          'host', () async {
+        final port = await freePort();
+        final blocker = await ServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          port,
+        );
+        addTearDown(blocker.close);
+
+        final caught = await run(
+          (uri) async => true,
+          requestOn(port, host: '::'),
+        );
+
+        expect(
+          caught,
+          isA<OidcException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('127.0.0.1:$port'), isNot(contains('[::]'))),
+          ),
+        );
+      });
     });
 
     test(

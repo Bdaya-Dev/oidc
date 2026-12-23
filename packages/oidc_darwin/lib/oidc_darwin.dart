@@ -8,6 +8,8 @@ import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+int _flowSeq = 0;
+
 Stream<OidcNativeBrowserEvent>? _sharedNativeEvents;
 
 /// The native event channel is process-wide and a Flutter [EventChannel] keeps
@@ -303,6 +305,8 @@ class OidcDarwin extends OidcPlatform {
     required Completer<Uri> actualRedirectUriCompleter,
     String? ownerId,
   }) async {
+    // Cancelling a flow goes through its owner, so it always has one.
+    final flowOwner = ownerId ?? 'oidc_darwin_flow_${_flowSeq++}';
     final listener = OidcLoopbackListener(
       path: originalRedirectUri.path,
       port: originalRedirectUri.port,
@@ -319,7 +323,7 @@ class OidcDarwin extends OidcPlatform {
       state: requestParameters['state']?.toString(),
       // A retry from the same manager replaces its own abandoned flow, on a
       // fixed port and on port 0 alike.
-      ownerId: ownerId,
+      ownerId: flowOwner,
     );
     final serverCompleter = Completer<HttpServer>();
     final ts = appleOptions.flowTimeoutSeconds;
@@ -338,11 +342,16 @@ class OidcDarwin extends OidcPlatform {
     try {
       server = await serverCompleter.future;
     } on SocketException catch (e, st) {
-      final h = originalRedirectUri.host;
+      // The listener only ever binds loopback, so for a redirect host such as
+      // `[::]` the failed address is the SocketException's, not the host's.
+      final h = e.address?.address ?? originalRedirectUri.host;
+      final failedPort = (e.port != null && e.port! > 0)
+          ? e.port!
+          : originalRedirectUri.port;
       throw OidcException(
         'Could not bind the loopback redirect listener on '
         '${h.contains(':') ? '[$h]' : h}:'
-        '${originalRedirectUri.port}; is another app using that port?',
+        '$failedPort; is another app using that port?',
         internalException: e,
         internalStackTrace: st,
       );
@@ -363,10 +372,22 @@ class OidcDarwin extends OidcPlatform {
       },
     );
 
-    final didLaunch = await _launchLoopbackUrl(uri, appleOptions: appleOptions);
+    final bool didLaunch;
+    try {
+      didLaunch = await _launchLoopbackUrl(uri, appleOptions: appleOptions);
+    } on Object {
+      // Free the port, then let the original error (and its stack) escape.
+      await _abandonLoopbackFlow(flowOwner, responseUriFuture, logRequestDesc);
+      rethrow;
+    }
     if (!didLaunch) {
       debugPrint(
         'oidc_darwin: failed to launch the $logRequestDesc request url: $uri',
+      );
+      await _abandonLoopbackFlow(flowOwner, responseUriFuture, logRequestDesc);
+      throw OidcBrowserLaunchException(
+        message:
+            'The browser could not be opened for the $logRequestDesc request.',
       );
     }
     // Wait for a response from the loopback listener.
@@ -384,6 +405,25 @@ class OidcDarwin extends OidcPlatform {
       );
     }
     return responseUri;
+  }
+
+  /// Stops the loopback flow owned by [flowOwner] and waits until its socket
+  /// is released. A failure here is logged, so it can never replace the error
+  /// the caller is about to raise.
+  Future<void> _abandonLoopbackFlow(
+    String flowOwner,
+    Future<Uri?> responseUriFuture,
+    String logRequestDesc,
+  ) async {
+    try {
+      OidcLoopbackListener.cancelOwner(flowOwner);
+      await responseUriFuture;
+    } on Object catch (e) {
+      debugPrint(
+        'oidc_darwin: could not close the loopback listener of the '
+        '$logRequestDesc request: $e',
+      );
+    }
   }
 
   /// Whether the authorization response for [requestParameters] arrives in the

@@ -9,6 +9,8 @@ import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_to_front/window_to_front.dart';
 
+int _flowSeq = 0;
+
 /// {@template oidc_desktop}
 /// Base Implementation for oidc_* desktop plugins (mainly windows/linux)
 /// {@endtemplate}
@@ -43,6 +45,8 @@ mixin OidcDesktop on OidcPlatform {
     String? ownerId,
   }) async {
     final platformOpts = getNativeOptions(options);
+    // Cancelling a flow goes through its owner, so it always has one.
+    final flowOwner = ownerId ?? 'oidc_desktop_flow_${_flowSeq++}';
     final listener = OidcLoopbackListener(
       path: originalRedirectUri.path,
       port: originalRedirectUri.port,
@@ -58,7 +62,7 @@ mixin OidcDesktop on OidcPlatform {
       state: requestParameters['state']?.toString(),
       // A retry from the same manager replaces its own abandoned flow, on a
       // fixed port and on port 0 alike.
-      ownerId: ownerId,
+      ownerId: flowOwner,
     );
     final serverCompleter = Completer<HttpServer>();
     final ts = platformOpts.flowTimeoutSeconds;
@@ -76,11 +80,15 @@ mixin OidcDesktop on OidcPlatform {
     try {
       server = await serverCompleter.future;
     } on SocketException catch (e, st) {
-      final h = originalRedirectUri.host;
+      // The listener only ever binds loopback, so for a redirect host such as
+      // `[::]` the failed address is the SocketException's, not the host's.
+      final h = e.address?.address ?? originalRedirectUri.host;
+      final failedPort =
+          (e.port != null && e.port! > 0) ? e.port! : originalRedirectUri.port;
       throw OidcException(
         'Could not bind the loopback redirect listener on '
         '${h.contains(':') ? '[$h]' : h}:'
-        '${originalRedirectUri.port}; is another app using that port?',
+        '$failedPort; is another app using that port?',
         internalException: e,
         internalStackTrace: st,
       );
@@ -100,14 +108,26 @@ mixin OidcDesktop on OidcPlatform {
       },
     );
 
-    final didLaunch = await launchAuthUrl(
-      uri,
-      logRequestDesc: logRequestDesc,
-      platformOpts: platformOpts,
-    );
+    final bool didLaunch;
+    try {
+      didLaunch = await launchAuthUrl(
+        uri,
+        logRequestDesc: logRequestDesc,
+        platformOpts: platformOpts,
+      );
+    } on Object {
+      // Free the port, then let the original error (and its stack) escape.
+      await _abandonFlow(flowOwner, responseUriFuture, logRequestDesc);
+      rethrow;
+    }
     if (!didLaunch) {
       logger.warning(
         'Failed to launch the $logRequestDesc request url: $uri',
+      );
+      await _abandonFlow(flowOwner, responseUriFuture, logRequestDesc);
+      throw OidcBrowserLaunchException(
+        message:
+            'The browser could not be opened for the $logRequestDesc request.',
       );
     }
     // wait for a response from the server listener.
@@ -138,6 +158,27 @@ mixin OidcDesktop on OidcPlatform {
       //try bringing the window to front, swallow errors if it fails.
     }
     return responseUri;
+  }
+
+  /// Stops the loopback flow owned by [flowOwner] and waits until its socket
+  /// is released. A failure here is logged, so it can never replace the error
+  /// the caller is about to raise.
+  Future<void> _abandonFlow(
+    String flowOwner,
+    Future<Uri?> responseUriFuture,
+    String logRequestDesc,
+  ) async {
+    try {
+      OidcLoopbackListener.cancelOwner(flowOwner);
+      await responseUriFuture;
+    } on Object catch (e, st) {
+      logger.warning(
+        'Could not close the loopback listener of the $logRequestDesc '
+        'request.',
+        e,
+        st,
+      );
+    }
   }
 
   @override

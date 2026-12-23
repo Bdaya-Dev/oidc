@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/src/logger.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_desktop/oidc_desktop.dart';
+import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
 class MockDesktopImpl extends OidcPlatform with OidcDesktop {
@@ -577,64 +578,117 @@ void main() {
       },
     );
 
-    test(
-      'getAuthorizationResponse still completes the flow (and logs a '
-      'warning) when the custom launchUrl callback reports a failed '
-      'launch',
-      () async {
-        var launchAttempted = false;
+    group('browser launch failure', () {
+      final metadata = OidcProviderMetadata.fromJson({
+        'issuer': 'https://op.example.com',
+        'authorization_endpoint': 'https://op.example.com/authorize',
+      });
 
-        final oidc = MockDesktopImpl(
-          launchUrl: (uri) async {
-            launchAttempted = true;
-            final redirectUri = Uri.parse(uri.queryParameters['redirect_uri']!);
-            final client = HttpClient();
-            try {
-              final callbackUri = redirectUri.replace(
-                queryParameters: {
-                  ...redirectUri.queryParameters,
-                  'code': 'auth-code-fallback',
-                  'state': '',
-                },
-              );
-              final getRequest = await client.getUrl(callbackUri);
-              await (await getRequest.close()).drain<void>();
-            } finally {
-              client.close(force: true);
-            }
-            // Simulate a failed launch (e.g. no browser available).
-            return false;
-          },
+      Future<int> freePort() async {
+        final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final port = s.port;
+        await s.close();
+        return port;
+      }
+
+      OidcAuthorizeRequest requestOn(int port, {String host = '127.0.0.1'}) =>
+          OidcAuthorizeRequest(
+            responseType: const ['code'],
+            clientId: 'client-1',
+            redirectUri: Uri(
+              scheme: 'http',
+              host: host,
+              port: port,
+              path: '/callback',
+            ),
+            scope: const ['openid'],
+            state: 's',
+          );
+
+      Future<Object?> run(MockDesktopImpl oidc, OidcAuthorizeRequest r) async {
+        try {
+          await oidc.getAuthorizationResponse(
+            metadata,
+            r,
+            const OidcPlatformSpecificOptions(),
+            const {},
+          )
+              // No flow timeout is configured: only the fix ends this early.
+              .timeout(const Duration(seconds: 10));
+        } on Object catch (e) {
+          return e;
+        }
+        return null;
+      }
+
+      /// Binding throws while the listener still holds the port.
+      Future<void> expectPortFree(int port) async {
+        final probe = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+        await probe.close(force: true);
+      }
+
+      tearDown(OidcLoopbackListener.cancelAll);
+
+      test(
+          'launchUrl throwing rethrows the original error and frees the '
+          'port', () async {
+        final port = await freePort();
+        final original = StateError('no browser');
+        final caught = await run(
+          MockDesktopImpl(launchUrl: (uri) async => throw original),
+          requestOn(port),
         );
 
-        final metadata = OidcProviderMetadata.fromJson({
-          'issuer': 'https://op.example.com',
-          'authorization_endpoint': 'https://op.example.com/authorize',
-        });
-        final request = OidcAuthorizeRequest(
-          responseType: const ['code'],
-          clientId: 'client-1',
-          redirectUri: Uri(
-            scheme: 'http',
-            host: '127.0.0.1',
-            port: 0,
-            path: '/callback',
+        expect(caught, same(original));
+        await expectPortFree(port);
+      });
+
+      test(
+          'launchUrl returning false throws OidcBrowserLaunchException '
+          'right away, with no timeout configured, and frees the port',
+          () async {
+        final port = await freePort();
+        final caught = await run(
+          MockDesktopImpl(launchUrl: (uri) async => false),
+          requestOn(port),
+        );
+
+        expect(
+          caught,
+          isA<OidcBrowserLaunchException>().having(
+            (e) => e.message,
+            'message',
+            contains('could not be opened'),
           ),
-          scope: const ['openid'],
+        );
+        await expectPortFree(port);
+      });
+
+      test(
+          'a failed bind names the address that failed, not the redirect '
+          'host', () async {
+        final port = await freePort();
+        final blocker = await ServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          port,
+        );
+        addTearDown(blocker.close);
+
+        final caught = await run(
+          MockDesktopImpl(launchUrl: (uri) async => true),
+          requestOn(port, host: '::'),
         );
 
-        final response = await oidc.getAuthorizationResponse(
-          metadata,
-          request,
-          const OidcPlatformSpecificOptions(),
-          const {},
+        expect(
+          caught,
+          isA<OidcException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('127.0.0.1:$port'), isNot(contains('[::]'))),
+          ),
         );
-
-        expect(launchAttempted, isTrue);
-        expect(response, isNotNull);
-        expect(response!.code, 'auth-code-fallback');
-      },
-    );
+      });
+    });
 
     group('launchAuthUrl fallback to package:url_launcher', () {
       // `platformOpts.launchUrl` overrides the launch mechanism entirely
