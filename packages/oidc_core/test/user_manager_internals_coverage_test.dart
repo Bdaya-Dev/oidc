@@ -88,7 +88,6 @@ class _M extends OidcUserManagerBase {
     message: 'test',
   );
   bool offlineExcessiveTest() => isOfflineDurationExcessive();
-  Future<OidcUser?> reAuthorizeUserTest() => reAuthorizeUser();
 
   @override
   bool get isWeb => false;
@@ -1070,7 +1069,7 @@ void main() {
               extra: {'check_session_iframe': '$_issuer/checksession'},
             ),
             monitorStream: controller.stream,
-            // No error response, so reAuthorizeUser rethrows.
+            // No error response, so the re-authorization rethrows.
             onAuthorize: (request) async => throw const OidcException('boom'),
             settings: OidcUserManagerSettings(
               redirectUri: Uri.parse('com.example.app://cb'),
@@ -1183,32 +1182,74 @@ void main() {
     });
   });
 
-  group('reAuthorizeUser error handling', () {
+  // The prompt=none re-authorization is private: the session monitor is its
+  // only caller, so these tests drive it the way production does, by having
+  // the monitor report a changed session.
+  group('session-change re-authorization error handling', () {
+    OidcUserManagerSettings sessionSettings() => OidcUserManagerSettings(
+      redirectUri: Uri.parse('com.example.app://cb'),
+      sessionManagementSettings: const OidcSessionManagementSettings(
+        enabled: true,
+      ),
+      userInfoSettings: const OidcUserInfoSettings(sendUserInfoRequest: false),
+    );
+
+    OidcProviderMetadata sessionMetadata() =>
+        _metadata(extra: {'check_session_iframe': '$_issuer/checksession'});
+
+    Future<OidcAuthorizeResponse?> loginRequired(
+      OidcAuthorizeRequest request,
+    ) async => throw OidcException.serverError(
+      errorResponse: OidcErrorResponse.fromJson({
+        'error': 'login_required',
+        'state': ?request.state,
+      }),
+    );
+
+    /// Seeds [user], lets the manager start its session monitor, then reports
+    /// a changed session so the manager starts a prompt=none sign-in.
+    Future<void> seedAndReportChange(
+      _M manager,
+      StreamController<OidcMonitorSessionResult> monitor,
+      OidcUser user,
+    ) async {
+      manager.seed(user);
+      await Future<void>.delayed(Duration.zero);
+      monitor.add(const OidcValidMonitorSessionResult(changed: true));
+    }
+
     test(
       'an authorization error without offline support forgets the user',
       () async {
-        final client = MockClient((req) async => http.Response('{}', 404));
+        final monitor = StreamController<OidcMonitorSessionResult>.broadcast();
+        final prompts = <List<String>?>[];
         final manager = _make(
-          client: client,
-          settings: OidcUserManagerSettings(
-            redirectUri: Uri.parse('com.example.app://cb'),
-            userInfoSettings: const OidcUserInfoSettings(
-              sendUserInfoRequest: false,
-            ),
-          ),
-          onAuthorize: (request) async => throw OidcException.serverError(
-            errorResponse: OidcErrorResponse.fromJson({
-              'error': 'login_required',
-              'state': ?request.state,
-            }),
-          ),
+          client: MockClient((req) async => http.Response('{}', 404)),
+          metadata: sessionMetadata(),
+          monitorStream: monitor.stream,
+          settings: sessionSettings(),
+          onAuthorize: (request) {
+            prompts.add(request.prompt);
+            return loginRequired(request);
+          },
         );
         await manager.init();
-        manager.seed(await _seedUser());
 
-        final result = await manager.reAuthorizeUserTest();
-        expect(result, isNull);
+        await seedAndReportChange(
+          manager,
+          monitor,
+          await _seedUser(sessionState: 'sess-1'),
+        );
+
+        await manager
+            .userChanges()
+            .firstWhere((u) => u == null)
+            .timeout(const Duration(seconds: 5));
+        expect(prompts, [
+          ['none'],
+        ]);
         expect(manager.currentUser, isNull);
+        await monitor.close();
         await manager.dispose();
       },
     );
@@ -1216,8 +1257,11 @@ void main() {
     test(
       'a token-exchange error (invalid_grant) does not forget the user',
       () async {
+        final monitor = StreamController<OidcMonitorSessionResult>.broadcast();
+        final tokenRequested = Completer<void>();
         final client = MockClient((req) async {
           if (req.url.path.endsWith('/token')) {
+            if (!tokenRequested.isCompleted) tokenRequested.complete();
             return http.Response(
               jsonEncode({'error': 'invalid_grant'}),
               400,
@@ -1228,24 +1272,23 @@ void main() {
         });
         final manager = _make(
           client: client,
-          settings: OidcUserManagerSettings(
-            redirectUri: Uri.parse('com.example.app://cb'),
-            userInfoSettings: const OidcUserInfoSettings(
-              sendUserInfoRequest: false,
-            ),
-          ),
+          metadata: sessionMetadata(),
+          monitorStream: monitor.stream,
+          settings: sessionSettings(),
           onAuthorize: (request) async => OidcAuthorizeResponse.fromJson({
             'code': 'c',
             'state': request.state,
           }),
         );
         await manager.init();
-        final seeded = await _seedUser();
-        manager.seed(seeded);
+        final seeded = await _seedUser(sessionState: 'sess-1');
 
-        final result = await manager.reAuthorizeUserTest();
-        expect(result, isNull);
+        await seedAndReportChange(manager, monitor, seeded);
+
+        await tokenRequested.future.timeout(const Duration(seconds: 5));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
         expect(manager.currentUser, same(seeded));
+        await monitor.close();
         await manager.dispose();
       },
     );
@@ -1254,37 +1297,36 @@ void main() {
       'an authorization error still forgets the user when a refresh swapped '
       'the user object mid-check',
       () async {
+        final monitor = StreamController<OidcMonitorSessionResult>.broadcast();
+        final entered = Completer<void>();
         final gate = Completer<void>();
-        final client = MockClient((req) async => http.Response('{}', 404));
         final manager = _make(
-          client: client,
-          settings: OidcUserManagerSettings(
-            redirectUri: Uri.parse('com.example.app://cb'),
-            userInfoSettings: const OidcUserInfoSettings(
-              sendUserInfoRequest: false,
-            ),
-          ),
+          client: MockClient((req) async => http.Response('{}', 404)),
+          metadata: sessionMetadata(),
+          monitorStream: monitor.stream,
+          settings: sessionSettings(),
           onAuthorize: (request) async {
+            entered.complete();
             await gate.future;
-            throw OidcException.serverError(
-              errorResponse: OidcErrorResponse.fromJson({
-                'error': 'login_required',
-                'state': ?request.state,
-              }),
-            );
+            return loginRequired(request);
           },
         );
         await manager.init();
-        manager.seed(await _seedUser());
 
-        final pending = manager.reAuthorizeUserTest();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await seedAndReportChange(
+          manager,
+          monitor,
+          await _seedUser(sessionState: 'sess-1'),
+        );
+        await entered.future.timeout(const Duration(seconds: 5));
         // Same subject, new object: what a token refresh produces.
-        manager.seed(await _seedUser());
+        manager.seed(await _seedUser(sessionState: 'sess-1'));
+        final forgotten = manager.userChanges().firstWhere((u) => u == null);
         gate.complete();
 
-        expect(await pending, isNull);
+        await forgotten.timeout(const Duration(seconds: 5));
         expect(manager.currentUser, isNull);
+        await monitor.close();
         await manager.dispose();
       },
     );
@@ -1293,36 +1335,41 @@ void main() {
       'an authorization error does not forget a newer session of the same '
       'subject (different sid)',
       () async {
+        final monitor = StreamController<OidcMonitorSessionResult>.broadcast();
+        final entered = Completer<void>();
         final gate = Completer<void>();
+        final failed = Completer<void>();
         final manager = _make(
           client: MockClient((req) async => http.Response('{}', 404)),
-          settings: OidcUserManagerSettings(
-            redirectUri: Uri.parse('com.example.app://cb'),
-            userInfoSettings: const OidcUserInfoSettings(
-              sendUserInfoRequest: false,
-            ),
-          ),
+          metadata: sessionMetadata(),
+          monitorStream: monitor.stream,
+          settings: sessionSettings(),
           onAuthorize: (request) async {
+            entered.complete();
             await gate.future;
-            throw OidcException.serverError(
-              errorResponse: OidcErrorResponse.fromJson({
-                'error': 'login_required',
-                'state': ?request.state,
-              }),
-            );
+            try {
+              return await loginRequired(request);
+            } finally {
+              failed.complete();
+            }
           },
         );
         await manager.init();
-        manager.seed(await _seedUser(sid: 'sid-a'));
 
-        final pending = manager.reAuthorizeUserTest();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        final newer = await _seedUser(sid: 'sid-b');
+        await seedAndReportChange(
+          manager,
+          monitor,
+          await _seedUser(sid: 'sid-a', sessionState: 'sess-1'),
+        );
+        await entered.future.timeout(const Duration(seconds: 5));
+        final newer = await _seedUser(sid: 'sid-b', sessionState: 'sess-2');
         manager.seed(newer);
         gate.complete();
 
-        expect(await pending, isNull);
+        await failed.future.timeout(const Duration(seconds: 5));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
         expect(manager.currentUser, same(newer));
+        await monitor.close();
         await manager.dispose();
       },
     );
@@ -1331,38 +1378,44 @@ void main() {
       'an authorization error does not forget a newer user that signed in '
       'while the check was in flight',
       () async {
+        final monitor = StreamController<OidcMonitorSessionResult>.broadcast();
+        final entered = Completer<void>();
         final gate = Completer<void>();
-        final client = MockClient((req) async => http.Response('{}', 404));
-        late _M manager;
-        manager = _make(
-          client: client,
-          settings: OidcUserManagerSettings(
-            redirectUri: Uri.parse('com.example.app://cb'),
-            userInfoSettings: const OidcUserInfoSettings(
-              sendUserInfoRequest: false,
-            ),
-          ),
+        final failed = Completer<void>();
+        final manager = _make(
+          client: MockClient((req) async => http.Response('{}', 404)),
+          metadata: sessionMetadata(),
+          monitorStream: monitor.stream,
+          settings: sessionSettings(),
           onAuthorize: (request) async {
+            entered.complete();
             await gate.future;
-            throw OidcException.serverError(
-              errorResponse: OidcErrorResponse.fromJson({
-                'error': 'login_required',
-                'state': ?request.state,
-              }),
-            );
+            try {
+              return await loginRequired(request);
+            } finally {
+              failed.complete();
+            }
           },
         );
         await manager.init();
-        manager.seed(await _seedUser());
 
-        final pending = manager.reAuthorizeUserTest();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        final newer = await _seedUser(subject: 'user-2');
+        await seedAndReportChange(
+          manager,
+          monitor,
+          await _seedUser(sessionState: 'sess-1'),
+        );
+        await entered.future.timeout(const Duration(seconds: 5));
+        final newer = await _seedUser(
+          subject: 'user-2',
+          sessionState: 'sess-2',
+        );
         manager.seed(newer);
         gate.complete();
 
-        expect(await pending, isNull);
+        await failed.future.timeout(const Duration(seconds: 5));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
         expect(manager.currentUser, same(newer));
+        await monitor.close();
         await manager.dispose();
       },
     );
