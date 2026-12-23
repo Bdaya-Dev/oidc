@@ -922,6 +922,35 @@ void main() {
     });
   });
 
+  group('resolveAuthorizeResponseParameters with a JARM responseMode', () {
+    final uri = Uri.parse(
+      'com.example.app://cb?response=q-jwt#response=f-jwt',
+    );
+    Map<String, dynamic> resolve(String mode, [Uri? u]) =>
+        OidcEndpoints.resolveAuthorizeResponseParameters(
+          responseUri: u ?? uri,
+          responseMode: mode,
+        ).parameters;
+
+    test('query.jwt reads the query', () {
+      expect(resolve('query.jwt')['response'], 'q-jwt');
+    });
+    test('fragment.jwt reads the fragment', () {
+      expect(resolve('fragment.jwt')['response'], 'f-jwt');
+    });
+    for (final mode in ['jwt', 'form_post.jwt']) {
+      test('$mode resolves by the response key', () {
+        expect(
+          resolve(
+            mode,
+            Uri.parse('com.example.app://cb?state=s#response=f'),
+          )['response'],
+          'f',
+        );
+      });
+    }
+  });
+
   group('OidcAuthorizeRedirect.resolve', () {
     final request = OidcAuthorizeRequest(
       responseType: const ['code'],
