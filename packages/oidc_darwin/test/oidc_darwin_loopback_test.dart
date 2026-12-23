@@ -640,6 +640,85 @@ void main() {
       );
     });
 
+    test(
+      'JARM: fragment.jwt, and jwt on a non-code type, use the fragment',
+      () {
+        // JARM section 2.3.4: `jwt` is the type's default encoding, so
+        // `fragment.jwt` for anything but `code` and `none`.
+        for (final t in ['code id_token', 'id_token', 'id_token token']) {
+          for (final mode in ['jwt', 'fragment.jwt']) {
+            expect(
+              OidcDarwin.responseArrivesInFragment({
+                'response_type': t,
+                'response_mode': mode,
+              }),
+              isTrue,
+              reason: '$t with response_mode=$mode',
+            );
+          }
+        }
+        expect(
+          OidcDarwin.responseArrivesInFragment({
+            'response_type': 'code',
+            'response_mode': 'jwt',
+          }),
+          isFalse,
+          reason: 'jwt on a code flow is query.jwt',
+        );
+      },
+    );
+
+    test('a hybrid flow with response_mode=jwt runs the relay on the macOS '
+        'loopback path', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      String? firstPage;
+      final darwin = OidcDarwin();
+      final response = await darwin.getAuthorizationResponse(
+        OidcProviderMetadata.fromJson(const {
+          'issuer': 'https://op.example.com',
+          'authorization_endpoint': 'https://op.example.com/authorize',
+        }),
+        OidcAuthorizeRequest(
+          clientId: 'client-1',
+          redirectUri: Uri(
+            scheme: 'http',
+            host: '127.0.0.1',
+            port: 0,
+            path: '/cb',
+          ),
+          responseType: const ['code', 'id_token'],
+          responseMode: 'jwt',
+          scope: const ['openid'],
+          state: 'state-jarm',
+          nonce: 'nonce-jarm',
+        ),
+        OidcPlatformSpecificOptions(
+          macos: OidcNativeOptionsApple(
+            navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
+            launchUrl: (uri) async {
+              final redirectUri = Uri.parse(
+                uri.queryParameters['redirect_uri']!,
+              );
+              final client = HttpClient();
+              try {
+                final first = await (await client.getUrl(redirectUri)).close();
+                firstPage = await first.transform(utf8.decoder).join();
+              } finally {
+                client.close(force: true);
+              }
+              // No browser runs the relay script here; end the flow.
+              await darwin.cancelAllInteractions();
+              return true;
+            },
+          ),
+        ),
+        const {},
+      );
+      expect(firstPage, contains(kOidcFragmentRelayMarker));
+      expect(response, isNull);
+    });
+
     test('an end-session request (no response_type) has nothing to relay', () {
       expect(
         OidcDarwin.responseArrivesInFragment({
