@@ -4,6 +4,7 @@ import 'package:oidc_core/src/models/json_based_object.dart';
 
 part 'request.g.dart';
 
+/// A token revocation request (RFC 7009, section 2.1).
 @JsonSerializable(
   createFactory: false,
   includeIfNull: false,
@@ -11,6 +12,7 @@ part 'request.g.dart';
   converters: OidcInternalUtilities.commonConverters,
 )
 class OidcRevocationRequest extends JsonBasedRequest {
+  /// Creates a revocation request for [token].
   OidcRevocationRequest({
     required this.token,
     this.tokenTypeHint,
@@ -19,15 +21,25 @@ class OidcRevocationRequest extends JsonBasedRequest {
     super.extra,
   });
 
+  /// The `token` parameter (RFC 7009, section 2.1).
+  ///
+  /// The token to revoke.
   @JsonKey(name: OidcConstants_RevocationParameters.token)
   String token;
 
+  /// The `token_type_hint` parameter (RFC 7009, section 2.1).
+  ///
+  /// A hint about the type of [token], such as `access_token` or `refresh_token`.
   @JsonKey(name: OidcConstants_RevocationParameters.tokenTypeHint)
   String? tokenTypeHint;
 
+  /// The `client_id` parameter, sent when the client authenticates with body
+  /// parameters.
   @JsonKey(name: OidcConstants_AuthParameters.clientId)
   String? clientId;
 
+  /// The `client_secret` parameter, sent when the client authenticates with body
+  /// parameters.
   @JsonKey(name: OidcConstants_AuthParameters.clientSecret)
   String? clientSecret;
 

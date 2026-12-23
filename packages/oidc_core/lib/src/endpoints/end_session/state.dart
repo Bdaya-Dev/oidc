@@ -30,9 +30,12 @@ class OidcEndSessionState extends OidcState {
   factory OidcEndSessionState.fromJson(Map<String, dynamic> src) =>
       _$OidcEndSessionStateFromJson(src);
 
+  /// The options the logout was started with, saved so the same options apply
+  /// when the response is handled.
   @JsonKey(name: OidcConstants_Store.options)
   final Map<String, dynamic>? options;
 
+  /// The `post_logout_redirect_uri` that was sent in the logout request.
   @JsonKey(name: OidcConstants_AuthParameters.postLogoutRedirectUri)
   final Uri postLogoutRedirectUri;
 

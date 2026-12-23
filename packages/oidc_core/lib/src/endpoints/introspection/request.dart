@@ -12,6 +12,7 @@ part 'request.g.dart';
   converters: OidcInternalUtilities.commonConverters,
 )
 class OidcIntrospectionRequest extends JsonBasedRequest {
+  /// Creates an introspection request for [token].
   OidcIntrospectionRequest({
     required this.token,
     this.tokenTypeHint,
@@ -29,9 +30,13 @@ class OidcIntrospectionRequest extends JsonBasedRequest {
   @JsonKey(name: OidcConstants_RevocationParameters.tokenTypeHint)
   String? tokenTypeHint;
 
+  /// The `client_id` parameter, sent when the client authenticates with body
+  /// parameters.
   @JsonKey(name: OidcConstants_AuthParameters.clientId)
   String? clientId;
 
+  /// The `client_secret` parameter, sent when the client authenticates with body
+  /// parameters.
   @JsonKey(name: OidcConstants_AuthParameters.clientSecret)
   String? clientSecret;
 
