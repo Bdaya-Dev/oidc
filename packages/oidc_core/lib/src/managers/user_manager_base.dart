@@ -412,6 +412,26 @@ abstract class OidcUserManagerBase {
   /// `null` when no refresh is currently running.
   Future<_OidcRefreshOutcome>? _autoRefreshInFlight;
 
+  /// The single pending offline-mode retry of the automatic refresh, armed by
+  /// [_scheduleOfflineRetry] after a failure that offline mode absorbed.
+  ///
+  /// There is at most one per manager. Scheduling a retry replaces the
+  /// previous one, and [_cancelOfflineRetry] runs on a successful refresh,
+  /// when the user changes or is forgotten, and on [dispose]. Without
+  /// this ownership every failed refresh (including the ones
+  /// [getAccessToken] triggers) started another retry timer that never
+  /// stopped, so a long outage multiplied the requests sent to the token
+  /// endpoint.
+  Timer? _offlineRetryTimer;
+
+  /// The token [_offlineRetryTimer] will retry. A pending retry only applies
+  /// while this is still the current user's token.
+  OidcToken? _offlineRetryToken;
+
+  /// Bumped on every schedule and cancel, so a retry callback that was
+  /// already queued when its timer got replaced or cancelled does nothing.
+  int _offlineRetryGeneration = 0;
+
   /// #201: while a cache-first background revalidation owns the refresh of the
   /// just-restored (possibly already-expired) cached token, the expiry-driven
   /// auto-refresh ([handleTokenExpiring] / [handleTokenExpired]) is suppressed.
@@ -1395,6 +1415,7 @@ abstract class OidcUserManagerBase {
   /// NOTE: this is different than [logout], since this method doesn't initiate
   /// any logout flows.
   Future<void> forgetUser() async {
+    _cancelOfflineRetry();
     await cleanUpStore(
       toDelete: {
         OidcStoreNamespace.secureTokens,
@@ -2358,6 +2379,12 @@ abstract class OidcUserManagerBase {
   }) {
     lastSuccessfulServerContact = clock.now();
     consecutiveRefreshFailures = 0;
+    if (exitOffline) {
+      // A refresh went through, so a pending offline retry has nothing left to
+      // do. A contact that keeps offline mode (`exitOffline: false`, such as a
+      // UserInfo call) says nothing about the token endpoint and leaves it.
+      _cancelOfflineRetry();
+    }
     if (exitOffline && isInOfflineMode) {
       exitOfflineMode(
         networkRestored: true,
@@ -2503,6 +2530,11 @@ abstract class OidcUserManagerBase {
   ///   usable (if stale) token instead of an exception — otherwise every
   ///   `getAccessToken`/[signInSilent] call while offline would throw, which
   ///   would defeat the point of enabling offline auth support.
+  /// * Returns the cached access token WITHOUT a request while offline mode is
+  ///   waiting to retry a failed refresh of this token (see
+  ///   [OidcUserManagerSettings.offlineRefreshRetryDelay]). The scheduled retry
+  ///   makes the next attempt, so calling this before every API request cannot
+  ///   flood the token endpoint during an outage. [forceRefresh] skips the wait.
   ///
   /// [minValidity] is the freshness margin: a token expiring sooner than this is
   /// refreshed first. [forceRefresh] refreshes unconditionally, ignoring
@@ -2549,6 +2581,15 @@ abstract class OidcUserManagerBase {
                   'and the current session has no refresh_token; interactive '
                   're-authentication is required.',
       );
+    }
+
+    // Offline backoff: the last refresh of this token failed in offline mode
+    // and its retry is still waiting. Hand back the cached token, which is what
+    // a refresh would return during the outage, instead of sending another
+    // request that the backoff is meant to hold off. `forceRefresh` asks the
+    // server anyway.
+    if (!forceRefresh && _isOfflineRetryPendingFor(token)) {
+      return token.accessToken;
     }
 
     final outcome = await _autoRefresh(
@@ -2761,6 +2802,12 @@ abstract class OidcUserManagerBase {
     if (_cacheFirstRevalidationInFlight) {
       return;
     }
+    // Offline backoff: a retry for this token is already scheduled and makes
+    // the next attempt. Refreshing here too (the timers can be re-armed for the
+    // same token while the retry waits) would bypass the backoff.
+    if (_isOfflineRetryPendingFor(event)) {
+      return;
+    }
     // #154: share the refresh with [handleTokenExpired] through the in-flight
     // latch so a resume that fires both timers exchanges the refresh token
     // exactly once. All success bookkeeping, failure signalling, and offline
@@ -2940,13 +2987,8 @@ abstract class OidcUserManagerBase {
         error: e,
         fallbackToken: event,
         scheduleRetry: true,
-        onRetryScheduled: (retryDelay) {
-          Timer(retryDelay, () {
-            if (currentUser?.token == event) {
-              tokenEvents.load(event);
-            }
-          });
-        },
+        onRetryScheduled: (retryDelay) =>
+            _scheduleOfflineRetry(event, retryDelay),
       );
 
       if (!handledOffline) {
@@ -2987,6 +3029,56 @@ abstract class OidcUserManagerBase {
   Duration calculateRetryDelay() {
     return settings.offlineRefreshRetryDelay(consecutiveRefreshFailures);
   }
+
+  /// Arms the manager's single offline retry for [token], replacing any retry
+  /// already pending. When it fires, and [token] is still the current user's
+  /// token, the token timers are re-armed so the `expiring` event runs the
+  /// refresh again.
+  void _scheduleOfflineRetry(OidcToken token, Duration delay) {
+    _cancelOfflineRetry();
+    if (_isDisposed) {
+      return;
+    }
+    final generation = _offlineRetryGeneration;
+    _offlineRetryToken = token;
+    _offlineRetryTimer = Timer(delay, () {
+      if (generation != _offlineRetryGeneration || _isDisposed) {
+        return;
+      }
+      _offlineRetryTimer = null;
+      _offlineRetryToken = null;
+      if (currentUser?.token == token) {
+        tokenEvents.load(token);
+      }
+    });
+  }
+
+  /// Drops a pending offline retry once its token no longer belongs to the
+  /// current user (a new sign-in, a refresh, or a sign-out that did not go
+  /// through [forgetUser]). Reads [currentUser] rather than the delivered
+  /// value, so a late delivery of an older user cannot cancel a retry that
+  /// belongs to the current one.
+  void _cancelOfflineRetryIfUserChanged(OidcUser? _) {
+    final retryToken = _offlineRetryToken;
+    if (retryToken != null && !identical(currentUser?.token, retryToken)) {
+      _cancelOfflineRetry();
+    }
+  }
+
+  /// Drops the pending offline retry, if any.
+  void _cancelOfflineRetry() {
+    _offlineRetryGeneration++;
+    _offlineRetryTimer?.cancel();
+    _offlineRetryTimer = null;
+    _offlineRetryToken = null;
+  }
+
+  /// Whether an offline retry is waiting to refresh [token]. While it is, the
+  /// automatic refresh and [getAccessToken] leave the token endpoint alone
+  /// and the retry makes the next attempt.
+  bool _isOfflineRetryPendingFor(OidcToken token) =>
+      (_offlineRetryTimer?.isActive ?? false) &&
+      identical(_offlineRetryToken, token);
 
   /// Enters offline mode and emits appropriate events
   @protected
@@ -5937,6 +6029,7 @@ abstract class OidcUserManagerBase {
         ),
       )
       ..add(userSubject.listen(listenToUserSessionIfSupported))
+      ..add(userSubject.listen(_cancelOfflineRetryIfUserChanged))
       ..add(tokenEvents.expiring.listen(handleTokenExpiring))
       ..add(tokenEvents.expired.listen(handleTokenExpired))
       // Surface native browser-layer observability through events().
@@ -6207,6 +6300,7 @@ abstract class OidcUserManagerBase {
     // auto-refresh whose response lands mid-dispose observes it and no-ops
     // (see [isDisposed] / [_performAutoRefresh]).
     _isDisposed = true;
+    _cancelOfflineRetry();
     // Close this manager's browser flow and drop the ones it has waiting, so a
     // disposed manager neither holds the shared native browser nor makes other
     // managers wait behind it. Best effort: a platform failure must not stop

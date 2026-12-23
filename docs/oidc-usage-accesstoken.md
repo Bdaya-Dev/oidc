@@ -36,9 +36,13 @@ try {
 | Token still valid for `minValidity` | returns it unchanged, no network call |
 | Token stale, refresh succeeds | returns the NEW access token |
 | Token stale, no refresh token / `invalid_grant` | throws `OidcInteractionRequiredException` |
-| Refresh failed for a recoverable reason (network, 5xx) | throws `OidcException` with `kind == OidcTokenRefreshFailureKind.transient` |
+| Refresh failed for a recoverable reason (network, 5xx), `supportOfflineAuth` off | throws `OidcException` with `kind == OidcTokenRefreshFailureKind.transient` |
+| Refresh failed for a recoverable reason, `supportOfflineAuth` on | returns the cached token, even if it has expired |
+| Offline, waiting for the next scheduled retry | returns the cached token, no network call |
 
-Pass `forceRefresh: true` to exchange unconditionally, or a larger `minValidity` when your request may take a while to reach the resource server.
+With offline authentication on, a failed refresh schedules a retry with backoff (see [Offline authentication](oidc-offline-auth.md#tune-refresh-timing)). Until that retry runs, `getAccessToken()` doesn't contact the token endpoint, so calling it before every request can't flood the server during an outage.
+
+Pass `forceRefresh: true` to exchange unconditionally (this also skips the offline backoff wait), or a larger `minValidity` when your request may take a while to reach the resource server.
 
 You can also read the raw token from the user object (`userManager.currentUser?.token.accessToken`, or the `userManager.userChanges()` stream). That gives you the current value with no freshness guarantee, which is fine for display or diagnostics, or when you manage renewal yourself.
 

@@ -61,6 +61,8 @@ settings: OidcUserManagerSettings(
 
 Shorter retry delays make the app recover sooner when the connection returns. Longer ones save battery and server load.
 
+The manager keeps one retry scheduled at a time. While it waits, `getAccessToken()` returns the cached token without calling the token endpoint, so the delay you return here limits how often the manager asks the server, however often your app requests a token. `getAccessToken(forceRefresh: true)` and `signInSilent()` still contact the server right away. If that attempt fails, it replaces the scheduled retry instead of adding another one. A successful refresh, a sign-out or `dispose()` cancels the scheduled retry.
+
 ## How it works
 
 ### Normal sign-in
@@ -321,7 +323,7 @@ Either `supportOfflineAuth` is `false`, the error isn't network related (a 401, 
 
 ### Token refresh loops
 
-The refresh token may have expired, the server may keep returning errors, or the network may be unstable. Check when the refresh token expires and how stable the connection is. If you override `offlineRefreshRetryDelay`, use a delay that grows with each failure.
+The refresh token may have expired, the server may keep returning errors, or the network may be unstable. Check when the refresh token expires and how stable the connection is. If you override `offlineRefreshRetryDelay`, use a delay that grows with each failure, and cap it without letting it overflow: the callback can be called with large failure counts during a long outage, and a zero or negative delay retries at once.
 
 ### Stale user data
 
