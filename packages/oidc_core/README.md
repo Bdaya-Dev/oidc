@@ -4,7 +4,6 @@
 [![License: MIT][license_badge]][license_link]
 [![codecov][coverage_badge]][coverage_link]
 [![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
-[![openid certification](https://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/developers/certified-openid-connect-implementations/)
 
 The pure Dart core of an [OpenID Connect relying party][spec_link]. It maps the OIDC and OAuth 2.0 specs to Dart classes and holds the logic that does not depend on a platform.
 

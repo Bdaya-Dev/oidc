@@ -2,11 +2,15 @@
 description: "oidc is an OpenID Connect and OAuth 2.0 client for Dart and Flutter. Pick the right package for Flutter apps, Dart web apps and CLIs."
 ---
 
-[![openid certification](https://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/developers/certified-openid-connect-implementations/)
-
 `oidc` is an OpenID Connect and OAuth 2.0 client for Dart and Flutter. It is a federated plugin: you depend on `oidc`, and it pulls in the implementation for each platform.
 
 If you are building a Flutter app, start with [Getting started](oidc-getting-started.md).
+
+## Certification and conformance
+
+[![OpenID Certified](https://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/certification/)
+
+oidc 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the OpenID Connect™ protocol ([listing](https://openid.net/developers/certified-openid-connect-implementations/)). Newer versions aren't certified, but CI runs every change through the OpenID conformance suite, and Basic, Config, Implicit and Hybrid RP pass on every platform. The [full comparison](oidc-conformance.md) lists every profile and the platforms that ran it.
 
 ## Which package do I need?
 

@@ -75,12 +75,12 @@ bool isLogoutConformancePlan(String planName) =>
 
 /// Whether [planName] is the third-party-initiated login profile.
 ///
-/// In that flow the OP starts the login by calling the RP's
-/// `initiate_login_uri` (OIDC Core §4). The RP must therefore HOST an endpoint
-/// the OP can reach and act on. This example is a Flutter app -- it has no
-/// server, and `redirect.html` on web only receives a redirect, it cannot be
-/// invoked to begin one. So the module waits for the app to react to a call it
-/// never receives.
+/// In that flow the OP starts the login by sending the user's browser to the
+/// RP's `initiate_login_uri` (OIDC Core §4). That is a front-channel redirect,
+/// so nothing has to be reachable from the internet. This example app has no
+/// route or deep link that receives it and starts a login, so the module waits
+/// for a login that never begins. It is a coverage gap in this harness, not a
+/// reachability limit.
 ///
 /// Observed on linux at de71aa7: the plan created 1 module and the job log
 /// simply ends there, with `dynamic` and `config` never reaching the runner --
@@ -580,9 +580,10 @@ Future<void> runOidcConformanceTest(
 
   if (isThirdPartyInitPlan(planName)) {
     markTestSkipped(
-      '$planName needs the RP to host an initiate_login_uri the OP can call '
-      '(OIDC Core §4). This example app hosts no such endpoint on any '
-      'platform, so the module waits for a call that never arrives.',
+      "$planName sends the user's browser to the RP's initiate_login_uri "
+      '(OIDC Core §4). This example app has no route or deep link that '
+      'receives it and starts a login, so the module waits for a login that '
+      'never begins.',
     );
     return;
   }
