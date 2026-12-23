@@ -1,5 +1,7 @@
 # oidc_android
 
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
+
 The Android implementation of [`oidc`](https://pub.dev/packages/oidc). You normally depend on `oidc`, not on this package. It is endorsed, so Flutter adds it to your Android build automatically.
 
 It opens the authorization and end-session URLs in an Auth Tab (falling back to a Chrome Custom Tab) and returns the captured redirect to Dart. The OIDC logic itself lives in `oidc_core`.
@@ -55,6 +57,11 @@ Two paths run side by side, and whichever fires first wins:
 | Any other browser or host | The `OidcRedirectActivity` intent-filter, delivered in memory |
 
 On the intent-filter path, if Android kills your app's process while the browser is open, the login can't resume and the user has to retry.
+
+## Limits
+
+- A Custom Tab that the user minimizes into Chrome's floating window and then closes from there is detected only when the user allows Chrome usage reporting. Otherwise the flow keeps waiting. Set `flowTimeoutSeconds` on `OidcNativeOptionsAndroid` to bound the wait; the next sign-in from the same manager also replaces it.
+- If a Flutter engine detaches while a sign-in is pending, the pending call ends as cancelled and a redirect that arrives afterwards is ignored.
 
 ## Documentation
 

@@ -139,8 +139,32 @@ class OidcAndroid extends OidcPlatform {
     OidcPlatformSpecificOptions options,
   ) => const {};
 
+  /// Runs [getAuthorizationRedirect] and parses the redirect without a key
+  /// store, so a JARM response is refused here.
+  ///
+  /// `OidcUserManager` does not call this method: it calls
+  /// [getAuthorizationRedirect] and verifies JARM itself. A subclass that
+  /// overrides this method to customise sign-in must override
+  /// [getAuthorizationRedirect] instead; an override of this method is no
+  /// longer called during sign-in.
   @override
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async {
+    final redirect = await getAuthorizationRedirect(
+      metadata,
+      request,
+      options,
+      preparationResult,
+    );
+    return redirect?.resolve();
+  }
+
+  @override
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
     OidcProviderMetadata metadata,
     OidcAuthorizeRequest request,
     OidcPlatformSpecificOptions options,
@@ -184,8 +208,8 @@ class OidcAndroid extends OidcPlatform {
     if (responseUrl == null) {
       return null;
     }
-    return OidcEndpoints.parseAuthorizeResponse(
-      responseUri: Uri.parse(responseUrl),
+    return OidcAuthorizeRedirect.uri(
+      Uri.parse(responseUrl),
       overrides: {
         OidcConstants_AuthParameters.redirectUri: request.redirectUri
             .toString(),
