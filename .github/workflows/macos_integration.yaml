@@ -48,6 +48,33 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
+      - name: Check CocoaPods and Ruby
+        # The example's iOS/macOS builds run `pod install`. The job's shell is
+        # non-login (`--noprofile --norc`), and the hosted image only puts its
+        # gem bin dir on PATH through ~/.bashrc, so find it through Ruby
+        # itself rather than by sourcing a profile. The self-hosted Mac has
+        # its own gem bin dir on PATH already (the runner's .path).
+        run: |
+          if ! command -v ruby > /dev/null; then
+            echo "::error::ruby is not on PATH; CocoaPods can't run."
+            exit 1
+          fi
+          if ! command -v pod > /dev/null; then
+            for dir in "$(ruby -e 'print Gem.bindir')" "$(ruby -e 'print File.join(Gem.user_dir, "bin")')"; do
+              if [ -x "$dir/pod" ]; then
+                echo "pod found in $dir (not on PATH); adding it."
+                echo "$dir" >> "$GITHUB_PATH"
+                export PATH="$dir:$PATH"
+                break
+              fi
+            done
+          fi
+          if ! command -v pod > /dev/null; then
+            echo "::error::CocoaPods (pod) is not on PATH or in Ruby's gem bin dirs; the iOS/macOS builds would fail at pod install."
+            exit 1
+          fi
+          echo "ruby: $(command -v ruby) ($(ruby -e 'print RUBY_VERSION'))"
+          echo "pod: $(command -v pod) ($(pod --version))"
       - name: Set up Environment
         uses: ./.github/actions/integration_test_base
       - name: Run flutter precache
