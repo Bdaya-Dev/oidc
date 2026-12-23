@@ -15,11 +15,6 @@ class OidcTokenEventsManager {
   Timer? _expiringTimer;
   Timer? _expiredTimer;
 
-  /// Bumped by every [load] and [unload]. Each timer captures the value it was
-  /// armed under and drops its event if a newer load or unload happened since,
-  /// so a stale timer never reports on a token that was replaced.
-  int _generation = 0;
-
   final Duration? Function(OidcToken token)? getExpiringNotificationTime;
 
   final _expiringController = StreamController<OidcToken>.broadcast();
@@ -31,7 +26,6 @@ class OidcTokenEventsManager {
   void load(OidcToken token) {
     //first, remove any previous timers.
     unload();
-    final generation = _generation;
     logger.finest('Loading token started');
     //calculate a new expires_in based on the current time.
     final expiresInFromNow = token.calculateExpiresInFromNow();
@@ -77,7 +71,6 @@ class OidcTokenEventsManager {
         'after: $expiringDelay',
       );
       _expiringTimer = Timer(expiringDelay, () {
-        if (generation != _generation) return;
         logger.finest('raising expiring event.');
         if (!_expiringController.isClosed) {
           _expiringController.add(token);
@@ -98,7 +91,6 @@ class OidcTokenEventsManager {
         'after: $expiresInFromNow',
       );
       _expiredTimer = Timer(expiresInFromNow, () {
-        if (generation != _generation) return;
         logger.finest('raising expired event.');
         if (!_expiredController.isClosed) {
           _expiredController.add(token);
@@ -109,7 +101,6 @@ class OidcTokenEventsManager {
 
   void unload() {
     logger.finest('Unloading timers.');
-    _generation++;
     _expiredTimer?.cancel();
     _expiringTimer?.cancel();
     _expiredTimer = null;
