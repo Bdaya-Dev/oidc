@@ -7,7 +7,11 @@ fail=0
 check() { # name expected files...
   local name="$1" expected="$2"; shift 2
   local got
-  got=$(printf '%s\n' "$@" | "$script" --stdin 2>/dev/null)
+  if [[ $# -eq 0 ]]; then
+    got=$("$script" --stdin < /dev/null 2>/dev/null)
+  else
+    got=$(printf '%s\0' "$@" | "$script" --stdin 2>/dev/null)
+  fi
   if [[ "$got" != "$expected" ]]; then
     echo "FAIL $name: expected $expected, got $got"; fail=1
   else
@@ -33,13 +37,21 @@ check lock true pubspec.lock
 check melos true melos.yaml
 check workflow true .github/workflows/tests.yaml
 check script true .github/scripts/apple-e2e-changed.sh
+check tool-ci true tool/ci/scrub_artifacts.py
+check tool-ci-mac-hooks true tool/ci/self_hosted_mac/lib.sh
 check mixed true packages/oidc_web/lib/a.dart packages/oidc_core/lib/b.dart
 check non-ascii true "packages/oidc_darwin/darwin/ü/a.swift"
+check quote true 'packages/oidc_darwin/darwin/a"b.swift'
+check backslash true 'packages/oidc_darwin/darwin/a\b.swift'
+check tab true "$(printf 'packages/oidc_darwin/darwin/a\tb.swift')"
+check newline true "$(printf 'packages/oidc_darwin/darwin/a\nb.swift')"
 check unrelated false tool/other.txt
 check empty false
 
-# Real git diffs: renames and deletes must expose the old path.
-tmp=$(mktemp -d)
+# Real git diffs: renames and deletes must expose the old path, and names
+# that git quotes without -z must still match. Paths with `"`, `\` or a tab
+# are added through the index, so no file with such a name is ever written.
+tmp=$(mktemp -d) || { echo "FAIL mktemp"; exit 1; }
 trap 'rm -rf "$tmp"' EXIT
 (
   cd "$tmp" && git init -q . && git config user.email t@t && git config user.name t
@@ -47,23 +59,44 @@ trap 'rm -rf "$tmp"' EXIT
   echo a > packages/oidc_darwin/darwin/a.swift
   echo b > "packages/oidc_darwin/darwin/ü.swift"
   echo c > packages/oidc_web/lib/c.dart
-  git add -A && git commit -q -m base
+  git add -A && git commit -q -m base && git tag base
   git mv packages/oidc_darwin/darwin/a.swift packages/oidc_web/lib/a.swift
-  git commit -q -am rename
-  git rm -q "packages/oidc_darwin/darwin/ü.swift" && git commit -q -m delete
+  git commit -q -am rename && git tag rename
+  git rm -q "packages/oidc_darwin/darwin/ü.swift" && git commit -q -m delete && git tag delete
   mkdir -p packages/oidc_core/lib/src
   echo d > "packages/oidc_core/lib/src/ü.dart"
-  git add -A && git commit -q -m add-nonascii-core
+  git add -A && git commit -q -m add-nonascii-core && git tag nonascii
+  blob=$(echo e | git hash-object -w --stdin)
+  git update-index --add --cacheinfo "100644,$blob,packages/oidc_darwin/darwin/q\"uote.swift" &&
+    git update-index --add --cacheinfo "100644,$blob,packages/oidc_darwin/darwin/back\slash.swift" &&
+    git update-index --add --cacheinfo "100644,$blob,$(printf 'packages/oidc_darwin/darwin/t\tab.swift')" &&
+    git commit -q -m add-quoted-names && git tag quoted
 ) >/dev/null 2>&1
-base=$(git -C "$tmp" rev-list --max-parents=0 HEAD)
-first=$(git -C "$tmp" rev-parse HEAD~2)
-second=$(git -C "$tmp" rev-parse HEAD~1)
-head=$(git -C "$tmp" rev-parse HEAD)
 run() { (cd "$tmp" && "$script" "$1" "$2" 2>/dev/null); }
-[[ "$(run "$base" "$first")" == true ]] && echo "ok   rename out of darwin" || { echo "FAIL rename out of darwin"; fail=1; }
-[[ "$(run "$first" "$second")" == true ]] && echo "ok   delete non-ASCII darwin file" || { echo "FAIL delete non-ASCII"; fail=1; }
-# Only core.quotePath=false makes this path match the oidc_core trigger.
-[[ "$(run "$second" "$head")" == true ]] && echo "ok   non-ASCII file under oidc_core" || { echo "FAIL non-ASCII file under oidc_core"; fail=1; }
-[[ "$(run "" "")" == true ]] && echo "ok   missing SHAs run jobs" || { echo "FAIL missing SHAs"; fail=1; }
+expect_true() { # name base head
+  if [[ "$(run "$2" "$3")" == true ]]; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi
+}
+expect_true "rename out of darwin" base rename
+expect_true "delete non-ASCII darwin file" rename delete
+expect_true "non-ASCII file under oidc_core" delete nonascii
+if git -C "$tmp" rev-parse -q --verify quoted >/dev/null; then
+  # Without -z, git prints these three names quoted, and none would match.
+  expect_true "quote, backslash and tab names under darwin" nonascii quoted
+  quoted=$(git -C "$tmp" diff --name-only nonascii...quoted | grep -c '^"')
+  if [[ "$quoted" == 3 ]]; then
+    echo "ok   git quotes those names without -z"
+  else
+    echo "FAIL git quoted $quoted of 3 names; the case above proves nothing"; fail=1
+  fi
+else
+  case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*)
+      # Git for Windows refuses these paths (core.protectNTFS). CI runs this
+      # on Linux, where the case is never skipped.
+      echo "skip quote, backslash and tab names: git refuses them on Windows" ;;
+    *) echo "FAIL could not commit the quote, backslash and tab names"; fail=1 ;;
+  esac
+fi
+expect_true "missing SHAs run jobs" "" ""
 
 exit $fail
