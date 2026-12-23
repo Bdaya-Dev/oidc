@@ -152,6 +152,13 @@ class OidcDarwin extends OidcPlatform {
     OidcPlatformSpecificOptions options,
   ) => const {};
 
+  /// Runs [getAuthorizationRedirect] and parses the redirect without a key
+  /// store, so a JARM response is refused here.
+  ///
+  /// Behaviour change: `OidcUserManager` no longer calls this method; it calls
+  /// [getAuthorizationRedirect] and verifies JARM itself. A subclass that
+  /// overrides this method to customise sign-in should override
+  /// [getAuthorizationRedirect] instead.
   @override
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
     OidcProviderMetadata metadata,
@@ -159,8 +166,6 @@ class OidcDarwin extends OidcPlatform {
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
   ) async {
-    // Parsed here without a key store, so a JARM response is refused; the user
-    // manager calls getAuthorizationRedirect and verifies it instead.
     final redirect = await getAuthorizationRedirect(
       metadata,
       request,
