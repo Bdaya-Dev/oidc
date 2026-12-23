@@ -40,7 +40,14 @@ dev_dependencies:
   # matching CLI, patrol_cli_plus, is activated globally in CI. Web tests run
   # via Playwright (no flutter-drive/DWDS), which sidesteps Flutter's DWDS
   # startup race (flutter/flutter#181357).
-  patrol_plus: ^5.6.1  # >=5.6.1 for the Xcode-26 iOS CI fixes (terminate suppression)
+  # Pinned to the versions of the last green CI run, together with
+  # patrol_cli_plus 5.5.2 in tests.yaml. Bump them all together on purpose.
+  # 5.6.4 also carries the Xcode 26 iOS CI fixes (terminate suppression) that
+  # needed >=5.6.1. The CLI's own patrol_log_plus still floats, because
+  # `dart pub global activate` can't pin transitive dependencies.
+  patrol_plus: 5.6.4
+  patrol_finders_plus: 5.0.2
+  patrol_log_plus: 5.0.2
   very_good_analysis: ^10.0.0
 
 # Patrol CLI config (patrol_cli_plus is activated globally in CI, not depended
