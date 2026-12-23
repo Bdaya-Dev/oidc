@@ -29,9 +29,9 @@ dependencies:
 
 ## id_token verification is always strict
 
-`OidcUserManagerSettings.strictJwtVerification` is removed. Before 1.0 the default let a login continue with an id_token whose signature could not be verified. Now an id_token, a signed UserInfo response and a signed `signed_metadata` document that fail verification are always rejected.
+`OidcUserManagerSettings.strictJwtVerification` is removed. Before 1.0 the default let a login continue with an id_token whose signature could not be verified. Now an id_token that fails verification is always rejected, and so is a `signed_metadata` document when the new `verifySignedMetadata` setting is on.
 
-Affected: everyone whose provider's tokens were not actually verifiable, and apps that pass `strictJwtVerification`, which no longer compiles.
+Affected: everyone whose provider's tokens were not actually verifiable, and code that passes `strictJwtVerification` to the settings or `strictVerification` to `OidcUser.fromIdToken` or `OidcUser.replaceToken`. Both parameters are removed, so that code no longer compiles.
 
 ```dart
 // before
@@ -59,7 +59,7 @@ These checks now reject responses that were accepted before. Most apps see no di
 - An id_token that carries an `nbf` in the future, or an `azp` that is not your client id, is rejected. A multi-audience id_token requires `azp` to equal your client id.
 - An id_token whose `aud` lists audiences other than your client id is rejected unless you list them in `OidcUserManagerSettings.allowedAudiences`. [oidc 4](oidc-4.md) relaxes this again.
 - When an id_token has an `at_hash` next to an access token, the two must match.
-- A refresh must return an id_token with the same `sub` and `iss` as the one it replaces.
+- When a refresh returns a new id_token, it must have the same `sub` and `iss` as the one it replaces.
 - A UserInfo response without `sub` is rejected.
 - When the provider advertises `authorization_response_iss_parameter_supported`, an authorization response without `iss` is rejected, and `iss` on an error response is checked too.
 
@@ -116,7 +116,8 @@ OidcPlatformSpecificOptions(
 OidcPlatformSpecificOptions(
   ios: OidcNativeOptionsApple(prefersEphemeralWebBrowserSession: true),
   macos: OidcNativeOptionsApple(prefersEphemeralWebBrowserSession: true),
-  android: OidcNativeOptionsAndroid(allowInsecureConnections: true),
+  // allowInsecureConnections has no effect in 1.0, so there is nothing to carry over.
+  android: OidcNativeOptionsAndroid(),
 )
 ```
 
@@ -153,7 +154,7 @@ macOS no longer uses `flutter_appauth` either, and neither platform needs the `C
 
 `oidc_core`, `oidc_web_core` and `oidc` no longer depend on `rxdart`. The public API did not change: `userChanges()` still returns `Stream<OidcUser?>` and `currentUser` still works. If your own code imports `package:rxdart`, add it to your `pubspec.yaml`.
 
-Only code that subclasses `OidcUserManagerBase` notices more. The protected `userSubject` is now an `OidcValueStream<OidcUser?>`, so `userSubject.valueOrNull` becomes `userSubject.value`. The `bdaya_shared_value` package is not a dependency of the library. Only the example app uses it.
+Only code that subclasses `OidcUserManagerBase` notices more. The protected `userSubject` is now an `OidcValueStream<OidcUser?>`, so `userSubject.valueOrNull` becomes `userSubject.value`. `OidcValueStream` is not itself a `Stream`: code that listened to `userSubject` directly listens to `userSubject.stream`.
 
 ## Other changes worth knowing
 

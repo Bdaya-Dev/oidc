@@ -24,6 +24,8 @@ dependencies:
   oidc_default_store: ^2.0.0
 ```
 
+`oidc` 5 needs Flutter 3.44 and Dart 3.12 (it was Flutter 3.41 and Dart 3.11). The floor comes from `oidc_android` 3.0.1, which every Flutter app resolves. `oidc_core` still needs Dart 3.9.
+
 Pure Dart apps use `oidc_core` `^4.0.0` and `oidc_web_core` `^1.2.1`. `oidc_default_store` is Flutter only.
 
 ## Discovery issuer mismatches are rejected
@@ -48,7 +50,7 @@ OidcUserManagerSettings(
 
 A provider-side alternative for B2C is to switch the issuer format to `AuthorityWithTfp`. The exact values for every Entra authority are in [Discovery document issuer validation](../oidc_core.md#discovery-document-issuer-validation). `strictIssuerValidation: false` brings back the warning-only behaviour, as a last resort.
 
-What the check tolerates: a trailing `/` on either side when you set no `expectedIssuer`, and an Entra `{tenantid}` template matched against a concrete tenant. A cached discovery document that fails the check is deleted and fetched again.
+What the check tolerates: a trailing `/` on the document's issuer when you set no `expectedIssuer`, and an Entra `{tenantid}` template matched against a concrete tenant. A cached discovery document that fails the check is deleted and fetched again.
 
 Two behaviours follow from rejecting a document:
 
@@ -60,7 +62,7 @@ Two behaviours follow from rejecting a document:
 This affects Flutter apps. `oidc_default_store` 2.0.0 depends on `flutter_secure_storage` `^11.0.0`.
 
 - Android needs `minSdkVersion` 24, up from 23. Flutter's own default has been 24 since Flutter 3.35, so an app on `flutter.minSdkVersion` is fine. Check that you did not pin a lower number.
-- `oidc_default_store` needs Dart 3.8, which `oidc` 5 already exceeds.
+- `oidc_default_store` needs Dart 3.8, below the floor `oidc` 5 already sets.
 - `flutter_secure_storage` 11 removed the `encryptedSharedPreferences` and `sharedPreferencesName` options of `AndroidOptions`. If you build your own `FlutterSecureStorage` and pass it to `OidcDefaultStore`, delete those arguments:
 
 ```dart
@@ -104,4 +106,4 @@ Behaviour changes that come with it:
 
 - `userChangesAfterInit()` tells "not initialized yet" apart from "signed out".
 - After RP-initiated logout with a session management iframe, `OidcEndSessionConfirmationEvent` reports the post-logout session check.
-- Mutual TLS client authentication and manager-driven rotation of dynamic registration credentials are new in `oidc_core`. See the [dynamic client registration guide](../oidc-dynamic-client-registration.md).
+- Mutual TLS client authentication is new in `oidc_core`, and the manager now rotates dynamic registration credentials when the app calls `updateClientRegistration()`. See the [dynamic client registration guide](../oidc-dynamic-client-registration.md).
