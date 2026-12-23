@@ -1,12 +1,25 @@
 ---
-description: "oidc_loopback_listener starts a local HTTP server on 127.0.0.1 to receive the OAuth redirect in CLI and desktop apps (RFC 8252)."
+description: "oidc_loopback_listener starts a local HTTP server on the loopback interface to receive the OAuth redirect in CLI and desktop apps (RFC 8252)."
 ---
 
 # [![package:oidc_loopback_listener][package_image]][package_link]
 
-A pure Dart package that starts a small HTTP server on `127.0.0.1` and waits for one authorization response. CLI apps and desktop Flutter apps use it as the redirect target, because they have no web page to receive the redirect (see [RFC 8252 section 7.3](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3)).
+A pure Dart package that starts a small HTTP server on the loopback interface and waits for one authorization response. CLI apps and desktop Flutter apps use it as the redirect target, because they have no web page to receive the redirect (see [RFC 8252 section 7.3](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3)).
 
 `oidc_desktop`, `oidc_darwin` and [oidc_cli](oidc_cli.md) already use it, so you only need it when you write your own integration.
+
+## Choose the host
+
+Pass the host of your redirect URI as `host`:
+
+- `localhost` binds the port on both `127.0.0.1` and `::1`, so the browser connects whichever address it resolves the name to. If IPv6 is unavailable, or the port is taken there, the listener carries on with IPv4 alone.
+- `127.0.0.1` or `::1` binds only that address.
+- Anything that is not a loopback address (`::`, `0.0.0.0`, a LAN address) is ignored and the listener binds `127.0.0.1`, so it is never reachable from other machines.
+- With no `host`, the listener binds `127.0.0.1`.
+
+Flows that share a fixed port get one server, and a flow that names a family the server doesn't have yet adds it. If that family can't be bound, the flow fails at once with a `SocketException`.
+
+Prefer the IP literal when you pick the redirect URI yourself. RFC 8252 section 8.3 recommends it because it does not depend on name resolution.
 
 ## Use it
 

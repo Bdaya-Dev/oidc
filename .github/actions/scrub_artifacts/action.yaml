@@ -1,13 +1,18 @@
 name: "Scrub secrets from artifact files"
 description: >-
   Redacts OIDC_CONFORMANCE_TOKEN (raw, base64, -Pdart-defines) from the given
-  files and fails the job if any trace is left. Put this immediately before an
+  files, and on a self-hosted runner the machine's home path and username, and
+  fails the job if any trace is left. Put this immediately before an
   upload-artifact step and gate that upload on this step's success.
 
 inputs:
   paths:
     description: "Files, directories or globs to scrub, one per line (workspace-relative or absolute)."
     required: true
+  allow-empty:
+    description: "Pass true when the upload that follows tolerates missing files (if-no-files-found: warn); otherwise a path list that matches nothing fails."
+    required: false
+    default: "false"
   token:
     description: "The conformance token (pass secrets.OIDC_CONFORMANCE_TOKEN). May be empty on fork PRs."
     required: false
@@ -22,6 +27,7 @@ runs:
       env:
         OIDC_CONFORMANCE_TOKEN: ${{ inputs.token }}
         SCRUB_PATHS: ${{ inputs.paths }}
+        ALLOW_EMPTY: ${{ inputs.allow-empty }}
       run: |
         set -eo pipefail
         PY="$(command -v python3 || command -v python)"
@@ -29,4 +35,26 @@ runs:
         while IFS= read -r line; do
           [ -n "$line" ] && paths+=("$line")
         done <<< "$SCRUB_PATHS"
-        "$PY" "$GITHUB_WORKSPACE/tool/ci/scrub_artifacts.py" "${paths[@]}"
+        flags=()
+        if [ "$ALLOW_EMPTY" = "true" ]; then
+          flags+=(--allow-empty)
+        fi
+        "$PY" "$GITHUB_WORKSPACE/tool/ci/scrub_artifacts.py" "${flags[@]}" "${paths[@]}"
+    # The self-hosted Mac is the owner's laptop: its home path and username sit
+    # in workspace, simulator and coverage paths. Redact them and fail if any
+    # trace is left (tool/ci/scrub_host_identity.py).
+    - name: "[Security] Redact and check the self-hosted machine's identity"
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        SCRUB_PATHS: ${{ inputs.paths }}
+      run: |
+        set -eo pipefail
+        PY="$(command -v python3 || command -v python)"
+        paths=()
+        while IFS= read -r line; do
+          [ -n "$line" ] && paths+=("$line")
+        done <<< "$SCRUB_PATHS"
+        HOST_HOME="$HOME" HOST_USER="$(id -un)" \
+          "$PY" "$GITHUB_WORKSPACE/tool/ci/scrub_host_identity.py" "${paths[@]}"

@@ -23,4 +23,6 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  http: ^1.5.0
+  jose_plus: ^1.0.1
   very_good_analysis: ^10.0.0
