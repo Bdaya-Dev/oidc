@@ -172,13 +172,32 @@ void main() {
         contains('application/x-www-form-urlencoded'),
       );
       // The fragment the OP redirected to is scrubbed from the entry the
-      // relay page occupies before anything else runs.
-      expect(oidcFragmentRelayHtmlPage, contains('history.replaceState'));
+      // relay page occupies, down to the bare path, and only then is the
+      // form submitted to that same path. relay_browser_test.dart runs this
+      // script in a real browser.
+      final scrub = oidcFragmentRelayHtmlPage.indexOf(
+        "window.history.replaceState(null, '', path);",
+      );
+      final action = oidcFragmentRelayHtmlPage.indexOf('form.action = path;');
+      final submit = oidcFragmentRelayHtmlPage.indexOf('form.submit();');
+      expect(
+        oidcFragmentRelayHtmlPage,
+        contains('var path = window.location.pathname;'),
+      );
+      expect(scrub, isNot(-1));
+      expect(action, greaterThan(scrub));
+      expect(submit, greaterThan(action));
     });
 
     test('the default success page scrubs the response from its own URL', () {
-      // A code flow lands on the success page with `?code=...&state=...`.
-      expect(oidcDefaultHtmlPage, contains('history.replaceState'));
+      // A code flow lands on the success page with `?code=...&state=...`;
+      // only the path may stay in the address bar.
+      expect(
+        oidcDefaultHtmlPage,
+        contains(
+          "window.history.replaceState(null, '', window.location.pathname);",
+        ),
+      );
     });
 
     test('a relayed POST completes the flow; the request URL carries no '
@@ -216,6 +235,140 @@ void main() {
       expect(uri.queryParameters['code'], 'c-1');
       expect(uri.queryParameters['state'], 'st');
       expect(uri.queryParameters, isNot(contains(kOidcFragmentRelayMarker)));
+    });
+  });
+
+  // Any local page can POST to the loopback port, and the relay makes POST
+  // the normal path for implicit and hybrid flows, so the listener bounds
+  // what it reads.
+  group('POST bodies are bounded', () {
+    Future<(Future<Uri?>, int)> start() async {
+      final completer = Completer<HttpServer>();
+      final result =
+          const OidcLoopbackListener(
+            path: '/cb',
+            captureFragment: true,
+            state: 'st',
+          ).listenForSingleResponse(
+            serverCompleter: completer,
+            timeout: const Duration(seconds: 10),
+          );
+      return (result, (await completer.future).port);
+    }
+
+    Future<int> postRaw(
+      int port, {
+      required String path,
+      required List<int> body,
+      bool chunked = false,
+    }) async {
+      final client = HttpClient();
+      try {
+        final req = await client.post(
+          InternetAddress.loopbackIPv4.host,
+          port,
+          path,
+        );
+        req.headers.contentType = ContentType(
+          'application',
+          'x-www-form-urlencoded',
+        );
+        if (chunked) {
+          req.headers.chunkedTransferEncoding = true;
+        } else {
+          req.contentLength = body.length;
+        }
+        req.add(body);
+        final resp = await req.close();
+        await resp.drain<void>();
+        return resp.statusCode;
+      } finally {
+        client.close(force: true);
+      }
+    }
+
+    // Sends only the request head, declaring [declaredLength] body bytes that
+    // never come, and returns the status the listener answers with. A
+    // listener that reads the body first never answers.
+    Future<int> postHeadOnly(
+      int port, {
+      required String path,
+      required int declaredLength,
+    }) async {
+      final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
+      try {
+        socket.write(
+          'POST $path HTTP/1.1\r\n'
+          'Host: 127.0.0.1:$port\r\n'
+          'Content-Type: application/x-www-form-urlencoded\r\n'
+          'Content-Length: $declaredLength\r\n'
+          '\r\n',
+        );
+        await socket.flush();
+        final head = await socket
+            .cast<List<int>>()
+            .transform(const SystemEncoding().decoder)
+            .firstWhere((chunk) => chunk.startsWith('HTTP/1.1 '))
+            .timeout(const Duration(seconds: 5));
+        return int.parse(head.substring(9, 12));
+      } finally {
+        socket.destroy();
+      }
+    }
+
+    List<int> oversized() =>
+        'state=st&id_token=${'a' * (kOidcLoopbackMaxFormBodyBytes + 1)}'
+            .codeUnits;
+
+    test('a body over the cap gets 413 and does not end the flow', () async {
+      final (result, port) = await start();
+      for (final chunked in [false, true]) {
+        expect(
+          await postRaw(port, path: '/cb', body: oversized(), chunked: chunked),
+          HttpStatus.requestEntityTooLarge,
+          reason: chunked ? 'chunked' : 'with Content-Length',
+        );
+      }
+      // The flow is still waiting and completes on a real response.
+      await http.post(
+        _uri(port),
+        body: {'state': 'st', 'code': 'c', kOidcFragmentRelayMarker: '1'},
+      );
+      expect((await result)!.queryParameters['code'], 'c');
+    });
+
+    test('a body declared over the cap is refused before it is sent', () async {
+      final (result, port) = await start();
+      expect(
+        await postHeadOnly(port, path: '/cb', declaredLength: 10 * 1024 * 1024),
+        HttpStatus.requestEntityTooLarge,
+      );
+      OidcLoopbackListener.cancelAll();
+      await result;
+    });
+
+    test('a POST to a path no flow listens on gets 404 before its body is '
+        'read', () async {
+      final (result, port) = await start();
+      expect(
+        await postHeadOnly(port, path: '/other', declaredLength: 1024),
+        HttpStatus.notFound,
+      );
+      OidcLoopbackListener.cancelAll();
+      await result;
+    });
+
+    test('a body at the cap is read', () async {
+      final (result, port) = await start();
+      const prefix = 'state=st&code=c&id_token=';
+      final body =
+          '$prefix${'a' * (kOidcLoopbackMaxFormBodyBytes - prefix.length)}';
+      expect(body.length, kOidcLoopbackMaxFormBodyBytes);
+      expect(
+        await postRaw(port, path: '/cb', body: body.codeUnits),
+        HttpStatus.ok,
+      );
+      expect((await result)!.queryParameters['code'], 'c');
     });
   });
 }
