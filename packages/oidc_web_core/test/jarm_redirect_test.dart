@@ -190,7 +190,7 @@ void main() {
     final future = core.getAuthorizationResponse(
       metadata,
       request,
-      OidcPlatformSpecificOptions_Web(
+      const OidcPlatformSpecificOptions_Web(
         navigationMode:
             OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame,
         broadcastChannel: channelName,

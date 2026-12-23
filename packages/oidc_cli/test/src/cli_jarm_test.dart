@@ -114,7 +114,7 @@ void main() {
           'aud': _clientId,
           'exp': _epoch(const Duration(hours: 1)),
           'iat': _epoch(Duration.zero),
-          if (nonce != null) 'nonce': nonce,
+          'nonce': ?nonce,
         }),
       }),
       200,
