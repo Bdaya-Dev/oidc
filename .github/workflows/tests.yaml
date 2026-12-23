@@ -10,6 +10,9 @@ on:
     paths-ignore:
       - "**.md"
   pull_request:
+    # `labeled` so that adding ci:self-hosted-mac (see darwin-coordinator)
+    # starts a run on the Mac without a new push.
+    types: [opened, synchronize, reopened, labeled]
     branches:
       - main
     paths-ignore:
@@ -182,6 +185,12 @@ jobs:
       - name: "[Verify step] Artifact scrubber self-test"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py
+      # Breaks the scrubber on purpose, one behavior at a time, and requires
+      # the self-test above to fail for each break: a test that cannot fail
+      # protects nothing.
+      - name: "[Verify step] Artifact scrubber mutation check"
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: python3 tool/ci/mutation_check_scrub.py
       # A plain loop with a per-package `timeout`, not `melos exec`: a dropped
       # VM-service websocket used to leave melos's exec wrapper hanging until
       # the step bound after every package had finished, hiding the other
@@ -559,9 +568,29 @@ jobs:
           flutter-version: ""
       - run: |
           echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
+      # The script runs `flutter test -v` and stops the run when no suite has
+      # started 180s after it began (normally about 25s): in job 158229948300
+      # Chrome never loaded the test runner's page and the step waited out its
+      # 10 minutes with no output. The verbose log, the JSON report and, on a
+      # stall, a snapshot of the Chrome processes go to build/test-reports.
       - name: "[Verify step] Test oidc_web [Chrome]"
         timeout-minutes: 10
         run: melos run test:oidc_web:chrome:ci
+      - name: "[Security] Scrub secrets before: Upload oidc_web Chrome diagnostics"
+        id: scrub_web_chrome
+        if: failure()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc_web/build/test-reports
+      - name: Upload oidc_web Chrome diagnostics
+        if: failure() && steps.scrub_web_chrome.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: oidc-web-chrome-${{ matrix.sdk }}-diagnostics
+          path: packages/oidc_web/build/test-reports
+          if-no-files-found: warn
 
   # dart2wasm leg. Every other web job compiles tests with dart2js, which
   # hides wasm-only breakage: a conditional import on a legacy
@@ -629,10 +658,37 @@ jobs:
           for pkg in oidc_default_store oidc oidc_web; do
             echo "::group::$pkg"
             # run_tallied.sh: `flutter test` exits 0 when killed; see the macos job.
+            # A suite normally starts within 15s; see the oidc_web Chrome job
+            # for the stall the 180s first-suite bound and the logs are for.
             (cd "packages/$pkg" && bash "$GITHUB_WORKSPACE/packages/oidc/example/tool/run_tallied.sh" \
-              json 1 build/test-reports/wasm.json -- flutter test --platform chrome --wasm)
+              json 1 build/test-reports/wasm.json \
+              --first-suite-timeout 180 \
+              --output-log build/test-reports/wasm-flutter-verbose.log \
+              --stall-snapshot build/test-reports/wasm-chrome-processes.txt \
+              --stall-pattern chrome \
+              -- flutter test --platform chrome --wasm -v)
             echo "::endgroup::"
           done
+      - name: "[Security] Scrub secrets before: Upload wasm Chrome diagnostics"
+        id: scrub_wasm_chrome
+        if: failure()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc_default_store/build/test-reports
+            packages/oidc/build/test-reports
+            packages/oidc_web/build/test-reports
+      - name: Upload wasm Chrome diagnostics
+        if: failure() && steps.scrub_wasm_chrome.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: wasm-chrome-${{ matrix.sdk }}-diagnostics
+          path: |
+            packages/oidc_default_store/build/test-reports
+            packages/oidc/build/test-reports
+            packages/oidc_web/build/test-reports
+          if-no-files-found: warn
 
   # Flutter-package unit tests + the example's own unit tests (the latter is
   # test signal only, not part of CI's coverage upload -- unchanged from the
@@ -1376,6 +1432,7 @@ jobs:
         if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/patrol-android.log
@@ -1459,15 +1516,15 @@ jobs:
     # (shared across standard AND larger runners -- see
     # https://docs.github.com/en/actions/reference/limits, "Usage limits"),
     # separately from and far below the general concurrent-job limit (20-60).
-    # This job and `macos` are the only two macOS-pool consumers in this
-    # workflow. A first attempt sharded both 4 ways each (8 concurrent
-    # macOS-pool requests against a cap of 5): run 37398194429 measured iOS
-    # shards starting at 01:15:08/01:18:23/01:29:43/01:39:46 and finishing at
-    # 01:57:49 -- 42 minutes end-to-end, WORSE than the ~29min unsharded
-    # baseline, because 3 of the 4 shards queued behind the cap instead of
-    # running in parallel. At 2 shards here + macos' now-single job (see that
-    # job's comment -- it reverted to unsharded), this workflow's own
-    # macOS-pool demand is 3, comfortably under 5.
+    # This job, `macos` and `darwin-coordinator` are the macOS-pool
+    # consumers in this workflow. A first attempt sharded both 4 ways each
+    # (8 concurrent macOS-pool requests against a cap of 5): run 37398194429
+    # measured iOS shards starting at 01:15:08/01:18:23/01:29:43/01:39:46 and
+    # finishing at 01:57:49 -- 42 minutes end-to-end, WORSE than the ~29min
+    # unsharded baseline, because 3 of the 4 shards queued behind the cap
+    # instead of running in parallel. At 2 shards here + macos' now-single job
+    # (see that job's comment -- it reverted to unsharded) + darwin-coordinator,
+    # this workflow's own macOS-pool demand is 4, under 5.
     #
     # `needs: [... ios ...]` on upload-coverage already waits for every
     # matrix leg and skips if any fails/cancels -- no separate aggregator job
@@ -1507,10 +1564,10 @@ jobs:
     # ios_force_stall_module, empty by default) forces one such stall to
     # prove the path end to end.
     #
-    # Self-hosted Mac for pushes and same-repo PRs; fork PRs stay on the
-    # hosted image (see darwin-coordinator). With one runner instance the two
-    # shards run one after the other there.
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && fromJSON('["self-hosted","macOS","ARM64","bdaya-mac"]') || 'macos-26' }}
+    # Hosted unless the PR opts in to the self-hosted Mac (see
+    # darwin-coordinator). With one runner instance the two shards run one
+    # after the other there.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && fromJSON('["self-hosted","macOS","ARM64","bdaya-mac"]') || 'macos-26' }}
     timeout-minutes: 60
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.apple != 'false' }}
@@ -1781,6 +1838,7 @@ jobs:
         if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             ${{ runner.temp }}/simlog/*.log.gz
@@ -2058,6 +2116,7 @@ jobs:
         if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/patrol-web.log
@@ -2079,6 +2138,7 @@ jobs:
         id: scrub_6
         uses: ./.github/actions/scrub_artifacts
         with:
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/coverage/web-coverage.info
@@ -2095,12 +2155,11 @@ jobs:
           if-no-files-found: warn
 
   macos:
-    # The self-hosted Mac for pushes and same-repo PRs, the hosted image for
-    # fork PRs. macos_integration.yaml picks the sign-in browser from the
-    # runner: on the Mac, the loopback flow with a pinned headless Chrome for
-    # Testing (never the owner's default browser); on hosted runners,
-    # ASWebAuthenticationSession with Safari. That native-sheet path also runs
-    # nightly on hosted macOS (macos-native-nightly.yaml).
+    # The hosted image unless the PR opts in to the self-hosted Mac (see
+    # darwin-coordinator). macos_integration.yaml picks the sign-in browser
+    # from the runner: on hosted runners, ASWebAuthenticationSession with
+    # Safari; on the Mac, the loopback flow with a pinned headless Chrome for
+    # Testing (never the owner's default browser).
     #
     # Deliberately NOT sharded, unlike android/ios/linux/windows -- two
     # reasons, both confirmed live rather than assumed:
@@ -2115,10 +2174,10 @@ jobs:
     #    3 form-post plans skip because a custom scheme can't receive an HTTP
     #    POST. (The self-hosted Mac's loopback mode runs those plans, as
     #    linux and windows do.) Sharding has nothing worth parallelizing here.
-    # 2. It would actively hurt. This job and `ios` are the only two
-    #    consumers, in this workflow, of GitHub's *concurrent macOS jobs*
-    #    pool, which is capped at 5 on Free/Pro/Team regardless of the much
-    #    larger general concurrent-job limit (see
+    # 2. It would actively hurt. This job and `ios` are the consumers, in
+    #    this workflow, of GitHub's *concurrent macOS jobs* pool (darwin-
+    #    coordinator runs on Linux), which is capped at 5 on Free/Pro/Team regardless of the
+    #    much larger general concurrent-job limit (see
     #    https://docs.github.com/en/actions/reference/limits, "Usage
     #    limits"). An earlier version of this job sharded 4 ways, which
     #    together with ios's own 4 shards asked for 8 concurrent macOS-pool
@@ -2134,7 +2193,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.apple != 'false' }}
     uses: ./.github/workflows/macos_integration.yaml
     with:
-      runs_on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-latest"' }}
+      runs_on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-latest"' }}
     secrets: inherit
   linux:
     runs-on: ubuntu-latest
@@ -2219,6 +2278,7 @@ jobs:
         id: scrub_9
         uses: ./.github/actions/scrub_artifacts
         with:
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/client-logs/final.zip
