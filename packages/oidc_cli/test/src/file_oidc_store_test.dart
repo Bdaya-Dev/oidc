@@ -192,6 +192,179 @@ void main() {
       expect(File('${storeFile.path}.tmp').existsSync(), isFalse);
     });
 
+    group('manager isolation', () {
+      const ns = OidcStoreNamespace.session;
+      const ids = ['a', 'session', 'response', 'a.b'];
+
+      Future<void> seed() async {
+        await store.setMany(ns, values: {'k': 'default-k', 'only': 'd'});
+        for (final id in ids) {
+          await store.setMany(ns, managerId: id, values: {'k': 'm-$id'});
+        }
+      }
+
+      test('getAllKeys(managerId: null) returns only default keys', () async {
+        await seed();
+        expect(await store.getAllKeys(ns), {'k', 'only'});
+      });
+
+      test('each named manager sees only its own keys', () async {
+        await seed();
+        await store.setMany(ns, managerId: 'a', values: {'extra': 'x'});
+        expect(await store.getAllKeys(ns, managerId: 'a'), {'k', 'extra'});
+        for (final id in ids.where((i) => i != 'a')) {
+          expect(await store.getAllKeys(ns, managerId: id), {'k'}, reason: id);
+          expect(
+            await store.getMany(ns, managerId: id, keys: {'k'}),
+            {'k': 'm-$id'},
+          );
+        }
+        expect(await store.getMany(ns, keys: {'k'}), {'k': 'default-k'});
+      });
+
+      test('a default-manager sweep does not delete named data', () async {
+        await seed();
+        final swept = await store.getAllKeys(ns);
+        await store.removeMany(ns, keys: swept);
+        expect(await store.getAllKeys(ns), isEmpty);
+        for (final id in ids) {
+          expect(
+            await store.getMany(ns, managerId: id, keys: {'k'}),
+            {'k': 'm-$id'},
+            reason: id,
+          );
+        }
+      });
+
+      test('no manager id can alias a default key', () async {
+        // discoveryDocument keys are URLs, so default keys can hold `/`.
+        const dd = OidcStoreNamespace.discoveryDocument;
+        await store.setMany(dd, values: {'a/k': 'default-slash'});
+        await store.setMany(dd, managerId: 'a', values: {'k': 'm-a'});
+        expect(
+          await store.getMany(dd, keys: {'a/k'}),
+          {'a/k': 'default-slash'},
+        );
+        expect(await store.getAllKeys(dd), {'a/k'});
+        expect(
+          await store.getMany(dd, managerId: 'a', keys: {'k'}),
+          {'k': 'm-a'},
+        );
+        await store.setMany(dd, managerId: 'x/y', values: {'k': 'xy'});
+        expect(await store.getAllKeys(dd, managerId: 'x'), isEmpty);
+        expect(await store.getAllKeys(dd, managerId: 'x/y'), {'k'});
+      });
+
+      test('default keys keep the layout written by oidc_cli 1.0.4', () async {
+        await store.setMany(ns, values: {'k': 'v'});
+        final raw =
+            jsonDecode(storeFile.readAsStringSync()) as Map<String, dynamic>;
+        expect(raw, {'session/k': 'v'});
+      });
+    });
+
+    group('upgrade from the oidc_cli 1.0.4 layout', () {
+      // 1.0.4 joined `<namespace>/<managerId>/<key>` for named managers and
+      // `<namespace>/<key>` for the default manager.
+      void writeLegacy(Map<String, String> entries) {
+        storeFile
+          ..createSync(recursive: true)
+          ..writeAsStringSync(jsonEncode(entries));
+      }
+
+      Map<String, dynamic> raw() =>
+          jsonDecode(storeFile.readAsStringSync()) as Map<String, dynamic>;
+
+      test(
+        'named managers keep their data and the default stays clean',
+        () async {
+          writeLegacy({
+            'session/k': 'default',
+            'session/a/k': 'm-a',
+            'session/a.b/k': 'm-a.b',
+            'session/response/k': 'm-response',
+          });
+          expect(await store.getAllKeys(OidcStoreNamespace.session), {'k'});
+          expect(
+            await store.getMany(
+              OidcStoreNamespace.session,
+              managerId: 'a.b',
+              keys: {'k'},
+            ),
+            {'k': 'm-a.b'},
+          );
+          expect(
+            await store.getAllKeys(
+              OidcStoreNamespace.session,
+              managerId: 'response',
+            ),
+            {'k'},
+          );
+          expect(
+            await store.getMany(
+              OidcStoreNamespace.session,
+              managerId: 'a',
+              keys: {'k'},
+            ),
+            {'k': 'm-a'},
+          );
+          final after = raw();
+          expect(after['session/k'], 'default');
+          expect(after.keys.where((k) => k.startsWith('session/a/')), isEmpty);
+          expect(
+            after.keys.where((k) => k.startsWith('session/response/')),
+            isEmpty,
+          );
+        },
+      );
+
+      test(
+        'a failed write leaves the old entries in place and readable',
+        () async {
+          when(() => logger.warn(any())).thenReturn(null);
+          writeLegacy({'session/k': 'default', 'session/a/k': 'm-a'});
+          // Make the atomic-write temp path unusable so persisting fails.
+          Directory('${storeFile.path}.tmp').createSync();
+          expect(
+            await store.getMany(
+              OidcStoreNamespace.session,
+              managerId: 'a',
+              keys: {'k'},
+            ),
+            {'k': 'm-a'},
+          );
+          expect(raw()['session/a/k'], 'm-a');
+          expect(await store.getAllKeys(OidcStoreNamespace.session), {'k'});
+        },
+      );
+
+      test('discoveryDocument entries are copied, never moved', () async {
+        // A default-manager key is a URL, so `discoveryDocument/a/<url>`
+        // cannot be told apart from a default key and must stay readable.
+        const url = 'https://issuer.example/.well-known/openid-configuration';
+        writeLegacy({
+          'discoveryDocument/$url': 'd',
+          'discoveryDocument/a/$url': 'm',
+        });
+        expect(
+          await store.getMany(
+            OidcStoreNamespace.discoveryDocument,
+            managerId: 'a',
+            keys: {url},
+          ),
+          {url: 'm'},
+        );
+        expect(
+          await store.getMany(
+            OidcStoreNamespace.discoveryDocument,
+            keys: {url},
+          ),
+          {url: 'd'},
+        );
+        expect(raw()['discoveryDocument/a/$url'], 'm');
+      });
+    });
+
     test('invalid JSON store content is treated as empty (no throw)', () async {
       storeFile
         ..createSync(recursive: true)
