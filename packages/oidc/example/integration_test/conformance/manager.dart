@@ -1,6 +1,8 @@
 import 'package:oidc/oidc.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
 
+import 'browser.dart';
+import 'devtools_browser.dart';
 import 'http_client.dart';
 
 /// iOS's conformance flow timeout. Why it is longer than the other
@@ -92,13 +94,15 @@ OidcUserManager conformanceManager(
 /// make a flow time out on purpose.
 ///
 /// With [webPopup] the web flows use the popup navigation mode instead of the
-/// default new tab.
+/// default new tab. [browser] picks the macOS path; see
+/// [conformanceMacosOptions].
 OidcPlatformSpecificOptions conformanceOptionsWithFlowTimeout(
   int seconds, {
   bool webPopup = false,
+  ConformanceBrowser? browser,
 }) => OidcPlatformSpecificOptions(
-  macos: OidcNativeOptionsApple(
-    prefersEphemeralWebBrowserSession: true,
+  macos: conformanceMacosOptions(
+    browser ?? conformanceBrowser,
     flowTimeoutSeconds: seconds,
   ),
   ios: OidcNativeOptionsApple(
@@ -116,9 +120,43 @@ OidcPlatformSpecificOptions conformanceOptionsWithFlowTimeout(
   ),
 );
 
+/// The macOS options for [browser].
+///
+/// With [ConformanceBrowser.native] this is `ASWebAuthenticationSession`.
+/// With the CI-owned browser it is the loopback flow, every URL opened through
+/// [devtoolsLauncher], so the machine's default browser is never asked;
+/// [conformanceBrowserPreflight] checks that before the first sign-in.
+/// [flowTimeoutSeconds] defaults to the native 30s, or to the desktop value
+/// in loopback mode, which shares the desktop listener and its cold start.
+OidcNativeOptionsApple conformanceMacosOptions(
+  ConformanceBrowser browser, {
+  int? flowTimeoutSeconds,
+}) {
+  final devtools = browser.devtools;
+  if (devtools == null) {
+    return OidcNativeOptionsApple(
+      prefersEphemeralWebBrowserSession: true,
+      flowTimeoutSeconds: flowTimeoutSeconds ?? 30,
+    );
+  }
+  return OidcNativeOptionsApple(
+    navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
+    launchUrl: devtoolsLauncher(devtools),
+    flowTimeoutSeconds:
+        flowTimeoutSeconds ?? desktopConformanceFlowTimeoutSeconds,
+  );
+}
+
 /// The platform options every conformance manager uses unless told
-/// otherwise; why each timeout has its value is written up below.
-const conformancePlatformOptions = OidcPlatformSpecificOptions(
+/// otherwise, for this run's [conformanceBrowser].
+final OidcPlatformSpecificOptions conformancePlatformOptions =
+    conformancePlatformOptionsFor(conformanceBrowser);
+
+/// [conformancePlatformOptions] for [browser]; why each timeout has its value
+/// is written up below.
+OidcPlatformSpecificOptions conformancePlatformOptionsFor(
+  ConformanceBrowser browser,
+) => OidcPlatformSpecificOptions(
   // On headless CI emulators/simulators the system auth browser opens but no
   // user can interact, so the redirect never arrives and
   // loginAuthorizationCodeFlow hangs. A flowTimeoutSeconds lets each module
@@ -133,10 +171,7 @@ const conformancePlatformOptions = OidcPlatformSpecificOptions(
   // iOS NOTE: the iOS-18 simulator (Xcode 16) auto-completed the redirect in
   // ~4.5 min, but the iOS-26 simulator (Xcode 26) hangs — hence iOS now also
   // needs the timeout. `prefersEphemeralWebBrowserSession` avoids popups.
-  macos: OidcNativeOptionsApple(
-    prefersEphemeralWebBrowserSession: true,
-    flowTimeoutSeconds: 30,
-  ),
+  macos: conformanceMacosOptions(browser),
   // iOS gets longer than the others because on the CI simulator the
   // browser itself can take that long to START (#469). Each
   // ASWebAuthenticationSession is hosted by the long-lived
@@ -162,11 +197,11 @@ const conformancePlatformOptions = OidcPlatformSpecificOptions(
   // 90s is just under twice the worst start observed (~49.5s). It costs
   // nothing when the browser is healthy: the flow ends at the redirect,
   // and no iOS conformance module legitimately goes without one.
-  ios: OidcNativeOptionsApple(
+  ios: const OidcNativeOptionsApple(
     prefersEphemeralWebBrowserSession: true,
     flowTimeoutSeconds: iosConformanceFlowTimeoutSeconds,
   ),
-  android: OidcNativeOptionsAndroid(flowTimeoutSeconds: 30),
+  android: const OidcNativeOptionsAndroid(flowTimeoutSeconds: 30),
   // Desktop was assumed to complete on its own because the loopback
   // listener needs no user. That holds only while every module's redirect
   // actually arrives. It does not for the Config RP plan: the run stopped
@@ -192,10 +227,10 @@ const conformancePlatformOptions = OidcPlatformSpecificOptions(
   // also stays inside the "fail before the CI job is killed" bound that
   // test/conformance_flow_timeout_test.dart enforces. macOS stays at 30s:
   // its worst first login in the same runs was 14.0s.
-  linux: OidcPlatformSpecificOptions_Native(
+  linux: const OidcPlatformSpecificOptions_Native(
     flowTimeoutSeconds: desktopConformanceFlowTimeoutSeconds,
   ),
-  windows: OidcPlatformSpecificOptions_Native(
+  windows: const OidcPlatformSpecificOptions_Native(
     flowTimeoutSeconds: desktopConformanceFlowTimeoutSeconds,
   ),
   // Web hung the same way and had no knob at all until now:
@@ -221,5 +256,5 @@ const conformancePlatformOptions = OidcPlatformSpecificOptions(
   // failure for a fake one. The web job passes --web-timeout 900000
   // instead. Both bounds are asserted in
   // test/conformance_flow_timeout_test.dart.
-  web: OidcPlatformSpecificOptions_Web(flowTimeoutSeconds: 10),
+  web: const OidcPlatformSpecificOptions_Web(flowTimeoutSeconds: 10),
 );
