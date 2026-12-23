@@ -17,7 +17,7 @@ If you are building a Flutter app, add the `oidc` package and the default store:
 flutter pub add oidc oidc_default_store
 ```
 
-Then follow the [getting started guide](https://bdaya-dev.github.io/oidc/oidc-getting-started/) for platform setup and a first login. The full documentation is at [bdaya-dev.github.io/oidc](https://bdaya-dev.github.io/oidc/).
+Then follow the [getting started guide](https://bdaya-dev.github.io/oidc/oidc-getting-started/) for platform setup and a first login. The full documentation is at [bdaya-dev.github.io/oidc](https://bdaya-dev.github.io/oidc/). Upgrading from an earlier major version? The [migration guides](https://bdaya-dev.github.io/oidc/migration/) list what to change for each one.
 
 ## Packages
 

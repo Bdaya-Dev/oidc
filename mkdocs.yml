@@ -18,6 +18,13 @@ nav:
       - 'Multiple managers': 'oidc-multiple-managers.md'
       - 'Dynamic client registration': 'oidc-dynamic-client-registration.md'
       - 'Session management': 'oidc-session-management.md'
+    - 'Migration guides':
+      - 'Overview': migration/index.md
+      - 'Upgrading to oidc 5.0': migration/oidc-5.md
+      - 'Upgrading to oidc 4.0': migration/oidc-4.md
+      - 'Upgrading to oidc 3.0': migration/oidc-3.md
+      - 'Upgrading to oidc 2.0': migration/oidc-2.md
+      - 'Upgrading to oidc 1.0': migration/oidc-1.md
     - 'package:oidc_cli': oidc_cli.md
     - 'package:oidc_core': oidc_core.md
     - 'package:oidc_web_core': oidc_web_core.md
@@ -54,6 +61,13 @@ plugins:
           - oidc-multiple-managers.md: Several providers or tenants in one app
           - oidc-dynamic-client-registration.md: RFC 7591 and 7592
           - oidc-session-management.md: Detecting a session ended at the provider
+        Migration guides:
+          - migration/index.md: Which page to read when upgrading
+          - migration/oidc-5.md: Upgrading to oidc 5.0
+          - migration/oidc-4.md: Upgrading to oidc 4.0
+          - migration/oidc-3.md: Upgrading to oidc 3.0
+          - migration/oidc-2.md: Upgrading to oidc 2.0
+          - migration/oidc-1.md: Upgrading to oidc 1.0 from 0.14
         Other packages:
           - oidc_core.md: Pure Dart core
           - oidc_web_core.md: Dart web apps without Flutter
