@@ -820,6 +820,16 @@ jobs:
   # integration tests
   android:
     runs-on: ubuntu-latest
+    # Bound for a stuck emulator: without one, a hung leg ran for GitHub's
+    # 6-hour default (both basic legs on #543 sat about 5 hours before they
+    # were cancelled, and main's API 35 leg did the same). Green legs take 9 to
+    # 16 minutes in total (runs 50760802032, 50940249540, 51061815579; the
+    # slowest is hybrid at 16, a cold-cache run took 10 to 13), and the
+    # emulator step 4 to 9. The two step caps below add up to 45 (20 + 25) and
+    # job setup runs before them, so the job cap is 55: a stuck step then fails
+    # with its own timeout message instead of the job being cancelled first.
+    # That is 3.4x the slowest green leg.
+    timeout-minutes: 55
     # Sharded 4 ways (not 2, like ios -- see that job's comment): this job
     # runs on ubuntu-latest, drawing from GitHub's large general-purpose
     # concurrent-job pool (20-60 depending on plan), not the much smaller
@@ -983,6 +993,9 @@ jobs:
 
       - name: create AVD and generate snapshot for caching
         if: steps.avd-cache.outputs.cache-hit != 'true'
+        # Boot has its own 15-minute timeout (emulator-boot-timeout); this
+        # bounds the step around it.
+        timeout-minutes: 20
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api-level }}
@@ -1011,10 +1024,13 @@ jobs:
           export PATH="$PATH:$HOME/.pub-cache/bin"
 
           echo "ADB devices before:"
-          adb devices -l || true
+          timeout -k 2 10 adb devices -l || true
 
           # Wait for a device to be 'device' (boot completed)
-          adb wait-for-device
+          if ! timeout -k 2 120 adb wait-for-device; then
+            echo "::error::no adb device appeared within 120s"
+            exit 1
+          fi
 
           # Pick the first Android device id
           EMU_ID="$(adb devices | while read -r serial state _; do if [ "$state" = "device" ]; then echo "$serial"; break; fi; done)"
@@ -1032,9 +1048,10 @@ jobs:
           # and "browser present but redirect not captured" are different defects
           # with different fixes.
           echo "--- browser packages on the emulator (pre-install) ---"
-          adb -s "$EMU_ID" shell pm list packages | grep -iE 'chrome|browser|webview|firefox' || echo "NO browser/chrome/webview package matched"
+          timeout -k 2 10 adb -s "$EMU_ID" shell pm list packages > "$RUNNER_TEMP/packages.txt" 2>/dev/null < /dev/null || true
+          grep -iE 'chrome|browser|webview|firefox' "$RUNNER_TEMP/packages.txt" || echo "NO browser/chrome/webview package matched"
           echo "--- what resolves an https VIEW intent ---"
-          adb -s "$EMU_ID" shell 'cmd package resolve-activity --brief -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d https://example.com' || true
+          timeout -k 2 10 adb -s "$EMU_ID" shell 'cmd package resolve-activity --brief -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d https://example.com' || true
           echo "--- end pre-install diagnostics ---"
 
           # A first-run device shows Chrome's welcome/ToS gate, and a Custom Tab
@@ -1045,10 +1062,39 @@ jobs:
           # line and discards element 0.
           # Ref: chromium.org/developers/how-tos/run-chromium-with-flags
           echo "--- suppressing Chrome first-run ---"
-          adb -s "$EMU_ID" root >/dev/null 2>&1 || true
-          adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line' || true
-          adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
-          adb -s "$EMU_ID" shell 'cat /data/local/tmp/chrome-command-line' || true
+          timeout -k 2 20 adb -s "$EMU_ID" root >/dev/null 2>&1 || true
+          # `adb root` restarts adbd, so the device goes offline for a moment.
+          # Without a wait, the next adb command runs against an offline device;
+          # the meminfo read below, which `set -e` does not forgive, failed 2 of
+          # 6 stock jobs in run 51081704049 before any test ran. Poll a shell
+          # round trip instead of `adb wait-for-device`: it proves adbd serves
+          # commands again, and it cannot return before adbd has gone down. A
+          # device that never returns stops the run here with a clear error.
+          # The 90 s limit is wall-clock ($SECONDS), not a try count: a hung
+          # `adb shell` is cut off after 10 s per try, so the poll ends by about
+          # 100 s however the tries behave.
+          adbd_back=0
+          deadline=$((SECONDS + 90))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            # Output goes to a file, not a pipe: a hung adb child that outlives
+            # `timeout` would otherwise keep a pipe open and block the read.
+            : > "$RUNNER_TEMP/boot_completed.txt"
+            if ! timeout -k 2 10 adb -s "$EMU_ID" shell getprop sys.boot_completed > "$RUNNER_TEMP/boot_completed.txt" 2>/dev/null < /dev/null; then
+              : # offline or hung: the file stays empty and the loop tries again
+            fi
+            if [ "$(tr -d '[:space:]' < "$RUNNER_TEMP/boot_completed.txt")" = "1" ]; then
+              adbd_back=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$adbd_back" -ne 1 ]; then
+            echo "::error::$EMU_ID did not answer adb shell within 90s after adb root"
+            exit 1
+          fi
+          timeout -k 2 10 adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line' || true
+          timeout -k 2 10 adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
+          timeout -k 2 10 adb -s "$EMU_ID" shell 'cat /data/local/tmp/chrome-command-line' || true
           echo "--- end Chrome first-run suppression ---"
 
           # Keep large free blocks in the guest kernel, or adb drops the device.
@@ -1103,7 +1149,10 @@ jobs:
           # test names nor the "Total: N" summary reach the job log.
           # `set -eo pipefail` is set above, so tee preserves patrol's exit code.
           echo "--- emulator memory ---"
-          adb -s "$EMU_ID" shell 'grep -E "MemTotal|MemAvailable" /proc/meminfo'
+          # Diagnostic only: a failed read must not abort the run before patrol.
+          if ! timeout -k 2 10 adb -s "$EMU_ID" shell 'grep -E "MemTotal|MemAvailable" /proc/meminfo'; then
+            echo "could not read /proc/meminfo from $EMU_ID"
+          fi
           # Capture the status rather than letting `set -e` abort here: the
           # diagnostics below matter most when the run failed. Honoured at the end.
           # Patrol's Android runner reports a failed Dart test as just
@@ -1113,10 +1162,28 @@ jobs:
           # a failure is diagnosable from this job's log and its artifact.
           # -G enlarges the ring buffer: the 256 KB default rolls over within
           # a conformance plan.
-          if ! adb -s "$EMU_ID" logcat -G 16M; then
+          if ! timeout -k 2 10 adb -s "$EMU_ID" logcat -G 16M; then
             echo "::warning::could not enlarge the logcat buffer; early lines may be lost"
           fi
-          adb -s "$EMU_ID" logcat -c
+          if ! timeout -k 2 10 adb -s "$EMU_ID" logcat -c; then
+            echo "::warning::could not clear logcat; earlier lines stay in the file"
+          fi
+          # Stream logcat to the file while patrol runs, not dump it afterwards:
+          # a leg that hangs or hits its step timeout never reaches a dump, and
+          # its artifact then had no logcat at all (the #543 basic 35 artifact
+          # held only patrol-android.log). The scrub step before the upload
+          # reads this same file.
+          adb -s "$EMU_ID" logcat -v threadtime > logcat-android.txt 2>&1 &
+          LOGCAT_PID=$!
+          # A cancelled or timed-out script must stop the stream before the
+          # scrub step reads the file.
+          stop_logcat() {
+            if [ -n "${LOGCAT_PID:-}" ]; then
+              kill "$LOGCAT_PID" 2>/dev/null
+            fi
+          }
+          trap stop_logcat EXIT
+          trap 'stop_logcat; exit 143' INT TERM
           set +e
           patrol_plus test \
             --coverage \
@@ -1129,7 +1196,18 @@ jobs:
             --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN} \
             2>&1 | tee patrol-android.log
           PATROL_RC=${PIPESTATUS[0]}
-          adb -s "$EMU_ID" logcat -d -v threadtime > logcat-android.txt
+          # Let the stream drain the last lines, then stop it and wait so the
+          # file is flushed before anything reads it.
+          sleep 2
+          kill "$LOGCAT_PID" 2>/dev/null
+          wait "$LOGCAT_PID" 2>/dev/null
+          LOGCAT_PID=""
+          # If the device is still reachable, dump the ring buffer too: it
+          # recovers the lines the stream missed when it died mid-run. A second
+          # file, so the stream's own file is left as it was written.
+          if ! timeout -k 2 60 adb -s "$EMU_ID" logcat -d -v threadtime > logcat-android-dump.txt 2>/dev/null; then
+            echo "::warning::could not dump the logcat ring buffer after patrol"
+          fi
           set -e
           # The guest tuning above must still be in place when the tests end.
           # If the device is gone the read fails; that is reported, and the
@@ -1208,6 +1286,10 @@ jobs:
           EOF
           chmod +x android_emulator_ci.sh
       - name: Run Android Emulator and Integration Tests
+        # 4 to 9 minutes when green (boot included); 25 is 2.8x the slowest.
+        # A step timeout also lets the `if: always()` diagnostics steps run, so
+        # the artifact still carries the patrol log and logcat of a hung leg.
+        timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
@@ -1249,6 +1331,7 @@ jobs:
           paths: |
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
+            packages/oidc/example/logcat-android-dump.txt
             packages/oidc/example/build/app/reports/androidTests/**/*.html
       - name: Upload Android diagnostics
         if: always() && steps.scrub_1.outcome == 'success'
@@ -1258,6 +1341,7 @@ jobs:
           path: |
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
+            packages/oidc/example/logcat-android-dump.txt
             packages/oidc/example/build/app/reports/androidTests/**/*.html
           if-no-files-found: warn
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
