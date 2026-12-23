@@ -427,8 +427,9 @@ class OidcWebCore {
   /// Returns the authorization response.
   /// may throw an [OidcException].
   ///
-  /// Parsed here without a key store, so a JARM response is refused; the user
-  /// manager calls [getAuthorizationRedirect] and verifies it instead.
+  /// Parsed here without a key store, so a JARM response is refused. The user
+  /// managers call [getAuthorizationRedirect] and verify it instead, so they
+  /// no longer go through this method.
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
     OidcProviderMetadata metadata,
     OidcAuthorizeRequest request,

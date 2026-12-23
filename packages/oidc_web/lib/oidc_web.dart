@@ -14,6 +14,14 @@ class OidcWeb extends OidcPlatform {
 
   static const _coreInstance = OidcWebCore();
 
+  /// Runs [getAuthorizationRedirect] and parses the redirect without a key
+  /// store, so a JARM response is refused here.
+  ///
+  /// `OidcUserManager` does not call this method: it calls
+  /// [getAuthorizationRedirect] and verifies JARM itself. A subclass that
+  /// overrides this method to customise sign-in must override
+  /// [getAuthorizationRedirect] instead; an override of this method is no
+  /// longer called during sign-in.
   @override
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
     OidcProviderMetadata metadata,

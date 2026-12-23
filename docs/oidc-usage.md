@@ -584,6 +584,31 @@ await userManager.loginAuthorizationCodeFlow(
 );
 ```
 
+### Customising the sign-in browser step
+
+The manager runs the browser part of a sign-in through `getAuthorizationRedirect`. It returns the redirect the browser came back with, as an `OidcAuthorizeRedirect`, and the manager parses it. That lets the manager verify a JARM (`response_mode=jwt`) response with the provider's keys.
+
+To customise that step, for example to show your own sign-in UI, subclass the manager (`OidcUserManager`, `CliUserManager` or `OidcUserManagerWeb`) or the platform class (`OidcAndroid`, `OidcDarwin`, `OidcWeb`, or a class using the `OidcDesktop` mixin) and override `getAuthorizationRedirect`. Return `OidcAuthorizeRedirect.uri(...)` with the raw redirect, or `null` when the user cancels.
+
+#### Migrating from `getAuthorizationResponse`
+
+Earlier versions called `getAuthorizationResponse` instead, and the built-in managers and platform classes no longer call it during sign-in. If your subclass overrides `getAuthorizationResponse` on one of the classes above, move that code to `getAuthorizationRedirect` and return the redirect `Uri` instead of a parsed response:
+
+```dart
+@override
+Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+  OidcProviderMetadata metadata,
+  OidcAuthorizeRequest request,
+  OidcPlatformSpecificOptions options,
+  Map<String, dynamic> preparationResult,
+) async {
+  final Uri? redirect = await myCustomBrowserFlow(request);
+  return redirect == null ? null : OidcAuthorizeRedirect.uri(redirect);
+}
+```
+
+A subclass of `OidcUserManagerBase` that implements only `getAuthorizationResponse`, and a platform that extends `OidcPlatform` directly and implements only `getAuthorizationResponse`, keep working: the default `getAuthorizationRedirect` calls it. They just can't support JARM.
+
 ### Dispose
 
 If you aren't maintaining a single instance of the `OidcUserManager` class, you might want to `dispose()` it when you are done with the instance.

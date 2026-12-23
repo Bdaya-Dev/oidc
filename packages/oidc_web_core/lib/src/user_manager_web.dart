@@ -29,6 +29,11 @@ class OidcUserManagerWeb extends OidcUserManagerBase {
 
   static const _coreInstance = OidcWebCore();
 
+  /// Not used by sign-in: the manager calls [getAuthorizationRedirect], which
+  /// hands it the raw redirect so it can verify a JARM response. A subclass
+  /// that overrides this method to customise sign-in must override
+  /// [getAuthorizationRedirect] instead; an override of this method is no
+  /// longer called.
   @override
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
     OidcProviderMetadata metadata,
