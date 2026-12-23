@@ -1126,9 +1126,7 @@ jobs:
           # and still makes one order-5 allocation per 64 KiB packet, so moving
           # up does not help yet; drop this block once an image's kernel has
           # the change. Until then, proactive compaction and a bigger free
-          # reserve keep those blocks available. The reserve is 4% of guest RAM
-          # (never below the kernel's own default), so a small guest is not
-          # over-reserved.
+          # reserve keep those blocks available.
           # Polled by wall clock (90 s) because adbd may still be restarting
           # from `adb root`. Output goes to files, not a pipe, so a hung adb
           # child that outlives `timeout` cannot hold the read open.
@@ -1136,27 +1134,22 @@ jobs:
           tune_err="$RUNNER_TEMP/guest-vm-tune.err"
           : > "$tune_err"
           tuned=""
-          guest_min_free=""
           deadline=$((SECONDS + 90))
           while [ "$SECONDS" -lt "$deadline" ]; do
             : > "$tune_out"
-            # The guest prints "<wanted min_free_kbytes> <proactiveness> <min_free_kbytes>".
-            if timeout -k 2 20 adb -s "$EMU_ID" shell 'mt=0; while read -r k v rest; do if [ "$k" = MemTotal: ]; then mt=$v; fi; done < /proc/meminfo; want=$(( mt * 4 / 100 / 1024 * 1024 )); cur=$(cat /proc/sys/vm/min_free_kbytes); if [ "$want" -lt "$cur" ]; then want=$cur; fi; [ "$mt" -gt 0 ] && echo 100 > /proc/sys/vm/compaction_proactiveness && echo "$want" > /proc/sys/vm/min_free_kbytes && echo 1 > /proc/sys/vm/compact_memory && echo "$want $(cat /proc/sys/vm/compaction_proactiveness) $(cat /proc/sys/vm/min_free_kbytes)"' > "$tune_out" 2> "$tune_err" < /dev/null; then
+            if timeout -k 2 20 adb -s "$EMU_ID" shell 'echo 100 > /proc/sys/vm/compaction_proactiveness && echo 131072 > /proc/sys/vm/min_free_kbytes && echo 1 > /proc/sys/vm/compact_memory && cat /proc/sys/vm/compaction_proactiveness /proc/sys/vm/min_free_kbytes' > "$tune_out" 2> "$tune_err" < /dev/null; then
               tuned="$(tr -d '\r' < "$tune_out" | tr '\n' ' ')"
-              if read -r want proact minfree rest <<< "$tuned" \
-                && [ "$proact" = 100 ] && [ -n "$want" ] && [ "$minfree" = "$want" ] \
-                && [ -z "${want//[0-9]/}" ]; then
-                guest_min_free="$want"
+              if [ "$tuned" = "100 131072 " ]; then
                 break
               fi
             fi
             sleep 2
           done
-          if [ -z "$guest_min_free" ]; then
+          if [ "$tuned" != "100 131072 " ]; then
             echo "::error::could not tune guest memory compaction within 90s (read back '$tuned', last adb stderr: '$(tr '\n' ' ' < "$tune_err")'); the adb transport would drop under fragmentation"
             exit 1
           fi
-          echo "guest vm: compaction_proactiveness=100 min_free_kbytes=$guest_min_free"
+          echo "guest vm: compaction_proactiveness=100 min_free_kbytes=131072"
           if ! timeout -k 2 10 adb -s "$EMU_ID" shell 'uname -r; cat /proc/buddyinfo' < /dev/null; then
             echo "::warning::could not read the guest kernel version and buddyinfo (diagnostic only)"
           fi
@@ -1231,7 +1224,7 @@ jobs:
           # patrol status below already fails the run.
           if timeout -k 2 10 adb -s "$EMU_ID" shell 'cat /proc/sys/vm/compaction_proactiveness /proc/sys/vm/min_free_kbytes' > "$tune_out" 2> "$tune_err" < /dev/null; then
             held="$(tr -d '\r' < "$tune_out" | tr '\n' ' ')"
-            if [ "$held" != "100 $guest_min_free " ]; then
+            if [ "$held" != "100 131072 " ]; then
               echo "::error::guest memory tuning did not hold through the tests (read back '$held')"
               exit 1
             fi
