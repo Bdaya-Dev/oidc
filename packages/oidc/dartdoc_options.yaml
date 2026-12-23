@@ -1,0 +1,8 @@
+dartdoc:
+  categories:
+    "Get started":
+      markdown: doc/get-started.md
+      name: Get started
+  categoryOrder:
+    - "Get started"
+  showUndocumentedCategories: true
