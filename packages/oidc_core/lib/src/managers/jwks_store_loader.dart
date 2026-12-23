@@ -24,6 +24,11 @@ Uri cacheBustJwksUri(Uri uri) => uri.replace(
 /// fails.
 ///
 /// The fallback is only served while it is younger than [staleCacheMaxAge].
+///
+/// Every successful read replaces the stored copy. The fallback is used only
+/// when the request itself throws (no network, a timeout). An HTTP error
+/// response is not detected: its body is returned like any other and replaces
+/// the stored copy.
 class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
   /// Creates a loader that persists key sets in [store].
   ///

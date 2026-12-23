@@ -5,11 +5,17 @@ import 'package:oidc_core/oidc_core.dart';
 
 /// The flutter implementation of [OidcUserManagerBase].
 ///
-/// It opens the system browser (or a popup on the web) for sign-in and
-/// sign-out. Create one manager for the app, call [init] once, then sign in.
-/// See [OidcUserManagerBase] for the full life cycle.
+/// It opens the platform's browser for sign-in and sign-out. On the web,
+/// [OidcPlatformSpecificOptions_Web.navigationMode] picks a new tab (the
+/// default), a popup or a same-page redirect. Create one manager for the app,
+/// call [init] once, then sign in. See [OidcUserManagerBase] for the full life
+/// cycle.
 ///
 /// ```dart
+/// import 'package:oidc/oidc.dart';
+/// // OidcDefaultStore comes from the oidc_default_store package.
+/// import 'package:oidc_default_store/oidc_default_store.dart';
+///
 /// final manager = OidcUserManager.lazy(
 ///   discoveryDocumentUri: OidcUtils.getOpenIdConfigWellKnownUri(
 ///     Uri.parse('https://idp.example.com'),

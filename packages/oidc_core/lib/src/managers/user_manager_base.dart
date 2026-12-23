@@ -842,7 +842,8 @@ abstract class OidcUserManagerBase {
 
   /// Prepares the platform for a redirect based flow.
   ///
-  /// The returned data is later passed back as `preparationResult` to
+  /// The manager adds its interactive flow context to the returned data. The
+  /// result is later passed back as `preparationResult` to
   /// [getAuthorizationResponse] and [getEndSessionResponse].
   @protected
   Map<String, dynamic> prepareForRedirectFlow(
@@ -1854,7 +1855,8 @@ abstract class OidcUserManagerBase {
   /// Finishes a logout from the end session [result].
   ///
   /// It checks the returned state, ignores states that belong to another
-  /// manager, and then calls [forgetUser].
+  /// manager, and then calls [forgetUser]. It throws when the state is not
+  /// found in the store, or when it is not an end session state.
   @protected
   Future<void> handleEndSessionResponse({
     required OidcEndSessionResponse result,
@@ -2437,8 +2439,12 @@ abstract class OidcUserManagerBase {
     );
   }
 
-  /// The subscription to the session status monitor, or null when no session
-  /// is being monitored.
+  /// The subscription to the session status monitor that
+  /// [listenToUserSessionIfSupported] started, or null when it started none.
+  ///
+  /// The field keeps a cancelled subscription after the monitor stops itself
+  /// (a changed session, or an error with `stopIfErrorReceived`), so a
+  /// non-null value does not mean the monitor is still running.
   @protected
   StreamSubscription<OidcMonitorSessionResult>? sessionSub;
 
@@ -4203,7 +4209,11 @@ abstract class OidcUserManagerBase {
     currentDiscoveryDocument = value;
   }
 
-  /// The loaded discovery document, or null before [init] has loaded one.
+  /// The loaded discovery document, or null when none is loaded.
+  ///
+  /// The default constructor sets it at construction. A lazy manager
+  /// has none until [init] loads it. A document that fails validation is
+  /// cleared again, so it is null after a rejected load.
   ///
   /// Prefer [discoveryDocument], which throws a descriptive error when this is
   /// null.
