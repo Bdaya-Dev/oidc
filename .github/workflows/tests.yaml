@@ -1043,10 +1043,11 @@ jobs:
           adb -s "$EMU_ID" shell 'cat /data/local/tmp/chrome-command-line' || true
           echo "--- end Chrome first-run suppression ---"
 
-          # Keep 128 KiB blocks free in the guest kernel, or adb drops the device.
+          # Keep large free blocks in the guest kernel, or adb drops the device.
           # adbd talks to the host over virtio-vsock, and these images' guest
           # kernels build every outgoing vsock packet in one linear buffer: a
-          # 64 KiB payload needs a 128 KiB (order-5) kmalloc. When guest memory
+          # 64 KiB payload needs a 128 KiB (order-5) kmalloc on API 35's 6.6
+          # kernel and a 64 KiB (order-4) one on API 33's 5.15. When guest memory
           # is fragmented that allocation fails without a log line, adbd's write
           # fails, adbd shuts the transport down, and the host sees "device
           # offline", then "device 'emulator-5554' not found" and a dead test
@@ -1056,7 +1057,7 @@ jobs:
           # coverage report, which is why coverage made the drop frequent.
           # Upstream Linux has since moved large vsock packets to paged buffers
           # (Will Deacon's 2025 vsock series); until the system images carry
-          # that, proactive compaction and a bigger free reserve keep order-5
+          # that, proactive compaction and a bigger free reserve keep those
           # blocks available.
           tuned=""
           for _ in $(seq 1 30); do
