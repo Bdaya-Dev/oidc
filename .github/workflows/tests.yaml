@@ -976,19 +976,28 @@ jobs:
             exit 1
           fi
           echo "hash=$(printf '%s\n' "$entries" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      # `ndkVersion = flutter.ndkVersion` (28.2.13676358 on Flutter 3.50) is not
-      # on the runner image, which carries 27.3, 29.0 and 30.0. Left alone, AGP
-      # downloads the NDK (several hundred MB) in the middle of project
-      # configuration and unzips it without checking it: a truncated download
-      # failed jobs 157969677336 and 157836677891 with "Error on ZipFile unknown
-      # archive" / "Failed to install ndk;28.2.13676358". A newer preinstalled
-      # NDK is not a drop-in (the version is Flutter's pinned minimum for the
-      # plugins' native code). So install exactly this version first, from a
-      # cache or with sdkmanager, which verifies the archive checksum and stops
-      # with a clear error. There is no retry: a failed download fails the step.
+      # Two SDK packages are not on the runner image (ubuntu-26.04 carries NDK
+      # 27.3, 29.0 and 30.0, CMake 3.31.5 and 4.1.2) and AGP downloads them
+      # itself, during configuration or the native build, and unzips them
+      # without checking the archive:
+      #  - the NDK Flutter pins (`ndkVersion = flutter.ndkVersion`, 28.2.13676358
+      #    on Flutter 3.50). A truncated download failed jobs 157969677336 and
+      #    157836677891 with "Error on ZipFile unknown archive" and "Failed to
+      #    install ndk;28.2.13676358". A newer preinstalled NDK is not a drop-in:
+      #    the version is Flutter's pinned minimum for the plugins' native code.
+      #  - CMake 3.22.1, AGP's built-in default for jni's externalNativeBuild
+      #    (jni 1.3.0 names no version; its `version` line is commented out).
+      #    Neither the plugins nor Flutter state it, so it is pinned here, and the
+      #    tripwire after the first Gradle step fails with a clear message if AGP
+      #    ever installs a package this step did not.
+      # Install exactly these two first, from a cache or with sdkmanager, which
+      # verifies the archive checksum and stops with a clear error. No retry: a
+      # failed download fails the step.
       - name: Read the NDK version Flutter wants
         id: ndk
         shell: bash
+        env:
+          CMAKE_VERSION: "3.22.1"
         run: |
           file="$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt"
           version=""
@@ -1001,17 +1010,25 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "dir=$ANDROID_HOME/ndk/$version" >> "$GITHUB_OUTPUT"
-      - name: Restore the NDK
+          echo "cmake_version=$CMAKE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "cmake_dir=$ANDROID_HOME/cmake/$CMAKE_VERSION" >> "$GITHUB_OUTPUT"
+      - name: Restore the NDK and CMake
         id: ndk-cache
         uses: actions/cache/restore@v6
         with:
-          path: ${{ steps.ndk.outputs.dir }}
-          key: android-ndk-${{ runner.os }}-${{ steps.ndk.outputs.version }}
-      - name: Install the NDK (cache miss only)
+          path: |
+            ${{ steps.ndk.outputs.dir }}
+            ${{ steps.ndk.outputs.cmake_dir }}
+          key: android-sdk-pkgs-${{ runner.os }}-ndk${{ steps.ndk.outputs.version }}-cmake${{ steps.ndk.outputs.cmake_version }}
+      - name: Install the NDK and CMake (cache miss only)
         if: steps.ndk-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 15
         shell: bash
         env:
+          NDK_DIR: ${{ steps.ndk.outputs.dir }}
           NDK_VERSION: ${{ steps.ndk.outputs.version }}
+          CMAKE_DIR: ${{ steps.ndk.outputs.cmake_dir }}
+          CMAKE_VERSION: ${{ steps.ndk.outputs.cmake_version }}
         run: |
           set -eo pipefail
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -1022,28 +1039,49 @@ jobs:
             echo "::error::sdkmanager not found under $ANDROID_HOME/cmdline-tools"
             exit 1
           fi
-          "$sdkmanager" --install "ndk;$NDK_VERSION"
-      - name: Check the NDK
+          # Remove whatever is there first: a partial restore or an earlier
+          # failed install must not survive into the check below.
+          for dir in "$NDK_DIR" "$CMAKE_DIR"; do
+            case "$dir" in
+              "$ANDROID_HOME"/ndk/?*|"$ANDROID_HOME"/cmake/?*) rm -rf -- "$dir" ;;
+              *) echo "::error::refusing to remove unexpected path $dir"; exit 1 ;;
+            esac
+          done
+          "$sdkmanager" --install "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION"
+      - name: Check the NDK and CMake
         shell: bash
         env:
           NDK_DIR: ${{ steps.ndk.outputs.dir }}
           NDK_VERSION: ${{ steps.ndk.outputs.version }}
+          CMAKE_DIR: ${{ steps.ndk.outputs.cmake_dir }}
+          CMAKE_VERSION: ${{ steps.ndk.outputs.cmake_version }}
         run: |
-          if ! grep -q "Pkg.Revision *= *$NDK_VERSION" "$NDK_DIR/source.properties" 2>/dev/null; then
-            echo "::error::$NDK_DIR is not NDK $NDK_VERSION (missing or wrong source.properties)"
+          fail() {
+            echo "::error::$1"
             exit 1
-          fi
-          echo "NDK $NDK_VERSION present, $(du -sm "$NDK_DIR" | cut -f1) MB unpacked"
+          }
+          grep -q "Pkg.Revision *= *$NDK_VERSION" "$NDK_DIR/source.properties" 2>/dev/null \
+            || fail "$NDK_DIR is not NDK $NDK_VERSION (missing or wrong source.properties)"
+          [ -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] \
+            || fail "NDK $NDK_VERSION is incomplete: toolchains/llvm/prebuilt/linux-x86_64/bin/clang is missing"
+          grep -q "Pkg.Revision *= *$CMAKE_VERSION" "$CMAKE_DIR/source.properties" 2>/dev/null \
+            || fail "$CMAKE_DIR is not CMake $CMAKE_VERSION (missing or wrong source.properties)"
+          [ -x "$CMAKE_DIR/bin/cmake" ] \
+            || fail "CMake $CMAKE_VERSION is incomplete: bin/cmake is missing"
+          echo "NDK $NDK_VERSION: $(du -sm "$NDK_DIR" | cut -f1) MB unpacked; CMake $CMAKE_VERSION: $(du -sm "$CMAKE_DIR" | cut -f1) MB unpacked"
       # Saved right after the check, on main by the basic leg only (like the
-      # other Android caches), so a later test failure does not lose it. The repo
-      # cache is over its 10 GB limit until #545 frees the extra Flutter SDK
-      # entries; PR runs only restore.
-      - name: Save the NDK
+      # other Android caches), so a later test failure does not lose it. The
+      # repo cache is over its 10 GB limit until #545 frees the 3.47.6 SDK
+      # entries; eviction is least-recently-used. The restore step logs the
+      # entry's compressed size ("Cache Size") on every later run.
+      - name: Save the NDK and CMake
         if: steps.ndk-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
         uses: actions/cache/save@v6
         with:
-          path: ${{ steps.ndk.outputs.dir }}
-          key: android-ndk-${{ runner.os }}-${{ steps.ndk.outputs.version }}
+          path: |
+            ${{ steps.ndk.outputs.dir }}
+            ${{ steps.ndk.outputs.cmake_dir }}
+          key: android-sdk-pkgs-${{ runner.os }}-ndk${{ steps.ndk.outputs.version }}-cmake${{ steps.ndk.outputs.cmake_version }}
       - name: Restore Android dependency caches
         id: android-deps-cache
         uses: actions/cache/restore@v6
@@ -1075,9 +1113,22 @@ jobs:
         # wrapper to invoke. --config-only generates the android build files
         # without building any artifact.
         run: |
-          flutter build apk --config-only
+          flutter build apk --config-only 2>&1 | tee "$RUNNER_TEMP/first-gradle.log"
           cd android
-          ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests
+          ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests 2>&1 | tee -a "$RUNNER_TEMP/first-gradle.log"
+      # Tripwire, not a test-result gate: AGP prints `Preparing "Install <pkg>"`
+      # when it downloads an SDK package itself. Everything this job needs is
+      # installed above, so seeing that line means a new package went missing
+      # from the image, and it should fail here with the package name instead
+      # of later as a truncated-download flake.
+      - name: "[Guard] AGP installed no SDK package during the first Gradle step"
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/first-gradle.log" ] && grep -F 'Preparing "Install' "$RUNNER_TEMP/first-gradle.log"; then
+            echo "::error::AGP installed an SDK package on its own (lines above). Install it in the 'Install the NDK and CMake' step."
+            exit 1
+          fi
       - name: AVD cache
         uses: actions/cache@v6
         id: avd-cache
@@ -1192,6 +1243,13 @@ jobs:
           adb -s "$EMU_ID" logcat -d -v threadtime > logcat-android.txt
           set -e
           echo "patrol exit status: $PATROL_RC"
+          # Same tripwire for the build patrol runs (the native CMake build of jni
+          # happens there): a package AGP installs itself is a failure.
+          if grep -qF 'Preparing "Install' patrol-android.log; then
+            grep -F 'Preparing "Install' patrol-android.log
+            echo "::error::AGP installed an SDK package on its own during the patrol build (lines above); install it in the workflow's NDK and CMake step."
+            exit 1
+          fi
           if [ "$PATROL_RC" -ne 0 ]; then
             echo "--- Dart/app side of the failure (logcat: flutter tag, crashes) ---"
             # `flutter` is the tag Dart print/logging/uncaught errors use;
