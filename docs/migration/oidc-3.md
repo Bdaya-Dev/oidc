@@ -35,6 +35,17 @@ android {
 }
 ```
 
+In `android/app/build.gradle.kts`:
+
+```kotlin
+android {
+    defaultConfig {
+        minSdk = 23
+        manifestPlaceholders["oidcRedirectScheme"] = "com.example.app"
+    }
+}
+```
+
 Use the scheme of your `redirect_uri`, for example `com.example.app` for `com.example.app://oauth2redirect`. A scheme cannot contain `_`, so replace underscores in your application id with dots.
 
 The library ships no default for the placeholder on purpose. If you leave it out, the build fails at the manifest merge and names `oidcRedirectScheme`. You do not edit `AndroidManifest.xml` yourself.

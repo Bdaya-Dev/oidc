@@ -6,7 +6,7 @@ Version 4.0 is a set of correctness fixes that change behaviour for a few groups
 | --- | --- | --- |
 | oidc | 3.0.1 | 4.0.0 |
 | oidc_core | 2.1.0 | 3.0.0 |
-| oidc_android | 2.0.0 | 3.0.0 |
+| oidc_android | 2.0.1 | 3.0.0 |
 | oidc_web_core | 1.1.1 | 1.2.0 |
 | oidc_loopback_listener | 1.0.0 | 1.1.0 |
 | oidc_desktop | 1.0.2 | 1.1.0 |
@@ -30,9 +30,9 @@ This affects Flutter apps on Android that set options on `OidcNativeOptionsAndro
 
 `showTitle`, `urlBarHidingEnabled`, `shareState`, `closeButtonPosition`, `colorSchemes`, `partialCustomTabs` and `rawIntentExtras`.
 
-If you set any of these, expect the browser to change the first time you run 4.0. Options you never set keep the browser default, so an app that configures nothing sees no difference.
+If you set any of these, expect the browser to change the first time you run 4.0. `showTitle` defaults to `true` and `urlBarHidingEnabled` to `false`, and both are always sent, so on the Custom Tabs path the toolbar now shows the page title even if you set nothing. Pass `showTitle: false` to keep the old look. Options with no default, such as `colorSchemes`, `partialCustomTabs` and `closeButtonPosition`, keep the browser default.
 
-These seven are Custom Tabs settings. Auth Tab has no equivalent, and Auth Tab is the path taken when the host activity is a `FlutterFragmentActivity` on a browser that supports it, which is the recommended setup. On that path they are still ignored. Only `ephemeralBrowsing` and `flowTimeoutSeconds` apply on both paths. The result looks inconsistent: the same options work with a plain `FlutterActivity` and do nothing with `FlutterFragmentActivity`.
+These seven are Custom Tabs settings. Auth Tab has no equivalent, and Auth Tab is the path taken whenever the host activity is a `ComponentActivity` such as `FlutterFragmentActivity`, which is the recommended setup. On that path they are still ignored. Only `ephemeralBrowsing` and `flowTimeoutSeconds` apply on both paths. The result looks inconsistent: the same options work with a plain `FlutterActivity` and do nothing with `FlutterFragmentActivity`.
 
 To make the options apply everywhere, pin the Custom Tabs path:
 
@@ -51,7 +51,7 @@ OidcPlatformSpecificOptions(
 
 This affects apps and Dart programs that register a client dynamically. `OidcClientAuthentication.fromRegistrationResponse` used to prefer your `preferredMethod` over the `token_endpoint_auth_method` the provider returned. Now the provider's value wins, as OpenID Connect Core requires. Your preference is only used when the provider's response does not state a method.
 
-This also applies to the manager's dynamic registration setting:
+The manager-level dynamic registration setting, new in 4.0, works the same way:
 
 ```dart
 OidcUserManagerSettings(
@@ -82,5 +82,5 @@ This relaxes a check added in [oidc 1](oidc-1.md). An id_token whose `aud` conta
 
 - `loginHybridFlow` and manager-level dynamic client registration are new in `oidc_core`. Hybrid logins reject a response type that is only `code`, because that would not be a hybrid flow.
 - Issuer discovery by WebFinger is new.
-- On the web, `flowTimeoutSeconds` now bounds the interactive flow. A timeout throws an `OidcException` whose `extra['reason']` is `flow_timeout`, not a `TimeoutException`.
+- On the web, the new `flowTimeoutSeconds` bounds the interactive flow. A timeout throws an `OidcException` whose `extra['reason']` is `flow_timeout`, not a `TimeoutException`.
 - `oidc_loopback_listener` captures `form_post` bodies and fragments, which desktop hybrid and implicit flows use.

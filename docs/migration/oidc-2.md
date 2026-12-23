@@ -1,6 +1,6 @@
 # Upgrading to oidc 2.0
 
-Version 2.0 changes what `init()` does at startup. There is no API removal, so most apps compile unchanged.
+Version 2.0 changes what `init()` does at startup. Apps compile unchanged. The only signature change is for subclasses of `OidcUserManagerBase`: the protected `loadCachedTokens()` is now `loadCachedTokens({bool forceRebuild = false})`, so an override needs the new parameter.
 
 | Package | From | To |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ Before 2.0, `init()` fetched the discovery document, re-verified the cached toke
 What your app will notice:
 
 - `init()` returns faster, and works offline.
-- `userChanges()` emits twice on a cold start. The first value is the restored user, whose id_token is not yet verified. The second is the user rebuilt after revalidation, with a verified id_token (`parsedIdToken.isVerified`) or a refreshed token. If you need a single settled value, wait for the emission where `isVerified` is true.
+- `userChanges()` emits twice on a cold start. The first value is the restored user, whose id_token is not yet verified. The second is the user rebuilt after revalidation, with a verified id_token (`parsedIdToken.isVerified`) or a refreshed token. On an offline cold start the verified value never comes. If you need `init()` to finish with a verified user, use `OidcInitMode.blockingValidate` (below).
 - Background failures arrive on `events()`, and a restored session that fails revalidation is signed out again.
 - When there is no cached user or no cached discovery document, `init()` still takes the blocking network path.
 
@@ -70,5 +70,5 @@ Copy the new page from the example project if you want the accurate messages. Th
 
 - `oidc_default_store` stores its non-secret values with `SharedPreferencesAsync`. On first run it copies its own keys from the legacy store, so existing data carries over. The `sharedPreferences` constructor parameter still works and is deprecated in favour of `sharedPreferencesAsync`.
 - The PKCE `code_verifier` is kept in the encrypted token namespace instead of the plaintext state namespace. A login that was already in flight during the upgrade still completes.
-- A refresh failure emits `OidcTokenRefreshFailedEvent`, and a UserInfo 401 while resuming a session tries one refresh and then emits `OidcUserInfoFailedEvent`.
-- Set `expectedIssuer` to pin the issuer of id_tokens for multi-tenant Microsoft Entra ID.
+- A refresh that fails emits `OidcTokenRefreshFailedEvent`, and a UserInfo 401 while resuming a session tries one refresh and then emits `OidcUserInfoFailedEvent`.
+- When `expectedIssuer` is set, id_tokens are now checked against it, which pins the issuer for multi-tenant Microsoft Entra ID.
