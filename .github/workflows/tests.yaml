@@ -1710,7 +1710,22 @@ jobs:
               --dart-define=CONFORMANCE_SHARD="$CONFORMANCE_SHARD_VALUE" \
               --dart-define=CONFORMANCE_FORCE_STALL_MODULE="${IOS_FORCE_STALL_MODULE:-}" \
               --dart-define=CHAIN_503="$CHAIN_503_VALUE" \
+              --dart-define=CHAIN_WAIT_S=60 \
               --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN}
+          # CHAIN_WAIT_S=60 (default 20): the chain tests report a call as
+          # hung after this long, and CI simulators have taken 2.6 to 35 s to
+          # show a sheet. The tests' own timeouts grow with it.
+          #
+          # The count above can't tell whether the chain tests ran: with
+          # CHAIN_503 lost, chain_503_test.dart registers a placeholder and
+          # the total goes up. So the light shard also requires each of them
+          # by name. The names must match shared_chain_503.dart.
+          if [ "$CHAIN_503_VALUE" = true ]; then
+            dart run tool/patrol_tally.dart patrol-ios.log --minimum-tests 4 \
+              --require-test 'ephemeral: end-session then authorize chain completes (#503)' \
+              --require-test 'ephemeral: two managers, concurrent and chained flows all complete (#503)' \
+              --require-test 'non-ephemeral: consent alert is never cancelled by the plugin (#503)'
+          fi
           cp coverage/patrol_lcov.info "coverage/ios-${{ matrix.shard }}-coverage.info"
         working-directory: packages/oidc/example
         env:

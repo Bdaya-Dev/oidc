@@ -27,6 +27,12 @@ const _stubDelayMs = int.fromEnvironment('STUB_DELAY_MS');
 const _waitSeconds = int.fromEnvironment('CHAIN_WAIT_S', defaultValue: 20);
 const _standard = bool.fromEnvironment('CHAIN_STANDARD');
 
+/// Test timeout for a body that awaits [calls] plugin calls one after another.
+/// Each call may take up to CHAIN_WAIT_S before it is reported as hung, so the
+/// test timeout grows with it and a slow simulator gets a HUNG report naming
+/// the call instead of a bare test timeout. Two minutes cover setup.
+Duration _boundFor(int calls) => Duration(seconds: calls * _waitSeconds + 120);
+
 Future<HttpServer> _stub() async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   server.listen((req) async {
@@ -146,7 +152,8 @@ void _chainTests(Chain503Register register, {required bool ephemeral}) {
       await server.close(force: true);
       expect(failures, isEmpty, reason: failures.join('; '));
     },
-    const Duration(minutes: 8),
+    // Each round awaits an end-session and an authorize.
+    _boundFor(2 * _rounds),
   );
 
   // Two OidcUserManager instances share the one plugin, so these callers are
@@ -214,7 +221,9 @@ void _chainTests(Chain503Register register, {required bool ephemeral}) {
     }
     await stub.close(force: true);
     expect(failures, isEmpty, reason: failures.join('; '));
-  }, const Duration(minutes: 10));
+    // Each round waits at most 6 times in a row: once for the concurrent pair,
+    // once for the rapid triple, and twice for each chained pair.
+  }, _boundFor(6 * (_rounds > 6 ? 6 : _rounds)));
 }
 
 void _consentAlertTest(Chain503Register register) {
