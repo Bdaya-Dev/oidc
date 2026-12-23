@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
@@ -85,18 +85,18 @@ mixin OidcDesktop on OidcPlatform {
         internalStackTrace: st,
       );
     }
-    if (server.port != originalRedirectUri.port) {
-      //replace the port in the redirectUri with the actual port.
-      originalRedirectUri = originalRedirectUri.replace(port: server.port);
-    }
-    actualRedirectUriCompleter.complete(originalRedirectUri);
+    // With port 0 the OS picked the port, so the redirect uri carries that one.
+    final redirectUri = server.port == originalRedirectUri.port
+        ? originalRedirectUri
+        : originalRedirectUri.replace(port: server.port);
+    actualRedirectUriCompleter.complete(redirectUri);
     final uri = endpoint.replace(
       queryParameters: {
         ...endpoint.queryParameters,
         // ignore: invalid_use_of_internal_member
         ...OidcInternalUtilities.serializeQueryParameters(requestParameters),
         // override the redirect uri.
-        redirectUriKey: originalRedirectUri.toString(),
+        redirectUriKey: redirectUri.toString(),
       },
     );
 
