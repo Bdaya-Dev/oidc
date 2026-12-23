@@ -512,10 +512,11 @@ class OidcNativeOptionsApple implements OidcPlatformOptionsMarker {
   /// [OidcAppleNavigationMode.loopbackSystemBrowser] flow. When null (default),
   /// `oidc_darwin` falls back to `package:url_launcher`.
   ///
-  /// Returning `false` means the browser could not be opened: the sign-in
-  /// fails at once with an `OidcBrowserLaunchException` instead of waiting for
-  /// a redirect or `flowTimeoutSeconds`. A thrown error is rethrown as it is,
-  /// after the loopback listener is closed and its port freed.
+  /// Returning `false` means the browser could not be opened: unless a
+  /// redirect or a cancel already ended the flow, the sign-in fails at once
+  /// with an `OidcBrowserLaunchException` instead of waiting for a redirect or
+  /// `flowTimeoutSeconds`. A thrown error is rethrown as it is, after the
+  /// loopback listener is closed and its port freed.
   ///
   /// Mirrors [OidcPlatformSpecificOptions_Native.launchUrl]; excluded from JSON
   /// since it is a Dart-only callback that never crosses the native boundary.
@@ -562,11 +563,11 @@ class OidcPlatformSpecificOptions_Native {
   ///
   /// When null, `oidc_desktop` opens the URL with `package:url_launcher`.
   /// Return `true` once the URL is opened. Returning `false` means the browser
-  /// could not be opened: the sign-in fails at once with an
-  /// `OidcBrowserLaunchException` instead of waiting for a redirect or
-  /// `flowTimeoutSeconds`. A thrown error is rethrown as it is, after the
-  /// loopback listener is closed and its port freed. It is excluded from JSON,
-  /// since a callback can't be serialized.
+  /// could not be opened: unless a redirect or a cancel already ended the
+  /// flow, the sign-in fails at once with an `OidcBrowserLaunchException`
+  /// instead of waiting for a redirect or `flowTimeoutSeconds`. A thrown error
+  /// is rethrown as it is, after the loopback listener is closed and its port
+  /// freed. It is excluded from JSON, since a callback can't be serialized.
   @JsonKey(includeFromJson: false, includeToJson: false)
   final Future<bool> Function(Uri url)? launchUrl;
 

@@ -420,6 +420,8 @@ class OidcFlowTimeoutException extends OidcException {
 /// the authorization or end-session URL, instead of waiting for a redirect
 /// that can no longer arrive. The loopback listener is closed first, so the
 /// redirect port is free again.
+///
+/// {@category Errors}
 class OidcBrowserLaunchException extends OidcException {
   ///
   const OidcBrowserLaunchException({
@@ -504,6 +506,8 @@ class OidcHttpTimeoutException extends OidcException {
 /// what JARM exists to prevent, so the redirect is refused. A plain error
 /// response is refused the same way: under JARM errors come back inside the
 /// JWT too.
+///
+/// {@category Errors}
 class OidcJarmResponseMissingException extends OidcException {
   ///
   const OidcJarmResponseMissingException({
