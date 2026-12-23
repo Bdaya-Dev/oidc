@@ -1,6 +1,6 @@
 // See file LICENSE for more information.
 
-library impl.ec_domain_parameters.brainpoolp384t1;
+library;
 
 import 'package:pointycastle_plus/ecc/api.dart';
 import 'package:pointycastle_plus/ecc/ecc_base.dart';

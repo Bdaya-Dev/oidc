@@ -8,8 +8,8 @@ class ASN1Enumerated extends ASN1Integer {
   ///
   /// Create an [ASN1Enumerated] entity with the given integer [i].
   ///
-  ASN1Enumerated(int i, {int tag = ASN1Tags.ENUMERATED})
-      : super(BigInt.from(i), tag: tag);
+  ASN1Enumerated(int i, {super.tag = ASN1Tags.ENUMERATED})
+      : super(BigInt.from(i));
 
   ///
   /// Creates an [ASN1Enumerated] entity from the given [encodedBytes].
