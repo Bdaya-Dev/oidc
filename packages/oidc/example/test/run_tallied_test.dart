@@ -21,10 +21,23 @@ report=""
 for a in "$@"; do case "$a" in json:*) report="${a#json:}";; esac; done
 emit() { printf '%s\n' "$1" >> "$report"; }
 emit '{"test":{"id":1,"name":"loading x","suiteID":0,"groupIDs":[]},"type":"testStart","time":0}'
+if [ "$mode" = nosuite ]; then
+  # Compiled, but the browser never starts a suite: no group event, ever.
+  sleep 120 >/dev/null 2>&1 &
+  trap 'kill $! 2>/dev/null; exit 0' TERM
+  echo $$ > "$PID_FILE"
+  wait
+  exit 0
+fi
 emit '{"testID":1,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":1}'
+emit '{"group":{"id":2,"suiteID":0,"parentID":null,"name":"","testCount":2},"type":"group","time":1}'
+if [ "$mode" = slow ]; then
+  # A suite started; the rest takes longer than the first-suite timeout.
+  sleep 5
+fi
 emit '{"test":{"id":3,"name":"fast","suiteID":0,"groupIDs":[2]},"type":"testStart","time":2}'
 emit '{"testID":3,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":3}'
-if [ "$mode" = complete ]; then
+if [ "$mode" = complete ] || [ "$mode" = slow ]; then
   emit '{"success":true,"type":"done","time":4}'
   exit 0
 fi
@@ -65,14 +78,21 @@ Future<String> _writeScript(String name, String body) async {
   return file.path;
 }
 
-Future<Process> _start(String kind, String fake, String mode) {
+Future<Process> _start(
+  String kind,
+  String fake,
+  String mode, {
+  List<String> options = const [],
+}) {
   final report = '${_tmp.path}/report-$kind-$mode';
   return Process.start(
     'bash',
-    [_wrapper, kind, '1', report, '--', fake, mode],
+    [_wrapper, kind, '1', report, ...options, '--', fake, mode],
     environment: {'PID_FILE': '${_tmp.path}/pid'},
   );
 }
+
+bool _alive(int pid) => Process.runSync('kill', ['-0', '$pid']).exitCode == 0;
 
 Future<int> _waitForPid() async {
   final pidFile = File('${_tmp.path}/pid');
@@ -146,4 +166,93 @@ void main() {
       });
     });
   }
+
+  group('json --first-suite-timeout', () {
+    late String fake;
+    setUp(() async {
+      fake = await _writeScript('fake_json', _fakeFlutter);
+    });
+
+    test('stops a run whose suite never starts and fails with 124', () async {
+      final snapshot = '${_tmp.path}/snapshot.txt';
+      final log = '${_tmp.path}/output.log';
+      final watch = Stopwatch()..start();
+      final process = await _start(
+        'json',
+        fake,
+        'nosuite',
+        options: [
+          '--first-suite-timeout',
+          '3',
+          '--output-log',
+          log,
+          '--stall-snapshot',
+          snapshot,
+          '--stall-pattern',
+          'fake_json',
+        ],
+      );
+      final fakePid = await _waitForPid();
+      final (code, out) = await _finish(process);
+      expect(code, 124, reason: out);
+      expect(out, contains('no test suite started within 3s'));
+      // Well under the fake's own 120 s wait: the stall was cut short.
+      expect(watch.elapsed, lessThan(const Duration(seconds: 60)));
+      expect(_alive(fakePid), isFalse, reason: 'the stalled command runs on');
+      // The snapshot was taken while the stalled command was still running.
+      expect(File(snapshot).readAsStringSync(), contains('fake_json'));
+      expect(File(log).existsSync(), isTrue);
+    });
+
+    test('leaves alone a run whose suite started in time', () async {
+      final (code, out) = await _finish(
+        await _start(
+          'json',
+          fake,
+          'slow',
+          options: ['--first-suite-timeout', '3'],
+        ),
+      );
+      expect(code, 0, reason: out);
+      expect(out, contains('first suite started'));
+    });
+
+    test('still fails a run killed mid-run that exits 0', () async {
+      final process = await _start(
+        'json',
+        fake,
+        'hang',
+        options: ['--first-suite-timeout', '3'],
+      );
+      Process.killPid(await _waitForPid());
+      final (code, out) = await _finish(process);
+      expect(code, isNot(0), reason: out);
+      expect(out, contains('did not complete'));
+    });
+
+    test('rejects options for patrol and a bad timeout', () async {
+      final patrol = await Process.run('bash', [
+        _wrapper,
+        'patrol',
+        '1',
+        '${_tmp.path}/p.log',
+        '--first-suite-timeout',
+        '3',
+        '--',
+        'true',
+      ]);
+      expect(patrol.exitCode, 64);
+      final bad = await Process.run('bash', [
+        _wrapper,
+        'json',
+        '1',
+        '${_tmp.path}/r.json',
+        '--first-suite-timeout',
+        'soon',
+        '--',
+        'true',
+      ]);
+      expect(bad.exitCode, 64);
+    });
+  });
 }

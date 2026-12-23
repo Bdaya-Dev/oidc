@@ -38,4 +38,5 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  jose_plus: ^1.0.1
   very_good_analysis: ^10.0.0
