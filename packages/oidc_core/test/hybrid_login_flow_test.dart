@@ -192,6 +192,28 @@ void main() {
     );
   });
 
+  test('a space-delimited response type passes the hybrid guards', () async {
+    final manager = _TestManager(
+      discoveryDocument: _metadata,
+      clientCredentials: const OidcClientAuthentication.none(
+        clientId: 'client-1',
+      ),
+      store: OidcMemoryStore(),
+      settings: OidcUserManagerSettings(
+        redirectUri: Uri.parse('com.example.app://cb'),
+      ),
+      cannedResponse: (request) async => throw StateError('reached the flow'),
+    );
+    await manager.init();
+
+    // The guards accept `['code id_token']`; the flow then reaches the
+    // authorize step, which is where the StateError comes from.
+    await expectLater(
+      manager.loginHybridFlow(responseType: const ['code id_token']),
+      throwsA(isA<StateError>()),
+    );
+  });
+
   test('a response type without a front-channel token is rejected', () async {
     // The guard only required `code`, so loginHybridFlow(responseType:
     // ['code']) ran a plain authorization-code flow: nothing in the front

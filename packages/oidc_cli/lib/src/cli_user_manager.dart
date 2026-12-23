@@ -55,6 +55,8 @@ class CliUserManager extends OidcUserManagerBase {
     final listener = OidcLoopbackListener(
       path: originalRedirectUri.path,
       port: originalRedirectUri.port,
+      // `localhost` is served on both IPv4 and IPv6; an IP literal on itself.
+      host: originalRedirectUri.host,
       state: requestParameters['state']?.toString(),
     );
     final serverCompleter = Completer<HttpServer>();
@@ -68,6 +70,10 @@ class CliUserManager extends OidcUserManagerBase {
       serverCompleter: serverCompleter,
       timeout: timeout,
     );
+    // A bind failure rejects this future while we are still awaiting the
+    // server below; observe it so it is not reported as unhandled. The real
+    // error still surfaces from `serverCompleter` and from the await later.
+    unawaited(responseUriFuture.then<void>((_) {}, onError: (_) {}));
     // wait until the server starts listening and we get a port.
     final server = await serverCompleter.future;
     //replace the port in the redirectUri with the actual port.

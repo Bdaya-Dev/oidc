@@ -326,6 +326,11 @@ class OidcNativeOptionsAndroid implements OidcPlatformOptionsMarker {
   /// or unattended environments where no user interaction can complete the
   /// flow. AppAuth-Android had implicit timeout behavior; this makes it
   /// explicit.
+  ///
+  /// A Custom Tab that the user minimized into a floating window and then
+  /// closed from there may not be detected: Chrome reports that only to users
+  /// who allow usage reporting. Without a timeout such a flow waits until the
+  /// next sign-in call from the same owner replaces it.
   final int? flowTimeoutSeconds;
 
   Map<String, dynamic> toJson() => _$OidcNativeOptionsAndroidToJson(this);

@@ -83,8 +83,12 @@ runs:
         echo "FLUTTER_SDK_CACHE_PATH=${{ steps.flutter_sdk_info.outputs.CACHE-PATH }}" >> "$GITHUB_ENV"
         echo "FLUTTER_SDK_CACHE_KEY=${{ steps.flutter_sdk_info.outputs.CACHE-KEY }}" >> "$GITHUB_ENV"
 
+    # Skipped on the self-hosted Mac: its runner keeps the SDK in a
+    # persistent tool cache, which flutter-action reuses without
+    # downloading, so restoring a ~2GB archive over it each job is waste.
     - name: Restore Flutter SDK cache
       id: flutter_sdk_cache
+      if: ${{ runner.environment != 'self-hosted' }}
       uses: actions/cache/restore@v6
       with:
         path: ${{ env.FLUTTER_SDK_CACHE_PATH }}
@@ -140,7 +144,7 @@ runs:
     # restore and actions/cache/save are plain `main`-only actions with no
     # `post:` step).
     - name: Save Flutter SDK cache
-      if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.flutter_sdk_cache.outputs.cache-hit != 'true' }}
+      if: ${{ runner.environment != 'self-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.flutter_sdk_cache.outputs.cache-hit != 'true' }}
       uses: actions/cache/save@v6
       with:
         path: ${{ env.FLUTTER_SDK_CACHE_PATH }}
@@ -169,7 +173,12 @@ runs:
     # first writer persist it, and the pub cache's own content is derived
     # purely from pubspec.yaml/pubspec.lock, so two independent
     # populations of the same key are equivalent.
+    #
+    # Skipped on the self-hosted Mac. Its path is the literal ~/.pub-cache,
+    # which there is the machine owner's own pub cache; the runner instead
+    # sets PUB_CACHE to a directory of its own that persists between jobs.
     - name: Cache pub dependencies
+      if: ${{ runner.environment != 'self-hosted' }}
       uses: actions/cache@v6
       with:
         # Two paths, not one: this action also runs on windows-latest (the
