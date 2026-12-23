@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:clock/clock.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jose_plus/jose.dart';
@@ -256,6 +257,24 @@ class _SlowRemoveStore extends OidcMemoryStore {
     required Set<String> keys,
     String? managerId,
   }) async {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    return super.removeMany(namespace, keys: keys, managerId: managerId);
+  }
+}
+
+/// Removals outside secureTokens take a few milliseconds (so a background
+/// sweep that starts first loses the race against init()'s own read) and
+/// secureTokens removals never complete.
+class _SlowThenHangingStore extends OidcMemoryStore {
+  @override
+  Future<void> removeMany(
+    OidcStoreNamespace namespace, {
+    required Set<String> keys,
+    String? managerId,
+  }) async {
+    if (namespace == OidcStoreNamespace.secureTokens) {
+      return Completer<void>().future;
+    }
     await Future<void>.delayed(const Duration(milliseconds: 5));
     return super.removeMany(namespace, keys: keys, managerId: managerId);
   }
@@ -954,8 +973,10 @@ void main() {
         // No old error: init() completes.
         await second.init();
         expect(second.currentUser, isNull);
-        // loadStateResult removed the old flow itself, before any sweep was
-        // awaited.
+        // The read dropped the old flow without throwing; its removal runs
+        // detached next to the sweep, so wait for the sweep to settle before
+        // looking at the store.
+        await second.staleStateSweep;
         expect(await store.getStateResponseData(capturedState!), isNull);
         expect(await store.getStateCodeVerifier(capturedState!), isNull);
         expect(await store.getStateData(capturedState!), isNull);
@@ -1055,6 +1076,7 @@ void main() {
           ),
         );
         await second.dispose();
+        await second.staleStateSweep;
 
         expect(await store.getStateData('corrupt'), isNull);
         expect(await store.getStateResponseData('corrupt'), isNull);
@@ -1100,6 +1122,138 @@ void main() {
       expect(await store.getStateData('corrupt'), isNull);
       expect(await store.getStateData('old'), isNull);
       await manager.dispose();
+    });
+  });
+
+  group('loadStateResult cleanup never stalls init()', () {
+    OidcUserManagerSettings settings() => OidcUserManagerSettings(
+      redirectUri: Uri.parse('com.example.app://cb'),
+      userInfoSettings: const OidcUserInfoSettings(sendUserInfoRequest: false),
+    );
+    final errorRedirect = Uri.parse('com.example.app://cb')
+        .replace(
+          queryParameters: {
+            'error': 'temporarily_unavailable',
+            'iss': _issuer,
+          },
+        )
+        .toString();
+
+    // Seeds one flow (state + error redirect + verifier) through a real
+    // login, optionally started in the past, and returns its state key.
+    Future<String> seedFlow(OidcStore store, {Duration? age}) async {
+      String? key;
+      final first = _make(
+        client: MockClient((req) async => http.Response('{}', 404)),
+        store: store,
+        settings: settings(),
+        onAuthorize: (request) async {
+          key = request.state;
+          await store.setStateResponseData(
+            state: request.state!,
+            stateData: errorRedirect.replaceFirst(
+              '?',
+              '?state=${request.state}&',
+            ),
+          );
+          return null;
+        },
+      );
+      await first.init();
+      if (age == null) {
+        await first.loginAuthorizationCodeFlow();
+      } else {
+        await withClock(
+          Clock.fixed(clock.now().subtract(age)),
+          first.loginAuthorizationCodeFlow,
+        );
+      }
+      await first.dispose();
+      await store.setStateCodeVerifier(state: key!, codeVerifier: 'verifier');
+      return key!;
+    }
+
+    test('a stale error redirect on a store whose delete never completes '
+        'does not hang init()', () async {
+      final store = _SlowThenHangingStore();
+      final key = await seedFlow(store, age: const Duration(days: 2));
+      final manager = _make(
+        client: MockClient((req) async => http.Response('{}', 404)),
+        store: store,
+        settings: settings(),
+      );
+      await manager.init().timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => fail('init() waited for the stale-state cleanup'),
+      );
+      expect(manager.currentUser, isNull);
+      // The verifier delete never finishes, so the state key stays.
+      expect(await store.getStateData(key), isNotNull);
+      await manager.dispose();
+    });
+
+    test('a corrupt state with a stored response on a store whose delete '
+        'never completes does not hang init()', () async {
+      final store = _SlowThenHangingStore();
+      await store.init();
+      await store.setStateData(state: 'corrupt', stateData: 'not-json');
+      await store.setStateResponseData(
+        state: 'corrupt',
+        stateData: 'com.example.app://cb?code=c',
+      );
+      await store.setStateCodeVerifier(state: 'corrupt', codeVerifier: 'v');
+      final manager = _make(
+        client: MockClient((req) async => http.Response('{}', 404)),
+        store: store,
+        settings: settings(),
+      );
+      await manager.init().timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => fail('init() waited for the corrupt-state cleanup'),
+      );
+      expect(manager.currentUser, isNull);
+      expect(await store.getStateData('corrupt'), isNotNull);
+      await manager.dispose();
+    });
+
+    test('a consumed error redirect on a store whose delete never completes '
+        'still throws the original error once the bound passes', () async {
+      final store = _HangingSecureRemoveStore();
+      final key = await seedFlow(store);
+      fakeAsync((async) {
+        final manager = _make(
+          client: MockClient((req) async => http.Response('{}', 404)),
+          store: store,
+          settings: settings(),
+        );
+        Object? error;
+        var done = false;
+        unawaited(
+          manager.init().then<void>(
+            (_) => done = true,
+            onError: (Object e) {
+              error = e;
+              done = true;
+            },
+          ),
+        );
+        async.flushMicrotasks();
+        expect(done, isFalse, reason: 'waits for the cleanup up to the bound');
+        async.elapse(const Duration(minutes: 1));
+        expect(done, isTrue, reason: 'the bound passed; init() must settle');
+        expect(
+          error,
+          isA<OidcException>().having(
+            (e) => e.errorResponse?.error,
+            'error',
+            'temporarily_unavailable',
+          ),
+        );
+      });
+      // The response was removed before the verifier delete hung; the state
+      // key is kept for the sweep.
+      expect(await store.getStateResponseData(key), isNull);
+      expect(await store.getStateData(key), isNotNull);
     });
   });
 

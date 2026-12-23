@@ -5935,7 +5935,8 @@ abstract class OidcUserManagerBase {
           e.runtimeType,
           st,
         );
-        await _removeStoredState(entry.key);
+        // Detached: init() never waits on housekeeping.
+        unawaited(_removeStoredState(entry.key, reason: 'unreadable'));
         continue;
       }
       if (stateData.managerId != id) {
@@ -5947,8 +5948,11 @@ abstract class OidcUserManagerBase {
         // Abandoned flow: the background stale sweep would remove it, but it
         // may not have finished (or may have lost the race) by the time init()
         // reads here, and an old error redirect must not make init() throw.
-        // Remove it here with the sweep's own cutoff and ordering.
-        await _removeStoredState(entry.key);
+        // Remove it here with the sweep's own cutoff and ordering, detached
+        // so a slow or hanging store cannot stall init(). The state key is
+        // unique to that old flow, so this cannot touch a flow started later,
+        // and a second removal by the sweep is an idempotent no-op.
+        unawaited(_removeStoredState(entry.key, reason: 'stale'));
         continue;
       }
       switch (stateData) {
@@ -5982,7 +5986,21 @@ abstract class OidcUserManagerBase {
             // A storage failure here must not replace the original error, and
             // the state key (the one the stale sweep enumerates) goes last so
             // a failed delete leaves something to retry from.
-            await _removeStoredState(entry.key);
+            //
+            // The wait is bounded: after [_storedStateCleanupBound] the
+            // original error is rethrown anyway and the unfinished cleanup
+            // carries on detached, in the same order.
+            await _removeStoredState(
+              entry.key,
+              reason: 'consumed error response',
+            ).timeout(
+              _storedStateCleanupBound,
+              onTimeout: () => logger.warning(
+                'Cleaning up the consumed error response for state '
+                '${entry.key} is taking too long; continuing in the '
+                'background.',
+              ),
+            );
             rethrow;
           }
 
@@ -6013,8 +6031,12 @@ abstract class OidcUserManagerBase {
   ///
   /// Never throws: a storage failure is logged and must not replace the error
   /// (or result) the caller is about to report. When a dependent delete fails
-  /// the state key is kept for the stale-state sweep.
-  Future<void> _removeStoredState(String stateKey) async {
+  /// the state key is kept for the stale-state sweep. [reason] says why the
+  /// state is removed and is used in the warning.
+  Future<void> _removeStoredState(
+    String stateKey, {
+    required String reason,
+  }) async {
     var dependentsRemoved = true;
     Future<void> cleanUp(Future<void> Function() step) async {
       try {
@@ -6022,8 +6044,8 @@ abstract class OidcUserManagerBase {
       } on Object catch (cleanupError, cleanupStack) {
         dependentsRemoved = false;
         logger.warning(
-          'Failed to clean up the stored authorization response for '
-          'state $stateKey; it is left for the stale-state sweep.',
+          'Failed to remove the $reason stored state $stateKey; it is left '
+          'for the stale-state sweep.',
           cleanupError,
           cleanupStack,
         );
@@ -6124,6 +6146,12 @@ abstract class OidcUserManagerBase {
   /// How old a stored state must be before it counts as abandoned. The sweep
   /// and [loadStateResult] share it.
   static const _staleStateAge = Duration(days: 1);
+
+  /// How long init() waits for the removal of a consumed error redirect before
+  /// reporting the error anyway. Longer than a slow keychain or disk takes,
+  /// shorter than a user waits on a splash screen; the removal itself is not
+  /// cancelled.
+  static const _storedStateCleanupBound = Duration(seconds: 5);
 
   Future<void> _sweepStaleStates() async {
     try {
