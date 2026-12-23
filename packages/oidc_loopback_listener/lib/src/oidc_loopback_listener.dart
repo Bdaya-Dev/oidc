@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 /// {@template oidc_loopback_listener}
 /// A server that listens on loopback address for an authorization response
@@ -19,6 +20,17 @@ class OidcLoopbackListener {
   });
 
   /// What to return if a URI is matched
+  ///
+  /// The browser loads this page at a URL that can hold the authorization
+  /// response, such as `?code=...&state=...`. The listener sends
+  /// `Referrer-Policy: no-referrer` with it, so don't loosen that policy
+  /// with a meta tag or a `referrerpolicy` attribute of your own. To drop
+  /// the response from the address bar, copy this line from
+  /// [oidcDefaultHtmlPage]:
+  ///
+  /// ```html
+  /// <script>window.history.replaceState(null, '', window.location.pathname);</script>
+  /// ```
   final String? successfulPageResponse;
 
   /// What to return if a method other than `GET` or `POST` is requested.
@@ -37,9 +49,11 @@ class OidcLoopbackListener {
   /// (implicit) default to `response_mode=fragment`, so those flows cannot work
   /// on a loopback redirect without this.
   ///
-  /// When true, the first request is answered with a page whose script reads
-  /// `location.hash`, promotes it to the query string, and re-requests. The
-  /// listener completes on that second request.
+  /// When true, the first request is answered with [oidcFragmentRelayHtmlPage].
+  /// Its script reads `location.hash`, removes it from the address bar, and
+  /// sends it back to the same path in the body of a form POST. The listener
+  /// completes on that second request. The response, tokens included, never
+  /// goes into a URL.
   ///
   /// Off by default: it costs an extra round trip and REQUIRES the caller to be
   /// a real browser running JavaScript. A non-browser client (a `curl`, a test
@@ -304,6 +318,7 @@ class _SharedServer {
   Future<void> _route(HttpRequest request) async {
     final active = flows.where((f) => !f.settled).toList();
     request.response.headers.contentType = ContentType.html;
+    _setNoLeakHeaders(request.response.headers);
     if (active.isEmpty) {
       request.response.statusCode = HttpStatus.gone;
       request.response.write(oidcExpiredHtmlPage);
@@ -322,12 +337,34 @@ class _SharedServer {
       return;
     }
 
-    // Read the form_post body BEFORE answering, and fold it into the query
-    // string. Downstream parses one Uri and does not care which transport
-    // carried each parameter.
+    // Read the POST body (a form_post response, or the fragment relay's second
+    // hop) BEFORE answering, and fold it into the query string. Downstream
+    // parses one Uri and does not care which transport carried each parameter.
     var res = request.uri;
     if (request.method == 'POST') {
+      // Any local page can POST to this port, so read a body only for a path
+      // some waiting flow listens on, and only up to a size an authorization
+      // response can reach.
+      if (!active.any((f) => _pathMatches(f.config, request.uri))) {
+        await _refuseUnread(
+          request,
+          HttpStatus.notFound,
+          active.first.config.notFoundResponse,
+        );
+        return;
+      }
+      if (request.contentLength > kOidcLoopbackMaxFormBodyBytes) {
+        await _refuseUnread(request, HttpStatus.requestEntityTooLarge, null);
+        return;
+      }
       final posted = await _readFormBody(request);
+      if (posted == null) {
+        // Chunked, so the size showed only while reading. The body has been
+        // read to the end (and thrown away), so a normal response works.
+        request.response.statusCode = HttpStatus.requestEntityTooLarge;
+        await request.response.close();
+        return;
+      }
       if (posted.isNotEmpty) {
         res = res.replace(queryParameters: {...res.queryParameters, ...posted});
       }
@@ -380,32 +417,22 @@ class _SharedServer {
     }
     final config = target.config;
 
-    final targetPath = config.path;
-    if (targetPath != null &&
-        !_listsAreEqual(
-          request.uri.pathSegments,
-          Uri(path: targetPath).pathSegments,
-        )) {
-      request.response.statusCode = HttpStatus.notFound;
-      if (config.notFoundResponse != null) {
-        request.response.write(config.notFoundResponse);
-      }
-      await request.response.close();
+    if (!_pathMatches(config, request.uri)) {
+      await _notFound(request, config);
       return;
     }
 
     // Fragment recovery: the browser has already dropped the fragment on the
     // way in, so the first request cannot carry it. Answer with the relay page
-    // and keep listening; the script re-requests with the fragment promoted to
-    // the query string and tagged with the marker.
+    // and keep listening; the page POSTs the fragment back in a form body,
+    // tagged with the marker, and that body is folded into `res` above.
     //
-    // GET only. A fragment can only ride a GET navigation -- a form POST's
-    // response is in its BODY, already folded into `res` above, and the relay
-    // page's re-request carries location.search/hash but never a request body.
-    // Relaying a POST therefore destroys the very response it is trying to
-    // recover: observed live as every form_post hybrid/implicit module failing
-    // with "Couldn't resolve the response mode" because `state` arrived in the
-    // POST body and was dropped.
+    // First hops are GET only. A fragment can only ride a GET navigation; a
+    // POST already carries its response in the body. Relaying a POST would
+    // throw that body away, because the relay page can only resend what is
+    // in its own URL: observed live as every form_post hybrid/implicit module
+    // failing with "Couldn't resolve the response mode" because `state`
+    // arrived in the POST body and was dropped.
     final needsRelay =
         relayFlow != null ||
         (requestState != null &&
@@ -433,18 +460,102 @@ class _SharedServer {
   }
 }
 
+/// Headers sent on every listener response.
+///
+/// Every page the listener serves is loaded at a URL that carries the
+/// authorization response: `?code=...` for a code flow, and (until the relay
+/// page scrubs it) `#id_token=...` for an implicit or hybrid one.
+///
+/// - `Referrer-Policy: no-referrer`: nothing the page loads or navigates to
+///   learns that URL from the Referer header (RFC 9700, section 4.2.4). The
+///   default success page refreshes to an external site, and an app's own
+///   [OidcLoopbackListener.successfulPageResponse] may load anything, so this
+///   must not depend on the browser's default policy.
+/// - `Cache-Control: no-store`: the browser does not write the page to its
+///   HTTP cache under that URL.
+void _setNoLeakHeaders(HttpHeaders headers) {
+  headers
+    ..set('referrer-policy', 'no-referrer')
+    ..set(HttpHeaders.cacheControlHeader, 'no-store');
+}
+
+bool _pathMatches(OidcLoopbackListener config, Uri uri) {
+  final path = config.path;
+  return path == null ||
+      _listsAreEqual(uri.pathSegments, Uri(path: path).pathSegments);
+}
+
+Future<void> _notFound(HttpRequest request, OidcLoopbackListener config) async {
+  request.response.statusCode = HttpStatus.notFound;
+  if (config.notFoundResponse != null) {
+    request.response.write(config.notFoundResponse);
+  }
+  await request.response.close();
+}
+
+/// Answers [request] without reading its body, then closes the connection.
+///
+/// dart:io sends a response only once the request body has been read, so a
+/// refusal that must not read the body writes the response on the detached
+/// socket instead.
+Future<void> _refuseUnread(
+  HttpRequest request,
+  int statusCode,
+  String? body,
+) async {
+  final bytes = utf8.encode(body ?? '');
+  request.response
+    ..statusCode = statusCode
+    ..persistentConnection = false
+    ..contentLength = bytes.length;
+  final socket = await request.response.detachSocket();
+  try {
+    socket.add(bytes);
+    await socket.flush();
+  } finally {
+    socket.destroy();
+  }
+}
+
+/// The largest form body the listener reads, in bytes.
+///
+/// An authorization response is a few parameters, the largest being an
+/// `id_token`, an access token or a JARM `response` JWT. Even tokens with
+/// many claims stay well under this. A larger POST gets a 413 and is not
+/// read further.
+const kOidcLoopbackMaxFormBodyBytes = 64 * 1024;
+
 /// Reads an `application/x-www-form-urlencoded` request body.
 ///
 /// Returns an empty map for any other content type, so a POST that is not a
 /// form_post response degrades to "no extra parameters" rather than throwing.
-Future<Map<String, String>> _readFormBody(HttpRequest request) async {
+/// Returns null when the body turns out larger than
+/// [kOidcLoopbackMaxFormBodyBytes]; the caller refuses a declared
+/// `Content-Length` over the cap before calling this.
+Future<Map<String, String>?> _readFormBody(HttpRequest request) async {
   final contentType = request.headers.contentType;
   if (contentType?.mimeType != 'application/x-www-form-urlencoded') {
     return const {};
   }
+  final bytes = BytesBuilder(copy: false);
+  var tooLarge = false;
+  await for (final chunk in request) {
+    // Past the cap, keep reading so the client gets the 413, but keep nothing.
+    if (tooLarge) {
+      continue;
+    }
+    bytes.add(chunk);
+    if (bytes.length > kOidcLoopbackMaxFormBodyBytes) {
+      tooLarge = true;
+      bytes.clear();
+    }
+  }
+  if (tooLarge) {
+    return null;
+  }
   // The charset the OP declared, defaulting to the form-urlencoded default.
   final encoding = Encoding.getByName(contentType?.charset) ?? utf8;
-  final body = await encoding.decodeStream(request);
+  final body = encoding.decode(bytes.takeBytes());
   if (body.isEmpty) {
     return const {};
   }
@@ -475,32 +586,55 @@ const kOidcFragmentRelayMarker = '_oidc_fragment_relay';
 ///
 /// The browser has already discarded the fragment by the time the request
 /// arrives, so the only place it still exists is the address bar of the page
-/// being served right now. The script promotes `location.hash` into the query
-/// string and re-requests, which is the one way a server can observe it.
+/// being served right now. The script reads `location.hash` (plus any query
+/// the OP added) and sends it back in the BODY of a form POST to the same
+/// path, tagged with [kOidcFragmentRelayMarker]. The listener already reads
+/// form bodies, for `response_mode=form_post`.
 ///
-/// `location.replace` is used rather than an assignment so the relay does not
-/// add a history entry the user can go "back" into.
+/// It POSTs rather than re-requesting with the fragment in the query string
+/// because, for an implicit or hybrid flow, the fragment holds
+/// `access_token`, `id_token` and `code`. In a query string they would sit in
+/// the address bar, the session history and the HTTP cache key, and in the
+/// Referer of whatever the next page loads (RFC 9700, sections 4.2 and 4.3).
+/// A request body is in none of those.
+///
+/// Before submitting, `history.replaceState` drops the fragment from this
+/// page's history entry and from the address bar. The URL the OP redirected
+/// to is already in the browser's global history by then, as it is for any
+/// web app that receives a fragment response, and a page cannot remove it.
 const oidcFragmentRelayHtmlPage =
     '''
 <html>
 
 <head>
   <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
   <title>Flutter Oidc Redirect</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>
 
 <body>
 Completing sign-in&hellip;
+<form id="oidc-relay" method="post" enctype="application/x-www-form-urlencoded"></form>
 <script>
 (function () {
-  var hash = window.location.hash ? window.location.hash.substring(1) : '';
-  var search = window.location.search ? window.location.search.substring(1) : '';
-  var parts = [];
-  if (search) { parts.push(search); }
-  if (hash) { parts.push(hash); }
-  parts.push('$kOidcFragmentRelayMarker=1');
-  window.location.replace(window.location.pathname + '?' + parts.join('&'));
+  var form = document.getElementById('oidc-relay');
+  function add(params) {
+    params.forEach(function (value, name) {
+      var input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = name;
+      input.value = value;
+      form.appendChild(input);
+    });
+  }
+  add(new URLSearchParams(window.location.search));
+  add(new URLSearchParams(window.location.hash.substring(1)));
+  add(new URLSearchParams('$kOidcFragmentRelayMarker=1'));
+  var path = window.location.pathname;
+  window.history.replaceState(null, '', path);
+  form.action = path;
+  form.submit();
 })();
 </script>
 </body>
@@ -509,14 +643,21 @@ Completing sign-in&hellip;
 ''';
 
 /// The default html page to display to the user.
+///
+/// A code flow lands here at `?code=...&state=...`. The script drops that
+/// query from the address bar and from this page's history entry. The
+/// referrer meta tag repeats the `Referrer-Policy` header the listener
+/// sends, so the refresh below carries no Referer.
 const oidcDefaultHtmlPage = '''
 <html>
 
 <head>
   <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
   <title>Flutter Oidc Redirect</title>
   <meta http-equiv='refresh' content='10;url=https://google.com'>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">  
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>window.history.replaceState(null, '', window.location.pathname);</script>
 </head>
 
 <body>Please return to the app.</body>
@@ -535,6 +676,7 @@ const oidcExpiredHtmlPage = '''
 
 <head>
   <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
   <title>Flutter Oidc Redirect</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>

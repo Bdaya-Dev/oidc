@@ -272,34 +272,13 @@ mixin OidcDesktop on OidcPlatform {
 /// Whether the authorization response for [requestParameters] will be
 /// delivered in the URI fragment rather than the query string.
 ///
-/// OAuth 2.0 Multiple Response Type Encoding Practices, section 2: `code`
-/// alone defaults to the query encoding; every other response type defaults to
-/// the fragment encoding. An explicit `response_mode` overrides that default.
-///
 /// This matters on desktop because a fragment never reaches the loopback
 /// server -- the browser strips it before sending -- so hybrid and implicit
 /// responses are lost unless the listener runs its relay. The relay costs an
 /// extra round trip and needs JavaScript, so it is enabled only for the flows
 /// that cannot work without it.
+///
+/// See [OidcUtils.responseArrivesInFragment], which holds the rule.
 @visibleForTesting
-bool responseArrivesInFragment(Map<String, dynamic> requestParameters) {
-  final mode = requestParameters[OidcConstants_AuthParameters.responseMode];
-  if (mode is String && mode.isNotEmpty) {
-    return mode == OidcConstants_AuthorizeRequest_ResponseMode.fragment;
-  }
-  final rawType = requestParameters[OidcConstants_AuthParameters.responseType];
-  final types = switch (rawType) {
-    final String s => s.split(RegExp(r'\s+')),
-    final List<dynamic> l => l.map((e) => e.toString()),
-    _ => const <String>[],
-  }
-      .where((e) => e.isNotEmpty)
-      .toSet();
-
-  if (types.isEmpty) {
-    return false;
-  }
-  // `code` alone -> query. `none` alone -> nothing to capture either way.
-  return !(types.length == 1 &&
-      (types.contains('code') || types.contains('none')));
-}
+bool responseArrivesInFragment(Map<String, dynamic> requestParameters) =>
+    OidcUtils.responseArrivesInFragment(requestParameters);

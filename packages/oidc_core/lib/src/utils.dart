@@ -693,4 +693,51 @@ class OidcUtils {
         .toString();
     return norm(expected) == norm(actual);
   }
+
+  /// Whether the authorization response to a request with
+  /// [requestParameters] arrives in the redirect URI's fragment rather than
+  /// its query string or a POST body.
+  ///
+  /// A loopback redirect listener needs this: the browser never sends a
+  /// fragment to the server, so a fragment response is lost unless the
+  /// listener serves a page that relays it.
+  ///
+  /// - An explicit `response_mode` decides: `fragment` and `fragment.jwt`
+  ///   use the fragment; `query`, `form_post`, their `.jwt` forms and any
+  ///   other mode do not.
+  /// - `jwt` (JARM, section 2.3.4) and a missing `response_mode` follow the
+  ///   response type's default (OAuth 2.0 Multiple Response Type Encoding
+  ///   Practices, sections 2.1, 4 and 5): `code` and `none` use the query,
+  ///   every other type uses the fragment.
+  ///
+  /// `response_type` may be a space-delimited string or a list.
+  static bool responseArrivesInFragment(
+    Map<String, dynamic> requestParameters,
+  ) {
+    final mode = requestParameters[OidcConstants_AuthParameters.responseMode];
+    if (mode is String &&
+        mode.isNotEmpty &&
+        mode != OidcConstants_AuthorizeRequest_ResponseMode.jwt) {
+      return mode == OidcConstants_AuthorizeRequest_ResponseMode.fragment ||
+          mode == OidcConstants_AuthorizeRequest_ResponseMode.fragmentJwt;
+    }
+    final rawType =
+        requestParameters[OidcConstants_AuthParameters.responseType];
+    final types = switch (rawType) {
+      final String s => s.split(RegExp(r'\s+')),
+      final List<dynamic> l => l.map((e) => e.toString()),
+      _ => const <String>[],
+    }.where((e) => e.isNotEmpty).toSet();
+    if (types.isEmpty) {
+      return false;
+    }
+    // `code` alone and `none` alone default to the query.
+    return !(types.length == 1 &&
+        (types.contains(
+              OidcConstants_AuthorizationEndpoint_ResponseType.code,
+            ) ||
+            types.contains(
+              OidcConstants_AuthorizationEndpoint_ResponseType.none,
+            )));
+  }
 }
