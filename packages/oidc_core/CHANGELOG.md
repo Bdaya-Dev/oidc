@@ -1,3 +1,24 @@
+## 5.0.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(oidc_core): log UserInfo claim names, not the response body. ([0fb510f5](https://github.com/Bdaya-Dev/oidc/commit/0fb510f57c32714a3c50b74f1cc0a0642432232c))
+ - **FIX**(oidc_core): start the stale-state sweep without blocking init. ([ef58158d](https://github.com/Bdaya-Dev/oidc/commit/ef58158d6e34efe437afe5bcd8858897245a19eb))
+ - **FIX**(oidc_core): chain stale-state deletes so a failed delete is retried by the next sweep. ([0f8ae7fc](https://github.com/Bdaya-Dev/oidc/commit/0f8ae7fc71687f6c8bd7a744b18fce0625433235))
+ - **FIX**(oidc_core): log cleanup errors after a successful login, match sessions by sub and sid, observe background futures. ([1fcdfe3d](https://github.com/Bdaya-Dev/oidc/commit/1fcdfe3d4fc05496705079fa53d06fd232a54df4))
+ - **FIX**(oidc_core): warn about front-channel tokens for space-delimited response types. ([ac324a8b](https://github.com/Bdaya-Dev/oidc/commit/ac324a8b5ee01d2ecdd67ab8e4f8d2de40fa5c31))
+ - **FIX**(oidc_core): delete the state key last in the authorization-code cleanup. ([10c6cecd](https://github.com/Bdaya-Dev/oidc/commit/10c6cecdeab935b6fd326590f10d1bc93a3a5043))
+ - **FIX**(oidc_core): keep the original error when [#507](https://github.com/Bdaya-Dev/oidc/issues/507) redirect cleanup fails. ([4634c460](https://github.com/Bdaya-Dev/oidc/commit/4634c460112b55669cb5a25543ec836a00f0c054))
+ - **FIX**(oidc_core): only forget the user for authorization-endpoint errors in reAuthorizeUser. ([6c8d8e47](https://github.com/Bdaya-Dev/oidc/commit/6c8d8e4702baa7e354adce64848485d5313de876))
+ - **FIX**(oidc_core): apply the RFC 9207 iss check only to authorization error responses. ([7f906f7a](https://github.com/Bdaya-Dev/oidc/commit/7f906f7a0b6985142096437a8d05630bcd6db680))
+ - **FIX**(oidc_core): consume a stored error authorization response once in init(). ([68325561](https://github.com/Bdaya-Dev/oidc/commit/68325561a6d0ffb8cf717e1cd2fb6a67412da23a))
+ - **FIX**(oidc_example): lifecycle dead-flow scenarios init the manager before stopping its instance; desktop shared-port test registers no skipped tests. ([332efa25](https://github.com/Bdaya-Dev/oidc/commit/332efa25f62290ddf85b95d769bc705dfe1e73cd))
+ - **FIX**(oidc_core): stop deprecating the implicit and hybrid response fields. ([740c260f](https://github.com/Bdaya-Dev/oidc/commit/740c260f53a92487339d51566cd42740e49bb76f))
+ - **FEAT**(oidc_android): cancel() dismisses the Custom Tab or Auth Tab so a queued flow starts. ([8981a539](https://github.com/Bdaya-Dev/oidc/commit/8981a539ae7706426baeccfbce6418f87c106560))
+ - **DOCS**: native flow queue, flow timeouts and native signInSilent. ([0e81dba7](https://github.com/Bdaya-Dev/oidc/commit/0e81dba758435965fe5e43aa4beb1e8b5a18b0f2))
+ - **DOCS**: rewrite library package READMEs and docs pages (batch F). ([9669b240](https://github.com/Bdaya-Dev/oidc/commit/9669b240a9429768e394964dd8e9b5f4845d81c9))
+ - **BREAKING** **FEAT**(oidc_core): interactive flow owner context, cancelInteraction, typed flow exceptions, no native prompt=none by default. ([fd50e999](https://github.com/Bdaya-Dev/oidc/commit/fd50e999a4fe310105fb0088354f8f588ca47350))
+
 ## 4.0.0
 
 > Note: This release has breaking changes.
