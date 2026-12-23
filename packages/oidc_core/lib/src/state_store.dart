@@ -105,6 +105,8 @@ abstract interface class OidcStore extends OidcReadOnlyStore {
 }
 
 /// Convenience reads for the data this package keeps in an [OidcReadOnlyStore].
+///
+/// {@category Storage}
 extension OidcReadOnlyStoreExt on OidcReadOnlyStore {
   /// gets a single key from a namespace.
   Future<String?> get(
@@ -201,6 +203,8 @@ extension OidcReadOnlyStoreExt on OidcReadOnlyStore {
 }
 
 /// Convenience writes for the data this package keeps in an [OidcStore].
+///
+/// {@category Storage}
 extension OidcStoreExt on OidcStore {
   /// Sets a single key to the store.
   Future<void> set(

@@ -50,6 +50,8 @@ Future<TResponse> oidcExecuteHook<TRequest, TResponse>({
 }
 
 /// Adds [execute] to a nullable hook, so call sites need no null check.
+///
+/// {@category Hooks}
 extension OidcHookExtensions<TRequest, TResponse>
     on OidcHookMixin<TRequest, TResponse>? {
   /// Runs [defaultExecution] for [request] through this hook, or runs it
