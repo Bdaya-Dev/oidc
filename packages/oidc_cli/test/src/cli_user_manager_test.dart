@@ -8,6 +8,8 @@ import 'package:oidc_cli/src/file_oidc_store.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
 
+import 'support/free_port.dart';
+
 class _MockLogger extends Mock implements Logger {}
 
 void main() {
@@ -142,11 +144,10 @@ void main() {
       'keeps the original port untouched when the loopback listener binds '
       'to exactly the requested (non-zero) port',
       () async {
-        // Find a free port, then release it immediately so the listener
-        // below can bind to that exact same port.
-        final probe = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        final freePort = probe.port;
-        await probe.close(force: true);
+        // A free port outside the ephemeral range: a port from `bind(0)`
+        // could be handed to another suite's socket before the listener
+        // below binds it ("Address already in use").
+        final freePort = await freeNonEphemeralLoopbackPort();
 
         final manager = buildLazyManager();
         final actualRedirectUriCompleter = Completer<Uri>();
