@@ -1130,6 +1130,26 @@ Future<void> runOidcConformanceTest(
         }
       }
 
+      // Pairs every login_start with a login_end, including the key-rotation
+      // module's second login.
+      void emitLoginEnd(OidcUser? result, {bool forcedStall = false}) {
+        e2eEvents().emit('login_end', {
+          'plan': planName,
+          'module': moduleName,
+          'instance_id': testInstanceId,
+          'outcome': forcedStall
+              ? 'forced_stall'
+              : result != null
+              ? 'ok'
+              : loginException != null
+              ? 'threw'
+              : 'null_user',
+          'duration_ms': loginStopwatch.elapsed.inMilliseconds,
+          ...describeError(forcedStall ? null : loginException),
+          'browser_events': List<String>.of(browserTimeline),
+        });
+      }
+
       // CONFORMANCE_FORCE_STALL_MODULE (test-only, off by default): the first
       // attempt of the first matching module never opens the browser, so the
       // suite sees no authorization request: exactly what a stalled iOS
@@ -1152,21 +1172,7 @@ Future<void> runOidcConformanceTest(
       } else {
         authResult = await attemptLogin();
       }
-      e2eEvents().emit('login_end', {
-        'plan': planName,
-        'module': moduleName,
-        'instance_id': testInstanceId,
-        'outcome': forceStall
-            ? 'forced_stall'
-            : authResult != null
-            ? 'ok'
-            : loginException != null
-            ? 'threw'
-            : 'null_user',
-        'duration_ms': loginStopwatch.elapsed.inMilliseconds,
-        ...describeError(forceStall ? null : loginException),
-        'browser_events': List<String>.of(browserTimeline),
-      });
+      emitLoginEnd(authResult, forcedStall: forceStall);
       if (authResult == null && attempt <= maxModuleReruns) {
         // Did the browser reach the suite at all? Only the suite's own log can
         // say, and only a "no" from it lets this instance be discarded (see
@@ -1250,6 +1256,7 @@ Future<void> runOidcConformanceTest(
             'the key rotation and re-verification...',
           );
           final secondAuthResult = await attemptLogin();
+          emitLoginEnd(secondAuthResult);
           logger.info(
             secondAuthResult == null
                 ? 'Second login for $moduleName did not complete; the suite '
@@ -1337,58 +1344,23 @@ Future<void> runOidcConformanceTest(
               'expected': expected.name,
             });
           } catch (e, stackTrace) {
-            switch (expected) {
-              case LogoutStateOutcome.timeout:
-                if (e is OidcFlowTimeoutException) {
-                  print(
-                    '[e2e] $moduleName logout ended with '
-                    'OidcFlowTimeoutException, as expected for a response '
-                    'whose state is missing or foreign',
-                  );
-                } else {
-                  moduleFailures.add(
-                    '$moduleName: expected OidcFlowTimeoutException, got $e',
-                  );
-                }
-              case LogoutStateOutcome.stateMismatch:
-                if (e is OidcException &&
-                    e is! OidcFlowTimeoutException &&
-                    e.message.contains('correct state value')) {
-                  print(
-                    '[e2e] $moduleName logout failed at once with the state '
-                    'mismatch, as expected for a foreign state: ${e.message}',
-                  );
-                } else {
-                  moduleFailures.add(
-                    '$moduleName: expected the state-mismatch OidcException, '
-                    'got $e',
-                  );
-                }
-              case LogoutStateOutcome.returnsAtOnce:
-                moduleFailures.add(
-                  '$moduleName: expected logout to return at once, got $e',
-                );
-              case LogoutStateOutcome.unconstrained:
-                break;
+            // One classification feeds both the failure list and the event.
+            final verdict = classifyLogoutFailure(moduleName, expected, e);
+            if (verdict.note case final note?) {
+              print('[e2e] $note');
+            }
+            if (verdict.failure case final failure?) {
+              moduleFailures.add(failure);
             }
             // Some logout modules deliberately break the end-session response;
             // record it rather than failing the whole plan here, matching how the
             // login step treats its own negative modules.
             logger.severe('Logout threw for $moduleName', e, stackTrace);
-            final expectedFailure = switch (expected) {
-              LogoutStateOutcome.timeout => e is OidcFlowTimeoutException,
-              LogoutStateOutcome.stateMismatch =>
-                e is OidcException &&
-                    e is! OidcFlowTimeoutException &&
-                    e.message.contains('correct state value'),
-              LogoutStateOutcome.returnsAtOnce => false,
-              LogoutStateOutcome.unconstrained => true,
-            };
             e2eEvents().emit('logout_end', {
               'plan': planName,
               'module': moduleName,
               'instance_id': testInstanceId,
-              'outcome': expectedFailure ? 'expected_failure' : 'unexpected',
+              'outcome': verdict.outcome,
               'expected': expected.name,
               ...describeError(e),
             });

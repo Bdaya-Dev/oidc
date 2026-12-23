@@ -1391,9 +1391,6 @@ jobs:
           pwd
           echo "$GITHUB_WORKSPACE"
           find "$GITHUB_WORKSPACE" \( -name "*.info" -o -path "*/coverage/*" \) -type f -exec ls -l {} +
-      # Same role as the iOS diagnostics artifact: the patrol log, the full
-      # logcat (where the Dart exception and stack live) and gradle's own
-      # per-test report, kept whether the run passed or not.
       # The harness's structured event files (integration_test/e2e_events/).
       # Collected and uploaded only, for now; the gate that reads them comes
       # next.
@@ -1417,6 +1414,9 @@ jobs:
         if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
+          # An empty e2e-events directory is a valid result (a run that wrote
+          # no events); the upload below only warns then.
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/e2e-events
@@ -1427,6 +1427,9 @@ jobs:
           name: e2e-events-android-${{ matrix.shard }}-api${{ matrix.api-level }}
           path: packages/oidc/example/e2e-events
           if-no-files-found: warn
+      # Same role as the iOS diagnostics artifact: the patrol log, the full
+      # logcat (where the Dart exception and stack live) and gradle's own
+      # per-test report, kept whether the run passed or not.
       - name: "[Security] Scrub secrets before: Upload Android diagnostics"
         id: scrub_1
         if: always()
@@ -2294,6 +2297,9 @@ jobs:
         if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
+          # An empty e2e-events directory is a valid result (a run that wrote
+          # no events); the upload below only warns then.
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/e2e-events
@@ -2408,6 +2414,9 @@ jobs:
         if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
+          # An empty e2e-events directory is a valid result (a run that wrote
+          # no events); the upload below only warns then.
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/e2e-events

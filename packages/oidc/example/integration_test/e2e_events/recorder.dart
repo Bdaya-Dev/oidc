@@ -5,15 +5,16 @@
 // process that dies mid-run leaves a file whose last plan has no `plan_end`,
 // which the CI gate reports.
 //
-// <dir> is the OIDC_E2E_EVENTS_DIR dart-define when it is set (the linux and
-// windows jobs point it into the workspace). Otherwise it is
-// `<system temp>/oidc_e2e`, which on Android, iOS and macOS is inside the app's
-// own sandbox. CI collects it from there:
+// <dir> is the OIDC_E2E_EVENTS_DIR dart-define when it is set (no CI job sets
+// it today). Otherwise it is `<system temp>/oidc_e2e`, which on Android, iOS
+// and macOS is inside the app's own sandbox. CI collects it from there:
 //   * Android: MainActivityTest copies the directory into androidx.test's
 //     TestStorage after each Dart test, before the orchestrator's
 //     clearPackageData wipes the app's data, and Gradle pulls it to the host.
-//   * iOS: the simulator app container, via `xcrun simctl get_app_container`.
+//   * linux and windows: the runner's temp directory (`$TMPDIR` or /tmp, and
+//     the Windows temp path).
 //   * macOS: the app's sandbox container under ~/Library/Containers.
+//   * iOS: not collected yet; the files stay in the simulator's app container.
 //
 // On web there is no file system. Every event is also printed as
 // `OIDC_E2E_EVENT <json>` (schema.dart's [e2eEventFramePrefix]); on web that

@@ -46,12 +46,25 @@ public class MainActivityTest {
     public void runDartTest() throws IOException {
         PatrolJUnitRunner instrumentation =
                 (PatrolJUnitRunner) InstrumentationRegistry.getInstrumentation();
+        Throwable testFailure = null;
         try {
             instrumentation.runDartTest(dartTestName);
+        } catch (Throwable t) {
+            testFailure = t;
+            throw t;
         } finally {
             // Runs before the orchestrator's clearPackageData wipes the app's
             // cache, which is where the Dart side wrote them.
-            E2eEventsExport.copyToTestStorage(instrumentation.getTargetContext());
+            try {
+                E2eEventsExport.copyToTestStorage(instrumentation.getTargetContext());
+            } catch (IOException copyFailure) {
+                if (testFailure == null) {
+                    throw copyFailure;
+                }
+                // The Dart test's own failure is the one to report; the copy
+                // failure rides along instead of replacing it.
+                testFailure.addSuppressed(copyFailure);
+            }
         }
     }
 }

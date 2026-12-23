@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -332,9 +333,9 @@ void main() {
   group('describeError', () {
     test('names the error and its cause', () {
       final d = describeError(
-        OidcException(
+        const OidcException(
           'token request failed',
-          internalException: const SocketException('reset'),
+          internalException: SocketException('reset'),
         ),
       );
       expect(d['error_class'], 'OidcException');
@@ -349,6 +350,59 @@ void main() {
 
     test('is empty for no error', () {
       expect(describeError(null), isEmpty);
+    });
+  });
+
+  group('events that carry an error', () {
+    // The Android TIMEOUT and desktop loopback-timeout paths throw an
+    // OidcFlowTimeoutException that wraps a cause. On logout_end, whose schema
+    // used to lack the cause fields, emit() threw a StateError inside the
+    // logout catch and the plan never wrote plan_end.
+    test('logout_end takes a wrapped error, and the recorder writes it', () {
+      final error = OidcFlowTimeoutException(
+        internalException: TimeoutException('t'),
+      );
+      expect(
+        () => recorder().emit('logout_end', {
+          'plan': 'oidcc-client-rp-initiated-logout-certification-test-plan',
+          'module': 'oidcc-client-test-rp-init-logout-no-state',
+          'instance_id': 'i1',
+          'outcome': 'expected_failure',
+          'expected': 'timeout',
+          ...describeError(error),
+        }),
+        returnsNormally,
+      );
+      final line = File('${dir.path}/events-abc123.jsonl')
+          .readAsLinesSync()
+          .map((l) => jsonDecode(l) as Map<String, Object?>)
+          .singleWhere((e) => e['type'] == 'logout_end');
+      expect(line['cause_class'], 'TimeoutException');
+    });
+
+    test('every event type with error fields has all of them', () {
+      for (final MapEntry(key: type, value: fields) in eventFields.entries) {
+        if (!fields.containsKey('error_class')) continue;
+        for (final name in errorFields.keys) {
+          expect(fields, contains(name), reason: '$type lacks "$name"');
+        }
+      }
+    });
+
+    test('logout_end accepts the tolerated outcome', () {
+      expect(
+        validateEvent({
+          ...envelope('logout_end'),
+          'plan': 'p',
+          'module': 'm',
+          'instance_id': 'i',
+          'outcome': 'tolerated',
+          'expected': 'unconstrained',
+          'error_class': 'OidcException',
+          'error': 'x',
+        }),
+        isEmpty,
+      );
     });
   });
 }

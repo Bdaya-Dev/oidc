@@ -84,8 +84,19 @@ const planSkipReasons = {
 /// How a login attempt ended, from the client's side.
 const loginOutcomes = {'ok', 'null_user', 'threw', 'forced_stall'};
 
-/// How a logout ended, compared with what the module expects.
-const logoutOutcomes = {'ok', 'expected_failure', 'unexpected'};
+/// How a logout ended, compared with what the module expects: `tolerated` is a
+/// failure in a module that expects nothing in particular.
+const logoutOutcomes = {'ok', 'expected_failure', 'tolerated', 'unexpected'};
+
+/// The fields `describeError` (recorder.dart) writes: the error and, for an
+/// OidcException that wraps one, its cause. Every event that carries an error
+/// spreads these, so a wrapped error can never make `emit` throw.
+const errorFields = <String, FieldSpec>{
+  'error_class': _sOpt,
+  'error': _sOpt,
+  'cause_class': _sOpt,
+  'cause': _sOpt,
+};
 
 /// The per-type fields, on top of [envelopeFields].
 const eventFields = <String, Map<String, FieldSpec>>{
@@ -123,10 +134,7 @@ const eventFields = <String, Map<String, FieldSpec>>{
     'instance_id': _s,
     'outcome': FieldSpec(FieldKind.string, allowed: loginOutcomes),
     'duration_ms': _i,
-    'error_class': _sOpt,
-    'error': _sOpt,
-    'cause_class': _sOpt,
-    'cause': _sOpt,
+    ...errorFields,
     'browser_events': _listOpt,
   },
   'module_rerun': {'plan': _s, 'module': _s, 'instance_id': _s, 'reason': _s},
@@ -136,8 +144,7 @@ const eventFields = <String, Map<String, FieldSpec>>{
     'instance_id': _s,
     'outcome': FieldSpec(FieldKind.string, allowed: logoutOutcomes),
     'expected': _s,
-    'error_class': _sOpt,
-    'error': _sOpt,
+    ...errorFields,
   },
   'module_verdict': {
     'plan': _s,

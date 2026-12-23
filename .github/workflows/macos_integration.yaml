@@ -262,6 +262,9 @@ jobs:
         if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
+          # An empty e2e-events directory is a valid result (a run that wrote
+          # no events); the upload below only warns then.
+          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/e2e-events
