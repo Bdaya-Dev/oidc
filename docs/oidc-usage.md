@@ -331,7 +331,7 @@ These are [parameters that you send with the auth request](https://openid.net/sp
 
 #### httpClient
 
-We depend on [![package:http][http_image]][http_link], and you can provide your own http client which will let you intercept and modify request/response behavior.
+We depend on [![package:http][http_image]][http_link], and you can provide your own http client which will let you intercept and modify request/response behavior. The manager sends all of its requests through it, including the JWKS fetches it makes to verify id_tokens, JARM responses and signed UserInfo responses.
 
 This is also where mutual-TLS gets its client certificate: pass the client from `OidcMtls.createHttpClient` (see [clientCredentials](#clientcredentials), item 6).
 

@@ -773,6 +773,7 @@ class OidcEndpoints {
     String? expectedAudience,
     Uri? expectedIssuer,
     bool requireIss = false,
+    http.Client? client,
   }) async {
     final (
       :parameters,
@@ -794,6 +795,7 @@ class OidcEndpoints {
             keyStore: keyStore,
             expectedAudience: expectedAudience,
             allowedAlgorithms: allowedAlgorithms,
+            client: client,
           )
         : parameters;
 
@@ -832,6 +834,19 @@ class OidcEndpoints {
     return OidcAuthorizeResponse.fromJson(p);
   }
 
+  /// Runs [verify] with the JWKS fetches it triggers going through [client],
+  /// so they use the same client (proxy, mTLS, timeout) as the manager's other
+  /// requests. With no [client], jose_plus's default loader is used.
+  static Future<T> _withJwksClient<T>(
+    http.Client? client,
+    Future<T> Function() verify,
+  ) => JsonWebKeySetLoader.runZoned(
+    verify,
+    loader: client == null
+        ? null
+        : DefaultJsonWebKeySetLoader(httpClient: client),
+  );
+
   /// Verifies a JARM `response` JWT and returns its claims (the authorization
   /// response parameters). When [keyStore] is null the JWT is parsed
   /// unverified; callers that need the JARM signature guarantee MUST pass the
@@ -841,6 +856,7 @@ class OidcEndpoints {
     required JsonWebKeyStore? keyStore,
     required String? expectedAudience,
     List<String>? allowedAlgorithms,
+    http.Client? client,
   }) async {
     // A JARM response is security-critical (it carries code/state/iss); never
     // trust it unverified.
@@ -857,10 +873,13 @@ class OidcEndpoints {
     final algs = allowedAlgorithms
         ?.where((a) => a.toLowerCase() != 'none')
         .toList();
-    final jwt = await JsonWebToken.decodeAndVerify(
-      responseJwt,
-      keyStore,
-      allowedArguments: algs,
+    final jwt = await _withJwksClient(
+      client,
+      () => JsonWebToken.decodeAndVerify(
+        responseJwt,
+        keyStore,
+        allowedArguments: algs,
+      ),
     );
     final claims = jwt.claims;
     // JARM mandates `iss`, `aud`, and `exp`; reject if any is missing/invalid
@@ -1205,10 +1224,13 @@ class OidcEndpoints {
         final algs = allowedAlgorithms
             ?.where((a) => a.toLowerCase() != 'none')
             .toList();
-        jwt = await JsonWebToken.decodeAndVerify(
-          resp.body,
-          keyStore,
-          allowedArguments: algs,
+        jwt = await _withJwksClient(
+          client,
+          () => JsonWebToken.decodeAndVerify(
+            resp.body,
+            keyStore,
+            allowedArguments: algs,
+          ),
         );
       } else {
         // No keyStore => we cannot verify a signed UserInfo response.

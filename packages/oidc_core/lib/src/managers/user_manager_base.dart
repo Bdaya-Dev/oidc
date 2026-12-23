@@ -5734,6 +5734,8 @@ abstract class OidcUserManagerBase {
               expectedIssuer: discoveryDocument.issuer,
               requireIss: discoveryDocument
                   .authorizationResponseIssParameterSupportedOrDefault,
+              // JARM's JWKS fetch goes through the manager's client too.
+              client: httpClient,
             );
           } on Object {
             // #507: an error (or otherwise unusable) redirect is consumed by
