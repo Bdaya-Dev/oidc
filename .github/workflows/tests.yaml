@@ -838,6 +838,10 @@ jobs:
   # integration tests
   android:
     runs-on: ubuntu-latest
+    env:
+      # The Android Emulator revision this job installs and caches (see "Restore
+      # the Android Emulator"). 37.3.10 is the revision in the logs of #529's runs.
+      EMULATOR_REVISION: "37.3.10"
     # Bound for a stuck emulator: without one, a hung leg ran for GitHub's
     # 6-hour default (both basic legs on #543 sat about 5 hours before they
     # were cancelled, and main's API 35 leg did the same). Green legs take 9 to
@@ -1126,6 +1130,75 @@ jobs:
             ${{ steps.ndk.outputs.dir }}
             ${{ steps.ndk.outputs.cmake_dir }}
           key: android-sdk-pkgs-${{ runner.os }}-ndk${{ steps.ndk.outputs.version }}-cmake${{ steps.ndk.outputs.cmake_version }}
+      # The Android Emulator package. reactivecircus/android-emulator-runner runs
+      # `sdkmanager --install emulator` on every job (the action has no input to
+      # skip it), and sdkmanager downloads a package it finds out of date: a
+      # truncated download failed #559's hybrid job with "Error reading Zip
+      # content from a SeekableByteChannel". sdkmanager does nothing for a
+      # package that is already installed at the newest revision, so install
+      # exactly that revision first, from a cache or with a checked sdkmanager
+      # run, and the action's call becomes a no-op. The revision cannot be
+      # chosen (sdkmanager installs the newest stable one), so it is pinned by
+      # EMULATOR_REVISION: when Google ships a newer one this step warns, skips
+      # the cache and lets the action install it as before, until the pin is
+      # bumped. The emulator script checks the revision again after the action.
+      - name: Restore the Android Emulator
+        id: emulator-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.ANDROID_HOME }}/emulator
+          key: android-emulator-${{ runner.os }}-${{ env.EMULATOR_REVISION }}
+      - name: Install the Android Emulator (cache miss only)
+        id: emulator-install
+        if: steps.emulator-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -eo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then
+            sdkmanager="$(command -v sdkmanager || true)"
+          fi
+          if [ -z "$sdkmanager" ]; then
+            echo "::error::sdkmanager not found under $ANDROID_HOME/cmdline-tools"
+            exit 1
+          fi
+          case "$ANDROID_HOME" in
+            /?*) rm -rf -- "$ANDROID_HOME/emulator" ;;
+            *) echo "::error::ANDROID_HOME is not set to an absolute path"; exit 1 ;;
+          esac
+          "$sdkmanager" --install emulator --channel=0
+      - name: Check the Android Emulator
+        id: emulator-check
+        shell: bash
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          props="$ANDROID_HOME/emulator/source.properties"
+          [ -x "$ANDROID_HOME/emulator/emulator" ] || fail "the Android Emulator is missing or incomplete: $ANDROID_HOME/emulator/emulator is not executable"
+          [ -r "$props" ] || fail "the Android Emulator has no source.properties"
+          actual="$(sed -n 's/^Pkg.Revision *= *//p' "$props" | tr -d '[:space:]\r')"
+          # `emulator -version` must run (a half-extracted binary does not).
+          printed="$("$ANDROID_HOME/emulator/emulator" -version 2>&1 | grep -m1 -i "emulator version" || true)"
+          [ -n "$printed" ] || fail "'emulator -version' printed no version; the install is corrupt"
+          echo "Android Emulator $actual installed ($printed)"
+          case "$actual" in
+            "$EMULATOR_REVISION"|"$EMULATOR_REVISION".*) echo "pinned=true" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::warning::the newest Android Emulator is $actual, not the pinned $EMULATOR_REVISION; bump EMULATOR_REVISION in tests.yaml. Nothing is cached for it."
+              echo "pinned=false" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+      # Saved from main by the basic leg only, right after the check, and only
+      # when the installed revision is the pinned one.
+      - name: Save the Android Emulator
+        if: steps.emulator-cache.outputs.cache-hit != 'true' && steps.emulator-check.outputs.pinned == 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.ANDROID_HOME }}/emulator
+          key: android-emulator-${{ runner.os }}-${{ env.EMULATOR_REVISION }}
       - name: Restore Android dependency caches
         id: android-deps-cache
         uses: actions/cache/restore@v6
@@ -1222,6 +1295,16 @@ jobs:
           # patrol_cli_plus installs the `patrol_plus` executable into the pub
           # cache bin; make sure it's resolvable inside the emulator-runner shell.
           export PATH="$PATH:$HOME/.pub-cache/bin"
+
+          # The action ran `sdkmanager --install emulator` just before this script. If
+          # it replaced the emulator the workflow pinned, say so: it means a newer
+          # revision was released (the download is then unverified again).
+          emu_props="$ANDROID_HOME/emulator/source.properties"
+          emu_rev="$(sed -n 's/^Pkg.Revision *= *//p' "$emu_props" 2>/dev/null | tr -d '[:space:]\r')"
+          case "$emu_rev" in
+            "$EMULATOR_REVISION"|"$EMULATOR_REVISION".*) echo "Android Emulator $emu_rev (pinned)" ;;
+            *) echo "::warning::Android Emulator is ${emu_rev:-unknown}, not the pinned $EMULATOR_REVISION" ;;
+          esac
 
           echo "ADB devices before:"
           timeout -k 2 10 adb devices -l || true
