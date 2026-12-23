@@ -16,8 +16,8 @@ import 'package:web/web.dart' as web;
 // user manager does it, and the redirect page is acknowledged only after that
 // verification (ok, or error for a tampered JWT).
 //
-// The requests here carry no `state`: matching a JARM redirect to a flow by
-// the state inside the JWT is a separate change.
+// The requests here carry no `state`, so no flow lookup happens;
+// jarm_web_flow_test.dart covers matching by the JWT's `state`.
 
 const _issuer = 'https://op.example.com';
 const _clientId = 'client-1';

@@ -232,6 +232,13 @@
                     state = dataSrc.get('state');
                 }
                 if (!state) {
+                    // A JARM response carries `state` only inside the signed
+                    // `response` JWT. Its unverified payload is read here as a
+                    // storage key and nothing else: the app verifies the JWT and
+                    // requires its `state` to equal this key.
+                    state = jarmLookupState();
+                }
+                if (!state) {
                     return false;
                 }
                 const stateDataRaw = getLocalStorage(stateNamespace, state);
@@ -256,6 +263,38 @@
                 }
                 window.location.assign(original_uri);
                 return true;
+            }
+
+            // Returns the `state` claim of a JARM `response` JWT (query first,
+            // then fragment) without verifying it, or null. Used only to find
+            // the flow's stored state; never trusted.
+            function jarmLookupState() {
+                const sources = [window.location.search];
+                if (window.location.hash) {
+                    sources.push(window.location.hash.substring(1));
+                }
+                for (const source of sources) {
+                    const jwt = new URLSearchParams(source).get('response');
+                    if (!jwt) {
+                        continue;
+                    }
+                    const parts = jwt.split('.');
+                    if (parts.length !== 3) {
+                        return null;
+                    }
+                    try {
+                        let b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+                        while (b64.length % 4) {
+                            b64 += '=';
+                        }
+                        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+                        const claims = JSON.parse(new TextDecoder().decode(bytes));
+                        return typeof claims.state === 'string' ? claims.state : null;
+                    } catch (e) {
+                        return null;
+                    }
+                }
+                return null;
             }
 
             // Parses error/error_description/error_uri from both the query and
