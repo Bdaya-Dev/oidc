@@ -22,6 +22,8 @@ void main() {
       // The default (non-injected) backend is now SharedPreferencesAsync, so
       // register an in-memory async platform alongside the legacy mock.
       SharedPreferences.setMockInitialValues({});
+      // The default constructor keeps secureTokens in FlutterSecureStorage.
+      FlutterSecureStorage.setMockInitialValues({});
       SharedPreferencesAsyncPlatform.instance =
           InMemorySharedPreferencesAsync.empty();
     });
@@ -105,6 +107,11 @@ void main() {
     final storeConfigs = [
       OidcDefaultStore(),
       OidcDefaultStore(
+        webSessionManagementLocation:
+            OidcDefaultStoreWebSessionManagementLocation.localStorage,
+      ),
+      OidcDefaultStore.insecure(),
+      OidcDefaultStore.insecure(
         webSessionManagementLocation:
             OidcDefaultStoreWebSessionManagementLocation.localStorage,
       ),

@@ -1,4 +1,4 @@
-// ignore_for_file: lines_longer_than_80_chars, deprecated_member_use_from_same_package
+// ignore_for_file: lines_longer_than_80_chars
 
 // The web paths of .secure() are covered by the browser suite
 // (oidc_default_store_web_secure_browser_test.dart); these tests inject an
@@ -403,34 +403,54 @@ void main() {
       );
     });
 
-    test('the unnamed constructor warns and points to .secure()', () async {
+    test('the default constructor logs no plaintext note', () async {
       final records = await recordsFor(
-        OidcDefaultStore(sharedPreferencesAsync: prefs),
+        OidcDefaultStore(
+          secureStorageInstance: _FlakySecureStorage(),
+          sharedPreferencesAsync: prefs,
+        ),
       );
-      expect(
-        records.where((r) => r.level == Level.WARNING).single.message,
-        contains('OidcDefaultStore.secure()'),
-      );
+      expect(records.where((r) => r.level >= Level.INFO), isEmpty);
     });
   });
 
-  group('OidcDefaultStore unnamed constructor (deprecated)', () {
-    test('behaves as before: plaintext by default', () async {
+  group('OidcDefaultStore() is the secure store in 3.0.0', () {
+    test('keeps tokens in the hardened secure storage by default', () async {
       final store = OidcDefaultStore(sharedPreferencesAsync: prefs);
+      expect(store.secureStorage, isNotNull);
       await store.init();
-      expect(store.secureStorage, isNull);
       await store.set(tokens, key: 'k', value: 'v');
-      expect(await prefs.getString('oidc.secureTokens.k'), 'v');
+      expect(await prefs.getString('oidc.secureTokens.k'), isNull);
+      expect(await store.get(tokens, key: 'k'), 'v');
     });
 
-    test('still falls back to plaintext when secure storage throws', () async {
+    test('throws instead of falling back to plaintext when secure storage '
+        'fails', () async {
       final store = OidcDefaultStore(
         secureStorageInstance: _FlakySecureStorage(failWrite: true),
         sharedPreferencesAsync: prefs,
       );
       await store.init();
-      await store.set(tokens, key: 'k', value: 'v');
-      expect(await prefs.getString('oidc.secureTokens.k'), 'v');
+      await expectLater(
+        store.set(tokens, key: 'k', value: 'v'),
+        throwsA(isA<OidcException>()),
+      );
+      expect(await prefs.getString('oidc.secureTokens.k'), isNull);
+    });
+
+    test('moves a plaintext token a 2.x store wrote into secure storage on '
+        'the first read', () async {
+      // What the 2.x unnamed constructor wrote without a secure storage.
+      await prefs.setString('oidc.secureTokens.k', 'v');
+      final secure = _FlakySecureStorage();
+      final store = OidcDefaultStore(
+        secureStorageInstance: secure,
+        sharedPreferencesAsync: prefs,
+      );
+      await store.init();
+      expect(await store.get(tokens, key: 'k'), 'v');
+      expect(secure.data['oidc.secureTokens.k'], 'v');
+      expect(await prefs.getString('oidc.secureTokens.k'), isNull);
     });
   });
 }

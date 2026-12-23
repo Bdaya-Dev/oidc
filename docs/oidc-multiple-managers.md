@@ -139,7 +139,7 @@ Uri get redirectUri {
 }
 
 // One store, shared by both managers. Each manager's `id` keeps its data apart.
-final store = OidcDefaultStore.secure();
+final store = OidcDefaultStore();
 
 OidcUserManager createManager({
   required String id,

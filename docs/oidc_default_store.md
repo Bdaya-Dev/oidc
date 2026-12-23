@@ -10,7 +10,7 @@ description: "OidcDefaultStore is the OidcStore for Flutter apps: secure storage
 
 | Namespace | Mobile and desktop | Web |
 | --- | --- | --- |
-| `secureTokens` (access, refresh and ID tokens, PKCE verifier) | [flutter_secure_storage][flutter_secure_storage_link] with `.secure()`; `shared_preferences` with `.insecure()` | `.secure()`: AES-GCM encrypted `localStorage`; `.insecure()`: plaintext `localStorage` |
+| `secureTokens` (access, refresh and ID tokens, PKCE verifier) | [flutter_secure_storage][flutter_secure_storage_link] by default; `shared_preferences` with `.insecure()` | AES-GCM encrypted `localStorage` by default; plaintext `localStorage` with `.insecure()` |
 | `session` | `shared_preferences` | `sessionStorage` by default, or `localStorage` |
 | `state` | `shared_preferences` | `localStorage` (required for `samePage` navigation) |
 | everything else | `shared_preferences` | `shared_preferences` (`localStorage`) |
@@ -21,7 +21,7 @@ description: "OidcDefaultStore is the OidcStore for Flutter apps: secure storage
 import 'package:oidc_default_store/oidc_default_store.dart';
 
 // Tokens in platform secure storage; throws an OidcException if it is unavailable.
-final store = OidcDefaultStore.secure();
+final store = OidcDefaultStore();
 
 // Tokens in plaintext shared_preferences (localStorage on web).
 final plain = OidcDefaultStore.insecure();
@@ -29,28 +29,44 @@ final plain = OidcDefaultStore.insecure();
 
 | Constructor | `secureTokens` |
 | --- | --- |
-| `OidcDefaultStore.secure()` | Native: platform secure storage, built by `createHardenedSecureStorage()` unless you pass `secureStorageInstance`. Web: AES-GCM encrypted `localStorage`. If encryption or secure storage fails it throws an `OidcException`; it never falls back to plaintext. |
+| `OidcDefaultStore()` | Native: platform secure storage, built by `createHardenedSecureStorage()` unless you pass `secureStorageInstance`. Web: AES-GCM encrypted `localStorage`. If encryption or secure storage fails it throws an `OidcException`; it never falls back to plaintext. `OidcDefaultStore.secure()` is the same constructor under an explicit name. |
 | `OidcDefaultStore.insecure()` | Plaintext `shared_preferences` (`localStorage` on web). |
-| `OidcDefaultStore()` | **Deprecated.** Plaintext unless you pass `secureStorageInstance`, and it silently falls back to plaintext if secure storage throws. The default becomes secure in 3.0.0. |
 
-Other constructor options (all three constructors):
+Other constructor options:
 
-- `sharedPreferencesAsync`: share a `SharedPreferencesAsync` with the rest of your app. By default the store creates one and migrates its own keys once from the legacy `SharedPreferences`. The `sharedPreferences` parameter on the deprecated constructor is itself deprecated.
+- `sharedPreferencesAsync`: share a `SharedPreferencesAsync` with the rest of your app. By default the store creates one and migrates its own keys once from the legacy `SharedPreferences`.
 - `storagePrefix`: prefix for every key, `oidc` by default.
 - `webSessionManagementLocation`: where the `session` namespace lives on web, `sessionStorage` by default.
 
+### Migrating from 2.x
+
+In 3.0.0, `OidcDefaultStore()` keeps tokens in secure storage. In 2.x it wrote them in plaintext unless you passed `secureStorageInstance`, and fell back to plaintext when secure storage failed. Users stay signed in: the first read moves each plaintext token into secure storage (see below). Where secure storage isn't available, the store now throws an `OidcException` instead of writing plaintext. That happens on Linux without an unlocked default keyring, on macOS without the Keychain Sharing entitlement (or the legacy-keychain option below), and on web outside a secure origin or without IndexedDB. Fix the platform setup, or switch to `OidcDefaultStore.insecure()` to keep the 2.x behavior on purpose.
+
+The `sharedPreferences` parameter, which took the legacy synchronous `SharedPreferences`, is gone. Remove the argument, or pass a `SharedPreferencesAsync` as `sharedPreferencesAsync` if the rest of your app shares one:
+
+```dart
+// before
+OidcDefaultStore(sharedPreferences: await SharedPreferences.getInstance());
+// after
+OidcDefaultStore();
+// or
+OidcDefaultStore(sharedPreferencesAsync: SharedPreferencesAsync());
+```
+
+Without `sharedPreferencesAsync`, the first `init()` copies this store's keys (the ones under `storagePrefix`) from the legacy `SharedPreferences` into `SharedPreferencesAsync`, which is where the removed parameter had written them. If you pass your own `SharedPreferencesAsync`, the store doesn't migrate anything, so copy the keys yourself first.
+
 ### Migrating existing plaintext tokens
 
-`.secure()` migrates on read. If a key has no value in secure storage but a plaintext copy exists, the value is written to secure storage first, and the plaintext copy is deleted only after that write succeeds. If the write fails the plaintext stays and an `OidcException` is thrown, so an upgrade does not log users out. Every write or removal also clears a stale plaintext copy, including the one the pre-async `shared_preferences` API left under a `flutter.` prefix.
+The default store migrates on read. If a key has no value in secure storage but a plaintext copy exists, the value is written to secure storage first, and the plaintext copy is deleted only after that write succeeds. If the write fails the plaintext stays and an `OidcException` is thrown, so an upgrade does not log users out. Every write or removal also clears a stale plaintext copy, including the one the pre-async `shared_preferences` API left under a `flutter.` prefix.
 
-### Platform notes for `.secure()`
+### Platform notes for secure storage
 
 - **Android**: needs `minSdk` 24 and a working Keystore.
 - **iOS**: the hardened options use `first_unlock_this_device`: the item survives a reboot but is never synced to iCloud or moved to another device.
 - **macOS**: the hardened options keep the data protection keychain, which binds items to the app's signature. It needs the Keychain Sharing entitlement and a provisioning profile. An unsigned build (CI, `flutter run` without a team) or an app that can't ship the entitlement can use the legacy keychain instead, which needs neither:
 
     ```dart
-    final store = OidcDefaultStore.secure(
+    final store = OidcDefaultStore(
       secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(
         mOptions: const MacOsOptions(usesDataProtectionKeychain: false),
       ),
@@ -74,7 +90,7 @@ Other constructor options (all three constructors):
 
 ### Web
 
-Unless you pass `secureStorageInstance`, `.secure()` on web hands `secureTokens` to a private `OidcWebStore(encryption: OidcWebStoreEncryption.required)` from `oidc_web_core`. It encrypts with AES-GCM using a non-extractable key stored in IndexedDB, so `localStorage` only holds `oidcenc.v1.` ciphertext. Plaintext written earlier is re-written encrypted the first time it is read. If WebCrypto or IndexedDB is unavailable (plain `http` outside `localhost`, some private-browsing modes) it throws an `OidcException`; use `.insecure()` if you accept plaintext there.
+Unless you pass `secureStorageInstance`, the default store on web hands `secureTokens` to a private `OidcWebStore(encryption: OidcWebStoreEncryption.required)` from `oidc_web_core`. It encrypts with AES-GCM using a non-extractable key stored in IndexedDB, so `localStorage` only holds `oidcenc.v1.` ciphertext. Plaintext written earlier is re-written encrypted the first time it is read. If WebCrypto or IndexedDB is unavailable (plain `http` outside `localhost`, some private-browsing modes) it throws an `OidcException`; use `.insecure()` if you accept plaintext there.
 
 This protects against disk, profile and backup scraping only. Script running in your origin can still ask the browser to decrypt, so for high-value apps prefer a backend-for-frontend with tokens in HttpOnly cookies.
 

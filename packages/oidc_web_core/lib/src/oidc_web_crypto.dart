@@ -201,8 +201,8 @@ class OidcWebCrypto {
   }
 
   /// Logs (once per [recordKey]) that `secureTokens` is being persisted
-  /// UNENCRYPTED because WebCrypto/IndexedDB were unavailable, mirroring
-  /// `OidcDefaultStore`'s `_warnInsecureSecureTokensFallback`.
+  /// UNENCRYPTED because WebCrypto/IndexedDB were unavailable, like the
+  /// one-time note `OidcDefaultStore.insecure()` logs.
   static void warnInsecureFallbackOnce(String recordKey) {
     if (!_warnedRecordKeys.add(recordKey)) {
       return;

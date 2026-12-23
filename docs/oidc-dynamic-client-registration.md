@@ -19,7 +19,7 @@ final manager = OidcUserManager.lazy(
   ),
   // A seed that stands in until the registration is issued.
   clientCredentials: const OidcClientAuthentication.none(clientId: 'unregistered'),
-  store: OidcDefaultStore.secure(),
+  store: OidcDefaultStore(),
   settings: OidcUserManagerSettings(
     redirectUri: Uri.parse('com.my.app://oauth2redirect'),
     dynamicClientRegistration: OidcDynamicClientRegistrationSettings(
@@ -72,7 +72,7 @@ Two behaviors worth knowing:
 
 ## Web clients are always public
 
-A browser app has nowhere safe to keep a secret ([OAuth 2.0 for Browser-Based Apps](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-browser-based-apps)). The registration lives in `OidcStoreNamespace.secureTokens`, which on web is browser storage (AES-GCM encrypted with `OidcDefaultStore.secure()`), and any injected script can still read it. So on web the manager:
+A browser app has nowhere safe to keep a secret ([OAuth 2.0 for Browser-Based Apps](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-browser-based-apps)). The registration lives in `OidcStoreNamespace.secureTokens`, which on web is browser storage (AES-GCM encrypted by the default `OidcDefaultStore`), and any injected script can still read it. So on web the manager:
 
 - asks for `token_endpoint_auth_method: "none"` unless your `buildRequest` sets one, because RFC 7591 §2 would otherwise default to the confidential `client_secret_basic`;
 - refuses a response that issues a `client_secret`, with a typed `OidcException` thrown before anything is written, and applies the same refusal to a stored record that carries one, so a client registered on another platform is never replayed in a browser;

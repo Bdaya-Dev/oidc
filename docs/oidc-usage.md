@@ -111,7 +111,7 @@ How you create the JWT is up to you; [![package:jose_plus][jose_plus_image]][jos
         clientId: 'my_client_id',
       ),
       httpClient: mtlsClient,
-      store: OidcDefaultStore.secure(),
+      store: OidcDefaultStore(),
       settings: OidcUserManagerSettings(
         redirectUri: redirectUri,
         // Use the provider's `mtls_endpoint_aliases` when it publishes them.
@@ -131,7 +131,7 @@ How you create the JWT is up to you; [![package:jose_plus][jose_plus_image]][jos
 An instance of `OidcStore`. Three stores are available, depending on your use case:
 
 1. `OidcMemoryStore` from [package:oidc_core](oidc_core.md). It keeps the auth state in memory, which suits CLI apps and tests.
-2. `OidcDefaultStore` from [package:oidc_default_store](oidc_default_store.md). It persists the auth state on disk, or in `localStorage` on web, and with `OidcDefaultStore.secure()` encrypts tokens (platform secure storage on native, AES-GCM on web). `OidcDefaultStore.insecure()` stores them unencrypted.
+2. `OidcDefaultStore` from [package:oidc_default_store](oidc_default_store.md). It persists the auth state on disk, or in `localStorage` on web, and by default encrypts tokens (platform secure storage on native, AES-GCM on web). `OidcDefaultStore.insecure()` stores them unencrypted.
 3. `OidcWebStore` from [package:oidc_web_core](oidc_web_core.md). It persists the auth state in `localStorage` or `sessionStorage` on web.
 
 #### settings

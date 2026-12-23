@@ -30,7 +30,9 @@ void main() {
         in OidcDefaultStoreWebSessionManagementLocation.values) {
       testWidgets('exercises the html.window based storage paths for '
           '$webSessionManagementLocation', (tester) async {
-        final store = OidcDefaultStore(
+        // .insecure(): these tests drive the plaintext html.window paths. The
+        // encrypted web path is covered by the browser suite.
+        final store = OidcDefaultStore.insecure(
           webSessionManagementLocation: webSessionManagementLocation,
         )..testIsWeb = true;
         await store.init();
@@ -73,7 +75,7 @@ void main() {
       'session namespace on web with sessionStorage location does not leak '
       'into localStorage',
       (tester) async {
-        final store = OidcDefaultStore()..testIsWeb = true;
+        final store = OidcDefaultStore.insecure()..testIsWeb = true;
         await store.init();
 
         await store.set(

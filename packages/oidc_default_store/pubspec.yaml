@@ -1,5 +1,5 @@
 name: oidc_default_store
-description: Default persistent OidcStore for the oidc packages. Encrypts tokens with flutter_secure_storage when you pass an instance; other state goes to shared_preferences.
+description: Default persistent OidcStore for the oidc packages. Keeps tokens in flutter_secure_storage (AES-GCM encrypted on web); other state goes to shared_preferences.
 version: 2.0.0
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_default_store
 issue_tracker: https://github.com/Bdaya-Dev/oidc/issues

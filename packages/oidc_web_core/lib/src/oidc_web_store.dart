@@ -17,7 +17,7 @@ enum OidcWebStoreSessionManagementLocation {
 /// [OidcWebStore] `secureTokens` ciphertext envelope (`oidcenc.v1.`) rather than
 /// legacy plaintext.
 ///
-/// Lets wrappers such as `OidcDefaultStore.secure()` find plaintext values that
+/// Lets wrappers such as `OidcDefaultStore` find plaintext values that
 /// still need to be re-written encrypted. It is a prefix check only: it does
 /// not prove the value decrypts.
 bool isOidcWebEncryptedEnvelope(String raw) =>

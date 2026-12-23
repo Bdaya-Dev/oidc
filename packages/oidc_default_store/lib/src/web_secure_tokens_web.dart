@@ -3,7 +3,7 @@ import 'package:oidc_web_core/oidc_web_core.dart';
 import 'package:web/web.dart' as web;
 
 /// Creates the encrypted `secureTokens` delegate used by
-/// `OidcDefaultStore.secure()` on web.
+/// `OidcDefaultStore` (secure by default) on web.
 ///
 /// It wraps an [OidcWebStore] with [OidcWebStoreEncryption.required] (AES-GCM,
 /// non-extractable key in IndexedDB, never plaintext) and re-writes legacy
@@ -47,7 +47,7 @@ class _MigratingWebSecureTokensStore implements OidcStore {
       managerId: managerId,
     );
     // OidcWebStore reads legacy plaintext through unchanged; encrypt it now so
-    // `.secure()` leaves nothing in the clear after the first read.
+    // the default store leaves nothing in the clear after the first read.
     final legacy = <String, String>{};
     for (final entry in result.entries) {
       final raw = web.window.localStorage.getItem(
