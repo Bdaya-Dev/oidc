@@ -42,7 +42,7 @@ enum OidcDefaultStoreWebSessionManagementLocation {
 ///     - we use `dart:html` for web,
 ///         - if [webSessionManagementLocation] is set to [OidcDefaultStoreWebSessionManagementLocation.sessionStorage]
 ///           we use [html.Window.sessionStorage].
-///         - if it's set to [OidcDefaultStoreWebSessionManagementLocation.sessionStorage] we use [html.Window.localStorage].
+///         - if it's set to [OidcDefaultStoreWebSessionManagementLocation.localStorage] we use [html.Window.localStorage].
 ///     - we use `shared_preferences` for other platforms
 /// - for the [OidcStoreNamespace.state] namespace
 ///     - we use `package:universal_html` + `localStorage` for web.
@@ -50,7 +50,7 @@ enum OidcDefaultStoreWebSessionManagementLocation {
 /// - `shared_preferences` for all other operations.
 ///
 /// The non-secure `shared_preferences` persistence uses the modern
-/// [SharedPreferencesAsync] API by default (see #301). You can inject your own
+/// [SharedPreferencesAsync] API by default. You can inject your own
 /// instance via the `sharedPreferencesAsync` constructor parameter to share it
 /// with the rest of your app. On the default path, this store performs a
 /// one-time, best-effort migration of its own keys from the legacy synchronous
@@ -434,8 +434,7 @@ class OidcDefaultStore implements OidcStore {
   /// legacy API prefixes every key with `flutter.`, so the unprefixed async keys
   /// are still new entries and the copy still runs; the `flutter.` originals
   /// stay behind.) See the `shared_preferences` README section
-  /// "SharedPreferences vs SharedPreferencesAsync vs SharedPreferencesWithCache"
-  /// and issue #301.
+  /// "SharedPreferences vs SharedPreferencesAsync vs SharedPreferencesWithCache".
   ///
   /// Only keys under [storagePrefix] are migrated (never the whole app store),
   /// the copy runs once (guarded by a marker written into [async]), and existing
@@ -765,7 +764,7 @@ class OidcDefaultStore implements OidcStore {
     if (testIsWeb) {
       return;
     }
-    // Installs from before the async API (#301) may still hold a plaintext
+    // Installs from before the async API may still hold a plaintext
     // copy under the legacy `flutter.` key prefix, and the one-time migration
     // copies but never removes.
     try {
@@ -978,7 +977,7 @@ extension on Iterable<MapEntry<String, String?>> {
 }
 
 /// Minimal async persistence surface over [SharedPreferencesAsync], so the rest
-/// of [OidcDefaultStore] can stay backend-agnostic (see issue #301).
+/// of [OidcDefaultStore] can stay backend-agnostic.
 abstract class _OidcPrefsBackend {
   Future<List<String>?> getStringList(String key);
   Future<void> setStringList(String key, List<String> value);
