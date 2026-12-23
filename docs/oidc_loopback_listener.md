@@ -43,7 +43,7 @@ If you write your own `successfulPageResponse`:
 <script>window.history.replaceState(null, '', window.location.pathname);</script>
 ```
 
-A `POST` is read only on a path a waiting flow listens on, and only up to 64 KiB, which is far more than an authorization response needs. Any other `POST` gets a 404 or a 413 without its body being read.
+A `POST` is read only on a path a waiting flow listens on, and only up to 64 KiB, which is far more than an authorization response needs. A `POST` to another path, or one whose `Content-Length` is over the cap, gets a 404 or a 413 without its body being read. A chunked body over the cap is read and discarded, then gets a 413.
 
 ## Options
 
