@@ -1152,11 +1152,23 @@ jobs:
       # EMULATOR_REVISION: when Google ships a newer one this step warns, skips
       # the cache and lets the action install it as before, until the pin is
       # bumped. The emulator script checks the revision again after the action.
+      # `env.ANDROID_HOME` is not available in expressions (the env context holds
+      # only variables the workflow itself sets, not the runner's), so resolve
+      # the directory in a step and pass it on as an output, like the NDK.
+      - name: Resolve the Android Emulator directory
+        id: emulator-dir
+        shell: bash
+        run: |
+          if [ -z "${ANDROID_HOME:-}" ] || [ "${ANDROID_HOME#/}" = "$ANDROID_HOME" ]; then
+            echo "::error::ANDROID_HOME is empty or not an absolute path ('${ANDROID_HOME:-}')"
+            exit 1
+          fi
+          echo "dir=$ANDROID_HOME/emulator" >> "$GITHUB_OUTPUT"
       - name: Restore the Android Emulator
         id: emulator-cache
         uses: actions/cache/restore@v6
         with:
-          path: ${{ env.ANDROID_HOME }}/emulator
+          path: ${{ steps.emulator-dir.outputs.dir }}
           key: android-emulator-${{ runner.os }}-${{ env.EMULATOR_REVISION }}
       - name: Install the Android Emulator (cache miss only)
         id: emulator-install
@@ -1181,17 +1193,22 @@ jobs:
       - name: Check the Android Emulator
         id: emulator-check
         shell: bash
+        env:
+          EMULATOR_DIR: ${{ steps.emulator-dir.outputs.dir }}
         run: |
           fail() {
             echo "::error::$1"
             exit 1
           }
-          props="$ANDROID_HOME/emulator/source.properties"
-          [ -x "$ANDROID_HOME/emulator/emulator" ] || fail "the Android Emulator is missing or incomplete: $ANDROID_HOME/emulator/emulator is not executable"
+          dir="$EMULATOR_DIR"
+          [ -n "$dir" ] || fail "the resolved Android Emulator directory is empty"
+          [ -d "$dir" ] || fail "$dir does not exist after the restore or install"
+          props="$dir/source.properties"
+          [ -x "$dir/emulator" ] || fail "the Android Emulator is missing or incomplete: $dir/emulator is not executable"
           [ -r "$props" ] || fail "the Android Emulator has no source.properties"
           actual="$(sed -n 's/^Pkg.Revision *= *//p' "$props" | tr -d '[:space:]\r')"
           # `emulator -version` must run (a half-extracted binary does not).
-          printed="$("$ANDROID_HOME/emulator/emulator" -version 2>&1 | grep -m1 -i "emulator version" || true)"
+          printed="$("$dir/emulator" -version 2>&1 | grep -m1 -i "emulator version" || true)"
           [ -n "$printed" ] || fail "'emulator -version' printed no version; the install is corrupt"
           echo "Android Emulator $actual installed ($printed)"
           case "$actual" in
@@ -1207,7 +1224,7 @@ jobs:
         if: steps.emulator-cache.outputs.cache-hit != 'true' && steps.emulator-check.outputs.pinned == 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
         uses: actions/cache/save@v6
         with:
-          path: ${{ env.ANDROID_HOME }}/emulator
+          path: ${{ steps.emulator-dir.outputs.dir }}
           key: android-emulator-${{ runner.os }}-${{ env.EMULATOR_REVISION }}
       - name: Restore Android dependency caches
         id: android-deps-cache
