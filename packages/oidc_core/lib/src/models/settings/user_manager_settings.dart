@@ -190,7 +190,37 @@ class OidcUserManagerSettings {
     this.interactiveFlowMode = OidcInteractiveFlowMode.queue,
     this.interactiveFlowMaxWait,
     this.allowVisiblePromptNoneOnNative = false,
+    this.httpTimeout,
   });
+
+  /// The longest the manager waits for one HTTP request (headers and body)
+  /// before giving up on it.
+  ///
+  /// Applies to every request the manager sends: discovery, JWKS, token,
+  /// UserInfo, revocation, pushed authorization requests, dynamic client
+  /// registration and the other back-channel calls. A request that takes
+  /// longer fails with [OidcHttpTimeoutException], which names the method and
+  /// the URL; callers that wrap it (for example `init()` failing to fetch the
+  /// discovery document) keep it as the cause.
+  ///
+  /// Without an `httpClient`, each request uses its own client, which is
+  /// closed when the timeout hits, so the request is cancelled. With your own
+  /// `httpClient`, the timeout still applies: the request is sent as an
+  /// aborting request and aborted when the timeout hits. package:http's
+  /// `IOClient` and `BrowserClient` support that and cancel the request; a
+  /// client that does not support aborting may keep the request running,
+  /// although the manager has stopped waiting for it. The manager never closes
+  /// your client.
+  ///
+  /// Keep it generous (tens of seconds, not a few). A timeout only stops the
+  /// manager waiting; the server may still have processed the request. A
+  /// refresh-token POST that times out after the server rotated the refresh
+  /// token leaves the manager with the old one, and the next refresh then
+  /// fails with `invalid_grant`, which requires the user to sign in again.
+  ///
+  /// Defaults to `null`: no timeout, so a request can wait as long as the
+  /// platform's network stack allows.
+  final Duration? httpTimeout;
 
   /// The default scopes
   static const defaultScopes = ['openid'];

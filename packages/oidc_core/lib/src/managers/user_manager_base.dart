@@ -9,6 +9,8 @@ import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
 
+import '../utils/timeout_http_client.dart';
+
 final _logger = Logger('OidcUserManagerBase');
 
 /// The outcome of ONE refresh-token exchange driven through the shared
@@ -239,6 +241,15 @@ abstract class OidcUserManagerBase {
 
   /// The http client to use when sending requests
   final http.Client? httpClient;
+
+  /// The client every request of this manager goes through: [httpClient] as
+  /// given, or, when [OidcUserManagerSettings.httpTimeout] is set, a wrapper
+  /// that bounds each request at that timeout.
+  @protected
+  late final http.Client? requestClient = switch (settings.httpTimeout) {
+    null => httpClient,
+    final timeout => OidcTimeoutHttpClient(timeout: timeout, inner: httpClient),
+  };
 
   /// The store responsible for setting/getting cached values.
   final OidcStore store;
@@ -949,7 +960,7 @@ abstract class OidcUserManagerBase {
         pushedAuthorizationRequestEndpoint: parEndpoint,
         request: requestContainer.request,
         credentials: credentials,
-        client: httpClient,
+        client: requestClient,
         // RFC 9449 §10: bind the authorization code to the DPoP key by sending
         // its thumbprint as `dpop_jkt` on the (back-channel) PAR request.
         extraBodyFields: dpop != null && dpop.settings.bindAuthorizationCode
@@ -1001,7 +1012,7 @@ abstract class OidcUserManagerBase {
           ...?settings.extraTokenHeaders,
           ...?extraTokenHeaders,
         },
-        client: httpClient,
+        client: requestClient,
         options: settings.options,
       ),
       defaultExecution: (hookRequest) {
@@ -1071,7 +1082,7 @@ abstract class OidcUserManagerBase {
       request: OidcDeviceAuthorizationRequest(
         scope: scopeOverride ?? effectiveScope,
       ),
-      client: httpClient,
+      client: requestClient,
     );
 
     await onVerification?.call(deviceResp);
@@ -1103,7 +1114,7 @@ abstract class OidcUserManagerBase {
               ...?settings.extraTokenHeaders,
               ...?extraTokenHeaders,
             },
-            client: httpClient,
+            client: requestClient,
             options: settings.options,
           ),
           defaultExecution: (hookRequest) {
@@ -1543,7 +1554,7 @@ abstract class OidcUserManagerBase {
           },
         ),
         options: getPlatformOptions(options),
-        client: httpClient,
+        client: requestClient,
       ),
       defaultExecution: (hookRequest) {
         return OidcEndpoints.revokeToken(
@@ -1652,7 +1663,7 @@ abstract class OidcUserManagerBase {
           },
         ),
         options: getPlatformOptions(options),
-        client: httpClient,
+        client: requestClient,
       ),
       defaultExecution: (hookRequest) {
         return OidcEndpoints.revokeToken(
@@ -2136,7 +2147,7 @@ abstract class OidcUserManagerBase {
             clientId: credentials.clientId,
             code: code,
           ),
-          client: httpClient,
+          client: requestClient,
           options: settings.options,
         ),
         defaultExecution: (hookRequest) {
@@ -2280,7 +2291,7 @@ abstract class OidcUserManagerBase {
         idTokenOverride: idTokenOverride,
         cacheStore: store,
         jwksCacheMaxAge: settings.jwksCacheMaxAge,
-        httpClient: httpClient,
+        httpClient: requestClient,
       );
     } else {
       final reusesExistingIdToken =
@@ -2291,7 +2302,7 @@ abstract class OidcUserManagerBase {
         cacheStore: store,
         allowExpiredIdToken: reusesExistingIdToken,
         jwksCacheMaxAge: settings.jwksCacheMaxAge,
-        httpClient: httpClient,
+        httpClient: requestClient,
       );
       // OpenID Connect Core §12.2: a freshly-issued id_token MUST keep the same
       // `sub` (and `iss`) as the prior one — refuse a possible account swap on
@@ -2711,6 +2722,14 @@ abstract class OidcUserManagerBase {
         stackTrace: outcome.stackTrace,
       );
     }
+    if (error is OidcException && error.kind == failureKind) {
+      // Already classified (for example OidcHttpTimeoutException): rethrow it
+      // unchanged so callers keep its type and its fields.
+      Error.throwWithStackTrace(
+        error,
+        outcome.stackTrace ?? StackTrace.current,
+      );
+    }
     if (error is OidcException) {
       // Preserve the original diagnostics but re-stamp the classification the
       // caller needs (the raw throw carried no `kind`).
@@ -2781,7 +2800,7 @@ abstract class OidcUserManagerBase {
           ),
           credentials: credentials,
           headers: settings.extraTokenHeaders,
-          client: httpClient,
+          client: requestClient,
           options: settings.options,
         ),
         defaultExecution: (tokenHookRequest) async {
@@ -2964,7 +2983,7 @@ abstract class OidcUserManagerBase {
             OidcConstants_ProviderMetadata.tokenEndpoint,
           )!,
           credentials: credentials,
-          client: httpClient,
+          client: requestClient,
           headers: settings.extraTokenHeaders,
           // clientSecret is intentionally NOT passed here: `credentials`
           // above is the single source of client authentication (RFC 6749
@@ -3368,7 +3387,7 @@ abstract class OidcUserManagerBase {
         tokenEndpoint: tokenEndpoint,
         credentials: credentials,
         headers: {...?settings.extraTokenHeaders, ...?headers},
-        client: httpClient,
+        client: requestClient,
         options: settings.options,
         // clientSecret is intentionally NOT passed here: `credentials`
         // above is the single source of client authentication (RFC 6749
@@ -3429,7 +3448,7 @@ abstract class OidcUserManagerBase {
     return OidcEndpoints.introspect(
       introspectionEndpoint: introspectionEndpoint,
       credentials: credentials,
-      client: httpClient,
+      client: requestClient,
       headers: {...?settings.extraTokenHeaders, ...?headers},
       // clientSecret is intentionally NOT passed here: `credentials`
       // above is the single source of client authentication (RFC 6749
@@ -3479,7 +3498,7 @@ abstract class OidcUserManagerBase {
       keystore: keyStore,
       cacheStore: store,
       jwksCacheMaxAge: settings.jwksCacheMaxAge,
-      httpClient: httpClient,
+      httpClient: requestClient,
     );
     final idTokenNonce =
         frontChannelUser.parsedIdToken.claims[OidcConstants_AuthParameters
@@ -3855,7 +3874,7 @@ abstract class OidcUserManagerBase {
             accessToken: actualUser.token.accessToken!,
             requestMethod: settings.userInfoSettings.requestMethod,
             tokenLocation: settings.userInfoSettings.accessTokenLocation,
-            client: httpClient,
+            client: requestClient,
             allowedAlgorithms: metadata.userinfoSigningAlgValuesSupported,
             followDistributedClaims:
                 settings.userInfoSettings.followDistributedClaims,
@@ -4839,7 +4858,7 @@ abstract class OidcUserManagerBase {
         registrationEndpoint: endpoint,
         request: request,
         initialAccessToken: dcr.initialAccessToken,
-        client: httpClient,
+        client: requestClient,
         headers: dcr.extraHeaders,
       );
     } on Object catch (e, st) {
@@ -5096,7 +5115,7 @@ abstract class OidcUserManagerBase {
       registrationClientUri: registrationClientUri,
       registrationAccessToken: registrationAccessToken,
       request: request,
-      client: httpClient,
+      client: requestClient,
       headers: headers,
     );
     return _adoptManagedClientRegistration(current, response);
@@ -5119,7 +5138,7 @@ abstract class OidcUserManagerBase {
     final response = await OidcEndpoints.readClientConfiguration(
       registrationClientUri: _requireRegistrationClientUri(current),
       registrationAccessToken: _requireRegistrationAccessToken(current),
-      client: httpClient,
+      client: requestClient,
       headers: headers,
     );
     return _adoptManagedClientRegistration(current, response);
@@ -5428,7 +5447,7 @@ abstract class OidcUserManagerBase {
     try {
       fetchedDoc = await OidcEndpoints.getProviderMetadata(
         uri,
-        client: httpClient,
+        client: requestClient,
       );
     } on Object catch (e, st) {
       //maybe there is no internet.
@@ -5476,7 +5495,7 @@ abstract class OidcUserManagerBase {
               settings.allowedSignedMetadataAlgorithms ??
               fetchedDoc.idTokenSigningAlgValuesSupported,
           cacheStore: store,
-          client: httpClient,
+          client: requestClient,
           jwksCacheMaxAge: settings.jwksCacheMaxAge,
         );
       } on OidcException catch (e, st) {
@@ -5926,6 +5945,8 @@ abstract class OidcUserManagerBase {
               expectedIssuer: discoveryDocument.issuer,
               requireIss: discoveryDocument
                   .authorizationResponseIssParameterSupportedOrDefault,
+              // JARM's JWKS fetch goes through the manager's client too.
+              client: requestClient,
             );
           } on Object {
             // #507: an error (or otherwise unusable) redirect is consumed by
