@@ -90,11 +90,11 @@ class OidcPlugin :
      */
     internal fun customTabsCallbackFor(owner: String?) = object : CustomTabsCallback() {
         override fun onMinimized(extras: Bundle) {
-            if (pendingCallback != null) tabMinimized = true
+            if (pendingCallback != null && flowId == owner) tabMinimized = true
         }
 
         override fun onUnminimized(extras: Bundle) {
-            tabMinimized = false
+            if (flowId == owner) tabMinimized = false
         }
     }
 
@@ -106,7 +106,7 @@ class OidcPlugin :
             // Delivered on a binder thread; the flow state and the Pigeon reply
             // belong to the main thread, and a second reply would throw.
             mainHandler.post {
-                if (tabMinimized) finishWithCancel()
+                if (pendingCallback != null && flowId == owner && tabMinimized) finishWithCancel()
             }
         }
     }
@@ -191,8 +191,22 @@ class OidcPlugin :
     }
 
     internal fun detachFromEngine(messenger: BinaryMessenger) {
+        // The Dart side awaiting the reply goes with the engine. End the flow
+        // the way [cancel] does (USER_CANCELLED, which Dart reads as "no
+        // result") rather than leaving it pending, so a redirect that arrives
+        // later cannot be consumed by this detached instance. The flow id check
+        // in every timer then also stops them from touching a later flow.
+        finishWithCancel()
         OidcAndroidHostApi.setUp(messenger, null)
         eventSink = null
+        // Usually the host is already detached; this makes it certain, and
+        // drops the lifecycle callbacks, the new-intent listener and the
+        // Custom Tabs binding this instance registered.
+        detachActivity()
+        hostLeft = false
+        relaunchSeen = false
+        resumeGeneration++
+        if (activeInstance === this) activeInstance = null
     }
 
     /** Emits an observability event to Dart on the main thread. */

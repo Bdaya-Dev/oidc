@@ -56,6 +56,11 @@ Two paths run side by side, and whichever fires first wins:
 
 On the intent-filter path, if Android kills your app's process while the browser is open, the login can't resume and the user has to retry.
 
+## Limits
+
+- A Custom Tab that the user minimizes into Chrome's floating window and then closes from there is detected only when the user allows Chrome usage reporting. Otherwise the flow keeps waiting. Set `flowTimeoutSeconds` on `OidcNativeOptionsAndroid` to bound the wait; the next sign-in from the same manager also replaces it.
+- If a Flutter engine detaches while a sign-in is pending, the pending call ends as cancelled and a redirect that arrives afterwards is ignored.
+
 ## Documentation
 
 See the [getting started guide](https://bdaya-dev.github.io/oidc/oidc-getting-started/) for the full Android setup, including secure storage.

@@ -627,6 +627,7 @@ class OidcPluginRedirectTest {
         minimize(stale) // A's floating tab reports during B's grace window
         idleFor(5000)
 
+        assertEquals(1, results.size, "B's closed tab must still end B")
         assertEquals(
             "USER_CANCELLED",
             cancelledCode(results.single()),
@@ -949,6 +950,7 @@ class OidcPluginRedirectTest {
 
         val results = startAuthorize()
 
+        assertEquals(1, results.size, "a detached plugin answers the call at once")
         assertEquals("NO_ACTIVITY", cancelledCode(results.single()))
     }
 
