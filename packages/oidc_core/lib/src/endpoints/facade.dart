@@ -692,17 +692,34 @@ class OidcEndpoints {
   }
 
   /// takes an input response uri from the /authorize endpoint, and gets the parameters from it.
+  ///
+  /// [responseMode] may also be a JARM mode: `query.jwt` reads the query,
+  /// `fragment.jwt` the fragment, and `jwt`/`form_post.jwt` resolve the
+  /// location by the `response` key (a `form_post` body has already been
+  /// folded into the query by the time a Uri exists).
   static ({Map<String, dynamic> parameters, String responseMode})
   resolveAuthorizeResponseParameters({
     required Uri responseUri,
     String? responseMode,
     String? resolveResponseModeByKey,
   }) {
+    final (String? mode, String? byKey) = switch (responseMode) {
+      'query.jwt' => (
+        OidcConstants_AuthorizeRequest_ResponseMode.query,
+        resolveResponseModeByKey,
+      ),
+      'fragment.jwt' => (
+        OidcConstants_AuthorizeRequest_ResponseMode.fragment,
+        resolveResponseModeByKey,
+      ),
+      'jwt' || 'form_post.jwt' => (null, OidcConstants_AuthParameters.response),
+      _ => (responseMode, resolveResponseModeByKey),
+    };
     String resolvedResponseMode;
     Map<String, String> parameters;
-    if (responseMode != null) {
-      resolvedResponseMode = responseMode;
-      switch (responseMode) {
+    if (mode != null) {
+      resolvedResponseMode = mode;
+      switch (mode) {
         case OidcConstants_AuthorizeRequest_ResponseMode.query:
           parameters = responseUri.queryParameters;
         case OidcConstants_AuthorizeRequest_ResponseMode.fragment:
@@ -710,13 +727,12 @@ class OidcEndpoints {
           parameters = fragmentUri.queryParameters;
         default:
           throw OidcException(
-            "responseMode of $responseMode can't "
+            "responseMode of $mode can't "
             'be handled using a Uri only response.',
           );
       }
     } else {
-      final key =
-          resolveResponseModeByKey ?? OidcConstants_AuthParameters.state;
+      final key = byKey ?? OidcConstants_AuthParameters.state;
 
       // A JARM response carries everything inside a single `response` JWT, so
       // the plain `state` key is absent from the URL — treat `response` (and
@@ -788,6 +804,12 @@ class OidcEndpoints {
   /// parameters read from that location carry no `response` JWT, an
   /// [OidcJarmResponseMissingException] is thrown; nothing outside that
   /// location is looked at.
+  ///
+  /// [expectedState] is the `state` the redirect was matched to its flow by
+  /// (for a JARM response, possibly an unverified claim). When set, the
+  /// parsed (for JARM, verified) `state` must equal it. It is checked before
+  /// an error response is surfaced, so an error that belongs to another flow
+  /// is reported as a mismatch, not as this flow's error.
   static Future<OidcAuthorizeResponse> parseAuthorizeResponse({
     required Uri responseUri,
     String? responseMode,
@@ -801,6 +823,7 @@ class OidcEndpoints {
     http.Client? client,
     String? requestedResponseMode,
     Duration jarmExpiryTolerance = Duration.zero,
+    String? expectedState,
   }) async {
     final requireJarm = OidcAuthorizeRedirect.isJarmResponseMode(
       requestedResponseMode,
@@ -813,18 +836,9 @@ class OidcEndpoints {
         responseMode: resolvedResponseMode,
       ) = resolveAuthorizeResponseParameters(
         responseUri: responseUri,
-        resolveResponseModeByKey: requireJarm
-            ? OidcConstants_AuthParameters.response
-            : resolveResponseModeByKey,
-        responseMode: requireJarm
-            ? switch (requestedResponseMode) {
-                'query.jwt' =>
-                  OidcConstants_AuthorizeRequest_ResponseMode.query,
-                'fragment.jwt' =>
-                  OidcConstants_AuthorizeRequest_ResponseMode.fragment,
-                _ => null,
-              }
-            : responseMode,
+        resolveResponseModeByKey: resolveResponseModeByKey,
+        // A JARM mode pins the location (see the resolver).
+        responseMode: requireJarm ? requestedResponseMode : responseMode,
       );
     } on OidcException {
       if (!requireJarm) {
@@ -868,6 +882,15 @@ class OidcEndpoints {
       OidcConstants_AuthParameters.responseMode: resolvedResponseMode,
       ...?overrides,
     };
+    if (expectedState != null &&
+        p[OidcConstants_AuthParameters.state] != expectedState) {
+      // The redirect was routed to this flow by a lookup key (for JARM, an
+      // unverified claim); the response must agree with it, success or error.
+      throw OidcException(
+        'The authorization response `state` does not match the state its '
+        'redirect was matched to ($expectedState); refusing it.',
+      );
+    }
     // RFC 9207 §2.4: validate `iss` BEFORE surfacing a server error, so the
     // mix-up defense also applies to error redirects (which would otherwise
     // throw `serverError` below before any issuer check). When the AS advertises

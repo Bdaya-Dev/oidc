@@ -258,7 +258,11 @@ class OidcWebCore {
           );
           return;
         }
-        final incomingState = parameters[OidcConstants_AuthParameters.state];
+        // The plain `state`, or for a JARM response the `state` claim of the
+        // `response` JWT, read unverified. It only picks the flow: the
+        // redirect returned below carries it as `expectedState`, so the
+        // manager refuses the response unless the verified `state` equals it.
+        final incomingState = OidcAuthorizeRedirect.lookupState(parameters);
         //if we give it a state, we expect it to be returned.
         if (incomingState != state) {
           //check for state mismatch.
@@ -487,6 +491,9 @@ class OidcWebCore {
     return OidcAuthorizeRedirect.uri(
       respUri,
       responseMode: request.responseMode,
+      // The redirect was matched to this flow by this state (see
+      // _getResponseUri); the parsed response must carry the same one.
+      expectedState: request.state,
       onProcessed: (error) {
         if (error == null) {
           // Structured wire v2 (#116): acknowledge that the app accepted the
