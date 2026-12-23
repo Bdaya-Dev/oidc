@@ -9,6 +9,8 @@ import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
 
+import '../utils/timeout_http_client.dart';
+
 final _logger = Logger('OidcUserManagerBase');
 
 /// The outcome of ONE refresh-token exchange driven through the shared
@@ -240,6 +242,15 @@ abstract class OidcUserManagerBase {
   /// The http client to use when sending requests
   final http.Client? httpClient;
 
+  /// The client every request of this manager goes through: [httpClient] as
+  /// given, or, when [OidcUserManagerSettings.httpTimeout] is set, a wrapper
+  /// that bounds each request at that timeout.
+  @protected
+  late final http.Client? requestClient = switch (settings.httpTimeout) {
+    null => httpClient,
+    final timeout => OidcTimeoutHttpClient(timeout: timeout, inner: httpClient),
+  };
+
   /// The store responsible for setting/getting cached values.
   final OidcStore store;
 
@@ -411,6 +422,43 @@ abstract class OidcUserManagerBase {
   ///
   /// `null` when no refresh is currently running.
   Future<_OidcRefreshOutcome>? _autoRefreshInFlight;
+
+  /// The single pending offline-mode retry of the automatic refresh, armed by
+  /// [_scheduleOfflineRetry] after a failure that offline mode absorbed.
+  ///
+  /// There is at most one per manager. Scheduling a retry replaces the
+  /// previous one, and [_cancelOfflineRetry] runs on a successful refresh,
+  /// when the user changes or is forgotten, and on [dispose]. Without
+  /// this ownership every failed refresh (including the ones
+  /// [getAccessToken] triggers) started another retry timer that never
+  /// stopped, so a long outage multiplied the requests sent to the token
+  /// endpoint.
+  Timer? _offlineRetryTimer;
+
+  /// The token [_offlineRetryTimer] will retry. A pending retry only applies
+  /// while this is still the current user's token.
+  OidcToken? _offlineRetryToken;
+
+  /// Bumped on every schedule and cancel, so a retry callback that was
+  /// already queued when its timer got replaced or cancelled does nothing.
+  int _offlineRetryGeneration = 0;
+
+  /// When the last automatic or [getAccessToken] refresh started. While an
+  /// offline retry is pending and the cached access token has already
+  /// expired, [getAccessToken] goes to the server again once this is at least
+  /// [_expiredTokenRetryInterval] old.
+  DateTime? _lastAutoRefreshAttemptAt;
+
+  /// How often [getAccessToken] may try the token endpoint during offline
+  /// backoff when it can only hand back an expired token. This keeps the
+  /// request rate at about 120 an hour however often the app calls, and gets a
+  /// fresh token within this interval once the server is reachable again.
+  static const _expiredTokenRetryInterval = Duration(seconds: 30);
+
+  /// The shortest delay [calculateRetryDelay] returns, so a custom
+  /// [OidcUserManagerSettings.offlineRefreshRetryDelay] that returns zero or a
+  /// negative duration can't retry in a tight loop.
+  static const _minOfflineRefreshRetryDelay = Duration(seconds: 1);
 
   /// #201: while a cache-first background revalidation owns the refresh of the
   /// just-restored (possibly already-expired) cached token, the expiry-driven
@@ -912,7 +960,7 @@ abstract class OidcUserManagerBase {
         pushedAuthorizationRequestEndpoint: parEndpoint,
         request: requestContainer.request,
         credentials: credentials,
-        client: httpClient,
+        client: requestClient,
         // RFC 9449 §10: bind the authorization code to the DPoP key by sending
         // its thumbprint as `dpop_jkt` on the (back-channel) PAR request.
         extraBodyFields: dpop != null && dpop.settings.bindAuthorizationCode
@@ -964,7 +1012,7 @@ abstract class OidcUserManagerBase {
           ...?settings.extraTokenHeaders,
           ...?extraTokenHeaders,
         },
-        client: httpClient,
+        client: requestClient,
         options: settings.options,
       ),
       defaultExecution: (hookRequest) {
@@ -1034,7 +1082,7 @@ abstract class OidcUserManagerBase {
       request: OidcDeviceAuthorizationRequest(
         scope: scopeOverride ?? effectiveScope,
       ),
-      client: httpClient,
+      client: requestClient,
     );
 
     await onVerification?.call(deviceResp);
@@ -1066,7 +1114,7 @@ abstract class OidcUserManagerBase {
               ...?settings.extraTokenHeaders,
               ...?extraTokenHeaders,
             },
-            client: httpClient,
+            client: requestClient,
             options: settings.options,
           ),
           defaultExecution: (hookRequest) {
@@ -1263,7 +1311,9 @@ abstract class OidcUserManagerBase {
   }) {
     const idToken = OidcConstants_AuthorizationEndpoint_ResponseType.idToken;
     const token = OidcConstants_AuthorizationEndpoint_ResponseType.token;
-    if (!responseType.contains(
+    // A response type may be one space-delimited element (`['code id_token']`).
+    final effectiveTypes = responseType.expand((e) => e.split(' ')).toSet();
+    if (!effectiveTypes.contains(
       OidcConstants_AuthorizationEndpoint_ResponseType.code,
     )) {
       logAndThrow(
@@ -1278,7 +1328,7 @@ abstract class OidcUserManagerBase {
     // nothing to check and this method silently becomes
     // loginAuthorizationCodeFlow. Rejecting it closes the degradation the
     // branch above guards in the other direction.
-    if (!responseType.contains(idToken) && !responseType.contains(token)) {
+    if (!effectiveTypes.contains(idToken) && !effectiveTypes.contains(token)) {
       logAndThrow(
         'Hybrid flow requires `id_token` and/or `token` alongside `code` '
         '(OIDC Core §3.3.2.1); got "${responseType.join(' ')}". With `code` '
@@ -1338,9 +1388,11 @@ abstract class OidcUserManagerBase {
     OidcPlatformSpecificOptions? options,
   }) async {
     ensureInit();
-    if (responseType.contains(
-      OidcConstants_AuthorizationEndpoint_ResponseType.token,
-    )) {
+    // A response type may arrive space-delimited in a single element
+    // (`['id_token token']`), so classify the effective set of values.
+    if (responseType
+        .expand((e) => e.split(' '))
+        .contains(OidcConstants_AuthorizationEndpoint_ResponseType.token)) {
       logger.warning(
         'loginImplicitFlow requested response type "${responseType.join(' ')}" '
         'which returns an access token in the front channel. RFC 9700 §2.1.2 '
@@ -1395,6 +1447,7 @@ abstract class OidcUserManagerBase {
   /// NOTE: this is different than [logout], since this method doesn't initiate
   /// any logout flows.
   Future<void> forgetUser() async {
+    _cancelOfflineRetry();
     await cleanUpStore(
       toDelete: {
         OidcStoreNamespace.secureTokens,
@@ -1501,7 +1554,7 @@ abstract class OidcUserManagerBase {
           },
         ),
         options: getPlatformOptions(options),
-        client: httpClient,
+        client: requestClient,
       ),
       defaultExecution: (hookRequest) {
         return OidcEndpoints.revokeToken(
@@ -1610,7 +1663,7 @@ abstract class OidcUserManagerBase {
           },
         ),
         options: getPlatformOptions(options),
-        client: httpClient,
+        client: requestClient,
       ),
       defaultExecution: (hookRequest) {
         return OidcEndpoints.revokeToken(
@@ -2094,7 +2147,7 @@ abstract class OidcUserManagerBase {
             clientId: credentials.clientId,
             code: code,
           ),
-          client: httpClient,
+          client: requestClient,
           options: settings.options,
         ),
         defaultExecution: (hookRequest) {
@@ -2127,17 +2180,46 @@ abstract class OidcUserManagerBase {
       );
     } finally {
       //remove the state + state response since we already handled it.
-      await store.setStateResponseData(
-        state: receivedStateKey,
-        stateData: null,
+      //
+      // A storage failure here must not replace the flow's result (or its
+      // original error), so each step is guarded and logged. The state key goes
+      // last, and only when the others succeeded: the stale-state sweep
+      // enumerates state keys, so a failed delete leaves it behind and the
+      // cleanup stays retryable.
+      var dependentsRemoved = true;
+      Future<void> cleanUp(Future<void> Function() step) async {
+        try {
+          await step();
+        } on Object catch (cleanupError, cleanupStack) {
+          dependentsRemoved = false;
+          logger.warning(
+            'Failed to clean up the authorization state $receivedStateKey; '
+            'it is left for the stale-state sweep.',
+            cleanupError,
+            cleanupStack,
+          );
+        }
+      }
+
+      await cleanUp(
+        () => store.setStateResponseData(
+          state: receivedStateKey,
+          stateData: null,
+        ),
       );
-      await store.setStateData(state: receivedStateKey, stateData: null);
       // #324 item 20: drop the secureTokens `code_verifier` for this state too,
       // so the secret does not outlive the flow that consumed it.
-      await store.setStateCodeVerifier(
-        state: receivedStateKey,
-        codeVerifier: null,
+      await cleanUp(
+        () => store.setStateCodeVerifier(
+          state: receivedStateKey,
+          codeVerifier: null,
+        ),
       );
+      if (dependentsRemoved) {
+        await cleanUp(
+          () => store.setStateData(state: receivedStateKey, stateData: null),
+        );
+      }
     }
   }
 
@@ -2209,7 +2291,7 @@ abstract class OidcUserManagerBase {
         idTokenOverride: idTokenOverride,
         cacheStore: store,
         jwksCacheMaxAge: settings.jwksCacheMaxAge,
-        httpClient: httpClient,
+        httpClient: requestClient,
       );
     } else {
       final reusesExistingIdToken =
@@ -2220,7 +2302,7 @@ abstract class OidcUserManagerBase {
         cacheStore: store,
         allowExpiredIdToken: reusesExistingIdToken,
         jwksCacheMaxAge: settings.jwksCacheMaxAge,
-        httpClient: httpClient,
+        httpClient: requestClient,
       );
       // OpenID Connect Core §12.2: a freshly-issued id_token MUST keep the same
       // `sub` (and `iss`) as the prior one — refuse a possible account swap on
@@ -2333,7 +2415,16 @@ abstract class OidcUserManagerBase {
             case OidcValidMonitorSessionResult(:final changed):
               if (changed) {
                 unawaited(sessionSub?.cancel());
-                unawaited(reAuthorizeUser());
+                unawaited(
+                  reAuthorizeUser().then<void>(
+                    (_) {},
+                    onError: (Object e, StackTrace st) => logger.warning(
+                      'Session re-authorization failed.',
+                      e,
+                      st,
+                    ),
+                  ),
+                );
               }
             case OidcErrorMonitorSessionResult():
               if (settings.sessionManagementSettings.stopIfErrorReceived) {
@@ -2358,6 +2449,12 @@ abstract class OidcUserManagerBase {
   }) {
     lastSuccessfulServerContact = clock.now();
     consecutiveRefreshFailures = 0;
+    if (exitOffline) {
+      // A refresh went through, so a pending offline retry has nothing left to
+      // do. A contact that keeps offline mode (`exitOffline: false`, such as a
+      // UserInfo call) says nothing about the token endpoint and leaves it.
+      _cancelOfflineRetry();
+    }
     if (exitOffline && isInOfflineMode) {
       exitOfflineMode(
         networkRestored: true,
@@ -2503,6 +2600,16 @@ abstract class OidcUserManagerBase {
   ///   usable (if stale) token instead of an exception — otherwise every
   ///   `getAccessToken`/[signInSilent] call while offline would throw, which
   ///   would defeat the point of enabling offline auth support.
+  /// * While offline mode is waiting to retry a failed refresh of this token
+  ///   (see [OidcUserManagerSettings.offlineRefreshRetryDelay]), returns the
+  ///   cached access token WITHOUT a request as long as it hasn't expired.
+  ///   Once it has expired, the call tries the server again if the last
+  ///   attempt is at least 30 seconds old, and otherwise returns the expired
+  ///   cached token. Calling this before every API request therefore sends at
+  ///   most one request every 30 seconds during an outage, and gets a fresh
+  ///   token within about 30 seconds of the server coming back. Check
+  ///   [isInOfflineMode] or the token's expiry when that matters, and use
+  ///   [forceRefresh] (which skips the wait) after a 401.
   ///
   /// [minValidity] is the freshness margin: a token expiring sooner than this is
   /// refreshed first. [forceRefresh] refreshes unconditionally, ignoring
@@ -2551,6 +2658,37 @@ abstract class OidcUserManagerBase {
       );
     }
 
+    // Offline backoff: the last refresh of this token failed in offline mode
+    // and its retry is still waiting. Hand back the cached token, which is what
+    // a refresh would return during the outage, instead of sending another
+    // request that the backoff is meant to hold off. `forceRefresh` asks the
+    // server anyway.
+    //
+    // Once the cached access token has expired, waiting for the retry (up to
+    // the full retry delay) would keep returning a token the resource server
+    // rejects after the network is back. So an expired token goes to the
+    // server again when the last attempt is at least
+    // [_expiredTokenRetryInterval] old. A success cancels the pending retry; a
+    // failure reschedules the single retry timer.
+    if (!forceRefresh && _isOfflineRetryPendingFor(token)) {
+      final lastAttempt = _lastAutoRefreshAttemptAt;
+      final sinceLastAttempt = lastAttempt == null
+          ? null
+          : clock.now().difference(lastAttempt);
+      // The wall clock can jump backwards (a manual change, a time sync), which
+      // makes the difference negative. Treat that as "long enough ago" so the
+      // throttle can't stay shut; the attempt then records the new time, so
+      // a jump costs at most one extra request.
+      final mayRetryNow =
+          token.isAccessTokenExpired() &&
+          (sinceLastAttempt == null ||
+              sinceLastAttempt.isNegative ||
+              sinceLastAttempt >= _expiredTokenRetryInterval);
+      if (!mayRetryNow) {
+        return token.accessToken;
+      }
+    }
+
     final outcome = await _autoRefresh(
       token,
       source: OidcTokenRefreshSource.manual,
@@ -2582,6 +2720,14 @@ abstract class OidcUserManagerBase {
             '(revoked, expired, or already rotated); interactive '
             're-authentication is required.',
         stackTrace: outcome.stackTrace,
+      );
+    }
+    if (error is OidcException && error.kind == failureKind) {
+      // Already classified (for example OidcHttpTimeoutException): rethrow it
+      // unchanged so callers keep its type and its fields.
+      Error.throwWithStackTrace(
+        error,
+        outcome.stackTrace ?? StackTrace.current,
       );
     }
     if (error is OidcException) {
@@ -2654,7 +2800,7 @@ abstract class OidcUserManagerBase {
           ),
           credentials: credentials,
           headers: settings.extraTokenHeaders,
-          client: httpClient,
+          client: requestClient,
           options: settings.options,
         ),
         defaultExecution: (tokenHookRequest) async {
@@ -2761,6 +2907,12 @@ abstract class OidcUserManagerBase {
     if (_cacheFirstRevalidationInFlight) {
       return;
     }
+    // Offline backoff: a retry for this token is already scheduled and makes
+    // the next attempt. Refreshing here too (the timers can be re-armed for the
+    // same token while the retry waits) would bypass the backoff.
+    if (_isOfflineRetryPendingFor(event)) {
+      return;
+    }
     // #154: share the refresh with [handleTokenExpired] through the in-flight
     // latch so a resume that fires both timers exchanges the refresh token
     // exactly once. All success bookkeeping, failure signalling, and offline
@@ -2819,6 +2971,7 @@ abstract class OidcUserManagerBase {
     OidcTokenRefreshSource source = OidcTokenRefreshSource.autoExpiry,
   }) async {
     OidcUser? newUser;
+    _lastAutoRefreshAttemptAt = clock.now();
     //try getting a new token.
     try {
       final credentials = clientCredentials;
@@ -2830,7 +2983,7 @@ abstract class OidcUserManagerBase {
             OidcConstants_ProviderMetadata.tokenEndpoint,
           )!,
           credentials: credentials,
-          client: httpClient,
+          client: requestClient,
           headers: settings.extraTokenHeaders,
           // clientSecret is intentionally NOT passed here: `credentials`
           // above is the single source of client authentication (RFC 6749
@@ -2940,13 +3093,8 @@ abstract class OidcUserManagerBase {
         error: e,
         fallbackToken: event,
         scheduleRetry: true,
-        onRetryScheduled: (retryDelay) {
-          Timer(retryDelay, () {
-            if (currentUser?.token == event) {
-              tokenEvents.load(event);
-            }
-          });
-        },
+        onRetryScheduled: (retryDelay) =>
+            _scheduleOfflineRetry(event, retryDelay),
       );
 
       if (!handledOffline) {
@@ -2983,10 +3131,67 @@ abstract class OidcUserManagerBase {
   }
 
   /// Calculates retry delay using the configured callback
+  ///
+  /// The result is never shorter than [_minOfflineRefreshRetryDelay].
   @protected
   Duration calculateRetryDelay() {
-    return settings.offlineRefreshRetryDelay(consecutiveRefreshFailures);
+    final delay = settings.offlineRefreshRetryDelay(consecutiveRefreshFailures);
+    return delay < _minOfflineRefreshRetryDelay
+        ? _minOfflineRefreshRetryDelay
+        : delay;
   }
+
+  /// Arms the manager's single offline retry for [token], replacing any retry
+  /// already pending. When it fires, and [token] is still the current user's
+  /// token, the token timers are re-armed so the `expiring` event runs the
+  /// refresh again.
+  void _scheduleOfflineRetry(OidcToken token, Duration delay) {
+    _cancelOfflineRetry();
+    // A refresh that started for an earlier session can fail after a new one
+    // was published. Its retry would have nothing to do, so don't arm it.
+    if (_isDisposed || !identical(currentUser?.token, token)) {
+      return;
+    }
+    final generation = _offlineRetryGeneration;
+    _offlineRetryToken = token;
+    _offlineRetryTimer = Timer(delay, () {
+      if (generation != _offlineRetryGeneration || _isDisposed) {
+        return;
+      }
+      _offlineRetryTimer = null;
+      _offlineRetryToken = null;
+      if (currentUser?.token == token) {
+        tokenEvents.load(token);
+      }
+    });
+  }
+
+  /// Drops a pending offline retry once its token no longer belongs to the
+  /// current user (a new sign-in, a refresh, or a sign-out that did not go
+  /// through [forgetUser]). Reads [currentUser] rather than the delivered
+  /// value, so a late delivery of an older user cannot cancel a retry that
+  /// belongs to the current one.
+  void _cancelOfflineRetryIfUserChanged(OidcUser? _) {
+    final retryToken = _offlineRetryToken;
+    if (retryToken != null && !identical(currentUser?.token, retryToken)) {
+      _cancelOfflineRetry();
+    }
+  }
+
+  /// Drops the pending offline retry, if any.
+  void _cancelOfflineRetry() {
+    _offlineRetryGeneration++;
+    _offlineRetryTimer?.cancel();
+    _offlineRetryTimer = null;
+    _offlineRetryToken = null;
+  }
+
+  /// Whether an offline retry is waiting to refresh [token]. While it is, the
+  /// automatic refresh and [getAccessToken] leave the token endpoint alone
+  /// and the retry makes the next attempt.
+  bool _isOfflineRetryPendingFor(OidcToken token) =>
+      (_offlineRetryTimer?.isActive ?? false) &&
+      identical(_offlineRetryToken, token);
 
   /// Enters offline mode and emits appropriate events
   @protected
@@ -3182,7 +3387,7 @@ abstract class OidcUserManagerBase {
         tokenEndpoint: tokenEndpoint,
         credentials: credentials,
         headers: {...?settings.extraTokenHeaders, ...?headers},
-        client: httpClient,
+        client: requestClient,
         options: settings.options,
         // clientSecret is intentionally NOT passed here: `credentials`
         // above is the single source of client authentication (RFC 6749
@@ -3243,7 +3448,7 @@ abstract class OidcUserManagerBase {
     return OidcEndpoints.introspect(
       introspectionEndpoint: introspectionEndpoint,
       credentials: credentials,
-      client: httpClient,
+      client: requestClient,
       headers: {...?settings.extraTokenHeaders, ...?headers},
       // clientSecret is intentionally NOT passed here: `credentials`
       // above is the single source of client authentication (RFC 6749
@@ -3293,7 +3498,7 @@ abstract class OidcUserManagerBase {
       keystore: keyStore,
       cacheStore: store,
       jwksCacheMaxAge: settings.jwksCacheMaxAge,
-      httpClient: httpClient,
+      httpClient: requestClient,
     );
     final idTokenNonce =
         frontChannelUser.parsedIdToken.claims[OidcConstants_AuthParameters
@@ -3669,7 +3874,7 @@ abstract class OidcUserManagerBase {
             accessToken: actualUser.token.accessToken!,
             requestMethod: settings.userInfoSettings.requestMethod,
             tokenLocation: settings.userInfoSettings.accessTokenLocation,
-            client: httpClient,
+            client: requestClient,
             allowedAlgorithms: metadata.userinfoSigningAlgValuesSupported,
             followDistributedClaims:
                 settings.userInfoSettings.followDistributedClaims,
@@ -3697,7 +3902,13 @@ abstract class OidcUserManagerBase {
                 : null,
           );
 
-          logger.info('UserInfo response: ${userInfoResp.src}');
+          // Claim names only: the values are personal data, and
+          // `_claim_sources` (OIDC Core §5.6.2) can hold the access tokens of
+          // distributed claim providers.
+          logger.info(
+            'UserInfo response received with claims: '
+            '${userInfoResp.src.keys.join(', ')}',
+          );
           // OIDC Core §5.3.2: `sub` is REQUIRED in the UserInfo response; a
           // response omitting it MUST be rejected, not silently accepted.
           if (userInfoResp.sub != actualUser.claims.subject) {
@@ -4647,7 +4858,7 @@ abstract class OidcUserManagerBase {
         registrationEndpoint: endpoint,
         request: request,
         initialAccessToken: dcr.initialAccessToken,
-        client: httpClient,
+        client: requestClient,
         headers: dcr.extraHeaders,
       );
     } on Object catch (e, st) {
@@ -4904,7 +5115,7 @@ abstract class OidcUserManagerBase {
       registrationClientUri: registrationClientUri,
       registrationAccessToken: registrationAccessToken,
       request: request,
-      client: httpClient,
+      client: requestClient,
       headers: headers,
     );
     return _adoptManagedClientRegistration(current, response);
@@ -4927,7 +5138,7 @@ abstract class OidcUserManagerBase {
     final response = await OidcEndpoints.readClientConfiguration(
       registrationClientUri: _requireRegistrationClientUri(current),
       registrationAccessToken: _requireRegistrationAccessToken(current),
-      client: httpClient,
+      client: requestClient,
       headers: headers,
     );
     return _adoptManagedClientRegistration(current, response);
@@ -5236,7 +5447,7 @@ abstract class OidcUserManagerBase {
     try {
       fetchedDoc = await OidcEndpoints.getProviderMetadata(
         uri,
-        client: httpClient,
+        client: requestClient,
       );
     } on Object catch (e, st) {
       //maybe there is no internet.
@@ -5284,7 +5495,7 @@ abstract class OidcUserManagerBase {
               settings.allowedSignedMetadataAlgorithms ??
               fetchedDoc.idTokenSigningAlgValuesSupported,
           cacheStore: store,
-          client: httpClient,
+          client: requestClient,
           jwksCacheMaxAge: settings.jwksCacheMaxAge,
         );
       } on OidcException catch (e, st) {
@@ -5734,6 +5945,8 @@ abstract class OidcUserManagerBase {
               expectedIssuer: discoveryDocument.issuer,
               requireIss: discoveryDocument
                   .authorizationResponseIssParameterSupportedOrDefault,
+              // JARM's JWKS fetch goes through the manager's client too.
+              client: requestClient,
             );
           } on Object {
             // #507: an error (or otherwise unusable) redirect is consumed by
@@ -5741,15 +5954,42 @@ abstract class OidcUserManagerBase {
             // removed with its state, so it cannot make every later init()
             // throw until clearUnusedStates() ages it out. The success path
             // gets the same cleanup from handleSuccessfulAuthResponse.
-            await store.setStateResponseData(
-              state: entry.key,
-              stateData: null,
+            //
+            // A storage failure here must not replace the original error, and
+            // the state key (the one the stale sweep enumerates) goes last so
+            // a failed delete leaves something to retry from.
+            var dependentsRemoved = true;
+            Future<void> cleanUp(Future<void> Function() step) async {
+              try {
+                await step();
+              } on Object catch (cleanupError, cleanupStack) {
+                dependentsRemoved = false;
+                logger.warning(
+                  'Failed to clean up the stored authorization response for '
+                  'state ${entry.key}; it is left for the stale-state sweep.',
+                  cleanupError,
+                  cleanupStack,
+                );
+              }
+            }
+
+            await cleanUp(
+              () => store.setStateResponseData(
+                state: entry.key,
+                stateData: null,
+              ),
             );
-            await store.setStateData(state: entry.key, stateData: null);
-            await store.setStateCodeVerifier(
-              state: entry.key,
-              codeVerifier: null,
+            await cleanUp(
+              () => store.setStateCodeVerifier(
+                state: entry.key,
+                codeVerifier: null,
+              ),
             );
+            if (dependentsRemoved) {
+              await cleanUp(
+                () => store.setStateData(state: entry.key, stateData: null),
+              );
+            }
             rethrow;
           }
 
@@ -5818,12 +6058,29 @@ abstract class OidcUserManagerBase {
   @protected
   final toDispose = <StreamSubscription<dynamic>>[];
 
+  /// Sweeps stale authorization state from the store. Housekeeping only: it
+  /// never throws, and [init] starts it without waiting, so a slow or hanging
+  /// storage delete cannot block app startup.
   @protected
-  Future<void> clearUnusedStates() async {
-    await OidcState.clearStaleState(
-      store: store,
-      age: const Duration(days: 1),
-    );
+  Future<void> clearUnusedStates() {
+    final sweep = _sweepStaleStates();
+    staleStateSweep = sweep;
+    return sweep;
+  }
+
+  /// The most recently started stale-state sweep, so tests can await it.
+  @visibleForTesting
+  Future<void>? staleStateSweep;
+
+  Future<void> _sweepStaleStates() async {
+    try {
+      await OidcState.clearStaleState(
+        store: store,
+        age: const Duration(days: 1),
+      );
+    } on Object catch (e, st) {
+      logger.warning('Failed to clear stale authorization state.', e, st);
+    }
   }
 
   /// Throws an [UnsupportedError] when [credentials] uses an RFC 8705 mutual
@@ -5937,6 +6194,7 @@ abstract class OidcUserManagerBase {
         ),
       )
       ..add(userSubject.listen(listenToUserSessionIfSupported))
+      ..add(userSubject.listen(_cancelOfflineRetryIfUserChanged))
       ..add(tokenEvents.expiring.listen(handleTokenExpiring))
       ..add(tokenEvents.expired.listen(handleTokenExpired))
       // Surface native browser-layer observability through events().
@@ -5997,7 +6255,7 @@ abstract class OidcUserManagerBase {
     // current credentials at lookup time.)
     await ensureClientRegistration();
     setupKeyStore();
-    await clearUnusedStates();
+    unawaited(clearUnusedStates());
     if (!await loadLogoutRequests()) {
       //no logout requests.
       if (!await loadStateResult()) {
@@ -6047,7 +6305,7 @@ abstract class OidcUserManagerBase {
       return false;
     }
     setupKeyStore();
-    await clearUnusedStates();
+    unawaited(clearUnusedStates());
     final restored = await _restoreCachedUserLocally();
     if (restored == null) {
       // Couldn't restore locally; reset the (cache-only) discovery document so
@@ -6207,6 +6465,7 @@ abstract class OidcUserManagerBase {
     // auto-refresh whose response lands mid-dispose observes it and no-ops
     // (see [isDisposed] / [_performAutoRefresh]).
     _isDisposed = true;
+    _cancelOfflineRetry();
     // Close this manager's browser flow and drop the ones it has waiting, so a
     // disposed manager neither holds the shared native browser nor makes other
     // managers wait behind it. Best effort: a platform failure must not stop
@@ -6460,6 +6719,14 @@ abstract class OidcUserManagerBase {
   @Deprecated('use signInSilent')
   @protected
   Future<OidcUser?> reAuthorizeUser() async {
+    // The user this check was started for. The prompt=none round trip can take
+    // a while, and a different session may be signed in by the time it fails.
+    final startedFor = currentUser;
+    bool sameSession(OidcUser? u) =>
+        u != null &&
+        startedFor != null &&
+        u.uid == startedFor.uid &&
+        u.parsedIdToken.claims['sid'] == startedFor.parsedIdToken.claims['sid'];
     try {
       final user = await loginAuthorizationCodeFlow(
         promptOverride: ['none'],
@@ -6473,7 +6740,15 @@ abstract class OidcUserManagerBase {
       return user;
     } on OidcException catch (e) {
       if (e.errorResponse != null) {
-        if (!settings.supportOfflineAuth) {
+        // Only an error the authorization endpoint itself returned (it arrives
+        // on the redirect, so no HTTP request/response is attached) says the OP
+        // session is gone. A token-endpoint error such as `invalid_grant` for
+        // the code exchange does not, and must not sign the user out.
+        final fromAuthorizationEndpoint =
+            e.rawRequest == null && e.rawResponse == null;
+        if (fromAuthorizationEndpoint &&
+            !settings.supportOfflineAuth &&
+            sameSession(currentUser)) {
           await forgetUser();
         }
         return null;

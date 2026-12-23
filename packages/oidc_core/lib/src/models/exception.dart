@@ -1,4 +1,6 @@
 // coverage:ignore-file
+import 'dart:async';
+
 import 'package:http/http.dart' as http;
 import 'package:oidc_core/oidc_core.dart';
 
@@ -72,13 +74,63 @@ class OidcException implements Exception {
   /// which is every path that existed before this field was added.
   final OidcTokenRefreshFailureKind? kind;
 
-  @override
-  String toString() {
-    final message = this.message;
-    return 'OidcException: $message, '
-        'extra: $extra, '
-        'error: ${errorResponse?.error}';
+  /// `, cause: <internalException>`, or empty when there is none.
+  ///
+  /// Without it a transport failure (a dropped connection, a TLS error) prints
+  /// as `error: null`, because [errorResponse] only holds a server's OAuth
+  /// error, and the reader of a log or crash report never learns what failed.
+  ///
+  /// Some causes are printed without the input they quote:
+  ///
+  /// * a [FormatException] prints its message only. Its own `toString()`
+  ///   quotes the input around the failure, and for a token response cut off
+  ///   mid-body that input is part of a token.
+  /// * an [ArgumentError] or [RangeError] prints its name and message only.
+  ///   Its own `toString()` ends with the invalid value, which can be a token.
+  /// * an [OidcException] that carries the same [extra] as this one (what
+  ///   [OidcInteractionRequiredException.from] builds) prints without it, so
+  ///   the map is not printed twice.
+  String get _causeSuffix {
+    final cause = internalException;
+    return switch (cause) {
+      null => '',
+      FormatException(:final message) => ', cause: FormatException: $message',
+      ArgumentError(:final name, :final message) =>
+        ', cause: ${cause is RangeError ? 'RangeError' : 'ArgumentError'}'
+            '${name == null ? '' : ' ($name)'}'
+            '${message == null ? '' : ': $message'}',
+      final OidcException inner => ', cause: ${inner._describeAsCauseOf(this)}',
+      _ => ', cause: $cause',
+    };
   }
+
+  /// The type name the standard [toString] format starts with.
+  String get _label => 'OidcException';
+
+  String _format({required bool withExtra}) =>
+      '$_label: $message, '
+      '${withExtra ? 'extra: $extra, ' : ''}'
+      'error: ${errorResponse?.error}'
+      '$_causeSuffix';
+
+  /// This exception as the cause of [outer]: its own [toString], minus the
+  /// [extra] map when it is the standard format and [outer] already printed
+  /// an equal map.
+  String _describeAsCauseOf(OidcException outer) {
+    final own = toString();
+    if (own != _format(withExtra: true) || !_sameEntries(extra, outer.extra)) {
+      return own;
+    }
+    return _format(withExtra: false);
+  }
+
+  static bool _sameEntries(Map<String, dynamic> a, Map<String, dynamic> b) =>
+      identical(a, b) ||
+      (a.length == b.length &&
+          a.entries.every((e) => b.containsKey(e.key) && b[e.key] == e.value));
+
+  @override
+  String toString() => _format(withExtra: true);
 }
 
 /// Thrown when the session cannot be renewed without user interaction.
@@ -151,12 +203,7 @@ class OidcInteractionRequiredException extends OidcException {
   }
 
   @override
-  String toString() {
-    final message = this.message;
-    return 'OidcInteractionRequiredException: $message, '
-        'extra: $extra, '
-        'error: ${errorResponse?.error}';
-  }
+  String get _label => 'OidcInteractionRequiredException';
 }
 
 /// Thrown by `signInSilent()` on a non-web platform when the session has no
@@ -304,4 +351,58 @@ class OidcFlowTimeoutException extends OidcException {
   String toString() =>
       'OidcFlowTimeoutException: $message'
       '${timeout == null ? '' : ' (after $timeout)'}';
+}
+
+/// Thrown when a request the manager sent got no complete response within
+/// [OidcUserManagerSettings.httpTimeout].
+///
+/// [method] and [uri] name the request. [internalException] is a
+/// [TimeoutException] with the same details, so code that logs or inspects
+/// the cause sees which endpoint stalled. The message and the cause show the
+/// URL without its query, fragment or user info, since a query can carry
+/// tokens; [uri] keeps the full URL. [kind] is
+/// [OidcTokenRefreshFailureKind.transient]: a timeout says nothing about
+/// whether the grant is still valid, so a retry can succeed.
+class OidcHttpTimeoutException extends OidcException {
+  /// Creates the exception for a [method] request to [uri] that exceeded
+  /// [timeout].
+  OidcHttpTimeoutException({
+    required this.method,
+    required this.uri,
+    required this.timeout,
+  }) : super(
+         'The $method request to ${_printable(uri)} got no complete response '
+         'within $timeout.',
+         internalException: TimeoutException(
+           '$method ${_printable(uri)} timed out',
+           timeout,
+         ),
+         kind: OidcTokenRefreshFailureKind.transient,
+       );
+
+  /// [url] with only scheme, host, port and path.
+  static String _printable(Uri url) => Uri(
+    scheme: url.scheme,
+    host: url.host,
+    port: url.hasPort ? url.port : null,
+    path: url.path,
+  ).toString();
+
+  /// The stable [code] of this exception.
+  static const String errorCode = 'http_timeout';
+
+  /// Always [errorCode].
+  String get code => errorCode;
+
+  /// The HTTP method of the request that timed out.
+  final String method;
+
+  /// The URL of the request that timed out.
+  final Uri uri;
+
+  /// The timeout that expired.
+  final Duration timeout;
+
+  @override
+  String toString() => 'OidcHttpTimeoutException: $message';
 }

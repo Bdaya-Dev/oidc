@@ -50,14 +50,13 @@ const _healthyRun = '''
 🧪 app_test OIDC Conformance: Basic RP
 ✅ OIDC Conformance: Basic RP [90m(patrol_test/app_test.dart)[0m [90m(26s)[0m
 🧪 app_test OIDC Conformance: Hybrid RP
-❌ OIDC Conformance: Hybrid RP [90m(patrol_test/app_test.dart)[0m [90m(31s)[0m
+✅ OIDC Conformance: Hybrid RP [90m(patrol_test/app_test.dart)[0m [90m(31s)[0m
 ⏩ app_test OIDC Conformance: Dynamic RP
 
 Test summary:
 📝 Total: 3
-✅ Successful: 1
-❌ Failed: 1
-  - OIDC Conformance: Hybrid RP
+✅ Successful: 2
+❌ Failed: 0
 ⏩ Skipped: 1
 📊 Report: /home/runner/work/oidc/oidc/packages/oidc/example/report.xml
 ⏱️  Duration: 2m 30s
@@ -177,6 +176,75 @@ Test summary:
       final result = reconcilePatrolTally(twoSummaries, minimumTests: 13);
       expect(result.total, 13);
       expect(result.unaccountedFor, 2);
+    });
+  });
+
+  group('failures and look-alike lines', () {
+    test('fails a run that reports a failed test, even when it adds up', () {
+      const failedRun = '''
+🧪 app_test OIDC Conformance: Basic RP
+❌ OIDC Conformance: Basic RP (26s)
+Test summary:
+📝 Total: 1
+✅ Successful: 0
+❌ Failed: 1
+⏩ Skipped: 0
+''';
+      final result = reconcilePatrolTally(failedRun, minimumTests: 1);
+      expect(result.errors.join('\n'), contains('1 failed test(s)'));
+    });
+
+    test('fails a desktop run whose Results line reports a failure', () {
+      final result = reconcilePatrolTally(
+        'Results: 3 passed, 1 failed, 0 skipped (4 total)\n',
+        minimumTests: 4,
+      );
+      expect(result.errors.join('\n'), contains('1 failed test(s)'));
+    });
+
+    test('ignores app output that only looks like a summary', () {
+      // --verbose forwards app stdout as `[app] ...`; it must not count.
+      const appEcho = '''
+[app] 📝 Total: 3
+[app] ✅ Successful: 3
+[app] ❌ Failed: 0
+[app] ⏩ Skipped: 0
+[app] Results: 3 passed, 0 failed, 0 skipped (3 total)
+''';
+      final result = reconcilePatrolTally(appEcho, minimumTests: 1);
+      expect(result.total, isNull);
+      expect(result.errors.join('\n'), contains('summary'));
+    });
+  });
+
+  group('desktop summary line', () {
+    // patrol's linux and windows backends print one "Results:" line instead
+    // of the Total/Successful/Failed/Skipped block (windows job, run
+    // 51127986345).
+    const desktopRun = '''
+   ✓ offline_mode_test emits warning after repeated refresh failures
+Results: 6 passed, 0 failed, 0 skipped (6 total)
+✓ Completed executing app with entrypoint test_bundle.dart for windows
+''';
+
+    test('accepts a desktop run whose counts add up', () {
+      final result = reconcilePatrolTally(desktopRun, minimumTests: 4);
+      expect(result.errors, isEmpty, reason: result.errors.join('\n'));
+      expect(result.total, 6);
+      expect(result.successful, 6);
+    });
+
+    test('still enforces the minimum on a desktop run', () {
+      final result = reconcilePatrolTally(desktopRun, minimumTests: 7);
+      expect(result.errors.join('\n'), contains('expected at least 7'));
+    });
+
+    test('rejects a desktop run killed before its Results line', () {
+      final result = reconcilePatrolTally(
+        '   ✓ offline_mode_test enters offline mode after refresh failure\n',
+        minimumTests: 4,
+      );
+      expect(result.errors.join('\n'), contains('summary'));
     });
   });
 
