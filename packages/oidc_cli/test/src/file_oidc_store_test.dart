@@ -284,7 +284,14 @@ void main() {
             'session/a.b/k': 'm-a.b',
             'session/response/k': 'm-response',
           });
-          expect(await store.getAllKeys(OidcStoreNamespace.session), {'k'});
+          // A default-manager operation never moves a named manager's data.
+          expect(await store.getAllKeys(OidcStoreNamespace.session), {
+            'k',
+            'a/k',
+            'a.b/k',
+            'response/k',
+          });
+          expect(raw().keys, contains('session/a/k'));
           expect(
             await store.getMany(
               OidcStoreNamespace.session,
@@ -310,6 +317,8 @@ void main() {
           );
           final after = raw();
           expect(after['session/k'], 'default');
+          // Once each named manager has run, the default view is clean.
+          expect(await store.getAllKeys(OidcStoreNamespace.session), {'k'});
           expect(after.keys.where((k) => k.startsWith('session/a/')), isEmpty);
           expect(
             after.keys.where((k) => k.startsWith('session/response/')),
@@ -334,9 +343,108 @@ void main() {
             {'k': 'm-a'},
           );
           expect(raw()['session/a/k'], 'm-a');
-          expect(await store.getAllKeys(OidcStoreNamespace.session), {'k'});
+          expect(raw()['session/k'], 'default');
         },
       );
+
+      group('default keys that contain "/" or "."', () {
+        const ns = OidcStoreNamespace.secureTokens;
+        const keys = [
+          'client_registration.https://op.example.com',
+          'client_registration.https://op.example.com/realms/a',
+        ];
+        const dd = OidcStoreNamespace.discoveryDocument;
+        const urlKey =
+            'https://op.example.com/.well-known/openid-configuration';
+        const sidecar = '$urlKey::oidc_discovery_fetched_at';
+
+        test('round-trip when freshly written', () async {
+          for (final k in keys) {
+            await store.setMany(ns, values: {k: 'record'});
+            expect(await store.getMany(ns, keys: {k}), {k: 'record'});
+          }
+          await store.setMany(dd, values: {urlKey: 'd', sidecar: '1'});
+          expect(await store.getMany(dd, keys: {urlKey, sidecar}), {
+            urlKey: 'd',
+            sidecar: '1',
+          });
+          expect(await store.getAllKeys(ns), keys.toSet());
+          final file = raw();
+          for (final k in keys) {
+            expect(file['secureTokens/$k'], 'record');
+          }
+        });
+
+        test('stay default keys when loaded from a 1.0.4 file', () async {
+          writeLegacy({
+            for (final k in keys) 'secureTokens/$k': 'record',
+            'discoveryDocument/$urlKey': 'd',
+            'discoveryDocument/$sidecar': '1',
+          });
+          expect(await store.getAllKeys(ns), keys.toSet());
+          expect(await store.getMany(ns, keys: keys.toSet()), {
+            for (final k in keys) k: 'record',
+          });
+          expect(await store.getMany(dd, keys: {urlKey, sidecar}), {
+            urlKey: 'd',
+            sidecar: '1',
+          });
+          // A named manager's run does not take them either.
+          expect(
+            await store.getMany(ns, managerId: 'm', keys: keys.toSet()),
+            isEmpty,
+          );
+          expect(raw()['secureTokens/${keys.first}'], 'record');
+        });
+      });
+
+      test('a named manager moves only its own entries, and only when it '
+          'runs', () async {
+        writeLegacy({
+          'session/k': 'default',
+          'session/a/k': 'm-a',
+          'session/b/k': 'm-b',
+          'secureTokens/a/client_registration.https://op.example.com/x':
+              'reg-a',
+        });
+        await store.getMany(OidcStoreNamespace.session, keys: {'k'});
+        await store.setMany(
+          OidcStoreNamespace.session,
+          values: {'z': '1'},
+        );
+        await store.removeMany(OidcStoreNamespace.session, keys: {'z'});
+        expect(raw().keys, contains('session/a/k'));
+        expect(raw().keys, contains('session/b/k'));
+
+        await store.getAllKeys(OidcStoreNamespace.session, managerId: 'a');
+        final afterA = raw();
+        expect(afterA.keys, isNot(contains('session/a/k')));
+        expect(
+          afterA.keys,
+          isNot(
+            contains(
+              'secureTokens/a/client_registration.https://op.example.com/x',
+            ),
+          ),
+        );
+        expect(afterA.keys, contains('session/b/k'));
+        expect(
+          await store.getMany(
+            OidcStoreNamespace.secureTokens,
+            managerId: 'a',
+            keys: {'client_registration.https://op.example.com/x'},
+          ),
+          {'client_registration.https://op.example.com/x': 'reg-a'},
+        );
+        expect(
+          await store.getMany(
+            OidcStoreNamespace.session,
+            managerId: 'b',
+            keys: {'k'},
+          ),
+          {'k': 'm-b'},
+        );
+      });
 
       test('discoveryDocument entries are copied, never moved', () async {
         // A default-manager key is a URL, so `discoveryDocument/a/<url>`

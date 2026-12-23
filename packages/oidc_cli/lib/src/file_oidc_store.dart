@@ -115,53 +115,56 @@ class FileOidcStore implements OidcStore {
     return '${_getPrefix(namespace, managerId)}$key';
   }
 
-  /// Reads the file and upgrades entries written by oidc_cli 1.0.4 and
-  /// earlier, which stored a named manager's entries as
-  /// `<namespace>/<managerId>/<key>` and so were indistinguishable from the
-  /// default manager's.
+  /// Reads the file. For a named manager, first upgrades that manager's
+  /// entries written by oidc_cli 1.0.4 and earlier.
   ///
-  /// Every namespace except `discoveryDocument` has keys without `/`, so the
-  /// last `/` splits an old named entry into id and key. The new entry is
-  /// added and the old one removed in the same atomic file replacement, so a
-  /// failed write keeps the old entry on disk. A `discoveryDocument` key is a
-  /// URL, so its old entries cannot be told from the default manager's;
-  /// those are copied on read and the old entry stays (see
-  /// [_copyLegacyDiscoveryEntry]).
-  Future<Map<String, dynamic>> _readUpgraded() async {
+  /// 1.0.4 stored them as `<namespace>/<managerId>/<key>`, the same shape as a
+  /// default entry whose key starts with `<managerId>/`. The manager id is
+  /// never inferred from a stored key (keys such as
+  /// `client_registration.<issuer URL>` contain `/`). Only the id the caller
+  /// passes is used: every `<namespace>/<managerId>/...` entry for exactly that
+  /// id moves to the current layout. The new entries are added and the old
+  /// ones removed in one atomic file replacement, so a failed write keeps the
+  /// old entries on disk. `discoveryDocument` entries are copied and the old
+  /// entry stays, because the default manager's URL keys can have the same
+  /// shape. A `null` id never moves anything.
+  ///
+  /// Until each named manager has run once, the default manager's view
+  /// (`getAllKeys(managerId: null)`) can still list that manager's old
+  /// entries, as 1.0.4 did.
+  Future<Map<String, dynamic>> _readUpgraded(String? managerId) async {
     final data = await _read();
-    final upgrades = <String, String>{}; // old key -> new key
-    for (final namespace in OidcStoreNamespace.values) {
-      if (namespace == OidcStoreNamespace.discoveryDocument) {
-        continue;
-      }
-      final prefix = '${namespace.value}/';
-      for (final oldKey in data.keys) {
-        if (!oldKey.startsWith(prefix) || data[oldKey] is! String) {
-          continue;
-        }
-        final rest = oldKey.substring(prefix.length);
-        if (rest.startsWith('$_managedMarker/')) {
-          continue; // already the current layout
-        }
-        final split = rest.lastIndexOf('/');
-        if (split <= 0 || split == rest.length - 1) {
-          continue; // a default entry, or not an old named entry
-        }
-        upgrades[oldKey] = _getFullKey(
-          namespace,
-          rest.substring(split + 1),
-          rest.substring(0, split),
-        );
-      }
-    }
-    if (upgrades.isEmpty) {
+    // An id of `@` would make the old prefix the current managed prefix.
+    if (managerId == null || managerId == _managedMarker) {
       return data;
     }
-    for (final entry in upgrades.entries) {
-      final value = data.remove(entry.key);
-      data.putIfAbsent(entry.value, () => value);
+    final upgrades = <String, String>{}; // old key -> new key
+    for (final namespace in OidcStoreNamespace.values) {
+      final oldPrefix = '${namespace.value}/$managerId/';
+      final newPrefix = _getPrefix(namespace, managerId);
+      for (final oldKey in data.keys) {
+        if (oldKey.startsWith(oldPrefix) && data[oldKey] is String) {
+          upgrades[oldKey] = '$newPrefix${oldKey.substring(oldPrefix.length)}';
+        }
+      }
     }
-    await _tryPersistUpgrade(data);
+    var changed = false;
+    for (final entry in upgrades.entries) {
+      final isDiscovery = entry.key.startsWith(
+        '${OidcStoreNamespace.discoveryDocument.value}/',
+      );
+      final value = isDiscovery ? data[entry.key] : data.remove(entry.key);
+      if (!isDiscovery) {
+        changed = true;
+      }
+      if (!data.containsKey(entry.value)) {
+        data[entry.value] = value;
+        changed = true;
+      }
+    }
+    if (changed) {
+      await _tryPersistUpgrade(data);
+    }
     return data;
   }
 
@@ -175,26 +178,6 @@ class FileOidcStore implements OidcStore {
     }
   }
 
-  /// Copies `discoveryDocument/<managerId>/<url>` to the current layout.
-  /// The old entry is kept: the default manager may own it.
-  bool _copyLegacyDiscoveryEntry(
-    Map<String, dynamic> data,
-    OidcStoreNamespace namespace,
-    String key,
-    String managerId,
-  ) {
-    if (namespace != OidcStoreNamespace.discoveryDocument) {
-      return false;
-    }
-    final newKey = _getFullKey(namespace, key, managerId);
-    final oldValue = data['${namespace.value}/$managerId/$key'];
-    if (data.containsKey(newKey) || oldValue is! String) {
-      return false;
-    }
-    data[newKey] = oldValue;
-    return true;
-  }
-
   @override
   Future<void> init() async {}
 
@@ -203,7 +186,7 @@ class FileOidcStore implements OidcStore {
     OidcStoreNamespace namespace, {
     String? managerId,
   }) async {
-    final data = await _readUpgraded();
+    final data = await _readUpgraded(managerId);
     final prefix = _getPrefix(namespace, managerId);
     final managedPrefix = '${namespace.value}/$_managedMarker/';
     return data.keys
@@ -223,16 +206,7 @@ class FileOidcStore implements OidcStore {
     required Set<String> keys,
     String? managerId,
   }) async {
-    final data = await _readUpgraded();
-    if (managerId != null) {
-      var copied = false;
-      for (final key in keys) {
-        copied |= _copyLegacyDiscoveryEntry(data, namespace, key, managerId);
-      }
-      if (copied) {
-        await _tryPersistUpgrade(data);
-      }
-    }
+    final data = await _readUpgraded(managerId);
     final result = <String, String>{};
     for (final key in keys) {
       final fullKey = _getFullKey(namespace, key, managerId);
@@ -250,7 +224,7 @@ class FileOidcStore implements OidcStore {
     required Map<String, String> values,
     String? managerId,
   }) async {
-    final data = await _readUpgraded();
+    final data = await _readUpgraded(managerId);
     for (final entry in values.entries) {
       final fullKey = _getFullKey(namespace, entry.key, managerId);
       data[fullKey] = entry.value;
@@ -264,7 +238,7 @@ class FileOidcStore implements OidcStore {
     required Set<String> keys,
     String? managerId,
   }) async {
-    final data = await _readUpgraded();
+    final data = await _readUpgraded(managerId);
     for (final key in keys) {
       final fullKey = _getFullKey(namespace, key, managerId);
       data.remove(fullKey);
