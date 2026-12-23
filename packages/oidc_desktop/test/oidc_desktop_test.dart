@@ -279,6 +279,55 @@ void main() {
       });
     });
 
+    for (final c in [
+      (host: '::1', blocker: InternetAddress.loopbackIPv6, shown: '[::1]:'),
+      (
+        host: '127.0.0.2',
+        blocker: InternetAddress('127.0.0.2'),
+        shown: '127.0.0.2:',
+      ),
+    ]) {
+      test(
+        'a bind failure for ${c.host} names that host, not 127.0.0.1',
+        () async {
+          final ServerSocket blocker;
+          try {
+            blocker = await ServerSocket.bind(c.blocker, 0, v6Only: true);
+          } on SocketException {
+            markTestSkipped('${c.host} is not assignable on this machine');
+            return;
+          }
+          addTearDown(blocker.close);
+          final oidc = MockDesktopImpl(launchUrl: (uri) async => true);
+          final metadata = OidcProviderMetadata.fromJson({
+            'issuer': 'https://op.example.com',
+            'authorization_endpoint': 'https://op.example.com/authorize',
+          });
+          final request = OidcAuthorizeRequest(
+            responseType: const ['code'],
+            clientId: 'client-1',
+            redirectUri: Uri(scheme: 'http', host: c.host, port: blocker.port),
+            scope: const ['openid'],
+          );
+          await expectLater(
+            oidc.getAuthorizationResponse(
+              metadata,
+              request,
+              const OidcPlatformSpecificOptions(),
+              const {},
+            ).timeout(const Duration(seconds: 5)),
+            throwsA(
+              isA<OidcException>().having(
+                (e) => e.message,
+                'message',
+                allOf(contains(c.shown), isNot(contains('127.0.0.1'))),
+              ),
+            ),
+          );
+        },
+      );
+    }
+
     test(
       'getAuthorizationResponse throws an OidcException instead of hanging '
       'when the fixed loopback port is already in use',

@@ -192,6 +192,41 @@ void main() {
     );
 
     test(
+      'a bind failure surfaces as one error and leaves no unhandled async '
+      'error behind',
+      () async {
+        final taken = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => taken.close(force: true));
+        final manager = buildLazyManager();
+
+        final unhandled = <Object>[];
+        await runZonedGuarded(() async {
+          await expectLater(
+            manager.startListenerAndGetUri(
+              originalRedirectUri: Uri(
+                scheme: 'http',
+                host: '127.0.0.1',
+                port: taken.port,
+                path: '/callback',
+              ),
+              redirectUriKey: 'redirect_uri',
+              endpoint: Uri.parse('https://op.example.com/authorize'),
+              requestParameters: const {},
+              logRequestDesc: 'authorization',
+              actualRedirectUriCompleter: Completer<Uri>(),
+              printFunction: (_) async {},
+            ),
+            throwsA(isA<SocketException>()),
+          );
+          // Let any stray async error from the listener future surface.
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }, (e, _) => unhandled.add(e));
+
+        expect(unhandled, isEmpty);
+      },
+    );
+
+    test(
       'throws a timeout OidcException when an abandoned flow never delivers a '
       'redirect within flowTimeoutSeconds',
       () async {
