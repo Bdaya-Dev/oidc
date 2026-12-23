@@ -202,7 +202,7 @@ class OidcTokenRequest extends JsonBasedRequest {
        username = null,
        password = null;
 
-  /// The `grant_type` parameter (RFC 6749, section 4.1.3).
+  /// The `grant_type` parameter.
   ///
   /// Identifies the grant being presented, for example one of the values in
   /// [OidcConstants_GrantType].
@@ -240,7 +240,7 @@ class OidcTokenRequest extends JsonBasedRequest {
   String? password;
 
   /// The `assertion` parameter, carrying the SAML assertion for the SAML 2.0
-  /// bearer grant (RFC 7522).
+  /// bearer grant (RFC 7522) or the JWT for the JWT bearer grant (RFC 7523).
   @JsonKey(name: OidcConstants_AuthParameters.assertion)
   String? assertion;
 

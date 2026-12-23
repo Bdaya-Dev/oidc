@@ -30,8 +30,10 @@ class OidcEndSessionState extends OidcState {
   factory OidcEndSessionState.fromJson(Map<String, dynamic> src) =>
       _$OidcEndSessionStateFromJson(src);
 
-  /// The options the logout was started with, saved so the same options apply
-  /// when the response is handled.
+  /// A serializable subset of the platform options the logout was started with.
+  ///
+  /// On web it holds `webLaunchMode`, which the redirect page reads to decide
+  /// whether to return to the original URI. On other platforms it is empty.
   @JsonKey(name: OidcConstants_Store.options)
   final Map<String, dynamic>? options;
 

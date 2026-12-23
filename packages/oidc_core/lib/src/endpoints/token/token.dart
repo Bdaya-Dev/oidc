@@ -35,7 +35,7 @@ class OidcToken {
 
   /// Creates a token from a token endpoint [response].
   ///
-  /// [sessionState] is stored as the token's `session_state`. [creationTime]
+  /// [sessionState], when non-null, is stored as the token's `session_state`. [creationTime]
   /// defaults to the current UTC time and becomes the reference date of
   /// [expiresIn]. When [overrideExpiresIn] is given it replaces the response's
   /// `expires_in`. Members of the response this class does not model end up in

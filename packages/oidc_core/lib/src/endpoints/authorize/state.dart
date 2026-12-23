@@ -45,8 +45,10 @@ class OidcAuthorizeState extends OidcState {
   @JsonKey(name: OidcConstants_Store.extraTokenParams)
   Map<String, dynamic>? extraTokenParams;
 
-  /// The options the sign-in was started with, saved so the same options apply
-  /// when the response is handled.
+  /// A serializable subset of the platform options the sign-in was started with.
+  ///
+  /// On web it holds `webLaunchMode`, which the redirect page reads to decide
+  /// whether to return to the original URI. On other platforms it is empty.
   @JsonKey(name: OidcConstants_Store.options)
   Map<String, dynamic>? options;
 

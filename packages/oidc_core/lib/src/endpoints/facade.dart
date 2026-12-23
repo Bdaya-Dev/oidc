@@ -1138,8 +1138,10 @@ class OidcEndpoints {
   /// `DPoP` scheme plus a proof, and one `use_dpop_nonce` challenge is retried.
   ///
   /// The response may be JSON or a JWT (`application/jwt`). A JWT is verified
-  /// with [keyStore] and [allowedAlgorithms] when [keyStore] is given. Extra
-  /// request [headers] are added, and [client] sends the requests when given.
+  /// with [keyStore] and [allowedAlgorithms], with `none` removed from the
+  /// allowed algorithms. Without a [keyStore] a JWT response is rejected with an
+  /// [OidcException]. Extra request [headers] are added, and [client] sends the
+  /// requests when given.
   ///
   /// When [followDistributedClaims] is true, aggregated and distributed claims
   /// are resolved and merged into the result. Distributed sources that lack their

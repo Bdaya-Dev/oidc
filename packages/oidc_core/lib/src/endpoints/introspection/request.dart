@@ -30,13 +30,17 @@ class OidcIntrospectionRequest extends JsonBasedRequest {
   @JsonKey(name: OidcConstants_RevocationParameters.tokenTypeHint)
   String? tokenTypeHint;
 
-  /// The `client_id` parameter, sent when the client authenticates with body
-  /// parameters.
+  /// The `client_id` parameter, added to the request body whenever it is
+  /// non-null.
   @JsonKey(name: OidcConstants_AuthParameters.clientId)
   String? clientId;
 
-  /// The `client_secret` parameter, sent when the client authenticates with body
-  /// parameters.
+  /// The `client_secret` parameter, added to the request body whenever it is
+  /// non-null.
+  ///
+  /// Client authentication normally comes from the `credentials` argument of
+  /// [OidcEndpoints.introspect]. If you set this as well and `credentials` authenticate
+  /// with the `Authorization` header, the secret is also sent in the body.
   @JsonKey(name: OidcConstants_AuthParameters.clientSecret)
   String? clientSecret;
 
