@@ -267,6 +267,15 @@ class OidcPluginAuthTabFlowKeysTest {
         val results = start(other)
 
         assertEquals("START_FAILED", code(results.single()))
+        // The registry saves every registered key with the Activity; the
+        // failed launch's key must not be among them.
+        val saved = android.os.Bundle()
+        failing.activityResultRegistry.onSaveInstanceState(saved)
+        val keys = saved.getStringArrayList("KEY_COMPONENT_ACTIVITY_REGISTERED_KEYS").orEmpty()
+        assertTrue(
+            keys.none { it.startsWith("com.bdayadev.oidc.authtab") },
+            "a launch that threw must unregister its key, but the registry holds $keys",
+        )
         // The next launch must not collide with the failed one.
         val next = start(other)
         val nextCode = shadowOf(failing).nextStartedActivityForResult.requestCode
