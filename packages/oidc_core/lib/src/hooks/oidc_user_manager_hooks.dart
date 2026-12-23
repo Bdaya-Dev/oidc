@@ -38,7 +38,7 @@ class OidcTokenHookRequest {
   Map<String, String>? headers;
 
   /// The platform-specific options of the manager settings, or null when the
-  /// call site has none to pass.
+  /// settings have none.
   OidcPlatformSpecificOptions? options;
 
   /// The HTTP client used for the request, or null to use the default.
@@ -70,8 +70,9 @@ class OidcAuthorizationHookRequest {
   /// Values the platform prepared before the flow started, passed unchanged
   /// to the default execution.
   ///
-  /// On web it holds the `webLaunchMode`, the name of the configured
-  /// navigation mode.
+  /// It carries the manager's [OidcInteractiveFlowContext] and, on web in
+  /// popup mode, the popup window opened before the flow so the browser does
+  /// not block it.
   Map<String, dynamic> preparationResult;
 }
 
@@ -139,7 +140,7 @@ class OidcUserManagerHooks {
 
   /// The hook around the interactive authorization step.
   ///
-  /// It runs once the authorization request is built and before the token
+  /// It runs once the authorization request is built and before any token
   /// exchange. The default execution opens the platform's browser flow and
   /// returns the authorization response. A null response means no response
   /// was received, for example because the user closed the browser; the

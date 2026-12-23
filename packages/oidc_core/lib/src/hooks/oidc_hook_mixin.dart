@@ -1,9 +1,9 @@
 /// Marker for a hook that handles requests of type [TRequest] and responses
 /// of type [TResponse].
 ///
-/// Implement [OidcRequestModifierHookMixin], [OidcExecutionHookMixin] and
-/// [OidcResponseModifierHookMixin] to take part in the stages. [OidcHook] and
-/// [OidcHookGroup] are ready-made implementations.
+/// Implement [OidcRequestModifierHookMixin], `OidcExecutionHookMixin` and
+/// [OidcResponseModifierHookMixin] to take part in the stages. `OidcHook` and
+/// `OidcHookGroup` are ready-made implementations.
 mixin OidcHookMixin<TRequest, TResponse> {}
 
 /// A hook stage that can change the request before it is executed.

@@ -4,7 +4,7 @@ import 'oidc_execution_hook_mixin.dart';
 
 /// Runs [defaultExecution] for [request] through [hook].
 ///
-/// When [hook] is null this simply calls [defaultExecution]. Otherwise the
+/// When [hook] is null this calls [defaultExecution]. Otherwise the
 /// stages run in this order, each only if [hook] implements it:
 ///
 /// 1. [OidcRequestModifierHookMixin.modifyRequest] replaces the request.

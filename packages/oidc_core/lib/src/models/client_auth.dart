@@ -70,7 +70,8 @@ class OidcClientAuthentication {
   /// Authenticates with the `client_secret_jwt` method using an assertion you
   /// already built (OpenID Connect Core, section 9; RFC 7523).
   ///
-  /// [clientAssertion] is a JWT signed with an HMAC of the client secret. It is
+  /// [clientAssertion] is a JWT signed with an HMAC algorithm such as HS256,
+  /// using the client secret as the key. It is
   /// sent as `client_assertion` with the `client_assertion_type` for JWT
   /// bearer assertions. The library sends the assertion as given and does not
   /// refresh it, so a server that expires assertions or rejects a replayed
@@ -328,8 +329,9 @@ class OidcClientAuthentication {
   /// The signed JWT sent as `client_assertion` (OpenID Connect Core, section
   /// 9), or null for methods without an assertion.
   ///
-  /// It is also null for the `*Generated` constructors until
-  /// [resolveForRequest] mints one.
+  /// It is always null on objects from the `*Generated` constructors;
+  /// [resolveForRequest] returns a new object that carries the minted
+  /// assertion.
   @JsonKey(name: OidcConstants_AuthParameters.clientAssertion)
   final String? clientAssertion;
 

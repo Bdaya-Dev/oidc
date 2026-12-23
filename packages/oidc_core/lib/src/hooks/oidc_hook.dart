@@ -8,7 +8,7 @@ import 'oidc_hook_base.dart';
 /// execution, and a missing [modifyResponseFunction] passes the response
 /// through. Hooks run in this order: request, execution, response.
 ///
-/// Assign hooks to [OidcUserManagerHooks] and pass them to the manager through
+/// Assign hooks to `OidcUserManagerHooks` and pass them to the manager through
 /// its settings:
 ///
 /// ```dart

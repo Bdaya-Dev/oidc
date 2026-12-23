@@ -14,10 +14,11 @@ abstract interface class OidcPlatformOptionsMarker {}
 
 /// Per-platform options for the interactive browser flows.
 ///
-/// The manager picks the field matching the platform it runs on and hands it
-/// to the platform package: [android] to `oidc_android`, [ios] and [macos] to
-/// `oidc_darwin`, [web] to the web implementation, and [windows] and [linux]
-/// to `oidc_desktop`. Fields for other platforms are ignored.
+/// The manager passes the whole object, and each platform package reads the
+/// field for its platform: `oidc_android` reads [android], `oidc_darwin` reads
+/// [ios] or [macos], `oidc_web` and `oidc_web_core` read [web], and
+/// `oidc_windows` and `oidc_linux` pick [windows] or [linux] and hand it to
+/// `oidc_desktop`. The other fields are ignored.
 @JsonSerializable(explicitToJson: true)
 class OidcPlatformSpecificOptions {
   /// Creates options, with every platform at its defaults.
@@ -494,14 +495,14 @@ class OidcNativeOptionsApple implements OidcPlatformOptionsMarker {
       _$OidcNativeOptionsAppleFromJson(src);
 }
 
-/// Options for the loopback listener flow used on Windows and Linux (and
-/// reused by the `oidc_desktop` package).
+/// Options for the loopback listener flow used on Windows and Linux, which
+/// `oidc_desktop` consumes.
 ///
 /// The app opens the authorization URL in the system browser and receives the
 /// redirect on a local HTTP listener.
 @JsonSerializable()
 class OidcPlatformSpecificOptions_Native {
-  /// Creates desktop options, with the built-in pages and no timeout.
+  /// Creates desktop options, with the built-in success page, empty error responses and no timeout.
   const OidcPlatformSpecificOptions_Native({
     this.successfulPageResponse,
     this.methodMismatchResponse,
