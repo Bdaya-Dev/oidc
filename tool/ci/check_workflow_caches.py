@@ -9,7 +9,9 @@ In every workflow and composite action:
   * no combined actions/cache step: it saves on pull requests too;
   * actions/cache/save only under a condition that requires the main branch;
   * gradle/actions/setup-gradle is read-only off the default branch;
-  * no Flutter SDK cache on Linux, where it is 1.6 GB per channel;
+  * the Flutter SDK is cached only on macOS: elsewhere the 1.6 to 1.8 GB entry
+    restores no faster than the SDK installs;
+  * an AVD snapshot is generated only on the main branch, which can save it;
   * AVD caches are under ~/.android, and the snapshot is checked before a save;
   * a job copies ci-repositories.init.gradle before it first runs Gradle.
 
@@ -47,8 +49,8 @@ def check_steps(label: str, steps: list) -> list[str]:
                 MAIN not in condition or "||" in condition):
             problems.append(f"{where}: save only when {MAIN}")
         if uses.startswith("actions/cache/") and "FLUTTER_SDK_CACHE" in str(options) \
-                and "runner.os != 'Linux'" not in condition:
-            problems.append(f"{where}: the Flutter SDK is not cached on Linux")
+                and "runner.os == 'macOS'" not in condition:
+            problems.append(f"{where}: the Flutter SDK is cached only on macOS")
         if uses.startswith("gradle/actions/setup-gradle@") and \
                 "default_branch" not in str(options.get("cache-read-only", "")):
             problems.append(f"{where}: set cache-read-only off the default branch")
@@ -59,6 +61,10 @@ def check_steps(label: str, steps: list) -> list[str]:
             if uses.startswith("actions/cache/save@") and not snapshot_checked:
                 problems.append(f"{where}: check {SNAPSHOT} exists before saving")
         snapshot_checked = snapshot_checked or SNAPSHOT in script
+        if uses.startswith("reactivecircus/android-emulator-runner@") \
+                and options.get("force-avd-creation") is True \
+                and (MAIN not in condition or "||" in condition):
+            problems.append(f"{where}: make a snapshot only where it is saved, {MAIN}")
         if INIT_SCRIPT in script:
             configured = True
             if f"$GITHUB_WORKSPACE/tool/ci/gradle/{INIT_SCRIPT}" not in script:

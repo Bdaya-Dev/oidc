@@ -86,12 +86,13 @@ runs:
     # Skipped on the self-hosted Mac: its runner keeps the SDK in a
     # persistent tool cache, which flutter-action reuses without
     # downloading, so restoring a ~2GB archive over it each job is waste.
-    # Not on Linux: the entry is 1.6 GB per channel, and with the macOS and
-    # Windows ones it pushed the repository past GitHub's 10 GB, which evicted
-    # the Gradle dependencies and sent jobs to Maven Central.
+    # Only on macOS. The Linux and Windows entries were 1.6 to 1.8 GB each and
+    # restored no faster than the SDK installs, and together they pushed the
+    # repository past GitHub's 10 GB, which evicted the Gradle dependencies and
+    # sent jobs to Maven Central.
     - name: Restore Flutter SDK cache
       id: flutter_sdk_cache
-      if: ${{ runner.environment != 'self-hosted' && runner.os != 'Linux' }}
+      if: ${{ runner.environment != 'self-hosted' && runner.os == 'macOS' }}
       uses: actions/cache/restore@v6
       with:
         path: ${{ env.FLUTTER_SDK_CACHE_PATH }}
@@ -147,7 +148,7 @@ runs:
     # restore and actions/cache/save are plain `main`-only actions with no
     # `post:` step).
     - name: Save Flutter SDK cache
-      if: ${{ runner.environment != 'self-hosted' && runner.os != 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.flutter_sdk_cache.outputs.cache-hit != 'true' }}
+      if: ${{ runner.environment != 'self-hosted' && runner.os == 'macOS' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.flutter_sdk_cache.outputs.cache-hit != 'true' }}
       uses: actions/cache/save@v6
       with:
         path: ${{ env.FLUTTER_SDK_CACHE_PATH }}

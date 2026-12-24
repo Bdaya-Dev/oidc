@@ -1545,8 +1545,13 @@ jobs:
           # include arch + target to avoid reusing old 32-bit / browserless images
           key: avd-emulator${{ env.EMULATOR_REVISION }}-${{ matrix.api-level }}-${{ matrix.arch }}-${{ matrix.target }}-r${{ matrix.ram }}-d${{ matrix.disk }}-novulkan
 
+      # Only where the result is saved: the API 33 basic leg on main. Elsewhere
+      # a snapshot would be thrown away, and stopping the emulator to write one
+      # can hang. The tests' emulator step creates the AVD itself when there is
+      # none. API 35 is not cached: its AVD is twice the size and does not fit.
       - name: create AVD and generate snapshot for caching
-        if: steps.avd-cache.outputs.cache-hit != 'true'
+        id: avd-create
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'basic' && matrix.api-level == 33 && steps.avd-cache.outputs.cache-hit != 'true' }}
         # Boot has its own 15-minute timeout (emulator-boot-timeout); this
         # bounds the step around it.
         timeout-minutes: 20
@@ -1566,7 +1571,7 @@ jobs:
       # A snapshot that was not written would be saved as a cache hit that
       # boots cold on every later run.
       - name: Check the AVD snapshot
-        if: steps.avd-cache.outputs.cache-hit != 'true'
+        if: steps.avd-create.outcome == 'success'
         run: |
           snapshot="$HOME/.android/avd/test.avd/snapshots/default_boot"
           if [ ! -d "$snapshot" ]; then
@@ -1575,7 +1580,7 @@ jobs:
           fi
           du -sh "$HOME/.android/avd"
       - name: Save AVD cache
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'basic' && steps.emulator-check.outputs.pinned == 'true' && steps.avd-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.avd-create.outcome == 'success' && steps.emulator-check.outputs.pinned == 'true' }}
         uses: actions/cache/save@v6
         with:
           path: |
