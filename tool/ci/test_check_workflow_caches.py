@@ -44,11 +44,17 @@ class Rules(unittest.TestCase):
 
     def test_gradle_before_the_ci_init_script_fails(self):
         build = {"run": "flutter build apk --config-only"}
-        install = {"run": "cp tool/ci/gradle/ci-repositories.init.gradle ~/.gradle/init.d/"}
+        install = {"run": 'cp "$GITHUB_WORKSPACE/tool/ci/gradle/ci-repositories.init.gradle" ~/.gradle/init.d/'}
         self.assertTrue(problems(build))
         self.assertTrue(problems(build, install))
         self.assertTrue(problems({"run": "./gradlew test"}))
         self.assertEqual(problems(install, build), [])
+
+    # A job with a working-directory would look for the file under it.
+    def test_the_init_script_copied_by_a_relative_path_fails(self):
+        self.assertTrue(problems(
+            {"run": "cp tool/ci/gradle/ci-repositories.init.gradle ~/.gradle/init.d/"}))
+
 
     def test_a_flutter_sdk_cache_on_linux_fails(self):
         step = {"uses": "actions/cache/restore@v6",
