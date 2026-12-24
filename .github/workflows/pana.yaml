@@ -30,6 +30,9 @@ jobs:
   build:
     defaults:
       run:
+        # Without a shell, a job-level defaults.run falls back to `bash -e {0}`
+        # (no pipefail).
+        shell: bash
         working-directory: ${{inputs.working_directory}}
 
     runs-on: ${{inputs.runs_on}}
