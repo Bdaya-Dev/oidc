@@ -56,6 +56,24 @@ class Rules(unittest.TestCase):
             {"run": "cp tool/ci/gradle/ci-repositories.init.gradle ~/.gradle/init.d/"}))
 
 
+    # android-emulator-runner exports ANDROID_AVD_HOME=$HOME/.android/avd,
+    # whatever the job set before.
+    def test_an_avd_cache_outside_the_home_directory_fails(self):
+        step = {"uses": "actions/cache/restore@v6",
+                "with": {"key": "avd-33", "path": "/mnt/.android/avd/*\n/mnt/.android/adb*"}}
+        self.assertTrue(problems(step))
+        step["with"]["path"] = "~/.android/avd/*\n~/.android/adb*"
+        self.assertEqual(problems(step), [])
+
+    def test_an_avd_save_without_a_check_of_the_snapshot_fails(self):
+        save = {"uses": "actions/cache/save@v6", "if": MAIN,
+                "with": {"key": "avd-33", "path": "~/.android/avd/*"}}
+        check = {"run": 'test -d "$HOME/.android/avd/test.avd/snapshots/default_boot"'}
+        self.assertTrue(problems(save))
+        self.assertTrue(problems(save, check))
+        self.assertEqual(problems(check, save), [])
+
+
     def test_a_flutter_sdk_cache_on_linux_fails(self):
         step = {"uses": "actions/cache/restore@v6",
                 "with": {"path": "${{ env.FLUTTER_SDK_CACHE_PATH }}"}}
