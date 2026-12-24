@@ -199,6 +199,34 @@ Settings that control the behavior of the instance.
     !!! Warning "Keep it generous"
         A timeout only stops the manager waiting; the server may still have processed the request. If a refresh-token request times out after the server already rotated the refresh token, the manager keeps the old one, the next refresh fails with `invalid_grant`, and the user has to sign in again. Use tens of seconds, not a few.
 
+- `OidcHttpRetrySettings? httpRetry`: sends the discovery and JWKS fetches again when they fail before a response arrives. The default is `null`, which sends every request once.
+
+    Only those two requests are retried. Both are `GET`s, which are safe to repeat (RFC 9110, section 9.2.2). The token request, revocation and every other `POST` are sent once. So is every other `GET`, UserInfo included.
+
+    A request is retried after a timeout from `httpTimeout`, a `TimeoutException`, a `SocketException`, or a package:http `ClientException` (how `IOClient` and the browser client report a failed connection). An HTTP response is never retried, whatever its status, 5xx included, because the provider was reached and answered. A TLS handshake failure and an aborted request are not retried either.
+
+    ```dart
+    OidcUserManagerSettings(
+      redirectUri: redirectUri,
+      httpTimeout: const Duration(seconds: 20),
+      httpRetry: const OidcHttpRetrySettings(),
+    )
+    ```
+
+    `OidcHttpRetrySettings` has four fields:
+
+    - `maxAttempts`: how many times one request is sent, the first time included. The default is 2, a single retry.
+    - `initialDelay`: the wait before the second attempt. Each later wait doubles. The default is 500 ms.
+    - `maxDelay`: the longest wait between two attempts. The default is 5 s.
+    - `jitter`: when `true` (the default), each wait is a random length between half of the computed delay and all of it, so many installs that lost the provider at the same moment don't all come back at once.
+
+    When the last attempt fails, its error is thrown unchanged, so `init()` fails with the same cause it would have without a retry.
+
+    !!! Note "Set httpTimeout too"
+        Each attempt gets its own `httpTimeout`. Without a timeout, a request that stalls never ends, so it is never retried; only failed connections are. The longest one fetch can take is `maxAttempts` times `httpTimeout`, plus the waits in between. Retries also delay the fallbacks that run after a failed fetch: a cached discovery document, and a stored JWKS within `jwksCacheMaxAge`.
+
+    With your own [httpClient](#httpclient), every attempt goes through it. Without one, each attempt uses a new client and so a new connection, which is what gets past a connection that stalled.
+
 - `OidcSessionManagementSettings sessionManagementSettings`: contains settings for the session management spec:
     - `bool enabled`: (default false) whether to enable checking the session.
     - `Duration interval`: (default 5 seconds) how often to check the current user session.
