@@ -18,9 +18,11 @@ check fails when:
 * the title has a listed type other than docs and the PR changes only files
   of published packages that don't ship to users (test/, example/, tool/,
   ...);
-* the PR changes files that ship, a commit of it is breaking and the title
-  has no `!`. The blank body drops the commit's footers, so the major version
-  bump would be lost. A PR that ships nothing breaks nothing for users.
+* the PR changes files that ship, the title has no `!`, and a commit of it is
+  breaking and either has a listed type or itself changes files that ship. The
+  blank body drops the commit's footers, so the major version bump would be
+  lost. A PR that ships nothing breaks nothing for users. `!` is the only
+  breaking marker looked for in the title.
 
 Merge commits are not checked. CI passes origin/<base branch> as <base-ref>,
 freshly fetched: the base SHA of the event can lag behind it, and a branch
@@ -205,15 +207,25 @@ def touches_shipping(touched: dict[str, list[str]]) -> bool:
 
 
 def hidden_breaking_commits(
-    title: str, commits: list[tuple[str, str]], files: list[str], package_dirs: list[str]
-) -> list[tuple[str, str]]:
-    """The breaking commits that the squash would lose, as (sha, message).
+    title: str, commits: list[Commit], files: list[str], package_dirs: list[str]
+) -> list[Commit]:
+    """The breaking commits that the squash would lose.
 
     None when the title has `!`, or when the PR changes nothing that ships.
+    A breaking commit counts when melos lists its type, because the `!` may
+    announce a break made by another commit, or when its own files ship.
     """
     if title_has_bang(title) or not touches_shipping(packages_touched(files, package_dirs)):
         return []
-    return [(sha, message) for sha, message in commits if is_breaking(message)]
+    result = []
+    for commit in commits:
+        if not is_breaking(commit.message):
+            continue
+        parsed = parse_header(commit.message)
+        listed = parsed is not None and parsed[0] in LISTED_TYPES
+        if listed or touches_shipping(packages_touched(commit.files, package_dirs)):
+            result.append(commit)
+    return result
 
 
 def check_commit(commit: Commit, package_dirs: list[str]) -> Problem | None:
@@ -275,10 +287,17 @@ def git(*args: str) -> str:
     ).stdout
 
 
-def load_commits(base: str, head: str) -> list[tuple[str, str]]:
-    """(sha, message) of the commits in head and not in base, oldest first."""
+def load_commits(base: str, head: str) -> list[Commit]:
+    """The commits in head and not in base, oldest first."""
     shas = git("rev-list", "--no-merges", "--reverse", head, f"^{base}").split()
-    return [(sha, git("log", "-1", "--format=%B", sha).strip()) for sha in shas]
+    commits = []
+    for sha in shas:
+        message = git("log", "-1", "--format=%B", sha).strip()
+        # -z: without it git quotes names with non-ASCII bytes, quotes or
+        # tabs, and the quoted form never matches a package folder.
+        files = git("diff-tree", "-z", "--no-commit-id", "--name-only", "-r", sha).split("\0")
+        commits.append(Commit(sha, message, [f for f in files if f]))
+    return commits
 
 
 def changed_files(base: str, head: str) -> list[str]:
@@ -344,7 +363,7 @@ def main(argv: list[str]) -> int:
     breaking = hidden_breaking_commits(title, commits, pr_files, package_dirs)
     if breaking:
         failed = True
-        listed = ", ".join(f'{sha[:10]} "{message.splitlines()[0]}"' for sha, message in breaking)
+        listed = ", ".join(f'{c.sha[:10]} "{c.message.splitlines()[0]}"' for c in breaking)
         print(annotation(
             "error",
             "PR title hides a breaking change",

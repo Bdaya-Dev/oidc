@@ -16,8 +16,8 @@ jobs:
   # feat/fix/perf/refactor/revert/docs subject that touches a package
   # folder. The merge queue squashes a PR into its title with a blank body, so
   # this fails a title that would put CI, test or example-only work into a
-  # CHANGELOG, or that has no `!` although a commit is breaking and the PR
-  # changes files that ship. See CONTRIBUTING.md, "Commits and changelogs".
+  # CHANGELOG, or that lacks a `!` the PR's breaking commits call for. See
+  # CONTRIBUTING.md, "Commits and changelogs".
   changelog-commits:
     name: Commit types match what ships
     # The merge queue (merge_group) carries no PR SHAs or title; the title was already checked on the PR.

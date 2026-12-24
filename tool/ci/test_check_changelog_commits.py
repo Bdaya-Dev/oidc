@@ -144,11 +144,24 @@ class SharedShippingRuleTest(unittest.TestCase):
         )
         bang_rule = ccc.hidden_breaking_commits(
             "fix(oidc_core): x",
-            [("0" * 40, "feat!: x")],
+            [ccc.Commit("0" * 40, "ci!: x", ["packages/oidc_core/lib/a.dart"])],
             ["packages/oidc_core/lib/a.dart"],
             PACKAGES,
         )
         return title_rule is not None, bool(bang_rule)
+
+    def test_commit_own_files_are_classified_by_the_same_function(self):
+        files = ["packages/oidc_core/test/a_test.dart"]
+        commits = [ccc.Commit("0" * 40, "ci!: x", files)]
+        lib = ["packages/oidc_core/lib/a.dart"]
+
+        def ships_the_pr_only(touched):
+            return touched == {"packages/oidc_core": ["lib/a.dart"]}
+
+        with mock.patch.object(ccc, "touches_shipping", side_effect=ships_the_pr_only):
+            self.assertEqual(ccc.hidden_breaking_commits("fix: x", commits, lib, PACKAGES), [])
+        with mock.patch.object(ccc, "touches_shipping", return_value=True):
+            self.assertEqual(ccc.hidden_breaking_commits("fix: x", commits, lib, PACKAGES), commits)
 
     def test_changing_the_one_function_changes_both_rules(self):
         with mock.patch.object(ccc, "touches_shipping", return_value=True):
@@ -256,15 +269,99 @@ class EndToEndTest(RepoTestCase):
         result = self.run_script("--title", "test(oidc_core): drop a helper")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_bang_follows_the_pr_diff_not_the_breaking_commit(self):
+    def test_non_shipping_breaking_commit_needs_no_bang(self):
+        # Without the squash, melos would give this commit's `!` to no package.
         self.git("checkout", "-q", "-b", "topic")
         self.write("packages/oidc_core/test/helper.dart", "void a() {}\n")
-        self.commit("chore(oidc_core)!: drop a test helper")
+        self.commit("test(oidc_core)!: drop a test helper")
         self.write("packages/oidc_core/lib/a.dart", "void a() {}\n")
         self.commit("fix(oidc_core): a real fix")
         result = self.run_script("--title", "fix(oidc_core): a real fix")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_breaking_workflow_commit_needs_no_bang(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/lib/a.dart", "void a() {}\n")
+        self.commit("fix(oidc_core): a real fix")
+        self.write(".github/workflows/a.yaml", "on: push\n")
+        self.commit("ci!: rename a required check")
+        result = self.run_script("--title", "fix(oidc_core): a real fix")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def two_commits(self, first, first_paths, second, second_path):
+        self.git("checkout", "-q", "-b", "topic")
+        for path in first_paths:
+            self.write(path, "a\n")
+        self.commit(first)
+        self.write(second_path, "b\n")
+        self.commit(second)
+
+    def assert_needs_bang(self, title):
+        result = self.run_script("--title", title)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("::error title=PR title hides a breaking change", result.stdout)
+
+    def test_listed_type_bang_counts_wherever_its_files_are(self):
+        # The `!` sits on the announcement and the break is in an unmarked commit.
+        self.two_commits(
+            "feat(oidc_core)!: announce",
+            ["docs/migration/v2.md", "packages/oidc_core/test/a_test.dart"],
+            "refactor(oidc_core): remove an api",
+            "packages/oidc_core/lib/a.dart",
+        )
+        self.assert_needs_bang("refactor(oidc_core): remove an api")
+
+    def test_unlisted_type_bang_on_shipping_files_counts(self):
+        self.two_commits(
+            "ci!: drop an api",
+            ["packages/oidc_core/lib/a.dart"],
+            "test(oidc_core): cover it",
+            "packages/oidc_core/test/a_test.dart",
+        )
+        self.assert_needs_bang("fix(oidc_core): drop an api")
+
+    def test_listed_type_bang_on_a_workflow_is_taken_as_a_user_facing_break(self):
+        self.two_commits(
+            "feat(ci)!: rename a required check",
+            [".github/workflows/a.yaml"],
+            "fix(oidc_core): a real fix",
+            "packages/oidc_core/lib/a.dart",
+        )
+        self.assert_needs_bang("fix(oidc_core): a real fix")
+
+    def test_unlisted_type_bang_on_non_shipping_files_is_ignored(self):
+        # A deliberate trade-off: a break hidden under an unlisted type is missed.
+        self.two_commits(
+            "chore(oidc)!: rework the tests",
+            ["packages/oidc_core/test/a_test.dart"],
+            "refactor(oidc_core): change something",
+            "packages/oidc_core/lib/a.dart",
+        )
+        result = self.run_script("--title", "refactor(oidc_core): change something")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_reverted_breaking_change_needs_no_bang(self):
+        # The PR ships nothing in the end, so a `!` title would fail too.
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/lib/a.dart", "void a() {}\n")
+        self.commit("feat(oidc_core)!: add an api")
+        self.git("rm", "-q", "packages/oidc_core/lib/a.dart")
+        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
+        self.commit("test(oidc_core): keep only the test")
+        result = self.run_script("--title", "test(oidc_core): cover a case")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_title_ignores_files_added_to_main_since_the_branch_started(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
+        self.commit("test(oidc_core): cover a case")
+        self.git("checkout", "-q", "main")
+        self.write("packages/oidc_core/lib/m.dart", "void m() {}\n")
+        self.commit("fix(oidc_core): on main")
+        self.git("checkout", "-q", "topic")
+        result = self.run_script("--title", "fix(oidc_core): cover a case")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error title=PR title would reach a CHANGELOG", result.stdout)
 
     def test_commit_subjects_are_not_checked(self):
         self.git("checkout", "-q", "-b", "topic")
