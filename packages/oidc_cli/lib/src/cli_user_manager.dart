@@ -133,8 +133,32 @@ class CliUserManager extends OidcUserManagerBase {
     return options.linux.flowTimeoutSeconds;
   }
 
+  /// Runs [getAuthorizationRedirect] and parses the redirect without a key
+  /// store, so a JARM response is refused here.
+  ///
+  /// Not used by sign-in: the manager calls [getAuthorizationRedirect], which
+  /// hands it the raw redirect so it can verify a JARM response. A subclass
+  /// that overrides this method to customise sign-in must override
+  /// [getAuthorizationRedirect] instead; an override of this method is no
+  /// longer called.
   @override
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async {
+    final redirect = await getAuthorizationRedirect(
+      metadata,
+      request,
+      options,
+      preparationResult,
+    );
+    return redirect?.resolve();
+  }
+
+  @override
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
     OidcProviderMetadata metadata,
     OidcAuthorizeRequest request,
     OidcPlatformSpecificOptions options,
@@ -188,8 +212,8 @@ class CliUserManager extends OidcUserManagerBase {
     if (responseUri == null) {
       return null;
     }
-    return OidcEndpoints.parseAuthorizeResponse(
-      responseUri: responseUri,
+    return OidcAuthorizeRedirect.uri(
+      responseUri,
       overrides: {
         OidcConstants_AuthParameters.redirectUri:
             (await redirectUriCompleter.future).toString(),
