@@ -1156,11 +1156,14 @@ jobs:
 
       - name: Configure Android AVD home
         run: |
-          # GitHub hosted runners have more free space under /mnt than $HOME.
-          # This prevents "Not enough space to create userdata partition" errors.
+          # android-emulator-runner exports ANDROID_AVD_HOME=$HOME/.android/avd
+          # when it first runs, so the AVD lives there whatever is set here.
+          # The same value from the start keeps the cache paths and the steps
+          # before the action in agreement.
           echo "ANDROID_SDK_HOME=/mnt/.android" >> $GITHUB_ENV
-          echo "ANDROID_AVD_HOME=/mnt/.android/avd" >> $GITHUB_ENV
-          sudo mkdir -p /mnt/.android/avd
+          echo "ANDROID_AVD_HOME=$HOME/.android/avd" >> $GITHUB_ENV
+          mkdir -p "$HOME/.android/avd"
+          sudo mkdir -p /mnt/.android
           sudo chown -R "$USER":"$USER" /mnt/.android
 
       # gradle/actions/setup-gradle's own `cache-read-only` default is
@@ -1537,10 +1540,10 @@ jobs:
         id: avd-cache
         with:
           path: |
-            /mnt/.android/avd/*
-            /mnt/.android/adb*
+            ~/.android/avd/*
+            ~/.android/adb*
           # include arch + target to avoid reusing old 32-bit / browserless images
-          key: avd-${{ matrix.api-level }}-${{ matrix.arch }}-${{ matrix.target }}-r${{ matrix.ram }}-d${{ matrix.disk }}-novulkan
+          key: avd-emulator${{ env.EMULATOR_REVISION }}-${{ matrix.api-level }}-${{ matrix.arch }}-${{ matrix.target }}-r${{ matrix.ram }}-d${{ matrix.disk }}-novulkan
 
       - name: create AVD and generate snapshot for caching
         if: steps.avd-cache.outputs.cache-hit != 'true'
@@ -1560,13 +1563,24 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           script: echo "Generated AVD snapshot for caching."
+      # A snapshot that was not written would be saved as a cache hit that
+      # boots cold on every later run.
+      - name: Check the AVD snapshot
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        run: |
+          snapshot="$HOME/.android/avd/test.avd/snapshots/default_boot"
+          if [ ! -d "$snapshot" ]; then
+            echo "::error::no snapshot at $snapshot"
+            exit 1
+          fi
+          du -sh "$HOME/.android/avd"
       - name: Save AVD cache
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'basic' && steps.avd-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'basic' && steps.emulator-check.outputs.pinned == 'true' && steps.avd-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: |
-            /mnt/.android/avd/*
-            /mnt/.android/adb*
+            ~/.android/avd/*
+            ~/.android/adb*
           key: ${{ steps.avd-cache.outputs.cache-primary-key }}
       - name: Run flutter precache
         run: flutter precache -v

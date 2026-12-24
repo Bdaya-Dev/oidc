@@ -10,6 +10,7 @@ In every workflow and composite action:
   * actions/cache/save only under a condition that requires the main branch;
   * gradle/actions/setup-gradle is read-only off the default branch;
   * no Flutter SDK cache on Linux, where it is 1.6 GB per channel;
+  * AVD caches are under ~/.android, and the snapshot is checked before a save;
   * a job copies ci-repositories.init.gradle before it first runs Gradle.
 
 Exit status: 0 nothing flagged, 1 something flagged.
@@ -25,12 +26,14 @@ import yaml
 
 MAIN = "github.ref == 'refs/heads/main'"
 INIT_SCRIPT = "ci-repositories.init.gradle"
+SNAPSHOT = ".android/avd/test.avd/snapshots/default_boot"
 RUNS_GRADLE = re.compile(r"gradlew|flutter build (apk|appbundle)")
 
 
 def check_steps(label: str, steps: list) -> list[str]:
     problems = []
     configured = False
+    snapshot_checked = False
     for index, step in enumerate(steps):
         where = f"{label}, step {step.get('name', index)!r}"
         uses = str(step.get("uses", ""))
@@ -49,6 +52,13 @@ def check_steps(label: str, steps: list) -> list[str]:
         if uses.startswith("gradle/actions/setup-gradle@") and \
                 "default_branch" not in str(options.get("cache-read-only", "")):
             problems.append(f"{where}: set cache-read-only off the default branch")
+        if uses.startswith("actions/cache/") and "avd" in str(options):
+            paths = str(options.get("path", "")).split()
+            if not all(path.startswith("~/.android/") for path in paths):
+                problems.append(f"{where}: the emulator keeps AVDs under ~/.android")
+            if uses.startswith("actions/cache/save@") and not snapshot_checked:
+                problems.append(f"{where}: check {SNAPSHOT} exists before saving")
+        snapshot_checked = snapshot_checked or SNAPSHOT in script
         if INIT_SCRIPT in script:
             configured = True
             if f"$GITHUB_WORKSPACE/tool/ci/gradle/{INIT_SCRIPT}" not in script:
