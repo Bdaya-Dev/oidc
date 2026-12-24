@@ -77,43 +77,40 @@ void main() {
       });
     }
 
-    test(
-      'getAuthorizationResponse throws a timeout OidcException when no '
-      'redirect arrives within flowTimeoutSeconds',
-      () async {
-        final oidc = MockDesktopImpl(
-          flowTimeoutSeconds: 1,
-          // Bypass url_launcher so no real browser opens.
-          launchUrl: (uri) async => true,
-        );
-        final metadata = OidcProviderMetadata.fromJson({
-          'issuer': 'https://op.example.com',
-          'authorization_endpoint': 'https://op.example.com/authorize',
-        });
-        final request = OidcAuthorizeRequest(
-          responseType: const ['code'],
-          clientId: 'client-1',
-          // Loopback redirect on an ephemeral port (0 => any free port).
-          redirectUri: Uri(scheme: 'http', host: '127.0.0.1', port: 0),
-          scope: const ['openid'],
-        );
+    test('getAuthorizationResponse throws a timeout OidcException when no '
+        'redirect arrives within flowTimeoutSeconds', () async {
+      final oidc = MockDesktopImpl(
+        flowTimeoutSeconds: 1,
+        // Bypass url_launcher so no real browser opens.
+        launchUrl: (uri) async => true,
+      );
+      final metadata = OidcProviderMetadata.fromJson({
+        'issuer': 'https://op.example.com',
+        'authorization_endpoint': 'https://op.example.com/authorize',
+      });
+      final request = OidcAuthorizeRequest(
+        responseType: const ['code'],
+        clientId: 'client-1',
+        // Loopback redirect on an ephemeral port (0 => any free port).
+        redirectUri: Uri(scheme: 'http', host: '127.0.0.1', port: 0),
+        scope: const ['openid'],
+      );
 
-        await expectLater(
-          oidc.getAuthorizationResponse(
-            metadata,
-            request,
-            const OidcPlatformSpecificOptions(),
-            const {},
-          ),
-          throwsA(
-            isA<OidcFlowTimeoutException>()
-                .having((e) => e.message, 'message', contains('timed out'))
-                .having((e) => e.timeout, 'timeout', const Duration(seconds: 1))
-                .having((e) => e.code, 'code', 'flow_timeout'),
-          ),
-        );
-      },
-    );
+      await expectLater(
+        oidc.getAuthorizationResponse(
+          metadata,
+          request,
+          const OidcPlatformSpecificOptions(),
+          const {},
+        ),
+        throwsA(
+          isA<OidcFlowTimeoutException>()
+              .having((e) => e.message, 'message', contains('timed out'))
+              .having((e) => e.timeout, 'timeout', const Duration(seconds: 1))
+              .having((e) => e.code, 'code', 'flow_timeout'),
+        ),
+      );
+    });
 
     group('interactive flow ownership', () {
       final metadata = OidcProviderMetadata.fromJson({
@@ -189,11 +186,11 @@ void main() {
       }
 
       MockDesktopImpl recording(List<Uri> launched) => MockDesktopImpl(
-            launchUrl: (uri) async {
-              launched.add(uri);
-              return true;
-            },
-          );
+        launchUrl: (uri) async {
+          launched.add(uri);
+          return true;
+        },
+      );
 
       test(
         'a retry from the same manager replaces its abandoned flow',
@@ -209,8 +206,7 @@ void main() {
         },
       );
 
-      test(
-          'on port 0 a retry from the same manager replaces its abandoned '
+      test('on port 0 a retry from the same manager replaces its abandoned '
           'flow and frees its listener', () async {
         final launched = <Uri>[];
         final oidc = recording(launched);
@@ -264,8 +260,7 @@ void main() {
         expect((await b)!.code, 'code-b');
       });
 
-      test(
-          'a stale flow that fails to launch leaves the retry that replaced '
+      test('a stale flow that fails to launch leaves the retry that replaced '
           'it listening', () async {
         final port = await freePort();
         final gate = Completer<bool>();
@@ -319,11 +314,9 @@ void main() {
 
         /// Starts a flow whose launcher waits on [gate], then reports false.
         Future<
-            ({
-              Future<Object?> outcome,
-              List<Uri> launched,
-              Completer<bool> gate,
-            })> startGated() async {
+          ({Future<Object?> outcome, List<Uri> launched, Completer<bool> gate})
+        >
+        startGated() async {
           final port = await freePort();
           final gate = Completer<bool>();
           final launched = <Uri>[];
@@ -387,20 +380,22 @@ void main() {
         });
       });
 
-      test('cancelAllInteractions ends every flow and frees the port',
-          () async {
-        final port = await freePort();
-        final launched = <Uri>[];
-        final oidc = recording(launched);
-        final a = await startPending(oidc, port, 's1', 'm1', launched);
-        final b = await startPending(oidc, port, 's2', null, launched);
-        await oidc.cancelAllInteractions();
-        expect(await a, isNull);
-        expect(await b, isNull);
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-        final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
-        await s.close();
-      });
+      test(
+        'cancelAllInteractions ends every flow and frees the port',
+        () async {
+          final port = await freePort();
+          final launched = <Uri>[];
+          final oidc = recording(launched);
+          final a = await startPending(oidc, port, 's1', 'm1', launched);
+          final b = await startPending(oidc, port, 's2', null, launched);
+          await oidc.cancelAllInteractions();
+          expect(await a, isNull);
+          expect(await b, isNull);
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
+          await s.close();
+        },
+      );
     });
 
     for (final c in [
@@ -434,12 +429,14 @@ void main() {
             scope: const ['openid'],
           );
           await expectLater(
-            oidc.getAuthorizationResponse(
-              metadata,
-              request,
-              const OidcPlatformSpecificOptions(),
-              const {},
-            ).timeout(const Duration(seconds: 5)),
+            oidc
+                .getAuthorizationResponse(
+                  metadata,
+                  request,
+                  const OidcPlatformSpecificOptions(),
+                  const {},
+                )
+                .timeout(const Duration(seconds: 5)),
             throwsA(
               isA<OidcException>().having(
                 (e) => e.message,
@@ -452,254 +449,237 @@ void main() {
       );
     }
 
-    test(
-      'getAuthorizationResponse throws an OidcException instead of hanging '
-      'when the fixed loopback port is already in use',
-      () async {
-        final blocker = await ServerSocket.bind(
-          InternetAddress.loopbackIPv4,
-          0,
-        );
-        addTearDown(blocker.close);
-        final oidc = MockDesktopImpl(launchUrl: (uri) async => true);
-        final metadata = OidcProviderMetadata.fromJson({
-          'issuer': 'https://op.example.com',
-          'authorization_endpoint': 'https://op.example.com/authorize',
-        });
-        final request = OidcAuthorizeRequest(
-          responseType: const ['code'],
-          clientId: 'client-1',
-          redirectUri: Uri(
-            scheme: 'http',
-            host: '127.0.0.1',
-            port: blocker.port,
-          ),
-          scope: const ['openid'],
-        );
+    test('getAuthorizationResponse throws an OidcException instead of hanging '
+        'when the fixed loopback port is already in use', () async {
+      final blocker = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(blocker.close);
+      final oidc = MockDesktopImpl(launchUrl: (uri) async => true);
+      final metadata = OidcProviderMetadata.fromJson({
+        'issuer': 'https://op.example.com',
+        'authorization_endpoint': 'https://op.example.com/authorize',
+      });
+      final request = OidcAuthorizeRequest(
+        responseType: const ['code'],
+        clientId: 'client-1',
+        redirectUri: Uri(scheme: 'http', host: '127.0.0.1', port: blocker.port),
+        scope: const ['openid'],
+      );
 
-        await expectLater(
-          oidc.getAuthorizationResponse(
-            metadata,
-            request,
-            const OidcPlatformSpecificOptions(),
-            const {},
-          ).timeout(const Duration(seconds: 5)),
-          throwsA(
-            isA<OidcException>()
-                .having((e) => e.message, 'message', contains('bind'))
-                .having(
-                  (e) => e.internalException,
-                  'internalException',
-                  isA<SocketException>(),
-                ),
-          ),
-        );
-      },
-    );
+      await expectLater(
+        oidc
+            .getAuthorizationResponse(
+              metadata,
+              request,
+              const OidcPlatformSpecificOptions(),
+              const {},
+            )
+            .timeout(const Duration(seconds: 5)),
+        throwsA(
+          isA<OidcException>()
+              .having((e) => e.message, 'message', contains('bind'))
+              .having(
+                (e) => e.internalException,
+                'internalException',
+                isA<SocketException>(),
+              ),
+        ),
+      );
+    });
 
-    test(
-      'getAuthorizationResponse completes successfully when the loopback '
-      'listener receives a matching GET redirect, and returns the '
-      'configured successful page body to the caller',
-      () async {
-        String? receivedBody;
-        int? receivedStatusCode;
+    test('getAuthorizationResponse completes successfully when the loopback '
+        'listener receives a matching GET redirect, and returns the '
+        'configured successful page body to the caller', () async {
+      String? receivedBody;
+      int? receivedStatusCode;
 
-        final oidc = MockDesktopImpl(
-          successfulPageResponse: '<html>done</html>',
-          launchUrl: (uri) async {
-            final redirectUriString = uri.queryParameters['redirect_uri'];
-            expect(redirectUriString, isNotNull);
-            final redirectUri = Uri.parse(redirectUriString!);
+      final oidc = MockDesktopImpl(
+        successfulPageResponse: '<html>done</html>',
+        launchUrl: (uri) async {
+          final redirectUriString = uri.queryParameters['redirect_uri'];
+          expect(redirectUriString, isNotNull);
+          final redirectUri = Uri.parse(redirectUriString!);
 
-            final client = HttpClient();
-            try {
-              final callbackUri = redirectUri.replace(
-                queryParameters: {
-                  ...redirectUri.queryParameters,
-                  'code': 'auth-code-123',
-                  'state': uri.queryParameters['state'] ?? '',
-                },
-              );
-              final request = await client.getUrl(callbackUri);
-              final response = await request.close();
-              receivedStatusCode = response.statusCode;
-              receivedBody = await response.transform(utf8.decoder).join();
-            } finally {
-              client.close(force: true);
-            }
-            return true;
-          },
-        );
+          final client = HttpClient();
+          try {
+            final callbackUri = redirectUri.replace(
+              queryParameters: {
+                ...redirectUri.queryParameters,
+                'code': 'auth-code-123',
+                'state': uri.queryParameters['state'] ?? '',
+              },
+            );
+            final request = await client.getUrl(callbackUri);
+            final response = await request.close();
+            receivedStatusCode = response.statusCode;
+            receivedBody = await response.transform(utf8.decoder).join();
+          } finally {
+            client.close(force: true);
+          }
+          return true;
+        },
+      );
 
-        final metadata = OidcProviderMetadata.fromJson({
-          'issuer': 'https://op.example.com',
-          'authorization_endpoint': 'https://op.example.com/authorize',
-        });
-        final request = OidcAuthorizeRequest(
-          responseType: const ['code'],
-          clientId: 'client-1',
-          redirectUri: Uri(
-            scheme: 'http',
-            host: '127.0.0.1',
-            port: 0,
-            path: '/callback',
-          ),
-          scope: const ['openid'],
-        );
+      final metadata = OidcProviderMetadata.fromJson({
+        'issuer': 'https://op.example.com',
+        'authorization_endpoint': 'https://op.example.com/authorize',
+      });
+      final request = OidcAuthorizeRequest(
+        responseType: const ['code'],
+        clientId: 'client-1',
+        redirectUri: Uri(
+          scheme: 'http',
+          host: '127.0.0.1',
+          port: 0,
+          path: '/callback',
+        ),
+        scope: const ['openid'],
+      );
 
-        final response = await oidc.getAuthorizationResponse(
-          metadata,
-          request,
-          const OidcPlatformSpecificOptions(),
-          const {},
-        );
+      final response = await oidc.getAuthorizationResponse(
+        metadata,
+        request,
+        const OidcPlatformSpecificOptions(),
+        const {},
+      );
 
-        expect(receivedStatusCode, HttpStatus.ok);
-        expect(receivedBody, '<html>done</html>');
-        expect(response, isNotNull);
-        expect(response!.code, 'auth-code-123');
-      },
-    );
+      expect(receivedStatusCode, HttpStatus.ok);
+      expect(receivedBody, '<html>done</html>');
+      expect(response, isNotNull);
+      expect(response!.code, 'auth-code-123');
+    });
 
-    test(
-      'the loopback listener responds 405 with the configured mismatch '
-      'body to an unsupported method, then still completes the flow on a '
-      'subsequent matching GET',
-      () async {
-        int? mismatchStatusCode;
-        String? mismatchBody;
+    test('the loopback listener responds 405 with the configured mismatch '
+        'body to an unsupported method, then still completes the flow on a '
+        'subsequent matching GET', () async {
+      int? mismatchStatusCode;
+      String? mismatchBody;
 
-        final oidc = MockDesktopImpl(
-          methodMismatchResponse: 'method-not-allowed-body',
-          launchUrl: (uri) async {
-            final redirectUri = Uri.parse(uri.queryParameters['redirect_uri']!);
-            final client = HttpClient();
-            try {
-              // First: send a PUT, which the listener should reject. This
-              // used to be a POST, but POST is how a form_post authorization
-              // response is delivered -- asserting a 405 for it encoded the
-              // very limitation that made response_mode=form_post unusable on
-              // desktop. PUT is genuinely unsupported, so it still 405s.
-              final putRequest = await client.putUrl(redirectUri);
-              final putResponse = await putRequest.close();
-              mismatchStatusCode = putResponse.statusCode;
-              mismatchBody = await putResponse.transform(utf8.decoder).join();
+      final oidc = MockDesktopImpl(
+        methodMismatchResponse: 'method-not-allowed-body',
+        launchUrl: (uri) async {
+          final redirectUri = Uri.parse(uri.queryParameters['redirect_uri']!);
+          final client = HttpClient();
+          try {
+            // First: send a PUT, which the listener should reject. This
+            // used to be a POST, but POST is how a form_post authorization
+            // response is delivered -- asserting a 405 for it encoded the
+            // very limitation that made response_mode=form_post unusable on
+            // desktop. PUT is genuinely unsupported, so it still 405s.
+            final putRequest = await client.putUrl(redirectUri);
+            final putResponse = await putRequest.close();
+            mismatchStatusCode = putResponse.statusCode;
+            mismatchBody = await putResponse.transform(utf8.decoder).join();
 
-              // Then: send the matching GET so the flow can complete.
-              final callbackUri = redirectUri.replace(
-                queryParameters: {
-                  ...redirectUri.queryParameters,
-                  'code': 'auth-code-456',
-                  'state': '',
-                },
-              );
-              final getRequest = await client.getUrl(callbackUri);
-              await (await getRequest.close()).drain<void>();
-            } finally {
-              client.close(force: true);
-            }
-            return true;
-          },
-        );
+            // Then: send the matching GET so the flow can complete.
+            final callbackUri = redirectUri.replace(
+              queryParameters: {
+                ...redirectUri.queryParameters,
+                'code': 'auth-code-456',
+                'state': '',
+              },
+            );
+            final getRequest = await client.getUrl(callbackUri);
+            await (await getRequest.close()).drain<void>();
+          } finally {
+            client.close(force: true);
+          }
+          return true;
+        },
+      );
 
-        final metadata = OidcProviderMetadata.fromJson({
-          'issuer': 'https://op.example.com',
-          'authorization_endpoint': 'https://op.example.com/authorize',
-        });
-        final request = OidcAuthorizeRequest(
-          responseType: const ['code'],
-          clientId: 'client-1',
-          redirectUri: Uri(
-            scheme: 'http',
-            host: '127.0.0.1',
-            port: 0,
-            path: '/callback',
-          ),
-          scope: const ['openid'],
-        );
+      final metadata = OidcProviderMetadata.fromJson({
+        'issuer': 'https://op.example.com',
+        'authorization_endpoint': 'https://op.example.com/authorize',
+      });
+      final request = OidcAuthorizeRequest(
+        responseType: const ['code'],
+        clientId: 'client-1',
+        redirectUri: Uri(
+          scheme: 'http',
+          host: '127.0.0.1',
+          port: 0,
+          path: '/callback',
+        ),
+        scope: const ['openid'],
+      );
 
-        final response = await oidc.getAuthorizationResponse(
-          metadata,
-          request,
-          const OidcPlatformSpecificOptions(),
-          const {},
-        );
+      final response = await oidc.getAuthorizationResponse(
+        metadata,
+        request,
+        const OidcPlatformSpecificOptions(),
+        const {},
+      );
 
-        expect(mismatchStatusCode, HttpStatus.methodNotAllowed);
-        expect(mismatchBody, 'method-not-allowed-body');
-        expect(response, isNotNull);
-        expect(response!.code, 'auth-code-456');
-      },
-    );
+      expect(mismatchStatusCode, HttpStatus.methodNotAllowed);
+      expect(mismatchBody, 'method-not-allowed-body');
+      expect(response, isNotNull);
+      expect(response!.code, 'auth-code-456');
+    });
 
-    test(
-      'the loopback listener responds 404 with the configured not-found '
-      'body when the request path does not match the redirect path, then '
-      'still completes the flow on a subsequent matching GET',
-      () async {
-        int? notFoundStatusCode;
-        String? notFoundBody;
+    test('the loopback listener responds 404 with the configured not-found '
+        'body when the request path does not match the redirect path, then '
+        'still completes the flow on a subsequent matching GET', () async {
+      int? notFoundStatusCode;
+      String? notFoundBody;
 
-        final oidc = MockDesktopImpl(
-          notFoundResponse: 'not-found-body',
-          launchUrl: (uri) async {
-            final redirectUri = Uri.parse(uri.queryParameters['redirect_uri']!);
-            final client = HttpClient();
-            try {
-              // First: hit a path that does not match the configured one.
-              final wrongPathUri = redirectUri.replace(path: '/wrong-path');
-              final wrongRequest = await client.getUrl(wrongPathUri);
-              final wrongResponse = await wrongRequest.close();
-              notFoundStatusCode = wrongResponse.statusCode;
-              notFoundBody = await wrongResponse.transform(utf8.decoder).join();
+      final oidc = MockDesktopImpl(
+        notFoundResponse: 'not-found-body',
+        launchUrl: (uri) async {
+          final redirectUri = Uri.parse(uri.queryParameters['redirect_uri']!);
+          final client = HttpClient();
+          try {
+            // First: hit a path that does not match the configured one.
+            final wrongPathUri = redirectUri.replace(path: '/wrong-path');
+            final wrongRequest = await client.getUrl(wrongPathUri);
+            final wrongResponse = await wrongRequest.close();
+            notFoundStatusCode = wrongResponse.statusCode;
+            notFoundBody = await wrongResponse.transform(utf8.decoder).join();
 
-              // Then: send the matching GET so the flow can complete.
-              final callbackUri = redirectUri.replace(
-                queryParameters: {
-                  ...redirectUri.queryParameters,
-                  'code': 'auth-code-789',
-                  'state': '',
-                },
-              );
-              final getRequest = await client.getUrl(callbackUri);
-              await (await getRequest.close()).drain<void>();
-            } finally {
-              client.close(force: true);
-            }
-            return true;
-          },
-        );
+            // Then: send the matching GET so the flow can complete.
+            final callbackUri = redirectUri.replace(
+              queryParameters: {
+                ...redirectUri.queryParameters,
+                'code': 'auth-code-789',
+                'state': '',
+              },
+            );
+            final getRequest = await client.getUrl(callbackUri);
+            await (await getRequest.close()).drain<void>();
+          } finally {
+            client.close(force: true);
+          }
+          return true;
+        },
+      );
 
-        final metadata = OidcProviderMetadata.fromJson({
-          'issuer': 'https://op.example.com',
-          'authorization_endpoint': 'https://op.example.com/authorize',
-        });
-        final request = OidcAuthorizeRequest(
-          responseType: const ['code'],
-          clientId: 'client-1',
-          redirectUri: Uri(
-            scheme: 'http',
-            host: '127.0.0.1',
-            port: 0,
-            path: '/callback',
-          ),
-          scope: const ['openid'],
-        );
+      final metadata = OidcProviderMetadata.fromJson({
+        'issuer': 'https://op.example.com',
+        'authorization_endpoint': 'https://op.example.com/authorize',
+      });
+      final request = OidcAuthorizeRequest(
+        responseType: const ['code'],
+        clientId: 'client-1',
+        redirectUri: Uri(
+          scheme: 'http',
+          host: '127.0.0.1',
+          port: 0,
+          path: '/callback',
+        ),
+        scope: const ['openid'],
+      );
 
-        final response = await oidc.getAuthorizationResponse(
-          metadata,
-          request,
-          const OidcPlatformSpecificOptions(),
-          const {},
-        );
+      final response = await oidc.getAuthorizationResponse(
+        metadata,
+        request,
+        const OidcPlatformSpecificOptions(),
+        const {},
+      );
 
-        expect(notFoundStatusCode, HttpStatus.notFound);
-        expect(notFoundBody, 'not-found-body');
-        expect(response, isNotNull);
-        expect(response!.code, 'auth-code-789');
-      },
-    );
+      expect(notFoundStatusCode, HttpStatus.notFound);
+      expect(notFoundBody, 'not-found-body');
+      expect(response, isNotNull);
+      expect(response!.code, 'auth-code-789');
+    });
 
     group('browser launch failure', () {
       final metadata = OidcProviderMetadata.fromJson({
@@ -730,12 +710,13 @@ void main() {
 
       Future<Object?> run(MockDesktopImpl oidc, OidcAuthorizeRequest r) async {
         try {
-          await oidc.getAuthorizationResponse(
-            metadata,
-            r,
-            const OidcPlatformSpecificOptions(),
-            const {},
-          )
+          await oidc
+              .getAuthorizationResponse(
+                metadata,
+                r,
+                const OidcPlatformSpecificOptions(),
+                const {},
+              )
               // No flow timeout is configured: only the fix ends this early.
               .timeout(const Duration(seconds: 10));
         } on Object catch (e) {
@@ -752,8 +733,7 @@ void main() {
 
       tearDown(OidcLoopbackListener.cancelAll);
 
-      test(
-          'launchUrl throwing rethrows the original error and frees the '
+      test('launchUrl throwing rethrows the original error and frees the '
           'port', () async {
         final port = await freePort();
         final original = StateError('no browser');
@@ -767,28 +747,28 @@ void main() {
       });
 
       test(
-          'launchUrl returning false throws OidcBrowserLaunchException '
-          'right away, with no timeout configured, and frees the port',
-          () async {
-        final port = await freePort();
-        final caught = await run(
-          MockDesktopImpl(launchUrl: (uri) async => false),
-          requestOn(port),
-        );
+        'launchUrl returning false throws OidcBrowserLaunchException '
+        'right away, with no timeout configured, and frees the port',
+        () async {
+          final port = await freePort();
+          final caught = await run(
+            MockDesktopImpl(launchUrl: (uri) async => false),
+            requestOn(port),
+          );
 
-        expect(
-          caught,
-          isA<OidcBrowserLaunchException>().having(
-            (e) => e.message,
-            'message',
-            contains('could not be opened'),
-          ),
-        );
-        await expectPortFree(port);
-      });
+          expect(
+            caught,
+            isA<OidcBrowserLaunchException>().having(
+              (e) => e.message,
+              'message',
+              contains('could not be opened'),
+            ),
+          );
+          await expectPortFree(port);
+        },
+      );
 
-      test(
-          'a failed bind names the address that failed, not the redirect '
+      test('a failed bind names the address that failed, not the redirect '
           'host', () async {
         final port = await freePort();
         final blocker = await ServerSocket.bind(
@@ -846,15 +826,15 @@ void main() {
           final calledMethods = <String>[];
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
               .setMockMethodCallHandler(channel, (call) async {
-            calledMethods.add(call.method);
-            if (call.method == 'canLaunch') {
-              return false;
-            }
-            if (call.method == 'launch') {
-              return false;
-            }
-            return null;
-          });
+                calledMethods.add(call.method);
+                if (call.method == 'canLaunch') {
+                  return false;
+                }
+                if (call.method == 'launch') {
+                  return false;
+                }
+                return null;
+              });
 
           final oidc = MockDesktopImpl();
           final result = await oidc.launchAuthUrl(
@@ -875,14 +855,14 @@ void main() {
         () async {
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
               .setMockMethodCallHandler(channel, (call) async {
-            if (call.method == 'canLaunch') {
-              return true;
-            }
-            if (call.method == 'launch') {
-              return true;
-            }
-            return null;
-          });
+                if (call.method == 'canLaunch') {
+                  return true;
+                }
+                if (call.method == 'launch') {
+                  return true;
+                }
+                return null;
+              });
 
           final oidc = MockDesktopImpl();
           final result = await oidc.launchAuthUrl(
@@ -899,106 +879,98 @@ void main() {
     });
 
     group('getEndSessionResponse', () {
-      test(
-        'throws an OidcException when the discovery document has no '
-        'end_session_endpoint',
-        () async {
-          final oidc = MockDesktopImpl();
-          final metadata = OidcProviderMetadata.fromJson({
-            'issuer': 'https://op.example.com',
-          });
-          const request = OidcEndSessionRequest();
+      test('throws an OidcException when the discovery document has no '
+          'end_session_endpoint', () async {
+        final oidc = MockDesktopImpl();
+        final metadata = OidcProviderMetadata.fromJson({
+          'issuer': 'https://op.example.com',
+        });
+        const request = OidcEndSessionRequest();
 
-          await expectLater(
-            oidc.getEndSessionResponse(
-              metadata,
-              request,
-              const OidcPlatformSpecificOptions(),
-              const {},
-            ),
-            throwsA(isA<OidcException>()),
-          );
-        },
-      );
-
-      test(
-        'returns null without starting a listener when the request has no '
-        'postLogoutRedirectUri',
-        () async {
-          var launchAttempted = false;
-          final oidc = MockDesktopImpl(
-            launchUrl: (uri) async {
-              launchAttempted = true;
-              return true;
-            },
-          );
-          final metadata = OidcProviderMetadata.fromJson({
-            'issuer': 'https://op.example.com',
-            'end_session_endpoint': 'https://op.example.com/end-session',
-          });
-          const request = OidcEndSessionRequest();
-
-          final response = await oidc.getEndSessionResponse(
+        await expectLater(
+          oidc.getEndSessionResponse(
             metadata,
             request,
             const OidcPlatformSpecificOptions(),
             const {},
-          );
+          ),
+          throwsA(isA<OidcException>()),
+        );
+      });
 
-          expect(response, isNull);
-          expect(launchAttempted, isFalse);
-        },
-      );
+      test('returns null without starting a listener when the request has no '
+          'postLogoutRedirectUri', () async {
+        var launchAttempted = false;
+        final oidc = MockDesktopImpl(
+          launchUrl: (uri) async {
+            launchAttempted = true;
+            return true;
+          },
+        );
+        final metadata = OidcProviderMetadata.fromJson({
+          'issuer': 'https://op.example.com',
+          'end_session_endpoint': 'https://op.example.com/end-session',
+        });
+        const request = OidcEndSessionRequest();
 
-      test(
-        'completes the flow and parses the state query parameter from the '
-        'loopback redirect',
-        () async {
-          final oidc = MockDesktopImpl(
-            launchUrl: (uri) async {
-              final redirectUri =
-                  Uri.parse(uri.queryParameters['post_logout_redirect_uri']!);
-              final client = HttpClient();
-              try {
-                final callbackUri = redirectUri.replace(
-                  queryParameters: {
-                    ...redirectUri.queryParameters,
-                    'state': 'logout-state-1',
-                  },
-                );
-                final getRequest = await client.getUrl(callbackUri);
-                await (await getRequest.close()).drain<void>();
-              } finally {
-                client.close(force: true);
-              }
-              return true;
-            },
-          );
+        final response = await oidc.getEndSessionResponse(
+          metadata,
+          request,
+          const OidcPlatformSpecificOptions(),
+          const {},
+        );
 
-          final metadata = OidcProviderMetadata.fromJson({
-            'issuer': 'https://op.example.com',
-            'end_session_endpoint': 'https://op.example.com/end-session',
-          });
-          final request = OidcEndSessionRequest(
-            postLogoutRedirectUri: Uri(
-              scheme: 'http',
-              host: '127.0.0.1',
-              port: 0,
-              path: '/post-logout',
-            ),
-          );
+        expect(response, isNull);
+        expect(launchAttempted, isFalse);
+      });
 
-          final response = await oidc.getEndSessionResponse(
-            metadata,
-            request,
-            const OidcPlatformSpecificOptions(),
-            const {},
-          );
+      test('completes the flow and parses the state query parameter from the '
+          'loopback redirect', () async {
+        final oidc = MockDesktopImpl(
+          launchUrl: (uri) async {
+            final redirectUri = Uri.parse(
+              uri.queryParameters['post_logout_redirect_uri']!,
+            );
+            final client = HttpClient();
+            try {
+              final callbackUri = redirectUri.replace(
+                queryParameters: {
+                  ...redirectUri.queryParameters,
+                  'state': 'logout-state-1',
+                },
+              );
+              final getRequest = await client.getUrl(callbackUri);
+              await (await getRequest.close()).drain<void>();
+            } finally {
+              client.close(force: true);
+            }
+            return true;
+          },
+        );
 
-          expect(response, isNotNull);
-          expect(response!.state, 'logout-state-1');
-        },
-      );
+        final metadata = OidcProviderMetadata.fromJson({
+          'issuer': 'https://op.example.com',
+          'end_session_endpoint': 'https://op.example.com/end-session',
+        });
+        final request = OidcEndSessionRequest(
+          postLogoutRedirectUri: Uri(
+            scheme: 'http',
+            host: '127.0.0.1',
+            port: 0,
+            path: '/post-logout',
+          ),
+        );
+
+        final response = await oidc.getEndSessionResponse(
+          metadata,
+          request,
+          const OidcPlatformSpecificOptions(),
+          const {},
+        );
+
+        expect(response, isNotNull);
+        expect(response!.state, 'logout-state-1');
+      });
     });
   });
 
