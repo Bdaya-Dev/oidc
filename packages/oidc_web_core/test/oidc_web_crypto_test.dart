@@ -21,6 +21,10 @@ void main() {
       );
     });
 
+    test('is true for an envelope of a version this build cannot read', () {
+      expect(OidcWebCrypto.isEncryptedEnvelope('oidcenc.v2.a.b'), isTrue);
+    });
+
     test('is false for plain JSON/JWT-shaped values', () {
       expect(OidcWebCrypto.isEncryptedEnvelope('{"a":1}'), isFalse);
       expect(

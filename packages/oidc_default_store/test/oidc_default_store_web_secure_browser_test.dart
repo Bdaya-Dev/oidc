@@ -160,6 +160,26 @@ void main() {
       expect(web.window.localStorage.getItem(rawKey), before);
     });
 
+    test(
+      'an envelope from a newer version is a miss and is left in place',
+      () async {
+        // What a later release could write, read by this one after a
+        // rollback. Treating it as plaintext would re-encrypt the envelope
+        // string itself and destroy the real ciphertext.
+        const newer = 'oidcenc.v2.AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB';
+        web.window.localStorage.setItem(rawKey, newer);
+        web.window.localStorage.setItem(
+          'oidc.keys.secureTokens',
+          '["access_token"]',
+        );
+        final store = secureStore();
+        await store.init();
+
+        expect(await store.get(tokens, key: 'access_token'), isNull);
+        expect(web.window.localStorage.getItem(rawKey), newer);
+      },
+    );
+
     test('never writes plaintext when encryption is unavailable', () async {
       // Before init: OidcWebStore resolves its encryption mode when it is
       // initialised, so flipping this afterwards would not be seen.

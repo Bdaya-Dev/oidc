@@ -210,6 +210,24 @@ void main() {
       expect(readAfter['refresh_token'], 'legacy-plaintext-value');
     });
 
+    test('an envelope of an unknown version is a miss and stays on disk, not '
+        'plaintext', () async {
+      // A later release's format, read after a rollback to this one.
+      const store = OidcWebStore(storagePrefix: 'newer');
+      await store.init();
+      const rawKey = 'newer.secureTokens.refresh_token';
+      const newer = 'oidcenc.v2.AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB';
+      web.window.localStorage.setItem(rawKey, newer);
+
+      final result = await store.getMany(
+        OidcStoreNamespace.secureTokens,
+        keys: {'refresh_token'},
+      );
+
+      expect(result, isEmpty);
+      expect(web.window.localStorage.getItem(rawKey), newer);
+    });
+
     test('a tampered envelope (bad GCM auth tag) is treated as a miss, not a '
         'throw', () async {
       const store = OidcWebStore(storagePrefix: 'corrupt');
