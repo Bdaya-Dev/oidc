@@ -1,7 +1,5 @@
 # oidc <!-- omit from toc -->
 
-[![openid certification](https://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/developers/certified-openid-connect-implementations/)
-
 [![Pub Version][pub_badge]][pub_link]
 [![last commit][github_last_commit_image]][github_link]
 [![codecov][coverage_badge]][coverage_link]
@@ -9,7 +7,7 @@
 [![License: MIT][license_badge]][license_link]
 [![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
 
-An [OpenID Connect relying party][spec_link] for Flutter: sign users in with the system browser, keep their session, and refresh tokens for you. Version 0.12.0 is [OpenID certified](https://openid.net/developers/certified-openid-connect-implementations/) for the Basic RP and Config RP profiles; later versions are tested against the conformance suite.
+An [OpenID Connect relying party][spec_link] for Flutter: sign users in with the system browser, keep their session, and refresh tokens for you. Version 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the OpenID Connect™ protocol ([listing](https://openid.net/developers/certified-openid-connect-implementations/)). Newer versions aren't certified, but CI runs every change through the OpenID conformance suite.
 
 ## Install
 
@@ -89,7 +87,16 @@ The redirect URI is the one value that changes per platform, and each platform n
 - [Session management](https://bdaya-dev.github.io/oidc/oidc-session-management/) (`check_session_iframe`, web only).
 - [Several managers in one app](https://bdaya-dev.github.io/oidc/oidc-multiple-managers/), for multiple identity providers or accounts.
 
-It is also tested against [other conformance profiles](https://github.com/Bdaya-Dev/oidc/issues/11).
+## Certification and conformance
+
+| Profile | Certified (0.12.0) | Conformance suite in CI |
+| --- | --- | --- |
+| Basic RP | Yes | 12 passed, 1 warning, 1 skipped |
+| Config RP | Not listed | 5 passed, 1 skipped |
+| Implicit RP | Not listed | 27 passed |
+| Hybrid RP | Not listed | 45 passed, 3 warnings |
+
+The [full comparison](https://bdaya-dev.github.io/oidc/oidc-conformance/) covers every profile, the platforms that ran each one, and the plans that don't run in CI. A warning is a result the suite flags, and a review needs a person to read the log.
 
 ## Specs
 
