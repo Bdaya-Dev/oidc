@@ -86,9 +86,12 @@ runs:
     # Skipped on the self-hosted Mac: its runner keeps the SDK in a
     # persistent tool cache, which flutter-action reuses without
     # downloading, so restoring a ~2GB archive over it each job is waste.
+    # Not on Linux: the entry is 1.6 GB per channel, and with the macOS and
+    # Windows ones it pushed the repository past GitHub's 10 GB, which evicted
+    # the Gradle dependencies and sent jobs to Maven Central.
     - name: Restore Flutter SDK cache
       id: flutter_sdk_cache
-      if: ${{ runner.environment != 'self-hosted' }}
+      if: ${{ runner.environment != 'self-hosted' && runner.os != 'Linux' }}
       uses: actions/cache/restore@v6
       with:
         path: ${{ env.FLUTTER_SDK_CACHE_PATH }}
@@ -144,7 +147,7 @@ runs:
     # restore and actions/cache/save are plain `main`-only actions with no
     # `post:` step).
     - name: Save Flutter SDK cache
-      if: ${{ runner.environment != 'self-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.flutter_sdk_cache.outputs.cache-hit != 'true' }}
+      if: ${{ runner.environment != 'self-hosted' && runner.os != 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.flutter_sdk_cache.outputs.cache-hit != 'true' }}
       uses: actions/cache/save@v6
       with:
         path: ${{ env.FLUTTER_SDK_CACHE_PATH }}
@@ -177,9 +180,10 @@ runs:
     # Skipped on the self-hosted Mac. Its path is the literal ~/.pub-cache,
     # which there is the machine owner's own pub cache; the runner instead
     # sets PUB_CACHE to a directory of its own that persists between jobs.
-    - name: Cache pub dependencies
+    - name: Restore pub dependencies
+      id: pub_cache
       if: ${{ runner.environment != 'self-hosted' }}
-      uses: actions/cache@v6
+      uses: actions/cache/restore@v6
       with:
         # Two paths, not one: this action also runs on windows-latest (the
         # `windows` job, via integration_test_base) where the global pub
@@ -201,3 +205,14 @@ runs:
       continue-on-error: true
       with:
         run-bootstrap: true
+
+    # Only main saves: a pull request's copy is visible to that pull request
+    # alone and pushes entries every ref can use out of the cache.
+    - name: Save pub dependencies
+      if: ${{ runner.environment != 'self-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pub_cache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ~/.pub-cache
+          ~/AppData/Local/Pub/Cache
+        key: ${{ steps.pub_cache.outputs.cache-primary-key }}

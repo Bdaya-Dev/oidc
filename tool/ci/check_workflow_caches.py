@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Checks the rules that keep the repository's Actions cache under its limit
+and Gradle's downloads rare. Over the limit, GitHub evicts the least recently
+used entries, and jobs then fetch from Maven Central, which answers 429.
+
+Usage: check_workflow_caches.py [REPOSITORY_ROOT]
+
+In every workflow and composite action:
+  * no combined actions/cache step: it saves on pull requests too;
+  * actions/cache/save only under a condition that requires the main branch;
+  * gradle/actions/setup-gradle is read-only off the default branch;
+  * no Flutter SDK cache on Linux, where it is 1.6 GB per channel;
+  * a job copies ci-repositories.init.gradle before it first runs Gradle.
+
+Exit status: 0 nothing flagged, 1 something flagged.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+
+import yaml
+
+MAIN = "github.ref == 'refs/heads/main'"
+INIT_SCRIPT = "ci-repositories.init.gradle"
+RUNS_GRADLE = re.compile(r"gradlew|flutter build (apk|appbundle)")
+
+
+def check_steps(label: str, steps: list) -> list[str]:
+    problems = []
+    configured = False
+    for index, step in enumerate(steps):
+        where = f"{label}, step {step.get('name', index)!r}"
+        uses = str(step.get("uses", ""))
+        condition = str(step.get("if", ""))
+        options = step.get("with") or {}
+        script = str(step.get("run", ""))
+        if uses.startswith("actions/cache@"):
+            problems.append(f"{where}: actions/cache saves on every ref; "
+                            "use actions/cache/restore and actions/cache/save")
+        if uses.startswith("actions/cache/save@") and (
+                MAIN not in condition or "||" in condition):
+            problems.append(f"{where}: save only when {MAIN}")
+        if uses.startswith("actions/cache/") and "FLUTTER_SDK_CACHE" in str(options) \
+                and "runner.os != 'Linux'" not in condition:
+            problems.append(f"{where}: the Flutter SDK is not cached on Linux")
+        if uses.startswith("gradle/actions/setup-gradle@") and \
+                "default_branch" not in str(options.get("cache-read-only", "")):
+            problems.append(f"{where}: set cache-read-only off the default branch")
+        if INIT_SCRIPT in script:
+            configured = True
+        elif RUNS_GRADLE.search(script) and not configured:
+            problems.append(f"{where}: runs Gradle before {INIT_SCRIPT} is installed")
+    return problems
+
+
+def check(root) -> list[str]:
+    root = pathlib.Path(root)
+    files = sorted([*root.glob(".github/workflows/*.y*ml"),
+                    *root.glob(".github/actions/*/action.y*ml")])
+    if not files:
+        return [f"no workflow or action found under {root}"]
+    problems = []
+    for path in files:
+        name = path.relative_to(root).as_posix()
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        jobs = dict(document.get("jobs") or {})
+        if "runs" in document:
+            jobs["action"] = document["runs"]
+        for job, body in jobs.items():
+            problems.extend(check_steps(f"{name}:{job}", body.get("steps") or []))
+    return problems
+
+
+def main(argv: list[str]) -> int:
+    sys.stdout.reconfigure(errors="replace")
+    problems = check(argv[0] if argv else ".")
+    for problem in problems:
+        print(f"::error::{problem}")
+    print(f"cache rules: {len(problems)} problem(s)")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

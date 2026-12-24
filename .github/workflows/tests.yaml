@@ -317,7 +317,7 @@ jobs:
           fi
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -1191,6 +1191,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      # Applies to every Gradle build below, the ones `flutter` starts too.
+      - name: Install the CI Gradle init script
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp tool/ci/gradle/ci-repositories.init.gradle ~/.gradle/init.d/
       - name: Gradle cache
         uses: gradle/actions/setup-gradle@v6
         with:
@@ -1463,9 +1468,9 @@ jobs:
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
             ~/.m2/repository
-          key: android-deps-v5-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml') }}
+          key: android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml', 'tool/ci/gradle/*.gradle') }}
           restore-keys: |
-            android-deps-v5-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-
+            android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-
       - name: "[Deps] Count restored artifacts"
         run: |
           count=0
@@ -1528,7 +1533,7 @@ jobs:
             exit 1
           fi
       - name: AVD cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         id: avd-cache
         with:
           path: |
@@ -1555,6 +1560,14 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           script: echo "Generated AVD snapshot for caching."
+      - name: Save AVD cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'basic' && steps.avd-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            /mnt/.android/avd/*
+            /mnt/.android/adb*
+          key: ${{ steps.avd-cache.outputs.cache-primary-key }}
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)

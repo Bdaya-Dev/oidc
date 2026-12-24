@@ -21,6 +21,10 @@ PIN = REPO / "packages/oidc/example/android/pin-dynamic-versions.gradle"
 JAR = "android-all-instrumented-13-robolectric-9030017-i7.jar"
 
 
+# CI_GRADLE points at another Gradle, such as the example app's wrapper.
+GRADLE = os.environ.get("CI_GRADLE") or shutil.which("gradle")
+
+
 class Server:
     """A Maven repository over HTTP that answers 429 to the first requests."""
 
@@ -66,7 +70,7 @@ def publish(repository, group, name, version):
 
 
 # Always runs in CI, so a runner without Gradle fails instead of skipping.
-@unittest.skipUnless(shutil.which("gradle") or os.environ.get("CI"),
+@unittest.skipUnless(GRADLE or os.environ.get("CI"),
                      "gradle is not on PATH")
 class InitScript(unittest.TestCase):
     def setUp(self):
@@ -87,7 +91,7 @@ class InitScript(unittest.TestCase):
         (project / "settings.gradle").write_text(f"rootProject.name = '{name}'\n")
         (project / "build.gradle").write_text(textwrap.dedent(build))
         # A home of its own, so no run resolves from another run's cache.
-        command = [shutil.which("gradle"), "--no-daemon", "--quiet",
+        command = [GRADLE, "--no-daemon", "--quiet",
                    "--gradle-user-home", str(self.root / "home"),
                    "--init-script", str(INIT), task]
         if offline:
