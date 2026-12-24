@@ -203,13 +203,24 @@ Settings that control the behavior of the instance.
 
     Only those two requests are retried. Both are `GET`s, which are safe to repeat (RFC 9110, section 9.2.2). The token request, revocation and every other `POST` are sent once. So is every other `GET`, UserInfo included.
 
-    A request is retried after a timeout from `httpTimeout`, a `TimeoutException`, a `SocketException`, or a package:http `ClientException` (how `IOClient` and the browser client report a failed connection). An HTTP response is never retried, whatever its status, 5xx included, because the provider was reached and answered. A TLS handshake failure and an aborted request are not retried either.
+    A request is retried after a timeout from `httpTimeout`, a `TimeoutException`, a `SocketException`, or a package:http `ClientException` (how the package:http clients report a failed connection). An aborted request (`RequestAbortedException`) is not retried. An HTTP response is never retried, whatever its status, 5xx included, because the provider was reached and answered.
+
+    Whether a TLS failure, such as a rejected certificate, is retried depends on the client, because the retry only sees the error type:
+
+    | Client | How a TLS failure arrives | Retried |
+    | --- | --- | --- |
+    | `IOClient` (the default on Android, iOS, macOS, Windows and Linux) | `HandshakeException` | No |
+    | `BrowserClient` (the default on the web) | `ClientException`; the browser does not say why a request failed | Yes |
+    | `CronetClient` (cronet_http) | `ClientException` (`CronetException`) | Yes |
+    | `CupertinoClient` (cupertino_http) | `ClientException` (`NSErrorClientException`) | Yes |
+
+    A `ClientException` can also mean a failure that a retry can't fix, such as `IOClient`'s "client is already closed" or "redirect limit exceeded". Those are retried too, so they cost at most `maxAttempts - 1` extra attempts and the waits in between before the same error is thrown.
 
     ```dart
     OidcUserManagerSettings(
       redirectUri: redirectUri,
       httpTimeout: const Duration(seconds: 20),
-      httpRetry: const OidcHttpRetrySettings(),
+      httpRetry: OidcHttpRetrySettings(),
     )
     ```
 
@@ -220,7 +231,9 @@ Settings that control the behavior of the instance.
     - `maxDelay`: the longest wait between two attempts. The default is 5 s.
     - `jitter`: when `true` (the default), each wait is a random length between half of the computed delay and all of it, so many installs that lost the provider at the same moment don't all come back at once.
 
-    When the last attempt fails, its error is thrown unchanged, so `init()` fails with the same cause it would have without a retry.
+    When the last attempt fails, its error is thrown unchanged, so `init()` fails with the same cause it would have without a retry. Disposing the manager ends a wait between attempts at once: no further attempt is sent, and the request fails with the error of the attempt before the wait.
+
+    The constructor throws an `ArgumentError` if `maxAttempts` is below 1, `initialDelay` is negative or `maxDelay` is not positive.
 
     !!! Note "Set httpTimeout too"
         Each attempt gets its own `httpTimeout`. Without a timeout, a request that stalls never ends, so it is never retried; only failed connections are. The longest one fetch can take is `maxAttempts` times `httpTimeout`, plus the waits in between. Retries also delay the fallbacks that run after a failed fetch: a cached discovery document, and a stored JWKS within `jwksCacheMaxAge`.

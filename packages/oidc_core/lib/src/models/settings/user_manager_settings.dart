@@ -248,6 +248,10 @@ class OidcUserManagerSettings {
   /// With your own `httpClient`, every attempt goes through it. Without one,
   /// each attempt uses a new client, and so a new connection.
   ///
+  /// [OidcUserManagerBase.dispose] ends a wait between attempts at once: no
+  /// further attempt is sent, and the request fails with the error of the
+  /// attempt before the wait.
+  ///
   /// Defaults to `null`: no retry, so each request is sent once.
   final OidcHttpRetrySettings? httpRetry;
 

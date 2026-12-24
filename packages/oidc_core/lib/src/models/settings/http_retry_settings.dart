@@ -17,13 +17,29 @@ import 'package:oidc_core/oidc_core.dart';
 /// - a `TimeoutException`;
 /// - a `SocketException` on native platforms (the connection could not be
 ///   opened or was reset);
-/// - a `ClientException` from package:http, which is how `IOClient` and the
-///   browser client report a transport failure. A `RequestAbortedException`
-///   (the request was aborted on purpose) is not retried.
+/// - a `ClientException` from package:http, which is how the package:http
+///   clients report a transport failure. A `RequestAbortedException` (the
+///   request was aborted on purpose) is not retried.
 ///
 /// An HTTP response is never retried, whatever its status, 5xx included: the
-/// provider was reached and answered. A TLS handshake failure is not retried
-/// either, because a certificate problem does not go away on a second try.
+/// provider was reached and answered.
+///
+/// Whether a TLS failure (for example a certificate the platform rejects) is
+/// retried depends on the client, because the retry only sees the error type:
+///
+/// - `IOClient`, the default client on native platforms: it passes a TLS
+///   `HandshakeException` through as it is, so it is not retried.
+/// - `BrowserClient`, the default on the web: the browser does not tell the
+///   app why a request failed, so every failure, a TLS one included, is a
+///   `ClientException` and is retried.
+/// - `CronetClient` (cronet_http) and `CupertinoClient` (cupertino_http):
+///   they report every transport failure, a TLS one included, as a
+///   `ClientException`, so it is retried.
+///
+/// A `ClientException` can also mean a failure that a retry cannot fix, such
+/// as `IOClient`'s "client is already closed" or "redirect limit exceeded".
+/// Those are retried too, so they cost at most `maxAttempts - 1` extra
+/// attempts and the waits between them before the same error is thrown.
 ///
 /// Before attempt `n + 1` the manager waits
 /// `min(initialDelay * 2^(n - 1), maxDelay)`, with [jitter] applied. Every
