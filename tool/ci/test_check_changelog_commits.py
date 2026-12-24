@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+import yaml
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
@@ -300,6 +302,15 @@ class EndToEndTest(unittest.TestCase):
             text=True,
         )
         self.assertEqual(result.returncode, 2)
+
+class WorkflowTest(unittest.TestCase):
+    def test_job_runs_only_on_pull_requests(self):
+        # The job reads github.event.pull_request.*, which other events such as
+        # merge_group don't have; the script then exits 2.
+        path = os.path.join(HERE, "..", "..", ".github", "workflows", "ci.yaml")
+        with open(path, encoding="utf-8") as f:
+            job = yaml.safe_load(f)["jobs"]["changelog-commits"]
+        self.assertEqual(job.get("if"), "github.event_name == 'pull_request'")
 
 
 if __name__ == "__main__":

@@ -20,6 +20,8 @@ jobs:
   # a merge commit. See CONTRIBUTING.md, "Commits and changelogs".
   changelog-commits:
     name: Commit types match what ships
+    # The merge queue (merge_group) carries no PR SHAs or title; the title was already checked on the PR.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
