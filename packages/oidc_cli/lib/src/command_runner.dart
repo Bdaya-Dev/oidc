@@ -5,6 +5,7 @@ import 'package:args/command_runner.dart';
 import 'package:cli_completion/cli_completion.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:oidc_cli/src/commands/commands.dart';
+import 'package:oidc_cli/src/logger_status.dart';
 import 'package:oidc_cli/src/version.dart';
 import 'package:pub_updater/pub_updater.dart';
 
@@ -107,23 +108,27 @@ class OidcCliCommandRunner extends CompletionCommandRunner<int> {
       return ExitCode.success.code;
     }
 
-    // Verbose logs
-    _logger
-      ..detail('Argument information:')
-      ..detail('  Top level options:');
-    for (final option in topLevelResults.options) {
-      if (topLevelResults.wasParsed(option)) {
-        _logger.detail('  - $option: ${topLevelResults[option]}');
-      }
-    }
-    if (topLevelResults.command != null) {
-      final commandResult = topLevelResults.command!;
+    // --verbose argument dump. On stderr, so it never mixes with a command's
+    // result on stdout. Gated on the flag (which is also what raises the
+    // level to verbose in run()).
+    if (topLevelResults['verbose'] == true) {
       _logger
-        ..detail('  Command: ${commandResult.name}')
-        ..detail('    Command options:');
-      for (final option in commandResult.options) {
-        if (commandResult.wasParsed(option)) {
-          _logger.detail('    - $option: ${commandResult[option]}');
+        ..status('Argument information:')
+        ..status('  Top level options:');
+      for (final option in topLevelResults.options) {
+        if (topLevelResults.wasParsed(option)) {
+          _logger.status('  - $option: ${topLevelResults[option]}');
+        }
+      }
+      if (topLevelResults.command != null) {
+        final commandResult = topLevelResults.command!;
+        _logger
+          ..status('  Command: ${commandResult.name}')
+          ..status('    Command options:');
+        for (final option in commandResult.options) {
+          if (commandResult.wasParsed(option)) {
+            _logger.status('    - $option: ${commandResult[option]}');
+          }
         }
       }
     }
@@ -154,9 +159,10 @@ class OidcCliCommandRunner extends CompletionCommandRunner<int> {
       final latestVersion = await _pubUpdater.getLatestVersion(packageName);
       final isUpToDate = packageVersion == latestVersion;
       if (!isUpToDate) {
+        // stderr: this runs after the command, whose stdout may be its result.
         _logger
-          ..info('')
-          ..info('''
+          ..status('')
+          ..status('''
 ${lightYellow.wrap('Update available!')} ${lightCyan.wrap(packageVersion)} \u2192 ${lightCyan.wrap(latestVersion)}
 Run ${lightCyan.wrap('$executableName update')} to update''');
       }

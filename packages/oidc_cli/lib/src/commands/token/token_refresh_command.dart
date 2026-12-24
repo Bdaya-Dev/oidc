@@ -1,5 +1,6 @@
 import 'package:mason_logger/mason_logger.dart' show ExitCode;
 import 'package:oidc_cli/src/commands/oidc_base_command.dart';
+import 'package:oidc_cli/src/logger_status.dart';
 
 /// Refreshes the current access token and prints it.
 class TokenRefreshCommand extends OidcBaseCommand {
@@ -31,7 +32,7 @@ class TokenRefreshCommand extends OidcBaseCommand {
         return ExitCode.software.code;
       }
 
-      logger.info('Refreshing token...');
+      logger.status('Refreshing token...');
       final refreshedUser = await manager.refreshToken();
 
       if (refreshedUser?.token.accessToken == null) {
@@ -39,7 +40,7 @@ class TokenRefreshCommand extends OidcBaseCommand {
         return ExitCode.software.code;
       }
 
-      // Token output is intentionally plain text for easy scripting.
+      // The token is the only thing on stdout, so `$(oidc token refresh)` works.
       logger.info(refreshedUser!.token.accessToken);
       return ExitCode.success.code;
     } on Exception catch (e) {

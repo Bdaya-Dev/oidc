@@ -1,5 +1,6 @@
 import 'package:mason_logger/mason_logger.dart' show ExitCode;
 import 'package:oidc_cli/src/commands/oidc_base_command.dart';
+import 'package:oidc_cli/src/logger_status.dart';
 
 /// Prints the current access token, refreshing if needed.
 class TokenGetCommand extends OidcBaseCommand {
@@ -45,7 +46,7 @@ class TokenGetCommand extends OidcBaseCommand {
             expiresAt.isBefore(
               DateTime.now().add(const Duration(minutes: 1)),
             )) {
-          logger.info('Token expired or expiring soon. Refreshing...');
+          logger.status('Token expired or expiring soon. Refreshing...');
           user = await manager.refreshToken();
         }
       }
@@ -55,7 +56,7 @@ class TokenGetCommand extends OidcBaseCommand {
         return ExitCode.software.code;
       }
 
-      // Token output is intentionally plain text for easy scripting.
+      // The token is the only thing on stdout, so `$(oidc token get)` works.
       logger.info(user!.token.accessToken);
       return ExitCode.success.code;
     } on Exception catch (e) {

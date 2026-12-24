@@ -90,14 +90,51 @@ void main() {
     });
 
     group('--verbose', () {
+      test('without it, no argument dump is written', () async {
+        final result = await commandRunner.run(['--version']);
+        expect(result, equals(ExitCode.success.code));
+
+        verifyNever(
+          () => logger.warn(
+            'Argument information:',
+            tag: any(named: 'tag'),
+            style: any(named: 'style'),
+          ),
+        );
+      });
+
       test('enables verbose logging', () async {
         final result = await commandRunner.run(['--verbose']);
         expect(result, equals(ExitCode.success.code));
 
-        verify(() => logger.detail('Argument information:')).called(1);
-        verify(() => logger.detail('  Top level options:')).called(1);
-        verify(() => logger.detail('  - verbose: true')).called(1);
-        verifyNever(() => logger.detail('    Command options:'));
+        verify(
+          () => logger.warn(
+            'Argument information:',
+            tag: '',
+            style: any(named: 'style'),
+          ),
+        ).called(1);
+        verify(
+          () => logger.warn(
+            '  Top level options:',
+            tag: '',
+            style: any(named: 'style'),
+          ),
+        ).called(1);
+        verify(
+          () => logger.warn(
+            '  - verbose: true',
+            tag: '',
+            style: any(named: 'style'),
+          ),
+        ).called(1);
+        verifyNever(
+          () => logger.warn(
+            '    Command options:',
+            tag: '',
+            style: any(named: 'style'),
+          ),
+        );
       });
 
       test('enables verbose logging for sub commands', () async {
@@ -116,13 +153,55 @@ void main() {
           ]);
           expect(result, equals(ExitCode.usage.code));
 
-          verify(() => logger.detail('Argument information:')).called(1);
-          verify(() => logger.detail('  Top level options:')).called(1);
-          verify(() => logger.detail('  - verbose: true')).called(1);
-          verify(() => logger.detail('  - store: $storePath')).called(1);
-          verify(() => logger.detail('  Command: discovery')).called(1);
-          verify(() => logger.detail('    Command options:')).called(1);
-          verify(() => logger.detail('    - issuer: ')).called(1);
+          verify(
+            () => logger.warn(
+              'Argument information:',
+              tag: '',
+              style: any(named: 'style'),
+            ),
+          ).called(1);
+          verify(
+            () => logger.warn(
+              '  Top level options:',
+              tag: '',
+              style: any(named: 'style'),
+            ),
+          ).called(1);
+          verify(
+            () => logger.warn(
+              '  - verbose: true',
+              tag: '',
+              style: any(named: 'style'),
+            ),
+          ).called(1);
+          verify(
+            () => logger.warn(
+              '  - store: $storePath',
+              tag: '',
+              style: any(named: 'style'),
+            ),
+          ).called(1);
+          verify(
+            () => logger.warn(
+              '  Command: discovery',
+              tag: '',
+              style: any(named: 'style'),
+            ),
+          ).called(1);
+          verify(
+            () => logger.warn(
+              '    Command options:',
+              tag: '',
+              style: any(named: 'style'),
+            ),
+          ).called(1);
+          verify(
+            () => logger.warn(
+              '    - issuer: ',
+              tag: '',
+              style: any(named: 'style'),
+            ),
+          ).called(1);
         } finally {
           if (tempDir.existsSync()) {
             tempDir.deleteSync(recursive: true);
@@ -159,11 +238,17 @@ void main() {
 
         expect(result, equals(ExitCode.success.code));
         verify(() => pubUpdater.getLatestVersion(packageName)).called(1);
+        // On stderr, so it never lands in a command's captured stdout.
         verify(
-          () => logger.info(
+          () => logger.warn(
             any(that: contains('Update available!')),
+            tag: '',
+            style: any(named: 'style'),
           ),
         ).called(1);
+        verifyNever(
+          () => logger.info(any(that: contains('Update available!'))),
+        );
       });
 
       test(
@@ -178,6 +263,13 @@ void main() {
           expect(result, equals(ExitCode.success.code));
           verifyNever(
             () => logger.info(any(that: contains('Update available!'))),
+          );
+          verifyNever(
+            () => logger.warn(
+              any(that: contains('Update available!')),
+              tag: any(named: 'tag'),
+              style: any(named: 'style'),
+            ),
           );
         },
       );
