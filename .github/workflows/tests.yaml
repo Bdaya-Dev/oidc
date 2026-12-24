@@ -177,6 +177,9 @@ jobs:
       - name: "[Verify step] Artifact scrubber mutation check"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: python3 tool/ci/mutation_check_scrub.py
+      - name: "[Verify step] CI tool self-tests"
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: dart test tool/ci
       # A plain loop with a per-package `timeout`, not `melos exec`: a dropped
       # VM-service websocket used to leave melos's exec wrapper hanging until
       # the step bound after every package had finished, hiding the other

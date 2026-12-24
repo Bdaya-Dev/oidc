@@ -5,6 +5,7 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - ".github/workflows/firebase_preview.yaml"
+      - ".github/scripts/firebase_channel_deploy.sh"
       - "firebase.json"
       - ".firebaserc"
       - "docs/**"
@@ -37,11 +38,16 @@ jobs:
         id: filter
         with:
           filters: |
+            # A change to the deploy script deploys both previews, so the
+            # script is exercised against the real firebase-tools before it
+            # merges.
             docs:
               - "docs/**"
               - "mkdocs.yml"
+              - ".github/scripts/firebase_channel_deploy.sh"
             example:
               - "packages/oidc/example/**"
+              - ".github/scripts/firebase_channel_deploy.sh"
 
       # Resolve cache coordinates without installing -- see deploy_firebase.
       # yaml's identical fix / .github/actions/flutter_base's comment for
