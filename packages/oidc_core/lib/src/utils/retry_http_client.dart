@@ -24,7 +24,8 @@ final _logger = Logger('Oidc.RetryHttpClient');
 /// is never closed.
 ///
 /// Each manager builds its own instance, so managers with different settings
-/// never share retry state.
+/// never share retry state. The manager calls [close] from `dispose()`, which
+/// ends any wait between attempts at once.
 class OidcRetryHttpClient extends http.BaseClient {
   /// Creates a client that retries the requests sent through [safeGets] as
   /// [retry] says. [random] picks the jitter; tests pass a seeded one.
@@ -39,6 +40,12 @@ class OidcRetryHttpClient extends http.BaseClient {
   final http.Client? inner;
 
   final Random _random;
+
+  /// Set by [close]. From then on nothing is retried.
+  bool _closed = false;
+
+  /// The waits between attempts that are running now, each with its timer.
+  final _waits = <Completer<bool>, Timer>{};
 
   /// Returns the retrying view of [client] when it is an
   /// [OidcRetryHttpClient], and [client] itself otherwise.
@@ -98,22 +105,52 @@ class OidcRetryHttpClient extends http.BaseClient {
     return error is http.ClientException || io_checker.isSocketException(error);
   }
 
+  /// The wait after [attempt], already capped at
+  /// [OidcHttpRetrySettings.maxDelay], with jitter applied.
   Duration _delayAfter(int attempt) {
     final delay = retry.delayAfter(attempt);
     if (!retry.jitter || delay <= Duration.zero) {
       return delay;
     }
     // "Equal jitter": half the delay, plus a random part of the other half.
-    final half = delay.inMicroseconds ~/ 2;
+    // nextDouble has no upper bound on the range it scales, unlike nextInt,
+    // which only takes bounds up to 2^32 (about 71 minutes in microseconds).
+    final micros = delay.inMicroseconds;
+    final half = micros ~/ 2;
     return Duration(
-      microseconds: half + _random.nextInt(delay.inMicroseconds - half + 1),
+      microseconds: half + (_random.nextDouble() * (micros - half)).round(),
     );
   }
 
-  /// The app's client belongs to the app, so closing this wrapper leaves it
-  /// open.
+  /// Waits [delay] before the next attempt. Completes with `false` if [close]
+  /// ended the wait first, or had already been called.
+  Future<bool> _wait(Duration delay) {
+    if (_closed) {
+      return Future.value(false);
+    }
+    final done = Completer<bool>();
+    _waits[done] = Timer(delay, () {
+      _waits.remove(done);
+      done.complete(true);
+    });
+    return done.future;
+  }
+
+  /// Stops retrying. A wait between attempts that is running now ends at once,
+  /// and its request fails with the error of the attempt before the wait,
+  /// unchanged. Later requests are still sent, once each.
+  ///
+  /// The app's client belongs to the app, so this leaves it open.
   @override
-  void close() {}
+  void close() {
+    _closed = true;
+    final waits = Map.of(_waits);
+    _waits.clear();
+    for (final MapEntry(key: done, value: timer) in waits.entries) {
+      timer.cancel();
+      done.complete(false);
+    }
+  }
 }
 
 class _OidcSafeGetRetryClient extends http.BaseClient {
@@ -158,8 +195,10 @@ class _OidcSafeGetRetryClient extends http.BaseClient {
     for (var attempt = 1; ; attempt++) {
       try {
         return await _parent._sendOnce(copy());
-      } on Object catch (e) {
-        if (attempt >= maxAttempts || !OidcRetryHttpClient._isRetryable(e)) {
+      } on Object catch (e, st) {
+        if (attempt >= maxAttempts ||
+            _parent._closed ||
+            !OidcRetryHttpClient._isRetryable(e)) {
           // The error of the last attempt, unchanged.
           rethrow;
         }
@@ -168,7 +207,11 @@ class _OidcSafeGetRetryClient extends http.BaseClient {
           'GET ${_printable(url)} failed on attempt $attempt of $maxAttempts '
           '(${e.runtimeType}); retrying in ${delay.inMilliseconds} ms.',
         );
-        await Future<void>.delayed(delay);
+        if (!await _parent._wait(delay)) {
+          // Closed during the wait (the manager was disposed): no further
+          // attempt, and the error of the attempt that was made, unchanged.
+          Error.throwWithStackTrace(e, st);
+        }
       }
     }
   }

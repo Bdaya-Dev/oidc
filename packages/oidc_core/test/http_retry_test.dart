@@ -89,8 +89,8 @@ class _M extends OidcUserManagerBase {
 }
 
 /// Short delays and no jitter, so the manager-level tests run quickly.
-const _fastRetry = OidcHttpRetrySettings(
-  initialDelay: Duration(milliseconds: 20),
+final _fastRetry = OidcHttpRetrySettings(
+  initialDelay: const Duration(milliseconds: 20),
   jitter: false,
 );
 
@@ -385,7 +385,7 @@ void _fakeTest(
 void main() {
   group('OidcHttpRetrySettings', () {
     test('defaults: one retry after 500 ms, capped at 5 s, with jitter', () {
-      const s = OidcHttpRetrySettings();
+      final s = OidcHttpRetrySettings();
       expect(s.maxAttempts, 2);
       expect(s.initialDelay, const Duration(milliseconds: 500));
       expect(s.maxDelay, const Duration(seconds: 5));
@@ -393,21 +393,21 @@ void main() {
     });
 
     test('settings that cannot work are rejected when they are built', () {
-      // Runtime values, so the asserts run here and not at compile time.
+      // ArgumentError, not an assert, so release builds reject them too.
       var attempts = 0;
       var zero = Duration.zero;
       var negative = const Duration(milliseconds: -1);
       expect(
         () => OidcHttpRetrySettings(maxAttempts: attempts),
-        throwsA(isA<AssertionError>()),
+        throwsA(isA<ArgumentError>()),
       );
       expect(
         () => OidcHttpRetrySettings(maxDelay: zero),
-        throwsA(isA<AssertionError>()),
+        throwsA(isA<ArgumentError>()),
       );
       expect(
         () => OidcHttpRetrySettings(initialDelay: negative),
-        throwsA(isA<AssertionError>()),
+        throwsA(isA<ArgumentError>()),
       );
       attempts = 1;
       zero = const Duration(milliseconds: 1);
@@ -421,9 +421,9 @@ void main() {
     });
 
     test('delayAfter stays at maxDelay for any attempt number', () {
-      const s = OidcHttpRetrySettings(
-        initialDelay: Duration(seconds: 1),
-        maxDelay: Duration(days: 30),
+      final s = OidcHttpRetrySettings(
+        initialDelay: const Duration(seconds: 1),
+        maxDelay: const Duration(days: 30),
       );
       for (final attempt in [1, 10, 40, 63, 64, 1000, 1 << 40]) {
         expect(
@@ -436,9 +436,9 @@ void main() {
     });
 
     test('the delay doubles per attempt and stops at maxDelay', () {
-      const s = OidcHttpRetrySettings(
-        initialDelay: Duration(milliseconds: 100),
-        maxDelay: Duration(milliseconds: 250),
+      final s = OidcHttpRetrySettings(
+        initialDelay: const Duration(milliseconds: 100),
+        maxDelay: const Duration(milliseconds: 250),
       );
       expect(
         [for (var a = 1; a <= 5; a++) s.delayAfter(a).inMilliseconds],
@@ -664,7 +664,7 @@ void main() {
         var closed = 0;
         final res = await http.runWithClient(
           () => OidcRetryHttpClient(
-            retry: const OidcHttpRetrySettings(jitter: false),
+            retry: OidcHttpRetrySettings(jitter: false),
           ).safeGets.get(Uri.parse('$_issuer/jwks')),
           () {
             created++;
@@ -1069,9 +1069,9 @@ void main() {
         final manager = lazy(
           op,
           _settings(
-            httpRetry: const OidcHttpRetrySettings(
+            httpRetry: OidcHttpRetrySettings(
               maxAttempts: 5,
-              initialDelay: Duration(seconds: 1),
+              initialDelay: const Duration(seconds: 1),
               jitter: false,
             ),
           ),
@@ -1154,7 +1154,7 @@ void main() {
       final manager = signedIn(
         op,
         _settings(
-          httpRetry: const OidcHttpRetrySettings(
+          httpRetry: OidcHttpRetrySettings(
             maxAttempts: 3,
             initialDelay: Duration.zero,
             jitter: false,

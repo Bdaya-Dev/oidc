@@ -38,17 +38,38 @@ import 'package:oidc_core/oidc_core.dart';
 class OidcHttpRetrySettings {
   /// Creates retry settings. The defaults send a failed request once more,
   /// after a wait of 250 to 500 ms.
-  const OidcHttpRetrySettings({
+  ///
+  /// Throws an [ArgumentError] when [maxAttempts] is below 1, [initialDelay]
+  /// is negative or [maxDelay] is not positive.
+  OidcHttpRetrySettings({
     this.maxAttempts = 2,
     this.initialDelay = const Duration(milliseconds: 500),
     this.maxDelay = const Duration(seconds: 5),
     this.jitter = true,
-  }) : assert(maxAttempts >= 1, 'maxAttempts must be at least 1');
+  }) {
+    if (maxAttempts < 1) {
+      throw ArgumentError.value(
+        maxAttempts,
+        'maxAttempts',
+        'must be at least 1',
+      );
+    }
+    if (initialDelay < Duration.zero) {
+      throw ArgumentError.value(
+        initialDelay,
+        'initialDelay',
+        'must not be negative',
+      );
+    }
+    if (maxDelay <= Duration.zero) {
+      throw ArgumentError.value(maxDelay, 'maxDelay', 'must be positive');
+    }
+  }
 
   /// The most times one request is sent, the first attempt included.
   ///
   /// `1` sends it once, the same as not setting
-  /// [OidcUserManagerSettings.httpRetry]. Values below 1 are treated as 1.
+  /// [OidcUserManagerSettings.httpRetry].
   ///
   /// Defaults to 2, a single retry. RFC 9110 §9.2.2 says a client "SHOULD NOT
   /// automatically retry a failed automatic retry", so a higher value is a
@@ -57,10 +78,12 @@ class OidcHttpRetrySettings {
   final int maxAttempts;
 
   /// The wait before the second attempt. Each later wait doubles, up to
-  /// [maxDelay]. Defaults to 500 ms.
+  /// [maxDelay]. Must not be negative; zero retries at once. Defaults to
+  /// 500 ms.
   final Duration initialDelay;
 
-  /// The longest wait between two attempts. Defaults to 5 s.
+  /// The longest wait between two attempts. Must be positive. Defaults to
+  /// 5 s.
   final Duration maxDelay;
 
   /// Whether each wait is a random length between half of the computed delay
@@ -74,13 +97,15 @@ class OidcHttpRetrySettings {
   final bool jitter;
 
   /// The wait before attempt `attempt + 1`, where [attempt] (starting at 1) is
-  /// the attempt that just failed, before [jitter] is applied.
+  /// the attempt that just failed, before [jitter] is applied. It is never
+  /// more than [maxDelay], whatever [attempt] is.
   Duration delayAfter(int attempt) {
-    if (initialDelay <= Duration.zero) return Duration.zero;
-    final cap = maxDelay < Duration.zero ? Duration.zero : maxDelay;
+    if (initialDelay == Duration.zero) return Duration.zero;
+    final cap = maxDelay;
     var delay = initialDelay;
     for (var i = 1; i < attempt && delay < cap; i++) {
-      delay *= 2;
+      // Doubling past the cap would only be clamped back to it.
+      delay = delay > cap ~/ 2 ? cap : delay * 2;
     }
     return delay > cap ? cap : delay;
   }

@@ -6659,6 +6659,12 @@ abstract class OidcUserManagerBase {
     // (see [isDisposed] / [_performAutoRefresh]).
     _isDisposed = true;
     _cancelOfflineRetry();
+    // End any wait between discovery or JWKS attempts, so a disposed manager
+    // sends no further request. The app's own client is left open.
+    final client = requestClient;
+    if (client is OidcRetryHttpClient) {
+      client.close();
+    }
     // Close this manager's browser flow and drop the ones it has waiting, so a
     // disposed manager neither holds the shared native browser nor makes other
     // managers wait behind it. Best effort: a platform failure must not stop
