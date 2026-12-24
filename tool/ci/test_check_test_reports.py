@@ -1,7 +1,9 @@
 """Tests for check_test_reports.py."""
 
 import json
+import os
 import pathlib
+import shutil
 import sys
 import tempfile
 import textwrap
@@ -164,56 +166,82 @@ class JUnit(Base):
         self.assert_problem(["a"], "not XML", XML_PATTERN)
 
 
+class Unexpected(Base):
+    def test_report_from_an_unexpected_package_fails(self):
+        self.report("a", events(PASS))
+        self.report("b", events(PASS))
+        self.assert_problem(["a"], "b: has a report but is not an expected package")
+
+    def test_report_from_a_nested_unexpected_package_fails(self):
+        self.report("a", events(PASS))
+        self.report("a/example", events(PASS))
+        self.assert_problem(["a"], "a/example: has a report but")
+
+    def test_nested_expected_package_is_accepted(self):
+        self.report("a/example", events(PASS))
+        self.assertEqual(self.problems(["a/example"]), [])
+
+    def test_another_patterns_report_is_not_unexpected(self):
+        self.report("a", events(PASS))
+        self.report("b", events(PASS), "unit.json")
+        self.assertEqual(self.problems(["a"]), [])
+
+
 class MelosPackages(Base):
     def workspace(self, filters):
         self.write("pubspec.yaml", textwrap.dedent("""\
             name: root
-            workspace:
-              - packages/dart_one
-              - packages/dart_bare
-              - packages/flutter_one
-              - packages/flutter_one/example
             melos:
               scripts:
                 s:
                   exec: dart test
                   packageFilters:
             """) + textwrap.indent(filters, " " * 8))
-        plain = "name: {}\n"
-        flutter = "name: {}\ndependencies:\n  flutter:\n    sdk: flutter\n"
-        for path, text in [
-            ("dart_one", plain.format("dart_one")),
-            ("dart_bare", plain.format("dart_bare")),
-            ("flutter_one", flutter.format("flutter_one")),
-            ("flutter_one/example", flutter.format("flutter_one_example")),
-        ]:
-            self.write(f"packages/{path}/pubspec.yaml", text)
-            if path != "dart_bare":
-                (self.root / "packages" / path / "test").mkdir()
 
-    def test_flutter_false_and_dir_exists(self):
-        self.workspace("flutter: false\ndirExists: test\n")
-        self.assertEqual(checker.melos_packages(self.root, "s"), ["dart_one"])
+    def melos(self, *names, returncode=0):
+        """A stand-in for `melos list --json` that records its arguments."""
+        self.calls = []
 
-    def test_flutter_true_and_ignore_by_name(self):
-        self.workspace('flutter: true\nignore:\n  - "*example*"\n')
-        self.assertEqual(checker.melos_packages(self.root, "s"), ["flutter_one"])
+        def run(arguments, cwd):
+            self.calls.append(arguments)
+            listed = [{"name": n, "location": str(self.root / "packages" / n)}
+                      for n in names]
+            return returncode, json.dumps(listed)
 
-    def test_scope(self):
-        self.workspace("scope:\n  - dart_*\n")
-        self.assertEqual(checker.melos_packages(self.root, "s"),
-                         ["dart_bare", "dart_one"])
+        return run
+
+    def test_filters_become_melos_list_flags(self):
+        self.workspace('flutter: false\ndirExists: test\nignore:\n'
+                       '  - x\n  - "*y*"\nscope: z*\n')
+        found = checker.melos_packages(self.root, "s", self.melos("b", "a/example"))
+        self.assertEqual(found, ["a/example", "b"])
+        self.assertEqual(self.calls, [[
+            "list", "--json", "--no-flutter", "--dir-exists=test",
+            "--ignore=x", "--ignore=*y*", "--scope=z*"]])
+
+    def test_flutter_true(self):
+        self.workspace("flutter: true\n")
+        checker.melos_packages(self.root, "s", self.melos("a"))
+        self.assertEqual(self.calls, [["list", "--json", "--flutter"]])
+
+    def test_failing_melos_is_an_error(self):
+        self.workspace("flutter: true\n")
+        with self.assertRaises(ValueError):
+            checker.melos_packages(self.root, "s", self.melos("a", returncode=1))
 
     def test_unknown_filter_is_an_error(self):
         self.workspace("noPrivate: true\n")
         with self.assertRaises(ValueError):
-            checker.melos_packages(self.root, "s")
+            checker.melos_packages(self.root, "s", self.melos())
 
     def test_unknown_script_is_an_error(self):
         self.workspace("flutter: false\n")
         with self.assertRaises(ValueError):
-            checker.melos_packages(self.root, "nope")
+            checker.melos_packages(self.root, "nope", self.melos())
 
+    # Always runs in CI, so a runner without melos fails instead of skipping.
+    @unittest.skipUnless(shutil.which("melos") or os.environ.get("CI"),
+                         "melos is not on PATH")
     def test_repository_scripts_resolve(self):
         web = checker.melos_packages(REPO, "test:web:single")
         self.assertIn("oidc_core", web)
