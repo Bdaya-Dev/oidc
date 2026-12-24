@@ -1,5 +1,5 @@
-# TEMPORARY, removed before review: proves the native Android unit tests resolve
-# without Maven Central errors when cold, and without any download when warm.
+# TEMPORARY, removed before review: cold native test runs, resolving from Maven
+# Central and from Google's copy of it side by side.
 name: tmp native stress
 on:
   push:
@@ -7,13 +7,14 @@ on:
 permissions:
   contents: read
 jobs:
-  native:
+  cold:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        run: [1, 2, 3, 4, 5, 6]
+        source: [central, mirror]
+        run: [1, 2, 3, 4, 5, 6, 7, 8]
     defaults:
       run:
         shell: bash
@@ -29,50 +30,43 @@ jobs:
       - name: Cold run, nothing cached
         env:
           CI_DOWNLOAD_LOG: ${{ runner.temp }}/cold.jsonl
+          SOURCE: ${{ matrix.source }}
         run: |
           rm -rf ~/.gradle/caches ~/.gradle/wrapper ~/.m2/repository
           mkdir -p ~/.gradle/init.d
           cp "$GITHUB_WORKSPACE/tool/ci/gradle/ci-repositories.init.gradle" ~/.gradle/init.d/
+          if [ "$SOURCE" = mirror ]; then
+            cat > ~/.gradle/init.d/mirror.gradle <<'GRADLE'
+          def rewrite = { repositories ->
+              repositories.configureEach {
+                  if (it instanceof MavenArtifactRepository && it.url.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                      it.url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+                  }
+              }
+          }
+          beforeSettings { settings ->
+              rewrite(settings.pluginManagement.repositories)
+              rewrite(settings.dependencyResolutionManagement.repositories)
+          }
+          allprojects {
+              rewrite(buildscript.repositories)
+              rewrite(repositories)
+          }
+          GRADLE
+          fi
           flutter build apk --config-only
           cd android
           ./gradlew --no-daemon :oidc_android:testDebugUnitTest -PoidcNativeTests
-      - name: Keep only what the android-deps cache keeps
-        run: |
-          (cd android && ./gradlew --stop)
-          tar -C ~ -cf "$RUNNER_TEMP/deps.tar" .gradle/caches/modules-2 .gradle/wrapper $([ -d ~/.m2/repository ] && echo .m2/repository)
-          du -h "$RUNNER_TEMP/deps.tar"
-          rm -rf ~/.gradle/caches ~/.gradle/wrapper ~/.m2/repository build .dart_tool/flutter_build
-          tar -C ~ -xf "$RUNNER_TEMP/deps.tar"
-      - name: Warm run downloads nothing
-        env:
-          CI_DOWNLOAD_LOG: ${{ runner.temp }}/warm.jsonl
-        run: |
-          flutter build apk --config-only
-          cd android
-          ./gradlew --no-daemon :oidc_android:testDebugUnitTest -PoidcNativeTests --rerun-tasks
-      - name: Compare the download records
+      - name: Count the requests by host
         if: always()
         run: |
           python3 - <<'PY'
-          import json, os, pathlib, sys
-          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
-          def urls(name):
-              path = temp / name
-              return [json.loads(line)["url"] for line in path.read_text().splitlines()] if path.exists() else []
-          cold, warm = urls("cold.jsonl"), urls("warm.jsonl")
-          print(f"cold: {len(cold)} remote resources; warm: {len(warm)}")
-          for url in warm:
-              print("warm:", url)
-          # A cold run that records nothing means the recorder is not working.
-          sys.exit(0 if cold and not warm else 1)
+          import collections, json, os, pathlib, urllib.parse
+          path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "cold.jsonl"
+          urls = [json.loads(line)["url"] for line in path.read_text().splitlines()]
+          print(dict(collections.Counter(urllib.parse.urlsplit(u).hostname for u in urls)))
           PY
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: downloads-${{ matrix.run }}
-          path: ${{ runner.temp }}/*.jsonl
-          retention-days: 7
       - name: The init script tests, on the Gradle the app uses
-        if: matrix.run == 1
+        if: always() && matrix.run == 1 && matrix.source == 'mirror'
         run: |
-          CI_GRADLE="$PWD/android/gradlew" python3 -m unittest "$GITHUB_WORKSPACE/tool/ci/test_gradle_ci_repositories.py"
+          CI_GRADLE="$PWD/android/gradlew" python3 "$GITHUB_WORKSPACE/tool/ci/test_gradle_ci_repositories.py"
