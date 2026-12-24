@@ -3,7 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import '../tool/coverage_canary.dart';
 
 /// One lcov record for [path] with a single line that ran [hits] times.
-String _record(String path, int hits) => 'SF:$path\nDA:1,$hits\nend_of_record\n';
+String _record(String path, int hits) =>
+    'SF:$path\nDA:1,$hits\nend_of_record\n';
 
 const _facade = 'packages/oidc_core/lib/src/endpoints/facade.dart';
 const _store = 'packages/oidc_default_store/lib/src/oidc_default_store.dart';
