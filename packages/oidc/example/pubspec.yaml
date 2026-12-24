@@ -50,7 +50,14 @@ dev_dependencies:
   # patrol_cli_plus builds its test bundle against patrol_plus APIs, so a newer
   # CLI needs a newer patrol_plus. The CLI's own patrol_log_plus still floats, because
   # `dart pub global activate` can't pin transitive dependencies.
-  patrol_plus: 5.8.0
+  # From the fork at the commit tests.yaml builds the CLI from: the published
+  # 5.8.0 does not build on iOS with Swift Package Manager. Back to pub.dev
+  # once 5.9.0 is out.
+  patrol_plus:
+    git:
+      url: https://github.com/Bdaya-Dev/patrol.git
+      path: packages/patrol_plus
+      ref: 4630ce07b9698c2e4a38fee23c9e5a5a88cff73d
   patrol_finders_plus: 5.1.0
   patrol_log_plus: 5.1.0
   url_launcher_platform_interface: ^2.3.2
