@@ -21,7 +21,8 @@ class _AuthPageState extends State<AuthPage> {
       OidcPlatformSpecificOptions_Web_NavigationMode.newPage;
 
   bool allowInsecureConnections = false;
-  bool prefersEphemeral = false;
+  // The screenshot workflow sets this so iOS shows no consent alert.
+  bool prefersEphemeral = const bool.fromEnvironment('OIDC_PREFERS_EPHEMERAL');
 
   OidcPlatformSpecificOptions _getOptions() {
     return OidcPlatformSpecificOptions(

@@ -26,6 +26,9 @@ dependencies:
   oidc_platform_interface: ^1.0.4
 dev_dependencies:
   archive: ^4.0.7
+  # tool/screenshot_idp.dart, the throwaway provider of the screenshot workflow.
+  crypto: ^3.0.3
+  jose_plus: ^1.0.1
   # integration_test + flutter_test back the macOS e2e job only
   # (`flutter test integration_test`); Patrol coverage is unsupported on macOS.
   # Every other platform (android/iOS/web/linux/windows) runs via patrol_plus
