@@ -1,0 +1,78 @@
+# TEMPORARY, removed before review: proves the native Android unit tests resolve
+# without Maven Central errors when cold, and without any download when warm.
+name: tmp native stress
+on:
+  push:
+    branches: [ci/android-cache-lane]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3, 4, 5, 6]
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/oidc/example
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/integration_test_base
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: flutter precache --android
+      - name: Cold run, nothing cached
+        env:
+          CI_DOWNLOAD_LOG: ${{ runner.temp }}/cold.jsonl
+        run: |
+          rm -rf ~/.gradle/caches ~/.gradle/wrapper ~/.m2/repository
+          mkdir -p ~/.gradle/init.d
+          cp "$GITHUB_WORKSPACE/tool/ci/gradle/ci-repositories.init.gradle" ~/.gradle/init.d/
+          flutter build apk --config-only
+          cd android
+          ./gradlew --no-daemon :oidc_android:testDebugUnitTest -PoidcNativeTests
+      - name: Keep only what the android-deps cache keeps
+        run: |
+          (cd android && ./gradlew --stop)
+          tar -C ~ -cf "$RUNNER_TEMP/deps.tar" .gradle/caches/modules-2 .gradle/wrapper $([ -d ~/.m2/repository ] && echo .m2/repository)
+          du -h "$RUNNER_TEMP/deps.tar"
+          rm -rf ~/.gradle/caches ~/.gradle/wrapper ~/.m2/repository build .dart_tool/flutter_build
+          tar -C ~ -xf "$RUNNER_TEMP/deps.tar"
+      - name: Warm run downloads nothing
+        env:
+          CI_DOWNLOAD_LOG: ${{ runner.temp }}/warm.jsonl
+        run: |
+          flutter build apk --config-only
+          cd android
+          ./gradlew --no-daemon :oidc_android:testDebugUnitTest -PoidcNativeTests --rerun-tasks
+      - name: Compare the download records
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, sys
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          def urls(name):
+              path = temp / name
+              return [json.loads(line)["url"] for line in path.read_text().splitlines()] if path.exists() else []
+          cold, warm = urls("cold.jsonl"), urls("warm.jsonl")
+          print(f"cold: {len(cold)} remote resources; warm: {len(warm)}")
+          for url in warm:
+              print("warm:", url)
+          # A cold run that records nothing means the recorder is not working.
+          sys.exit(0 if cold and not warm else 1)
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: downloads-${{ matrix.run }}
+          path: ${{ runner.temp }}/*.jsonl
+          retention-days: 7
+      - name: The init script tests, on the Gradle the app uses
+        if: matrix.run == 1
+        run: |
+          CI_GRADLE="$PWD/android/gradlew" python3 -m unittest "$GITHUB_WORKSPACE/tool/ci/test_gradle_ci_repositories.py"
