@@ -68,6 +68,23 @@ void main() {
     OidcWebCrypto.debugReset();
   });
 
+  test(
+    'isOidcWebEncryptedEnvelope tells ciphertext from legacy plaintext',
+    () async {
+      const store = OidcWebStore(storagePrefix: 'envelope-helper');
+      await store.init();
+      await store.setMany(
+        OidcStoreNamespace.secureTokens,
+        values: {'access_token': 'v'},
+      );
+      final raw = web.window.localStorage.getItem(
+        'envelope-helper.secureTokens.access_token',
+      );
+      expect(isOidcWebEncryptedEnvelope(raw!), isTrue);
+      expect(isOidcWebEncryptedEnvelope('plain-token'), isFalse);
+    },
+  );
+
   group('OidcWebStore secureTokens encryption at rest', () {
     test('round-trips a value through setMany/getMany', () async {
       const store = OidcWebStore(storagePrefix: 'roundtrip');
@@ -191,6 +208,24 @@ void main() {
         keys: {'refresh_token'},
       );
       expect(readAfter['refresh_token'], 'legacy-plaintext-value');
+    });
+
+    test('an envelope of an unknown version is a miss and stays on disk, not '
+        'plaintext', () async {
+      // A later release's format, read after a rollback to this one.
+      const store = OidcWebStore(storagePrefix: 'newer');
+      await store.init();
+      const rawKey = 'newer.secureTokens.refresh_token';
+      const newer = 'oidcenc.v2.AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB';
+      web.window.localStorage.setItem(rawKey, newer);
+
+      final result = await store.getMany(
+        OidcStoreNamespace.secureTokens,
+        keys: {'refresh_token'},
+      );
+
+      expect(result, isEmpty);
+      expect(web.window.localStorage.getItem(rawKey), newer);
     });
 
     test('a tampered envelope (bad GCM auth tag) is treated as a miss, not a '

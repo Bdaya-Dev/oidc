@@ -10,34 +10,109 @@ description: "OidcDefaultStore is the OidcStore for Flutter apps: secure storage
 
 | Namespace | Mobile and desktop | Web |
 | --- | --- | --- |
-| `secureTokens` (access, refresh and ID tokens, PKCE verifier) | [flutter_secure_storage][flutter_secure_storage_link], if you pass a `FlutterSecureStorage` | flutter_secure_storage (WebCrypto-encrypted values in `localStorage`) if you pass a `FlutterSecureStorage`; otherwise `shared_preferences` (`localStorage`) |
+| `secureTokens` (access, refresh and ID tokens, PKCE verifier) | [flutter_secure_storage][flutter_secure_storage_link] by default; `shared_preferences` with `.insecure()` | AES-GCM encrypted `localStorage` by default; plaintext `localStorage` with `.insecure()` |
 | `session` | `shared_preferences` | `sessionStorage` by default, or `localStorage` |
 | `state` | `shared_preferences` | `localStorage` (required for `samePage` navigation) |
 | everything else | `shared_preferences` | `shared_preferences` (`localStorage`) |
 
-!!! warning "Tokens are encrypted only if you ask for it"
-    Without a `FlutterSecureStorage` instance, `secureTokens` falls back to `shared_preferences`, which is not encrypted at rest. The store logs a warning once when this happens. On web, tokens always live in `localStorage`: encrypted by flutter_secure_storage's experimental WebCrypto implementation if you pass an instance, plaintext otherwise. Neither protects against XSS, so consider a backend-for-frontend.
-
-## Use it
+## Pick a constructor
 
 ```dart
 import 'package:oidc_default_store/oidc_default_store.dart';
 
-final store = OidcDefaultStore(
-  secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-);
+// Tokens in platform secure storage; throws an OidcException if it is unavailable.
+final store = OidcDefaultStore();
+
+// Tokens in plaintext shared_preferences (localStorage on web).
+final plain = OidcDefaultStore.insecure();
 ```
 
-`createHardenedSecureStorage()` returns a `FlutterSecureStorage` with the recommended iOS and macOS keychain options (`first_unlock_this_device`: available after a reboot, never synced to iCloud). Use `const FlutterSecureStorage()` (import `package:flutter_secure_storage/flutter_secure_storage.dart`) if you want the plugin defaults.
+| Constructor | `secureTokens` |
+| --- | --- |
+| `OidcDefaultStore()` | Native: platform secure storage, built by `createHardenedSecureStorage()` unless you pass `secureStorageInstance`. Web: AES-GCM encrypted `localStorage`. If encryption or secure storage fails it throws an `OidcException`; it never falls back to plaintext. `OidcDefaultStore.secure()` is the same constructor under an explicit name. |
+| `OidcDefaultStore.insecure()` | Plaintext `shared_preferences` (`localStorage` on web). |
 
-Constructor options:
+Other constructor options:
 
-- `secureStorageInstance`: the `FlutterSecureStorage` used for tokens.
-- `sharedPreferencesAsync`: share a `SharedPreferencesAsync` with the rest of your app. By default the store creates one and migrates its own keys once from the legacy `SharedPreferences`. The `sharedPreferences` parameter is deprecated.
+- `sharedPreferencesAsync`: share a `SharedPreferencesAsync` with the rest of your app. By default the store creates one and migrates its own keys once from the legacy `SharedPreferences`.
 - `storagePrefix`: prefix for every key, `oidc` by default.
 - `webSessionManagementLocation`: where the `session` namespace lives on web, `sessionStorage` by default.
 
-Platform setup for `flutter_secure_storage` is in the [getting started guide](oidc-getting-started.md). For a store that doesn't need Flutter, see [OidcWebStore](oidc_web_store.md) (web) and [OidcMemoryStore](oidc_memory_store.md) (tests and CLIs).
+### Migrating from 2.x
+
+In 3.0.0, `OidcDefaultStore()` keeps tokens in secure storage. In 2.x it wrote them in plaintext unless you passed `secureStorageInstance`, and fell back to plaintext when secure storage failed. Users stay signed in: the first read moves each plaintext token into secure storage (see below). Where secure storage isn't available, the store now throws an `OidcException` instead of writing plaintext. That happens on Linux without an unlocked default keyring, on macOS without the Keychain Sharing entitlement (or the legacy-keychain option below), and on web outside a secure origin or without IndexedDB. Fix the platform setup, or switch to `OidcDefaultStore.insecure()` to keep the 2.x behavior on purpose.
+
+The `sharedPreferences` parameter, which took the legacy synchronous `SharedPreferences`, is gone. Remove the argument, or pass a `SharedPreferencesAsync` as `sharedPreferencesAsync` if the rest of your app shares one:
+
+```dart
+// before
+OidcDefaultStore(sharedPreferences: await SharedPreferences.getInstance());
+// after
+OidcDefaultStore();
+// or
+OidcDefaultStore(sharedPreferencesAsync: SharedPreferencesAsync());
+```
+
+Without `sharedPreferencesAsync`, the first `init()` copies this store's keys (the ones under `storagePrefix`) from the legacy `SharedPreferences` into `SharedPreferencesAsync`, which is where the removed parameter had written them. If you pass your own `SharedPreferencesAsync`, the store doesn't migrate anything, so copy the keys yourself first.
+
+The `secureStorage` field is read-only. Pass the storage as `secureStorageInstance` instead of assigning it after construction.
+
+Web widget tests that build `OidcDefaultStore()` can hang now. On web the default store's `init()` opens IndexedDB, and its token reads and writes go through WebCrypto. Those browser callbacks arrive on the real event loop, but `testWidgets` runs its body in a fake-async zone, so an `await` on them never resumes and the test sits until it times out. In widget tests, use `OidcMemoryStore` from `oidc_core` or `OidcDefaultStore.insecure()`. If the test needs the secure store itself, run `init()` and every call that reads or writes tokens inside `tester.runAsync`:
+
+```dart
+testWidgets('signs in', (tester) async {
+  final store = OidcDefaultStore();
+  await tester.runAsync(() async {
+    await store.init();
+    // ...and anything else that reads or writes tokens.
+  });
+});
+```
+
+Tests that don't build widgets can use `test()` instead, which runs on the real event loop.
+
+### Migrating existing plaintext tokens
+
+The default store migrates on read. If a key has no value in secure storage but a plaintext copy exists, the value is written to secure storage first, and the plaintext copy is deleted only after that write succeeds. If the write fails the plaintext stays and an `OidcException` is thrown, so an upgrade does not log users out. Every write or removal also clears a stale plaintext copy, including the one the pre-async `shared_preferences` API left under a `flutter.` prefix.
+
+### Platform notes for secure storage
+
+- **Android**: needs `minSdk` 24 and a working Keystore.
+- **iOS**: the hardened options use `first_unlock_this_device`: the item survives a reboot but is never synced to iCloud or moved to another device.
+- **macOS**: the hardened options keep the data protection keychain, which binds items to the app's signature. It needs the Keychain Sharing entitlement and a provisioning profile. An unsigned build (CI, `flutter run` without a team) or an app that can't ship the entitlement can use the legacy keychain instead, which needs neither:
+
+    ```dart
+    final store = OidcDefaultStore(
+      secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(
+        mOptions: const MacOsOptions(usesDataProtectionKeychain: false),
+      ),
+    );
+    ```
+
+    The legacy keychain is still encrypted and per-app, but it doesn't give you the data protection class guarantees. Prefer the default for a signed release build.
+- **Linux**: needs `libsecret` and a running, unlocked keyring daemon such as `gnome-keyring`, with a default keyring that already exists. A desktop session sets that up at login. On a headless machine (CI, a container, a server) nothing does, and `gnome-keyring` 50 won't create one for you: unlocking an absent keyring does nothing, and the first write opens a graphical password prompt that can't be answered. Seed an unencrypted login keyring before starting the daemon, inside a D-Bus session:
+
+    ```sh
+    mkdir -p ~/.local/share/keyrings && chmod 700 ~/.local/share/keyrings
+    printf '[keyring]\ndisplay-name=login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' > ~/.local/share/keyrings/login.keyring
+    printf login > ~/.local/share/keyrings/default
+    chmod 600 ~/.local/share/keyrings/*
+    eval "$(printf '' | gnome-keyring-daemon --unlock --components=secrets)"
+    export GNOME_KEYRING_CONTROL
+    ```
+
+    Run that and your app under `dbus-run-session`. The keyring file is unencrypted, so the Secret Service only protects tokens from other users and processes, not from anyone who can read that home directory. The example's CI job uses this recipe.
+- **Windows**: no extra setup.
+
+### Web
+
+Unless you pass `secureStorageInstance`, the default store on web hands `secureTokens` to a private `OidcWebStore(encryption: OidcWebStoreEncryption.required)` from `oidc_web_core`. It encrypts with AES-GCM using a non-extractable key stored in IndexedDB, so `localStorage` only holds `oidcenc.v1.` ciphertext. Plaintext written earlier is re-written encrypted the first time it is read. If WebCrypto or IndexedDB is unavailable (plain `http` outside `localhost`, some private-browsing modes), it throws an `OidcException` on the first token write, or on the first read of a token stored in plaintext, which stays where it was. `init()` itself doesn't throw. Use `.insecure()` if you accept plaintext there.
+
+This protects against disk, profile and backup scraping only. Script running in your origin can still ask the browser to decrypt, so for high-value apps prefer a backend-for-frontend with tokens in HttpOnly cookies.
+
+An explicitly passed `FlutterSecureStorage` still wins on web, but `flutter_secure_storage_web` only obfuscates: it keeps its AES key in the same `localStorage` as the data. Don't treat it as encryption at rest.
+
+Native setup for `flutter_secure_storage` is in the [getting started guide](oidc-getting-started.md). For a store that doesn't need Flutter, see [OidcWebStore](oidc_web_store.md) (web) and [OidcMemoryStore](oidc_memory_store.md) (tests and CLIs).
 
 [package_link]: https://pub.dev/packages/oidc_default_store
 [package_image]: https://img.shields.io/badge/package-oidc__default__store-0175C2?logo=dart&logoColor=white

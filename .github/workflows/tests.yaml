@@ -579,6 +579,26 @@ jobs:
           name: oidc-web-chrome-${{ matrix.sdk }}-diagnostics
           path: packages/oidc_web/build/test-reports
           if-no-files-found: warn
+      - name: "[Verify step] Test oidc_default_store web secure storage [Chrome]"
+        # The real WebCrypto/IndexedDB path of OidcDefaultStore.secure() only
+        # exists in a browser; the VM suite cannot cover it.
+        timeout-minutes: 10
+        run: melos run test:oidc_default_store:web:chrome:ci
+      - name: "[Security] Scrub secrets before: Upload oidc_default_store Chrome diagnostics"
+        id: scrub_default_store_chrome
+        if: failure()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc_default_store/build/test-reports
+      - name: Upload oidc_default_store Chrome diagnostics
+        if: failure() && steps.scrub_default_store_chrome.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: oidc-default-store-chrome-${{ matrix.sdk }}-diagnostics
+          path: packages/oidc_default_store/build/test-reports
+          if-no-files-found: warn
 
   # dart2wasm leg. Every other web job compiles tests with dart2js, which
   # hides wasm-only breakage: a conditional import on a legacy
@@ -2599,7 +2619,7 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb libsecret-1-dev libgtk-3-dev libx11-dev pkg-config cmake ninja-build libblkid-dev liblzma-dev xdg-utils libvulkan1 fonts-liberation libatspi2.0-dev xdotool
+          sudo apt-get install -y xvfb gnome-keyring dbus libsecret-1-dev libsecret-tools libgtk-3-dev libx11-dev pkg-config cmake ninja-build libblkid-dev liblzma-dev xdg-utils libvulkan1 fonts-liberation libatspi2.0-dev xdotool
         shell: bash
       - name: Run flutter precache
         run: flutter precache -v
@@ -2627,17 +2647,44 @@ jobs:
           # default: a failing test reports only "1 test(s) failed", with the
           # reason, the module name, and even plain print() output all dropped.
           # The ios job already runs verbose for the same reason.
+          # The example stores tokens with OidcDefaultStore.secure(), which on
+          # Linux talks to the Secret Service over D-Bus (libsecret) and throws
+          # instead of falling back to plaintext. A CI runner has no session bus
+          # or keyring, so run everything inside a private D-Bus session (under
+          # the virtual display) with gnome-keyring running and unlocked.
+          #
+          # gnome-keyring 50 (Ubuntu 26.04) does not create a keyring on --unlock:
+          # the first write opens a graphical "choose a password" prompt, which
+          # cannot work on a headless runner (libsecret then fails with "Object
+          # does not exist at path /org/freedesktop/secrets/collection/login").
+          # So seed an unencrypted login keyring and mark it the default before
+          # the daemon starts; the daemon then loads it and needs no prompt.
+          cat > "$RUNNER_TEMP/run_patrol_in_keyring.sh" <<'KEYRING_EOF'
+          set -eo pipefail
+          mkdir -p ~/.local/share/keyrings
+          chmod 700 ~/.local/share/keyrings
+          printf '[keyring]\ndisplay-name=login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' > ~/.local/share/keyrings/login.keyring
+          printf login > ~/.local/share/keyrings/default
+          chmod 600 ~/.local/share/keyrings/login.keyring ~/.local/share/keyrings/default
+          eval "$(printf '' | gnome-keyring-daemon --unlock --components=secrets)"
+          export GNOME_KEYRING_CONTROL SSH_AUTH_SOCK
+          printf 'ci-probe' | timeout 30 secret-tool store --label=oidc-ci-probe oidc-ci probe
+          test "$(secret-tool lookup oidc-ci probe)" = ci-probe
+          echo "Secret Service reachable: tokens will be stored with OidcDefaultStore.secure()"
+          exec patrol_plus test \
+            --coverage \
+            --coverage-ignore="**/*.g.dart" \
+            --coverage-workspace \
+            -d linux \
+            --verbose \
+            --dart-define=CI=true \
+            --dart-define=CONFORMANCE_SHARD="$1" \
+            --dart-define=OIDC_CONFORMANCE_TOKEN="$OIDC_CONFORMANCE_TOKEN"
+          KEYRING_EOF
           # run_tallied.sh: see the ios job. At least app_test + 3 offline.
           bash tool/run_tallied.sh patrol 4 patrol-linux.log -- \
-            xvfb-run --auto-servernum patrol_plus test \
-              --coverage \
-              --coverage-ignore="**/*.g.dart" \
-              --coverage-workspace \
-              -d linux \
-              --verbose \
-              --dart-define=CI=true \
-              --dart-define=CONFORMANCE_SHARD=${{ matrix.shard }} \
-              --dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN
+            xvfb-run --auto-servernum dbus-run-session -- \
+            bash "$RUNNER_TEMP/run_patrol_in_keyring.sh" "${{ matrix.shard }}"
           cp coverage/patrol_lcov.info "coverage/linux-${{ matrix.shard }}-coverage.info"
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_8

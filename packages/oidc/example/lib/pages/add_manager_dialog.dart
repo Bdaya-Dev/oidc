@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:oidc/oidc.dart';
-import 'package:oidc_default_store/oidc_default_store.dart';
 import 'package:oidc_example/app_state.dart' as app_state;
+import 'package:oidc_example/example_store.dart';
 
 class AddManagerDialog extends StatefulWidget {
   const AddManagerDialog({super.key});
@@ -251,7 +251,7 @@ class _AddManagerDialogState extends State<AddManagerDialog> {
         id: _managerIdController.text,
         discoveryDocumentUri: Uri.parse(_discoveryUriController.text),
         clientCredentials: credentials,
-        store: OidcDefaultStore(),
+        store: createExampleStore(),
         httpClient: app_state.client,
         settings: OidcUserManagerSettings(
           scope: scopes,

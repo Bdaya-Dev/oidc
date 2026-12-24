@@ -1,5 +1,5 @@
 import 'package:oidc/oidc.dart';
-import 'package:oidc_default_store/oidc_default_store.dart';
+import 'package:oidc_example/example_store.dart';
 
 import 'browser.dart';
 import 'devtools_browser.dart';
@@ -65,7 +65,7 @@ OidcUserManager conformanceManager(
     clientId: clientId,
     clientSecret: clientSecret,
   ),
-  store: OidcDefaultStore(),
+  store: createExampleStore(),
   // Bounds every request the manager makes; see conformanceRequestTimeout.
   httpClient: ConformanceHttpClient(),
   settings: OidcUserManagerSettings(

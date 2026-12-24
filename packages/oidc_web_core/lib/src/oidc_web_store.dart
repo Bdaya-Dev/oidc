@@ -13,6 +13,20 @@ enum OidcWebStoreSessionManagementLocation {
   localStorage,
 }
 
+/// Whether [raw] (a value read straight from `localStorage`) is an
+/// [OidcWebStore] `secureTokens` ciphertext envelope rather than legacy
+/// plaintext.
+///
+/// Any value starting with `oidcenc.` counts, including envelope versions
+/// this release can't decrypt. [OidcWebStore] reads those as a miss and
+/// leaves them in place, so they survive a rollback to an older release.
+///
+/// Lets wrappers such as `OidcDefaultStore` find plaintext values that
+/// still need to be re-written encrypted. It is a prefix check only: it does
+/// not prove the value decrypts.
+bool isOidcWebEncryptedEnvelope(String raw) =>
+    OidcWebCrypto.isEncryptedEnvelope(raw);
+
 /// controls how [OidcWebStore] handles encrypting the
 /// [OidcStoreNamespace.secureTokens] namespace at rest.
 ///
@@ -268,8 +282,9 @@ class OidcWebStore implements OidcStore {
   /// or reads it through as-is (legacy plaintext, written before this
   /// feature existed or by the [OidcWebStoreEncryption.preferred] fallback).
   ///
-  /// A value that fails to decrypt (wrong/rotated key, corrupt data) is
-  /// dropped from the result -- a miss, never a throw.
+  /// A value that fails to decrypt (wrong/rotated key, corrupt data, or an
+  /// envelope version this release doesn't know) is dropped from the
+  /// result -- a miss, never a throw -- and stays in `localStorage`.
   Future<Map<String, String>> _secureGetMany(
     OidcStoreNamespace namespace,
     Set<String> keys,

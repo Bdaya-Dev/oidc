@@ -19,7 +19,7 @@ You need the [Flutter SDK][flutter_install_link]. Then run:
 flutter pub add oidc oidc_default_store
 ```
 
-`oidc` is the package you code against. `oidc_default_store` saves the session between launches. It uses browser storage on web, and it encrypts tokens when you pass it a `FlutterSecureStorage` instance (the example below does). Without one, tokens are stored unencrypted. The platform packages come in automatically.
+`oidc` is the package you code against. `oidc_default_store` saves the session between launches. It uses browser storage on web, and by default encrypts tokens: platform secure storage on native, AES-GCM on web. `OidcDefaultStore.insecure()` stores them unencrypted. The platform packages come in automatically.
 
 ## Example
 
@@ -35,9 +35,7 @@ Future<void> signInDemo() async {
     clientCredentials: const OidcClientAuthentication.none(
       clientId: 'my_client_id',
     ),
-    store: OidcDefaultStore(
-      secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-    ),
+    store: OidcDefaultStore(),
     settings: OidcUserManagerSettings(
       // Must match a redirect URI registered with your provider.
       redirectUri: Uri.parse('com.my.app://oauth2redirect'),

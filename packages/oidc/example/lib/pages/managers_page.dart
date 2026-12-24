@@ -117,7 +117,6 @@ class _ManagersPageState extends State<ManagersPage> {
       flowTimeoutSeconds: _shortTimeout ? 10 : null,
       allowVisiblePromptNoneOnNative: _allowVisiblePromptNone,
     );
-    app_state.useSecureStorage(manager);
     app_state.managersRx.update((all) => all..add(manager));
     setState(() => _selected.add(manager));
   }

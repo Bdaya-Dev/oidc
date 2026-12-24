@@ -45,9 +45,9 @@ typedef OidcClientRegistrationRequestBuilder =
 ///
 /// A browser app is a public client (OAuth 2.0 for Browser-Based Apps §6.1) and
 /// has nowhere to keep a secret: the registration is persisted in
-/// [OidcStoreNamespace.secureTokens], which on web is `localStorage` — plainly
-/// so when no `FlutterSecureStorage` is supplied to `OidcDefaultStore`, and
-/// still browser storage when one is — readable by any injected script. A
+/// [OidcStoreNamespace.secureTokens], which on web is `localStorage` (AES-GCM
+/// encrypted by the default `OidcDefaultStore`, plaintext with its `insecure`
+/// constructor), and any injected script can read or decrypt it. A
 /// `client_secret` there is not a secret, and the RFC 7592
 /// `registration_access_token` stored beside it would let that script
 /// re-configure or delete the OP-side client.

@@ -18,6 +18,12 @@ final _logger = Logger('Oidc.WebStore.Crypto');
 /// `oidcenc.<version>.<iv-b64url>.<ciphertext-b64url>`.
 const oidcWebCryptoEnvelopePrefixV1 = 'oidcenc.v1.';
 
+/// The scheme prefix shared by every envelope version.
+///
+/// Any value that starts with it is an envelope, including versions this
+/// build can't decrypt, so it is never mistaken for plaintext.
+const oidcWebCryptoEnvelopeScheme = 'oidcenc.';
+
 const _dbName = 'oidc_web_core';
 const _cryptoKeysStoreName = 'crypto_keys';
 const _algorithmName = 'AES-GCM';
@@ -107,16 +113,22 @@ class OidcWebCrypto {
     debugForceUnavailable = false;
   }
 
-  /// True if [raw] looks like an [oidcWebCryptoEnvelopePrefixV1] envelope
-  /// produced by [encrypt], as opposed to a legacy (or fallback-written)
-  /// plaintext value.
+  /// True if [raw] is an envelope of any version
+  /// ([oidcWebCryptoEnvelopeScheme]), as opposed to a legacy (or
+  /// fallback-written) plaintext value.
+  ///
+  /// This matches versions newer than [oidcWebCryptoEnvelopePrefixV1] too.
+  /// A build that is rolled back must treat a newer envelope as a miss and
+  /// leave it in place; reading it as plaintext would hand the envelope
+  /// string out as a token, and re-encrypting that string would destroy the
+  /// real ciphertext.
   ///
   /// A real token/JSON value can never collide with this prefix (JWTs start
   /// with `eyJ`, JSON starts with `{`), and even a false positive is safe:
   /// [decryptEnvelope] treats anything it can't decrypt as a miss rather
   /// than throwing or returning corrupted data.
   static bool isEncryptedEnvelope(String raw) =>
-      raw.startsWith(oidcWebCryptoEnvelopePrefixV1);
+      raw.startsWith(oidcWebCryptoEnvelopeScheme);
 
   /// Best-effort warm-up of the encryption key for [recordKey] (normally the
   /// store's `storagePrefix`), so the first real `getMany`/`setMany` call
@@ -164,8 +176,10 @@ class OidcWebCrypto {
 
   /// Decrypts an [envelope] (an [isEncryptedEnvelope]-true string) under the
   /// key for [recordKey]. Returns `null` (a miss, never a throw) if the
-  /// envelope is malformed, the key is unavailable, or decryption fails
-  /// (wrong/rotated key, corrupted data -- the GCM auth tag mismatches).
+  /// envelope is malformed or of a version other than
+  /// [oidcWebCryptoEnvelopePrefixV1], the key is unavailable, or decryption
+  /// fails (wrong/rotated key, corrupted data -- the GCM auth tag
+  /// mismatches).
   static Future<String?> decryptEnvelope(
     String envelope, {
     required String recordKey,
@@ -201,8 +215,8 @@ class OidcWebCrypto {
   }
 
   /// Logs (once per [recordKey]) that `secureTokens` is being persisted
-  /// UNENCRYPTED because WebCrypto/IndexedDB were unavailable, mirroring
-  /// `OidcDefaultStore`'s `_warnInsecureSecureTokensFallback`.
+  /// UNENCRYPTED because WebCrypto/IndexedDB were unavailable, like the
+  /// one-time note `OidcDefaultStore.insecure()` logs.
   static void warnInsecureFallbackOnce(String recordKey) {
     if (!_warnedRecordKeys.add(recordKey)) {
       return;
