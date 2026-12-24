@@ -2966,7 +2966,11 @@ abstract class OidcUserManagerBase {
       tokenEventsManager.unload();
     } else {
       if (user.token.expiresIn == null) {
-        // Can't know how much time is left.
+        // Can't know how much time is left, so arm nothing. The previous
+        // token's timers must not outlive it though: left running, they would
+        // refresh, emit expiry events or forget the user for a token that was
+        // already replaced.
+        tokenEventsManager.unload();
         return;
       }
       tokenEventsManager.load(user.token);
