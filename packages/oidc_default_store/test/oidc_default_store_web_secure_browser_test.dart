@@ -256,4 +256,31 @@ void main() {
       expect(web.window.localStorage.getItem(rawKey), secret);
     });
   });
+
+  // The widget-test advice in the store's docs: the secure store works inside
+  // testWidgets when its calls run in tester.runAsync, and .insecure() works
+  // without it.
+  group('in testWidgets', () {
+    testWidgets('the secure store works inside tester.runAsync', (
+      tester,
+    ) async {
+      final store = secureStore();
+      final read = await tester.runAsync(() async {
+        await store.init();
+        await store.set(tokens, key: 'access_token', value: secret);
+        return store.get(tokens, key: 'access_token');
+      });
+
+      expect(read, secret);
+      expect(web.window.localStorage.getItem(rawKey), startsWith('oidcenc.'));
+    });
+
+    testWidgets('.insecure() needs no runAsync', (tester) async {
+      final store = OidcDefaultStore.insecure(sharedPreferencesAsync: prefs);
+      await store.init();
+      await store.set(tokens, key: 'access_token', value: secret);
+
+      expect(await store.get(tokens, key: 'access_token'), secret);
+    });
+  });
 }

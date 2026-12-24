@@ -57,6 +57,20 @@ Without `sharedPreferencesAsync`, the first `init()` copies this store's keys (t
 
 The `secureStorage` field is read-only. Pass the storage as `secureStorageInstance` instead of assigning it after construction.
 
+Web widget tests that build `OidcDefaultStore()` can hang now. On web the default store's `init()` opens IndexedDB, and its token reads and writes go through WebCrypto. Those browser callbacks arrive on the real event loop, but `testWidgets` runs its body in a fake-async zone, so an `await` on them never resumes and the test sits until it times out. In widget tests, use `OidcMemoryStore` from `oidc_core` or `OidcDefaultStore.insecure()`. If the test needs the secure store itself, run `init()` and every call that reads or writes tokens inside `tester.runAsync`:
+
+```dart
+testWidgets('signs in', (tester) async {
+  final store = OidcDefaultStore();
+  await tester.runAsync(() async {
+    await store.init();
+    // ...and anything else that reads or writes tokens.
+  });
+});
+```
+
+Tests that don't build widgets can use `test()` instead, which runs on the real event loop.
+
 ### Migrating existing plaintext tokens
 
 The default store migrates on read. If a key has no value in secure storage but a plaintext copy exists, the value is written to secure storage first, and the plaintext copy is deleted only after that write succeeds. If the write fails the plaintext stays and an `OidcException` is thrown, so an upgrade does not log users out. Every write or removal also clears a stale plaintext copy, including the one the pre-async `shared_preferences` API left under a `flutter.` prefix.

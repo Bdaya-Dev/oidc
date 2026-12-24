@@ -90,6 +90,12 @@ class OidcDefaultStore implements OidcStore {
   /// to plaintext either: it throws an [OidcException] on a non-secure origin
   /// (plain `http` other than `localhost`) or when IndexedDB is unavailable.
   ///
+  /// In web widget tests, [init] and every token read or write wait on
+  /// IndexedDB and WebCrypto callbacks from the real event loop, which never
+  /// resume an `await` inside `testWidgets`' fake-async zone, so the test
+  /// hangs. Use `OidcMemoryStore` or [OidcDefaultStore.insecure] there, or run
+  /// those calls inside `tester.runAsync`.
+  ///
   /// This is defense in depth against profile, disk and backup scraping. It is
   /// NOT protection against XSS: script running in your origin can ask the
   /// browser to decrypt. Prefer a BFF (tokens behind HttpOnly cookies) for
