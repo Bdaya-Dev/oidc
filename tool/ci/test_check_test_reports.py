@@ -2,9 +2,12 @@
 
 import json
 import pathlib
+import sys
 import tempfile
 import textwrap
 import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import check_test_reports as checker
 

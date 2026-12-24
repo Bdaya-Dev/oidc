@@ -58,7 +58,8 @@ for pkg in "$@"; do
     # to KILL if `dart` ignores the TERM.
     /usr/bin/time -f "[time] $pkg %e s wall, %M KB max RSS (largest process)" \
       timeout -k 10 "$per_package_timeout" \
-      dart test "${coverage_args[@]}" --chain-stack-traces
+      dart test "${coverage_args[@]}" --chain-stack-traces \
+        --file-reporter json:build/test-reports/vm.json
   )
   rc=$?
   elapsed=$(($(date +%s) - start))
