@@ -4,6 +4,10 @@ on:
   pull_request:
     branches:
       - main
+  # `build / build` is a required check, so the merge queue waits for it on
+  # this event. The reusable workflow lints the title only on pull_request
+  # and passes here; the title was already checked on the PR.
+  merge_group:
 
 jobs:
   build:
