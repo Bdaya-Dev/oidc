@@ -4,10 +4,12 @@ Run: python3 -m unittest tool/ci/test_check_changelog_commits.py
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -17,6 +19,7 @@ sys.path.insert(0, HERE)
 import check_changelog_commits as ccc  # noqa: E402
 
 PACKAGES = ["packages/oidc", "packages/oidc_core"]
+CI_YAML = os.path.join(HERE, "..", "..", ".github", "workflows", "ci.yaml")
 
 
 def check(message, *files):
@@ -132,6 +135,28 @@ class BreakingCommitTest(unittest.TestCase):
             self.assertFalse(ccc.is_breaking(message), message)
 
 
+class SharedShippingRuleTest(unittest.TestCase):
+    """Both blocking rules ask touches_shipping() what reaches users."""
+
+    def rules(self):
+        title_rule = ccc.check_commit(
+            ccc.Commit("0" * 40, "fix(oidc_core): x", ["packages/oidc_core/lib/a.dart"]), PACKAGES
+        )
+        bang_rule = ccc.hidden_breaking_commits(
+            "fix(oidc_core): x",
+            [("0" * 40, "feat!: x")],
+            ["packages/oidc_core/lib/a.dart"],
+            PACKAGES,
+        )
+        return title_rule is not None, bool(bang_rule)
+
+    def test_changing_the_one_function_changes_both_rules(self):
+        with mock.patch.object(ccc, "touches_shipping", return_value=True):
+            self.assertEqual(self.rules(), (False, True))
+        with mock.patch.object(ccc, "touches_shipping", return_value=False):
+            self.assertEqual(self.rules(), (True, False))
+
+
 class DiscoverPackagesTest(unittest.TestCase):
     def test_skips_unpublished_and_non_packages(self):
         with tempfile.TemporaryDirectory() as root:
@@ -147,7 +172,7 @@ class DiscoverPackagesTest(unittest.TestCase):
             self.assertEqual(ccc.discover_package_dirs(root), ["packages/published"])
 
 
-class EndToEndTest(unittest.TestCase):
+class RepoTestCase(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
@@ -172,6 +197,7 @@ class EndToEndTest(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", message)
 
+class EndToEndTest(RepoTestCase):
     def run_script(self, *extra):
         return subprocess.run(
             [sys.executable, os.path.join(HERE, "check_changelog_commits.py"), "main", "HEAD", *extra],
@@ -221,6 +247,24 @@ class EndToEndTest(unittest.TestCase):
         self.git("merge", "-q", "--no-edit", "main")
         result = self.run_script("--title", "fix(oidc_core): a real fix")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_breaking_commit_with_nothing_shipping_needs_no_bang(self):
+        # A `!` title would fail here too, as non-shipping work in a CHANGELOG.
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/test/helper.dart", "void a() {}\n")
+        self.commit("chore(oidc_core)!: drop a test helper")
+        result = self.run_script("--title", "test(oidc_core): drop a helper")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_bang_follows_the_pr_diff_not_the_breaking_commit(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/test/helper.dart", "void a() {}\n")
+        self.commit("chore(oidc_core)!: drop a test helper")
+        self.write("packages/oidc_core/lib/a.dart", "void a() {}\n")
+        self.commit("fix(oidc_core): a real fix")
+        result = self.run_script("--title", "fix(oidc_core): a real fix")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error title=PR title hides a breaking change", result.stdout)
 
     def test_commit_subjects_are_not_checked(self):
         self.git("checkout", "-q", "-b", "topic")
@@ -304,12 +348,79 @@ class EndToEndTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 2)
 
+class WorkflowStepTest(RepoTestCase):
+    """Runs the check step of ci.yaml as the runner would, against a temp repo."""
+
+    def run_step(self, title, event_base):
+        with open(CI_YAML, encoding="utf-8") as f:
+            steps = yaml.safe_load(f)["jobs"]["changelog-commits"]["steps"]
+        (step,) = [s for s in steps if "--title" in s.get("run", "")]
+        os.makedirs(os.path.join(self.root, "tool", "ci"), exist_ok=True)
+        shutil.copy(os.path.join(HERE, "check_changelog_commits.py"), os.path.join(self.root, "tool", "ci"))
+        # The values the step's `env:` expressions take for this event.
+        values = {
+            "${{ github.base_ref }}": "main",
+            "${{ github.event.pull_request.base.sha }}": event_base,
+            "${{ github.event.pull_request.head.sha }}": self.git("rev-parse", "HEAD").strip(),
+            "${{ github.event.pull_request.title }}": title,
+        }
+        env = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
+        env.update({name: values[value] for name, value in step["env"].items()})
+        return subprocess.run(
+            [shutil.which("bash"), "-e", "-c", step["run"]],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+    def merge_newer_main(self, path, message="test(oidc_core): the branch's own commit"):
+        """A topic branch changing `path` that has merged a squashed `feat!:` from main.
+
+        Returns the base the event still reports: main before it moved on.
+        """
+        old_base = self.git("rev-parse", "main").strip()
+        self.git("checkout", "-q", "-b", "topic")
+        self.write(path, "void a() {}\n")
+        self.commit(message)
+        self.git("checkout", "-q", "main")
+        self.write("packages/oidc_core/lib/m.dart", "void m() {}\n")
+        self.commit("feat(oidc_core)!: on main")
+        self.git("checkout", "-q", "topic")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.git("remote", "add", "origin", self.root)
+        return old_base
+
+    def test_breaking_commit_from_main_does_not_count(self):
+        old_base = self.merge_newer_main("packages/oidc_core/lib/a.dart")
+        result = self.run_step("fix(oidc_core): a fix", old_base)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Checked 1 commit(s)", result.stdout)
+
+    def test_files_from_main_do_not_count(self):
+        old_base = self.merge_newer_main("packages/oidc_core/test/a_test.dart")
+        result = self.run_step("fix(oidc_core): a fix", old_base)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error title=PR title would reach a CHANGELOG", result.stdout)
+
+    def test_breaking_commit_of_the_branch_still_counts(self):
+        old_base = self.merge_newer_main("packages/oidc_core/lib/a.dart", "feat(oidc_core)!: drop an api")
+        result = self.run_step("feat(oidc_core): drop an api", old_base)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error title=PR title hides a breaking change", result.stdout)
+
+    def test_failed_fetch_fails_the_step(self):
+        self.git("remote", "add", "origin", os.path.join(self.root, "nowhere"))
+        result = self.run_step("fix: x", self.git("rev-parse", "main").strip())
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("Checked", result.stdout)
+
+
 class WorkflowTest(unittest.TestCase):
     def test_job_runs_only_on_pull_requests(self):
         # The job reads github.event.pull_request.*, which other events such as
         # merge_group don't have; the script then exits 2.
-        path = os.path.join(HERE, "..", "..", ".github", "workflows", "ci.yaml")
-        with open(path, encoding="utf-8") as f:
+        with open(CI_YAML, encoding="utf-8") as f:
             job = yaml.safe_load(f)["jobs"]["changelog-commits"]
         self.assertEqual(job.get("if"), "github.event_name == 'pull_request'")
 

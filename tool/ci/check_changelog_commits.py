@@ -18,8 +18,13 @@ check fails when:
 * the title has a listed type other than docs and the PR changes only files
   of published packages that don't ship to users (test/, example/, tool/,
   ...);
-* a commit of the PR is breaking and the title has no `!`. The blank body
-  drops the commit's footers, so the major version bump would be lost.
+* the PR changes files that ship, a commit of it is breaking and the title
+  has no `!`. The blank body drops the commit's footers, so the major version
+  bump would be lost. A PR that ships nothing breaks nothing for users.
+
+Merge commits are not checked. CI passes origin/<base branch> as <base-ref>,
+freshly fetched: the base SHA of the event can lag behind it, and a branch
+that merged a newer main would then count main's commits and files as its own.
 
 Usage: check_changelog_commits.py <base-ref> <head-ref> --title <PR title>
 
@@ -190,6 +195,27 @@ def packages_touched(files: list[str], package_dirs: list[str]) -> dict[str, lis
     return touched
 
 
+def touches_shipping(touched: dict[str, list[str]]) -> bool:
+    """Whether any file of packages_touched() reaches a package's users."""
+    return any(
+        is_shipping(path, os.path.basename(pkg.rstrip("/")))
+        for pkg, paths in touched.items()
+        for path in paths
+    )
+
+
+def hidden_breaking_commits(
+    title: str, commits: list[tuple[str, str]], files: list[str], package_dirs: list[str]
+) -> list[tuple[str, str]]:
+    """The breaking commits that the squash would lose, as (sha, message).
+
+    None when the title has `!`, or when the PR changes nothing that ships.
+    """
+    if title_has_bang(title) or not touches_shipping(packages_touched(files, package_dirs)):
+        return []
+    return [(sha, message) for sha, message in commits if is_breaking(message)]
+
+
 def check_commit(commit: Commit, package_dirs: list[str]) -> Problem | None:
     """Returns why melos would list this subject by mistake, or None."""
     parsed = parse_header(commit.message)
@@ -216,11 +242,7 @@ def check_commit(commit: Commit, package_dirs: list[str]) -> Problem | None:
 
     if commit_type == "docs" and not breaking:
         return None
-    if all(
-        not is_shipping(path, os.path.basename(pkg.rstrip("/")))
-        for pkg, paths in touched.items()
-        for path in paths
-    ):
+    if not touches_shipping(touched):
         return Problem(
             commit.sha,
             header,
@@ -254,8 +276,8 @@ def git(*args: str) -> str:
 
 
 def load_commits(base: str, head: str) -> list[tuple[str, str]]:
-    """(sha, message) of every commit the PR adds, oldest first."""
-    shas = git("rev-list", "--reverse", f"{base}..{head}").split()
+    """(sha, message) of the commits in head and not in base, oldest first."""
+    shas = git("rev-list", "--no-merges", "--reverse", head, f"^{base}").split()
     return [(sha, git("log", "-1", "--format=%B", sha).strip()) for sha in shas]
 
 
@@ -319,8 +341,8 @@ def main(argv: list[str]) -> int:
         ))
         summary.append(f"- PR title fails, because {problem.reason}. Edit the title.")
 
-    breaking = [(sha, message) for sha, message in commits if is_breaking(message)]
-    if breaking and not title_has_bang(title):
+    breaking = hidden_breaking_commits(title, commits, pr_files, package_dirs)
+    if breaking:
         failed = True
         listed = ", ".join(f'{sha[:10]} "{message.splitlines()[0]}"' for sha, message in breaking)
         print(annotation(

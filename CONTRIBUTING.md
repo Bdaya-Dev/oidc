@@ -77,7 +77,7 @@ Pick the title's type by who the change is for:
 
 The `changelog-commits` check in CI compares the title with everything the PR changes. It fails a title with a `feat`, `fix`, `perf`, `refactor`, `revert` or `docs` type that has a `ci`, `test`, `tests` or `e2e` scope on a change to a package. It also fails one of those types, except `docs`, when the PR changes only files that don't reach users: a package's `test/`, `integration_test/`, `patrol_test/`, `test_driver/`, `tool/`, `coverage/` or `benchmark/` folders, its `example/` folder apart from `web/redirect.html` and the pub.dev example file, or its `analysis_options.yaml`, `dart_test.yaml`, `pubspec_overrides.yaml` or `.gitignore`.
 
-The check also fails a title without `!` when a commit in the PR is breaking, which means it has `!` before the colon of its subject or a `BREAKING CHANGE:` footer.
+The check also fails a title without `!` when the PR changes files that reach users and one of its commits is breaking, which means it has `!` before the colon of its subject or a `BREAKING CHANGE:` footer. Merge commits aren't checked.
 
 Editing the title runs the check again. Finish the title before you add the PR to the merge queue, because an edit made after that isn't checked.
 

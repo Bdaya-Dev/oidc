@@ -16,8 +16,8 @@ jobs:
   # feat/fix/perf/refactor/revert/docs subject that touches a package
   # folder. The merge queue squashes a PR into its title with a blank body, so
   # this fails a title that would put CI, test or example-only work into a
-  # CHANGELOG, or that has no `!` although a commit is breaking. See
-  # CONTRIBUTING.md, "Commits and changelogs".
+  # CHANGELOG, or that has no `!` although a commit is breaking and the PR
+  # changes files that ship. See CONTRIBUTING.md, "Commits and changelogs".
   changelog-commits:
     name: Commit types match what ships
     # The merge queue (merge_group) carries no PR SHAs or title; the title was already checked on the PR.
@@ -39,10 +39,14 @@ jobs:
       # result for the same head.
       - name: Check the PR title against the diff and commits
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.base_ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_TITLE: ${{ github.event.pull_request.title }}
-        run: python3 tool/ci/check_changelog_commits.py "$BASE_SHA" "$HEAD_SHA" --title "$PR_TITLE"
+        # Compare with the base branch as it is now: the event's base SHA can
+        # lag behind a main that the PR branch has already merged.
+        run: |
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          python3 tool/ci/check_changelog_commits.py "origin/$BASE_REF" "$HEAD_SHA" --title "$PR_TITLE"
   # spellcheck:
   #   runs-on: 'ubuntu-latest'
   #   steps:
