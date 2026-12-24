@@ -12,6 +12,9 @@ on:
     tags:
       - "v*.*.*"
   pull_request:
+    # `labeled` so that adding ci:self-hosted-mac (see darwin-coordinator)
+    # starts a run on the Mac without a new push.
+    types: [opened, synchronize, reopened, labeled]
     branches:
       - main
   # The merge queue's checks: a queue that requires ci-gate waits for this
@@ -51,6 +54,13 @@ env:
   # workflow `env:` is documented to support.
   WEB_EXCLUDE_TAGS: ${{ github.event_name == 'pull_request' && 'slow-web-crypto' || '' }}
 
+# A job-level `defaults.run` REPLACES this block wholesale, shell included: a
+# job that only sets `working-directory` fell back to GitHub's default
+# `bash -e {0}`, which has no pipefail, so `cmd | tee file` exited 0 when `cmd`
+# failed. Every job-level `defaults.run` below therefore repeats a `shell:`
+# (`bash` = `bash --noprofile --norc -eo pipefail {0}`; not the `-l` login form
+# here, which on the macOS runners would reorder PATH). tool/ci/check_workflow_shell.py
+# fails CI if one forgets.
 defaults:
   run:
     shell: bash -leo pipefail {0}
@@ -276,6 +286,15 @@ jobs:
           flutter-version: ""
       - run: |
           echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
+      # A job-level defaults.run replaces the workflow default, shell included;
+      # a job that dropped pipefail turned `build | tee log` into a step that
+      # passes when the build fails. See tool/ci/check_workflow_shell.py.
+      - name: "[Verify step] Workflow shells keep pipefail"
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet 'pyyaml==6.0.2'
+          python3 tool/ci/check_workflow_shell.py --self-test
+          python3 tool/ci/check_workflow_shell.py
       - name: "[Verify step] ✨ Format"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: melos run format
@@ -296,9 +315,9 @@ jobs:
             echo "::error::unit_core groups are out of date: add the new/removed package to the matrix and ALL_VM_GROUPS"
             exit 1
           fi
-      - name: "[Verify step] Artifact scrubber self-test"
+      - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -498,6 +517,7 @@ jobs:
         shard: [1, 2, 3, 4]
     defaults:
       run:
+        shell: bash
         working-directory: packages/jose_plus
     steps:
       - name: Checkout Code
@@ -566,6 +586,7 @@ jobs:
         shard: [1, 2, 3, 4]
     defaults:
       run:
+        shell: bash
         working-directory: packages/jose_plus
     env:
       MOZ_HEADLESS: "1"
@@ -1044,6 +1065,10 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.e2e == 'true' }}
     runs-on: ubuntu-latest
+    env:
+      # The Android Emulator revision this job installs and caches (see "Restore
+      # the Android Emulator"). 37.3.10 is the revision in the logs of #529's runs.
+      EMULATOR_REVISION: "37.3.10"
     # Bound for a stuck emulator: without one, a hung leg ran for GitHub's
     # 6-hour default (both basic legs on #543 sat about 5 hours before they
     # were cancelled, and main's API 35 leg did the same). Green legs take 9 to
@@ -1107,6 +1132,7 @@ jobs:
             disk: 6G
     defaults:
       run:
+        shell: bash
         working-directory: packages/oidc/example
     steps:
       - name: Checkout Code
@@ -1169,52 +1195,338 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: ${{ github.ref_name != github.event.repository.default_branch || matrix.shard != 'basic' }}
+          # modules-2 (downloaded dependencies) is cached below under an exact
+          # key instead. setup-gradle restores it through a manifest entry that
+          # resolves by prefix to the NEWEST main entry, so one empty or partial
+          # entry from main (or an evicted 1 GB bundle: the repository cache
+          # sits above its 10 GB cap) sends every later job to Maven Central,
+          # which answers 429 (runs 51002660574, #538 job 157503742278).
+          gradle-home-cache-excludes: caches/modules-2
       - name: Run flutter precache
         run: flutter precache -v
-      # Robolectric downloads android-all-instrumented-*.jar into
-      # ~/.m2/repository at test time, and Maven Central answers 429 when the
-      # shared runner IPs hit it too often (run 50671596287). Gradle's own
-      # kotlin-stdlib resolution failed the same way (run 50677926981).
-      # setup-gradle above caches ~/.gradle/caches; these two cover what it
-      # does not store (the Robolectric jars in ~/.m2; setup-gradle also keeps
-      # its own copy of the wrapper distribution). Restore and save are split
-      # so the save can sit right after the unit-test step, which has to
-      # succeed for the jars to be whole.
-      - name: Restore Gradle wrapper and Maven (Robolectric) caches
+      # Everything a leg downloads from Maven Central or Google Maven lives in
+      # three places, cached together under one exact key (hash of the Gradle
+      # files): ~/.gradle/caches/modules-2 (dependencies and plugins),
+      # ~/.m2/repository (Robolectric's android-all-instrumented jar) and
+      # ~/.gradle/wrapper. Maven Central answers 429 when the shared runner
+      # IPs hit it too often (runs 50671596287, 50677926981, 51002660574), so
+      # a leg that restores an exact-key hit must download (almost) nothing.
+      # The Flutter engine's embedding jars (io.flutter:flutter_embedding_*) are
+      # resolved into modules-2 by the engine revision, which the Gradle files
+      # do not mention: a Flutter bump changes it with no Gradle file changing,
+      # so the key needs it too or a stale entry restores and the new jars
+      # download from the network again.
+      - name: Read the Flutter engine revision
+        id: flutter-engine
+        shell: bash
+        run: |
+          file="$FLUTTER_ROOT/bin/internal/engine.version"
+          rev=""
+          # Read only if the file exists, so a missing file reaches the error
+          # below instead of ending the step through set -e with no message.
+          if [ -r "$file" ]; then
+            rev="$(tr -d '[:space:]' < "$file")"
+          fi
+          if [ -z "$rev" ]; then
+            echo "::error::no Flutter engine revision found in $file"
+            exit 1
+          fi
+          echo "revision=${rev:0:12}" >> "$GITHUB_OUTPUT"
+      # The versions of the Flutter plugins the example resolves (patrol_plus,
+      # url_launcher_android, ...) decide which Android artifacts Gradle
+      # downloads, and a pubspec.lock change moves them without touching any
+      # Gradle file. Hash each plugin's name and path (the pub cache path carries
+      # the version); date_created and the other fields change on every
+      # `flutter pub get`, so they stay out.
+      - name: Hash the resolved Flutter plugin versions
+        id: flutter-plugins
+        shell: bash
+        working-directory: packages/oidc/example
+        run: |
+          file=".flutter-plugins-dependencies"
+          if [ ! -r "$file" ]; then
+            echo "::error::$file not found in packages/oidc/example; flutter pub get did not run"
+            exit 1
+          fi
+          entries="$(jq -r '.plugins.android[] | "\(.name) \(.path)"' "$file" | sort)"
+          if [ -z "$entries" ]; then
+            echo "::error::$file lists no Android plugins; cannot key the cache on their versions"
+            exit 1
+          fi
+          echo "hash=$(printf '%s\n' "$entries" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      # Two SDK packages are not on the runner image (ubuntu-26.04 carries NDK
+      # 27.3, 29.0 and 30.0, CMake 3.31.5 and 4.1.2) and AGP downloads them
+      # itself, during configuration or the native build, and unzips them
+      # without checking the archive:
+      #  - the NDK Flutter pins (`ndkVersion = flutter.ndkVersion`, 28.2.13676358
+      #    on Flutter 3.50). A truncated download failed jobs 157969677336 and
+      #    157836677891 with "Error on ZipFile unknown archive" and "Failed to
+      #    install ndk;28.2.13676358". A newer preinstalled NDK is not a drop-in:
+      #    the version is Flutter's pinned minimum for the plugins' native code.
+      #  - CMake 3.22.1, AGP's built-in default for jni's externalNativeBuild
+      #    (jni 1.3.0 names no version; its `version` line is commented out).
+      #    Neither the plugins nor Flutter state it, so it is pinned here, and the
+      #    tripwire after the first Gradle step fails with a clear message if AGP
+      #    ever installs a package this step did not.
+      # Install exactly these two first, from a cache or with sdkmanager, which
+      # verifies the archive checksum and stops with a clear error. No retry: a
+      # failed download fails the step.
+      - name: Read the NDK version Flutter wants
+        id: ndk
+        shell: bash
+        env:
+          CMAKE_VERSION: "3.22.1"
+        run: |
+          file="$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt"
+          version=""
+          if [ -r "$file" ]; then
+            version="$(sed -n 's/.*val ndkVersion: String = "\([0-9.]*\)".*/\1/p' "$file" | head -1)"
+          fi
+          if [ -z "$version" ]; then
+            echo "::error::could not read the default ndkVersion from $file"
+            exit 1
+          fi
+          # These values become a directory name that the install step removes.
+          for v in "$version" "$CMAKE_VERSION"; do
+            if ! printf '%s' "$v" | grep -Eq '^[0-9]+(\.[0-9]+)+$'; then
+              echo "::error::refusing the version string '$v': not dotted numbers"
+              exit 1
+            fi
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dir=$ANDROID_HOME/ndk/$version" >> "$GITHUB_OUTPUT"
+          echo "cmake_version=$CMAKE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "cmake_dir=$ANDROID_HOME/cmake/$CMAKE_VERSION" >> "$GITHUB_OUTPUT"
+      - name: Restore the NDK and CMake
+        id: ndk-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ steps.ndk.outputs.dir }}
+            ${{ steps.ndk.outputs.cmake_dir }}
+          key: android-sdk-pkgs-${{ runner.os }}-ndk${{ steps.ndk.outputs.version }}-cmake${{ steps.ndk.outputs.cmake_version }}
+      - name: Install the NDK and CMake (cache miss only)
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        shell: bash
+        env:
+          NDK_DIR: ${{ steps.ndk.outputs.dir }}
+          NDK_VERSION: ${{ steps.ndk.outputs.version }}
+          CMAKE_DIR: ${{ steps.ndk.outputs.cmake_dir }}
+          CMAKE_VERSION: ${{ steps.ndk.outputs.cmake_version }}
+        run: |
+          set -eo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then
+            sdkmanager="$(command -v sdkmanager || true)"
+          fi
+          if [ -z "$sdkmanager" ]; then
+            echo "::error::sdkmanager not found under $ANDROID_HOME/cmdline-tools"
+            exit 1
+          fi
+          # Remove whatever is there first: a partial restore or an earlier
+          # failed install must not survive into the check below.
+          for dir in "$NDK_DIR" "$CMAKE_DIR"; do
+            case "$dir" in
+              "$ANDROID_HOME"/ndk/?*|"$ANDROID_HOME"/cmake/?*) rm -rf -- "$dir" ;;
+              *) echo "::error::refusing to remove unexpected path $dir"; exit 1 ;;
+            esac
+          done
+          "$sdkmanager" --install "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION"
+      - name: Check the NDK and CMake
+        shell: bash
+        env:
+          NDK_DIR: ${{ steps.ndk.outputs.dir }}
+          NDK_VERSION: ${{ steps.ndk.outputs.version }}
+          CMAKE_DIR: ${{ steps.ndk.outputs.cmake_dir }}
+          CMAKE_VERSION: ${{ steps.ndk.outputs.cmake_version }}
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          grep -q "Pkg.Revision *= *$NDK_VERSION" "$NDK_DIR/source.properties" 2>/dev/null \
+            || fail "$NDK_DIR is not NDK $NDK_VERSION (missing or wrong source.properties)"
+          [ -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] \
+            || fail "NDK $NDK_VERSION is incomplete: toolchains/llvm/prebuilt/linux-x86_64/bin/clang is missing"
+          grep -q "Pkg.Revision *= *$CMAKE_VERSION" "$CMAKE_DIR/source.properties" 2>/dev/null \
+            || fail "$CMAKE_DIR is not CMake $CMAKE_VERSION (missing or wrong source.properties)"
+          [ -x "$CMAKE_DIR/bin/cmake" ] \
+            || fail "CMake $CMAKE_VERSION is incomplete: bin/cmake is missing"
+          echo "NDK $NDK_VERSION: $(du -sm "$NDK_DIR" | cut -f1) MB unpacked; CMake $CMAKE_VERSION: $(du -sm "$CMAKE_DIR" | cut -f1) MB unpacked"
+      # Saved right after the check, on main by the basic leg only (like the
+      # other Android caches), so a later test failure does not lose it. The
+      # repo cache is over its 10 GB limit until #545 frees the 3.47.6 SDK
+      # entries; eviction is least-recently-used. The restore step logs the
+      # entry's compressed size ("Cache Size") on every later run.
+      - name: Save the NDK and CMake
+        if: steps.ndk-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ steps.ndk.outputs.dir }}
+            ${{ steps.ndk.outputs.cmake_dir }}
+          key: android-sdk-pkgs-${{ runner.os }}-ndk${{ steps.ndk.outputs.version }}-cmake${{ steps.ndk.outputs.cmake_version }}
+      # The Android Emulator package. reactivecircus/android-emulator-runner runs
+      # `sdkmanager --install emulator` on every job (the action has no input to
+      # skip it), and sdkmanager downloads a package it finds out of date: a
+      # truncated download failed #559's hybrid job with "Error reading Zip
+      # content from a SeekableByteChannel". sdkmanager does nothing for a
+      # package that is already installed at the newest revision, so install
+      # exactly that revision first, from a cache or with a checked sdkmanager
+      # run, and the action's call becomes a no-op. The revision cannot be
+      # chosen (sdkmanager installs the newest stable one), so it is pinned by
+      # EMULATOR_REVISION: when Google ships a newer one this step warns, skips
+      # the cache and lets the action install it as before, until the pin is
+      # bumped. The emulator script checks the revision again after the action.
+      # `env.ANDROID_HOME` is not available in expressions (the env context holds
+      # only variables the workflow itself sets, not the runner's), so resolve
+      # the directory in a step and pass it on as an output, like the NDK.
+      - name: Resolve the Android Emulator directory
+        id: emulator-dir
+        shell: bash
+        run: |
+          if [ -z "${ANDROID_HOME:-}" ] || [ "${ANDROID_HOME#/}" = "$ANDROID_HOME" ]; then
+            echo "::error::ANDROID_HOME is empty or not an absolute path ('${ANDROID_HOME:-}')"
+            exit 1
+          fi
+          echo "dir=$ANDROID_HOME/emulator" >> "$GITHUB_OUTPUT"
+      - name: Restore the Android Emulator
+        id: emulator-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.emulator-dir.outputs.dir }}
+          key: android-emulator-${{ runner.os }}-${{ env.EMULATOR_REVISION }}
+      - name: Install the Android Emulator (cache miss only)
+        id: emulator-install
+        if: steps.emulator-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -eo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then
+            sdkmanager="$(command -v sdkmanager || true)"
+          fi
+          if [ -z "$sdkmanager" ]; then
+            echo "::error::sdkmanager not found under $ANDROID_HOME/cmdline-tools"
+            exit 1
+          fi
+          case "$ANDROID_HOME" in
+            /?*) rm -rf -- "$ANDROID_HOME/emulator" ;;
+            *) echo "::error::ANDROID_HOME is not set to an absolute path"; exit 1 ;;
+          esac
+          "$sdkmanager" --install emulator --channel=0
+      - name: Check the Android Emulator
+        id: emulator-check
+        shell: bash
+        env:
+          EMULATOR_DIR: ${{ steps.emulator-dir.outputs.dir }}
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          dir="$EMULATOR_DIR"
+          [ -n "$dir" ] || fail "the resolved Android Emulator directory is empty"
+          [ -d "$dir" ] || fail "$dir does not exist after the restore or install"
+          [ -x "$dir/emulator" ] || fail "the Android Emulator is missing or incomplete: $dir/emulator is not executable"
+          # The package's own record of what is installed. The binary is not
+          # run: `emulator -version` starts QEMU, which needs display and audio
+          # libraries this step has no business depending on.
+          rc=0
+          actual="$(python3 "$GITHUB_WORKSPACE/tool/ci/sdk_package_revision.py" "$dir/source.properties" --expect "$EMULATOR_REVISION")" || rc=$?
+          case "$rc" in
+            0)
+              echo "Android Emulator $actual installed (pinned)"
+              echo "pinned=true" >> "$GITHUB_OUTPUT"
+              ;;
+            3)
+              echo "::warning::the newest Android Emulator is $actual, not the pinned $EMULATOR_REVISION; bump EMULATOR_REVISION in tests.yaml. Nothing is cached for it."
+              echo "pinned=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *) fail "could not read the Android Emulator's revision from $dir/source.properties (status $rc)" ;;
+          esac
+      # Saved from main by the basic leg only, right after the check, and only
+      # when the installed revision is the pinned one.
+      - name: Save the Android Emulator
+        if: steps.emulator-cache.outputs.cache-hit != 'true' && steps.emulator-check.outputs.pinned == 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.emulator-dir.outputs.dir }}
+          key: android-emulator-${{ runner.os }}-${{ env.EMULATOR_REVISION }}
+      - name: Restore Android dependency caches
         id: android-deps-cache
         uses: actions/cache/restore@v6
         with:
           path: |
+            ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
             ~/.m2/repository
-          key: android-deps-${{ runner.os }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml') }}
+          key: android-deps-v5-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml') }}
           restore-keys: |
-            android-deps-${{ runner.os }}-
+            android-deps-v5-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-
+      - name: "[Deps] Count restored artifacts"
+        run: |
+          count=0
+          for dir in "$HOME/.gradle/caches/modules-2/files-2.1" "$HOME/.m2/repository"; do
+            if [ -d "$dir" ]; then
+              count=$((count + $(find "$dir" -type f | wc -l)))
+            fi
+          done
+          echo "DEPS_BEFORE=$count" >> "$GITHUB_ENV"
+          echo "exact cache hit: ${{ steps.android-deps-cache.outputs.cache-hit }}"
       # Native (Kotlin/Robolectric) tests for the oidc_android plugin, covering
       # the redirect-capture path the Dart suite cannot reach: it mocks the
       # Pigeon channel, so OidcPlugin.kt never executes there. JVM-only, so it
       # needs no emulator and fails fast, ahead of one.
+      - name: "[Guard] a failing command in a pipe fails the step"
+        run: |
+          # If this job's shell lost pipefail, the `| tee` steps below would
+          # report success for a failing build. Prove the shell has it.
+          if (false | cat) 2>/dev/null; then
+            echo "::error::this job's shell does not fail a failing pipe (no pipefail); set defaults.run.shell"
+            exit 1
+          fi
+      # Baseline for the tripwire below: every SDK package this job installed
+      # itself is on disk by now, each with its source.properties.
+      - name: "[Guard] Record the installed SDK packages"
+        shell: bash
+        run: |
+          set -eo pipefail
+          find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-before-gradle.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/sdk-packages-before-gradle.txt") SDK packages installed"
       - name: "[Verify step] Native Android unit tests (oidc_android)"
         # gradlew / gradle-wrapper.jar are gitignored repo-wide (only
         # gradle-wrapper.properties is tracked), so a fresh checkout has no
         # wrapper to invoke. --config-only generates the android build files
         # without building any artifact.
         run: |
-          flutter build apk --config-only
+          flutter build apk --config-only 2>&1 | tee "$RUNNER_TEMP/first-gradle.log"
           cd android
-          ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests
-      # Saved only from main and only by the basic shard, like setup-gradle's
-      # own cache above: PR-scoped saves are not shared with other PRs, and
-      # they push main's large Flutter caches out of the repository quota.
-      # PR runs restore main's entry.
-      - name: Save Gradle wrapper and Maven (Robolectric) caches
-        if: steps.android-deps-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            ~/.gradle/wrapper
-            ~/.m2/repository
-          key: ${{ steps.android-deps-cache.outputs.cache-primary-key }}
+          ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests 2>&1 | tee -a "$RUNNER_TEMP/first-gradle.log"
+      # Tripwire, not a test-result gate: when AGP downloads an SDK package
+      # itself, a new <package>/source.properties appears under $ANDROID_HOME.
+      # Everything this job needs is installed above, so a new one means a
+      # package went missing from the image, and it should fail here with the
+      # package path instead of later as a truncated-download flake.
+      - name: "[Guard] AGP installed no SDK package during the first Gradle step"
+        if: always()
+        shell: bash
+        run: |
+          set -eo pipefail
+          before="$RUNNER_TEMP/sdk-packages-before-gradle.txt"
+          if [ ! -f "$before" ]; then
+            echo "::error::no SDK package baseline ($before); the record step did not run"
+            exit 1
+          fi
+          find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-after-gradle.txt"
+          LC_ALL=C comm -13 "$before" "$RUNNER_TEMP/sdk-packages-after-gradle.txt" > "$RUNNER_TEMP/sdk-packages-new-in-gradle.txt"
+          if [ -s "$RUNNER_TEMP/sdk-packages-new-in-gradle.txt" ]; then
+            cat "$RUNNER_TEMP/sdk-packages-new-in-gradle.txt"
+            echo "::error::AGP installed SDK packages on its own (listed above). Install them in the 'Install the NDK and CMake' step."
+            exit 1
+          fi
       - name: AVD cache
         uses: actions/cache@v6
         id: avd-cache
@@ -1256,6 +1568,16 @@ jobs:
           # patrol_cli_plus installs the `patrol_plus` executable into the pub
           # cache bin; make sure it's resolvable inside the emulator-runner shell.
           export PATH="$PATH:$HOME/.pub-cache/bin"
+
+          # The action ran `sdkmanager --install emulator` just before this script. If
+          # it replaced the emulator the workflow pinned, say so: it means a newer
+          # revision was released (the download is then unverified again).
+          emu_props="$ANDROID_HOME/emulator/source.properties"
+          emu_rev="$(sed -n 's/^Pkg.Revision *= *//p' "$emu_props" 2>/dev/null | tr -d '[:space:]\r')"
+          case "$emu_rev" in
+            "$EMULATOR_REVISION"|"$EMULATOR_REVISION".*) echo "Android Emulator $emu_rev (pinned)" ;;
+            *) echo "::warning::Android Emulator is ${emu_rev:-unknown}, not the pinned $EMULATOR_REVISION" ;;
+          esac
 
           echo "ADB devices before:"
           timeout -k 2 10 adb devices -l || true
@@ -1418,6 +1740,10 @@ jobs:
           }
           trap stop_logcat EXIT
           trap 'stop_logcat; exit 143' INT TERM
+          # Baseline for the tripwire after the run: the SDK packages present
+          # before patrol builds the app (the emulator action's installs are
+          # done by now).
+          find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-before-patrol.txt"
           set +e
           patrol_plus test \
             --coverage \
@@ -1489,6 +1815,16 @@ jobs:
             fi
           fi
           echo "--- end post-run diagnostics ---"
+          # Same tripwire as after the first Gradle step, for the build patrol runs (the native CMake build of jni
+          # happens there): a package AGP installs itself is a failure. Placed after
+          # the failure diagnostics so a failed run still prints them first.
+          find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-after-patrol.txt"
+          LC_ALL=C comm -13 "$RUNNER_TEMP/sdk-packages-before-patrol.txt" "$RUNNER_TEMP/sdk-packages-after-patrol.txt" > "$RUNNER_TEMP/sdk-packages-new-in-patrol.txt"
+          if [ -s "$RUNNER_TEMP/sdk-packages-new-in-patrol.txt" ]; then
+            cat "$RUNNER_TEMP/sdk-packages-new-in-patrol.txt"
+            echo "::error::AGP installed SDK packages on its own during the patrol build (listed above); install them in the workflow's NDK and CMake step."
+            exit 1
+          fi
 
           # patrol_cli_plus exits 0 on a run that executed nothing, because its
           # android backend only inspects gradle's exit code. Until a release
@@ -1541,6 +1877,65 @@ jobs:
           emulator-boot-timeout: 900
           target: ${{ matrix.target }}
           script: ./android_emulator_ci.sh
+      - name: "[Deps] Count downloaded artifacts"
+        if: always()
+        run: |
+          # A missing directory (the job failed before the first download) counts
+          # as zero instead of failing this always() step.
+          after=0
+          for dir in "$HOME/.gradle/caches/modules-2/files-2.1" "$HOME/.m2/repository"; do
+            if [ -d "$dir" ]; then
+              after=$((after + $(find "$dir" -type f | wc -l)))
+            fi
+          done
+          echo "dependency files before the build: ${DEPS_BEFORE:-?}, after: $after, newly downloaded: $((after - ${DEPS_BEFORE:-0}))"
+      # Save at the END of the job: the androidTest and test-services
+      # dependencies are only resolved by connectedDebugAndroidTest, so an
+      # earlier save (run 51043682795: 1662 restored, 185 more downloaded) is
+      # incomplete. Gradle prints "Starting N tests on <device>" only after it
+      # has resolved everything, which marks a complete set even when a test
+      # then fails. The evidence is structured: connectedDebugAndroidTest's
+      # JUnit XML holding at least one test case, which it only writes once
+      # tests ran. Saved only from main and only by the basic shard: PR-scoped
+      # saves are not shared with other PRs and push main's large Flutter caches
+      # out of the repository quota. PR runs restore main's entry.
+      - name: "[Deps] Is the dependency set complete?"
+        id: deps-complete
+        if: always() && steps.android-deps-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -eo pipefail
+          cases="$(python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          total = 0
+          for path in glob.glob(
+              'build/app/outputs/androidTest-results/connected/**/*.xml',
+              recursive=True,
+          ):
+              try:
+                  root = ET.parse(path).getroot()
+              except ET.ParseError:
+                  continue
+              total += sum(1 for _ in root.iter('testcase'))
+          print(total)
+          PY
+          )"
+          echo "JUnit test cases from connectedDebugAndroidTest: $cases"
+          if [ "$cases" -gt 0 ]; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "the run never reached test execution; not saving a partial dependency set"
+          fi
+      - name: Save Android dependency caches
+        if: always() && steps.deps-complete.outputs.complete == 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: ${{ steps.android-deps-cache.outputs.cache-primary-key }}
       # Diagnostics only, same reasoning as the iOS job: moved off the normal
       # path and gated on failure so it no longer costs anything when the run
       # is healthy.
@@ -1603,18 +1998,22 @@ jobs:
     # generated by the flutter tool), so tool/sync.sh copies the coordinator
     # source into a test-only package.
     #
-    # Self-hosted Mac (label bdaya-mac) for pushes and same-repo PRs only.
-    # Fork PRs never reach it: their head repo differs, so they fall back to
-    # the hosted image. Dependabot's PRs come from branches of this repo, so
-    # they are excluded by author: they would run new dependency code (actions,
-    # pub build hooks, podspecs) as the Mac owner's user. The same guard is on
-    # `ios` and `macos`. Never switch
-    # this workflow to pull_request_target, which would hand fork code the
-    # self-hosted runner. The runner runs one job at a time; its job-completed
+    # Hosted by default. The self-hosted Mac (runner label bdaya-mac) is
+    # opt-in: only a same-repo PR carrying the `ci:self-hosted-mac` label runs
+    # there. Labels need triage access, so a maintainer opts a PR in. Pushes,
+    # workflow_dispatch and every other PR use the hosted image. Fork PRs
+    # never reach the Mac: their head repo differs. Dependabot's PRs come from
+    # branches of this repo, so they are excluded by author: they would run new
+    # dependency code (actions, pub build hooks, podspecs) as the Mac owner's
+    # user. The same guard is on `ios` and `macos`. Never switch this workflow
+    # to pull_request_target, which would hand fork code the self-hosted
+    # runner. After adding the label, push or re-add the label rather than
+    # using "Re-run": a re-run reuses the original event, whose label list
+    # predates the label. The runner runs one job at a time; its job-completed
     # hook deletes the workspace, CI DerivedData and CI simulators, and its
     # job-started hook refuses to run below 19 GB free (a job uses up to about
     # 4 GB while it runs, and the machine keeps at least 15 GB).
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && fromJSON('["self-hosted","macOS","ARM64","bdaya-mac"]') || 'macos-26' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && fromJSON('["self-hosted","macOS","ARM64","bdaya-mac"]') || 'macos-26' }}
     timeout-minutes: 10
     steps:
       - name: Checkout Code
@@ -1664,15 +2063,15 @@ jobs:
     # (shared across standard AND larger runners -- see
     # https://docs.github.com/en/actions/reference/limits, "Usage limits"),
     # separately from and far below the general concurrent-job limit (20-60).
-    # This job and `macos` are the only two macOS-pool consumers in this
-    # workflow. A first attempt sharded both 4 ways each (8 concurrent
-    # macOS-pool requests against a cap of 5): run 37398194429 measured iOS
-    # shards starting at 01:15:08/01:18:23/01:29:43/01:39:46 and finishing at
-    # 01:57:49 -- 42 minutes end-to-end, WORSE than the ~29min unsharded
-    # baseline, because 3 of the 4 shards queued behind the cap instead of
-    # running in parallel. At 2 shards here + macos' now-single job (see that
-    # job's comment -- it reverted to unsharded), this workflow's own
-    # macOS-pool demand is 3, comfortably under 5.
+    # This job, `macos` and `darwin-coordinator` are the macOS-pool
+    # consumers in this workflow. A first attempt sharded both 4 ways each
+    # (8 concurrent macOS-pool requests against a cap of 5): run 37398194429
+    # measured iOS shards starting at 01:15:08/01:18:23/01:29:43/01:39:46 and
+    # finishing at 01:57:49 -- 42 minutes end-to-end, WORSE than the ~29min
+    # unsharded baseline, because 3 of the 4 shards queued behind the cap
+    # instead of running in parallel. At 2 shards here + macos' now-single job
+    # (see that job's comment -- it reverted to unsharded) + darwin-coordinator,
+    # this workflow's own macOS-pool demand is 4, under 5.
     #
     # `needs: [... ios ...]` on upload-coverage already waits for every
     # matrix leg and skips if any fails/cancels -- no separate aggregator job
@@ -1709,10 +2108,10 @@ jobs:
     # ios_force_stall_module, empty by default) forces one such stall to
     # prove the path end to end.
     #
-    # Self-hosted Mac for pushes and same-repo PRs; fork PRs stay on the
-    # hosted image (see darwin-coordinator). With one runner instance the two
-    # shards run one after the other there.
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && fromJSON('["self-hosted","macOS","ARM64","bdaya-mac"]') || 'macos-26' }}
+    # Hosted unless the PR opts in to the self-hosted Mac (see
+    # darwin-coordinator). With one runner instance the two shards run one
+    # after the other there.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && fromJSON('["self-hosted","macOS","ARM64","bdaya-mac"]') || 'macos-26' }}
     timeout-minutes: 60
     env:
       # workflow_dispatch input; push/PR runs never pay for heavy diagnostics.
@@ -1726,6 +2125,7 @@ jobs:
         shard: [heavy, light]
     defaults:
       run:
+        shell: bash
         working-directory: packages/oidc/example
     steps:
       - name: Checkout Code
@@ -2300,12 +2700,11 @@ jobs:
           if-no-files-found: warn
 
   macos:
-    # The self-hosted Mac for pushes and same-repo PRs, the hosted image for
-    # fork PRs. macos_integration.yaml picks the sign-in browser from the
-    # runner: on the Mac, the loopback flow with a pinned headless Chrome for
-    # Testing (never the owner's default browser); on hosted runners,
-    # ASWebAuthenticationSession with Safari. That native-sheet path also runs
-    # nightly on hosted macOS (macos-native-nightly.yaml).
+    # The hosted image unless the PR opts in to the self-hosted Mac (see
+    # darwin-coordinator). macos_integration.yaml picks the sign-in browser
+    # from the runner: on hosted runners, ASWebAuthenticationSession with
+    # Safari; on the Mac, the loopback flow with a pinned headless Chrome for
+    # Testing (never the owner's default browser).
     #
     # Deliberately NOT sharded, unlike android/ios/linux/windows -- two
     # reasons, both confirmed live rather than assumed:
@@ -2320,10 +2719,10 @@ jobs:
     #    3 form-post plans skip because a custom scheme can't receive an HTTP
     #    POST. (The self-hosted Mac's loopback mode runs those plans, as
     #    linux and windows do.) Sharding has nothing worth parallelizing here.
-    # 2. It would actively hurt. This job and `ios` are the only two
-    #    consumers, in this workflow, of GitHub's *concurrent macOS jobs*
-    #    pool, which is capped at 5 on Free/Pro/Team regardless of the much
-    #    larger general concurrent-job limit (see
+    # 2. It would actively hurt. This job, `ios` and `darwin-coordinator`
+    #    are the consumers, in this workflow, of GitHub's *concurrent macOS
+    #    jobs* pool, which is capped at 5 on Free/Pro/Team regardless of the
+    #    much larger general concurrent-job limit (see
     #    https://docs.github.com/en/actions/reference/limits, "Usage
     #    limits"). An earlier version of this job sharded 4 ways, which
     #    together with ios's own 4 shards asked for 8 concurrent macOS-pool
@@ -2333,11 +2732,11 @@ jobs:
     #    unsharded baseline, because most shards queued behind the cap
     #    instead of running in parallel. Leaving this job as the single
     #    consumer it always was, plus ios's reduced 2-way split (see that
-    #    job's comment), brings this workflow's own macOS-pool demand down
-    #    to 3 -- comfortably under 5.
+    #    job's comment) and darwin-coordinator, brings this workflow's own
+    #    macOS-pool demand down to 4 -- under 5.
     uses: ./.github/workflows/macos_integration.yaml
     with:
-      runs_on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-latest"' }}
+      runs_on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-latest"' }}
     secrets: inherit
     needs: changes
     if: ${{ needs.changes.outputs.e2e == 'true' }}
@@ -2359,6 +2758,7 @@ jobs:
     #   options: --user root
     defaults:
       run:
+        shell: bash
         working-directory: packages/oidc/example
     steps:
       - name: Checkout Code
@@ -2450,6 +2850,7 @@ jobs:
         shard: [basic, implicit, hybrid, rest]
     defaults:
       run:
+        shell: bash
         working-directory: packages/oidc/example
     steps:
       - name: Checkout Code
