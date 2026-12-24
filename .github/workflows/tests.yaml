@@ -165,9 +165,9 @@ jobs:
             echo "::error::unit_core groups are out of date: add the new/removed package to the matrix and ALL_VM_GROUPS"
             exit 1
           fi
-      - name: "[Verify step] Artifact scrubber self-test"
+      - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -1265,20 +1265,22 @@ jobs:
           dir="$EMULATOR_DIR"
           [ -n "$dir" ] || fail "the resolved Android Emulator directory is empty"
           [ -d "$dir" ] || fail "$dir does not exist after the restore or install"
-          props="$dir/source.properties"
           [ -x "$dir/emulator" ] || fail "the Android Emulator is missing or incomplete: $dir/emulator is not executable"
-          [ -r "$props" ] || fail "the Android Emulator has no source.properties"
-          actual="$(sed -n 's/^Pkg.Revision *= *//p' "$props" | tr -d '[:space:]\r')"
-          # `emulator -version` must run (a half-extracted binary does not).
-          printed="$("$dir/emulator" -version 2>&1 | grep -m1 -i "emulator version" || true)"
-          [ -n "$printed" ] || fail "'emulator -version' printed no version; the install is corrupt"
-          echo "Android Emulator $actual installed ($printed)"
-          case "$actual" in
-            "$EMULATOR_REVISION"|"$EMULATOR_REVISION".*) echo "pinned=true" >> "$GITHUB_OUTPUT" ;;
-            *)
+          # The package's own record of what is installed. The binary is not
+          # run: `emulator -version` starts QEMU, which needs display and audio
+          # libraries this step has no business depending on.
+          rc=0
+          actual="$(python3 "$GITHUB_WORKSPACE/tool/ci/sdk_package_revision.py" "$dir/source.properties" --expect "$EMULATOR_REVISION")" || rc=$?
+          case "$rc" in
+            0)
+              echo "Android Emulator $actual installed (pinned)"
+              echo "pinned=true" >> "$GITHUB_OUTPUT"
+              ;;
+            3)
               echo "::warning::the newest Android Emulator is $actual, not the pinned $EMULATOR_REVISION; bump EMULATOR_REVISION in tests.yaml. Nothing is cached for it."
               echo "pinned=false" >> "$GITHUB_OUTPUT"
               ;;
+            *) fail "could not read the Android Emulator's revision from $dir/source.properties (status $rc)" ;;
           esac
       # Saved from main by the basic leg only, right after the check, and only
       # when the installed revision is the pinned one.
