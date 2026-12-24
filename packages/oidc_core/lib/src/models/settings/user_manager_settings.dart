@@ -45,6 +45,8 @@ typedef OidcShouldRemoveInvalidTokenCallback =
 ///
 /// **This changes the DEFAULT `init()` semantics** (see [OidcInitMode.cacheFirst]
 /// vs [OidcInitMode.blockingValidate]).
+///
+/// {@category Configuration}
 enum OidcInitMode {
   /// **The new default.** `init()` restores the cached user by a PURE local
   /// deserialize (no network) and completes immediately, then revalidates in
@@ -121,6 +123,8 @@ Duration defaultOfflineRefreshRetryDelay(int consecutiveFailures) {
 /// so parameters added by the `authorization` hook do NOT reach the server.
 /// Supply such parameters via `extraAuthenticationParameters` instead — those
 /// are part of the pushed request body.
+///
+/// {@category Configuration}
 enum OidcPushedAuthorizationRequestsMode {
   /// Use PAR only when the authorization server requires it via discovery
   /// metadata (`require_pushed_authorization_requests` == true). Servers that
@@ -136,9 +140,31 @@ enum OidcPushedAuthorizationRequestsMode {
   never,
 }
 
+/// The configuration of an `OidcUserManager`.
 ///
+/// Only [redirectUri] is required. The other options have defaults that suit
+/// most apps.
+///
+/// ```dart
+/// final settings = OidcUserManagerSettings(
+///   // Must match a redirect URI registered with the provider.
+///   redirectUri: Uri.parse('com.my.app://oauth2redirect'),
+///   // Where the provider sends the user after logout.
+///   postLogoutRedirectUri: Uri.parse('com.my.app://logout'),
+///   scope: const ['openid', 'profile', 'email', 'offline_access'],
+///   // Refresh the token 2 minutes before it expires.
+///   refreshBefore: (token) => const Duration(minutes: 2),
+///   // Keep the user signed in while the provider is unreachable.
+///   supportOfflineAuth: true,
+///   httpTimeout: const Duration(seconds: 30),
+/// );
+/// ```
+///
+/// {@category Get started}
+/// {@category Configuration}
 class OidcUserManagerSettings {
-  ///
+  /// Creates the settings. See the fields of this class for what each option
+  /// does.
   const OidcUserManagerSettings({
     required this.redirectUri,
     this.uiLocales,
@@ -700,6 +726,8 @@ class OidcUserManagerSettings {
 }
 
 ///
+///
+/// {@category Configuration}
 class OidcUserInfoSettings {
   ///
   const OidcUserInfoSettings({
@@ -759,6 +787,8 @@ class OidcUserInfoSettings {
 }
 
 ///
+///
+/// {@category Configuration}
 class OidcSessionManagementSettings {
   ///
   const OidcSessionManagementSettings({

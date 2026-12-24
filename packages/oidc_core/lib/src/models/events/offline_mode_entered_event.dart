@@ -5,6 +5,8 @@ import 'package:oidc_core/oidc_core.dart';
 /// This occurs when the app cannot reach the authentication server but
 /// [OidcUserManagerSettings.supportOfflineAuth] is enabled, allowing
 /// the user to remain authenticated with cached tokens.
+///
+/// {@category Events}
 class OidcOfflineModeEnteredEvent extends OidcEvent {
   ///
   const OidcOfflineModeEnteredEvent({
@@ -40,6 +42,8 @@ class OidcOfflineModeEnteredEvent extends OidcEvent {
 }
 
 /// The reason why offline mode was entered.
+///
+/// {@category Events}
 enum OfflineModeReason {
   /// Network is completely unavailable (no internet connection).
   networkUnavailable,

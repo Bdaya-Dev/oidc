@@ -8,6 +8,8 @@ part 'req.g.dart';
 /// A class that describes an /authorize request.
 ///
 /// Note: this class does NO special logic.
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: false,
   includeIfNull: false,
@@ -191,7 +193,7 @@ class OidcAuthorizeRequest extends JsonBasedRequest {
   /// OPTIONAL.
   ///
   /// End-User's preferred languages and scripts for the user interface,
-  /// represented as a space-separated list of [BCP47 [RFC5646]](https://datatracker.ietf.org/doc/html/rfc5646) language tag values, ordered by preference.
+  /// represented as a space-separated list of [BCP 47 (RFC 5646)](https://datatracker.ietf.org/doc/html/rfc5646) language tag values, ordered by preference.
   ///
   /// For instance, the value "fr-CA fr en" represents a preference for French
   /// as spoken in Canada, then French (without a region designation),
@@ -329,6 +331,14 @@ class OidcAuthorizeRequest extends JsonBasedRequest {
     ...super.toMap(),
   };
 
+  /// Returns [authorizationEndpoint] with this request's parameters added to its
+  /// query.
+  ///
+  /// With a [requestUri] (pushed authorization request) only `client_id` and
+  /// `request_uri` are added. With a [request] object, `client_id`,
+  /// `response_type`, `scope` and `request` are added. Otherwise the full
+  /// parameter set is serialized. Throws if the request needs a `nonce` and has
+  /// none.
   Uri generateUri(Uri authorizationEndpoint) {
     final requestUri = this.requestUri;
     final request = this.request;

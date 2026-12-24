@@ -1,6 +1,8 @@
 import 'package:jose_plus/jose.dart';
 
 ///
+///
+/// {@category Configuration}
 class OidcIdTokenVerificationOptions {
   ///
   const OidcIdTokenVerificationOptions({

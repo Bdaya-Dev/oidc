@@ -1,6 +1,8 @@
 import 'package:oidc_core/oidc_core.dart';
 
 /// An event that gets raised after a token expired.
+///
+/// {@category Events}
 class OidcTokenExpiredEvent extends OidcEvent {
   ///
   const OidcTokenExpiredEvent({

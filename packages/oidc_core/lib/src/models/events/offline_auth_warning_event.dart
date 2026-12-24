@@ -5,6 +5,8 @@ import 'package:oidc_core/oidc_core.dart';
 ///
 /// This event is emitted when using cached expired tokens or
 /// when offline mode has been active for an extended period.
+///
+/// {@category Events}
 class OidcOfflineAuthWarningEvent extends OidcEvent {
   ///
   const OidcOfflineAuthWarningEvent({
@@ -34,6 +36,8 @@ class OidcOfflineAuthWarningEvent extends OidcEvent {
 }
 
 /// Types of offline authentication warnings.
+///
+/// {@category Events}
 enum OfflineAuthWarningType {
   /// Using an expired token in offline mode.
   usingExpiredToken,

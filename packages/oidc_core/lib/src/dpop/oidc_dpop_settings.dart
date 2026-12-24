@@ -32,6 +32,8 @@ enum OidcDPoPAlgorithm {
 /// set, because the refresh token becomes sender-constrained to it (RFC 9449
 /// §5). The key is held in memory; on app restart it is lost and a fresh login
 /// is required.
+///
+/// {@category Configuration}
 class OidcDPoPSettings {
   /// Creates DPoP settings.
   const OidcDPoPSettings({

@@ -5,6 +5,8 @@ import 'package:oidc_core/src/models/json_based_object.dart';
 part 'request.g.dart';
 
 /// An OAuth 2.0 Token Introspection request (RFC 7662 §2.1).
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: false,
   includeIfNull: false,
@@ -12,6 +14,7 @@ part 'request.g.dart';
   converters: OidcInternalUtilities.commonConverters,
 )
 class OidcIntrospectionRequest extends JsonBasedRequest {
+  /// Creates an introspection request for [token].
   OidcIntrospectionRequest({
     required this.token,
     this.tokenTypeHint,
@@ -29,9 +32,17 @@ class OidcIntrospectionRequest extends JsonBasedRequest {
   @JsonKey(name: OidcConstants_RevocationParameters.tokenTypeHint)
   String? tokenTypeHint;
 
+  /// The `client_id` parameter, added to the request body whenever it is
+  /// non-null.
   @JsonKey(name: OidcConstants_AuthParameters.clientId)
   String? clientId;
 
+  /// The `client_secret` parameter, added to the request body whenever it is
+  /// non-null.
+  ///
+  /// Client authentication normally comes from the `credentials` argument of
+  /// [OidcEndpoints.introspect]. If you set this as well and `credentials` authenticate
+  /// with the `Authorization` header, the secret is also sent in the body.
   @JsonKey(name: OidcConstants_AuthParameters.clientSecret)
   String? clientSecret;
 

@@ -4,6 +4,8 @@ import 'package:oidc_core/oidc_core.dart';
 ///
 /// This occurs when network connectivity is restored and the app
 /// can successfully communicate with the authentication server again.
+///
+/// {@category Events}
 class OidcOfflineModeExitedEvent extends OidcEvent {
   ///
   const OidcOfflineModeExitedEvent({

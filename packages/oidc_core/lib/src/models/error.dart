@@ -5,6 +5,8 @@ import 'package:oidc_core/src/models/json_based_object.dart';
 part 'error.g.dart';
 
 ///
+///
+/// {@category Errors}
 @JsonSerializable(
   createFactory: true,
   createToJson: false,

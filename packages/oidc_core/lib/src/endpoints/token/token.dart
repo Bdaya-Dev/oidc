@@ -8,6 +8,9 @@ part 'token.g.dart';
 ///
 /// The only thing required for this token is its [creationTime], which
 /// represents the reference date of the [expiresIn] duration.
+///
+/// {@category User manager}
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: true,
   createToJson: true,
@@ -16,6 +19,7 @@ part 'token.g.dart';
   createFieldMap: true,
 )
 class OidcToken {
+  /// Creates a token. Only [creationTime] is required.
   OidcToken({
     required this.creationTime,
     this.scope,
@@ -28,9 +32,17 @@ class OidcToken {
     this.sessionState,
   });
 
+  /// Parses a token from the JSON written by [toJson].
   factory OidcToken.fromJson(Map<String, dynamic> src) =>
       _$OidcTokenFromJson(src);
 
+  /// Creates a token from a token endpoint [response].
+  ///
+  /// [sessionState], when non-null, is stored as the token's `session_state`. [creationTime]
+  /// defaults to the current UTC time and becomes the reference date of
+  /// [expiresIn]. When [overrideExpiresIn] is given it replaces the response's
+  /// `expires_in`. Members of the response this class does not model end up in
+  /// [extra].
   factory OidcToken.fromResponse(
     OidcTokenResponse response, {
     required String? sessionState,
@@ -52,6 +64,9 @@ class OidcToken {
     });
   }
 
+  /// The `scope` parameter (RFC 6749, section 5.1), stored as a list.
+  ///
+  /// Null when the server omitted it.
   @JsonKey(
     name: OidcConstants_AuthParameters.scope,
     fromJson: OidcInternalUtilities.splitSpaceDelimitedStringNullable,
@@ -79,6 +94,7 @@ class OidcToken {
   @JsonKey(name: OidcConstants_AuthParameters.idToken)
   String? idToken;
 
+  /// Whether this token has a non-empty [idToken].
   bool get isOidc => idToken?.isNotEmpty ?? false;
 
   /// Whether [idToken] was kept from an earlier response instead of being
@@ -144,6 +160,10 @@ class OidcToken {
   @JsonKey(name: OidcConstants_AuthParameters.sessionState)
   String? sessionState;
 
+  /// Members of the token JSON that have no typed field here.
+  ///
+  /// Written back by [toJson] next to the typed fields, so unmodelled response
+  /// members survive storage.
   @JsonKey(
     includeFromJson: true,
     includeToJson: false,
@@ -151,6 +171,11 @@ class OidcToken {
   )
   Map<String, dynamic>? extra;
 
+  /// Returns how long remains until the access token expires, or null.
+  ///
+  /// The result is null when [expiresIn] is null. It is negative once the token
+  /// has expired. [now] defaults to the current UTC time, and
+  /// [overrideCreationTime] replaces [creationTime] as the reference date.
   Duration? calculateExpiresInFromNow({
     DateTime? now,
     DateTime? overrideCreationTime,

@@ -6,6 +6,8 @@ part 'resp.g.dart';
 /// The response of a Pushed Authorization Request (PAR).
 ///
 /// See https://datatracker.ietf.org/doc/html/rfc9126#section-2.2
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: true,
   createToJson: false,

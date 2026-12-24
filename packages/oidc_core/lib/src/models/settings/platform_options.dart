@@ -10,12 +10,22 @@ part 'platform_options.g.dart';
 /// The launch path stays type-erased; each platform package owns its fully
 /// typed object so platform-specific types never leak across packages
 /// (the `flutter_custom_tabs` `PlatformOptions` pattern).
+///
+/// {@category Configuration}
 abstract interface class OidcPlatformOptionsMarker {}
 
-/// Represents flutter platform-specific options.
+/// Per-platform options for the interactive browser flows.
+///
+/// The manager passes the whole object, and each platform package reads the
+/// field for its platform: `oidc_android` reads [android], `oidc_darwin` reads
+/// [ios] or [macos], `oidc_web` and `oidc_web_core` read [web], and
+/// `oidc_windows` and `oidc_linux` pick [windows] or [linux] and hand it to
+/// `oidc_desktop`. The other fields are ignored.
+///
+/// {@category Configuration}
 @JsonSerializable(explicitToJson: true)
 class OidcPlatformSpecificOptions {
-  ///
+  /// Creates options, with every platform at its defaults.
   const OidcPlatformSpecificOptions({
     this.android = const OidcNativeOptionsAndroid(),
     this.ios = const OidcNativeOptionsApple(),
@@ -37,22 +47,24 @@ class OidcPlatformSpecificOptions {
   @JsonKey(name: 'macos')
   final OidcNativeOptionsApple macos;
 
-  /// Web options.
+  /// Web options for the redirect page, popup and iframe flows.
   @JsonKey(name: 'web')
   final OidcPlatformSpecificOptions_Web web;
 
-  /// Linux options.
+  /// Linux options for the loopback listener flow.
   @JsonKey(name: 'linux')
   final OidcPlatformSpecificOptions_Native linux;
 
-  /// Windows options.
+  /// Windows options for the loopback listener flow.
   @JsonKey(name: 'windows')
   final OidcPlatformSpecificOptions_Native windows;
 
+  /// Converts these options to a JSON map.
   Map<String, dynamic> toJson() {
     return _$OidcPlatformSpecificOptionsToJson(this);
   }
 
+  /// Creates options from a JSON map produced by [toJson].
   factory OidcPlatformSpecificOptions.fromJson(
     Map<String, dynamic> src,
   ) => _$OidcPlatformSpecificOptionsFromJson(src);
@@ -63,6 +75,8 @@ class OidcPlatformSpecificOptions {
 // =============================================================================
 
 /// Color scheme for the Custom Tab (maps to `setColorScheme`).
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcColorScheme {
   /// Follow the system setting.
@@ -77,6 +91,8 @@ enum OidcColorScheme {
 
 /// Whether the Custom Tab shows a default share action
 /// (maps to `setShareState`).
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcCustomTabsShareState {
   /// Let the browser decide.
@@ -90,6 +106,8 @@ enum OidcCustomTabsShareState {
 }
 
 /// Where the close button sits (maps to `setCloseButtonPosition`).
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcCustomTabsCloseButtonPosition {
   /// Browser default.
@@ -103,6 +121,8 @@ enum OidcCustomTabsCloseButtonPosition {
 }
 
 /// Resize behavior of a partial (bottom-sheet) Custom Tab.
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcPartialTabResizeBehavior {
   /// Browser default.
@@ -116,6 +136,8 @@ enum OidcPartialTabResizeBehavior {
 }
 
 /// Selects the redirect-capture model on Android.
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcAuthTabMode {
   /// Use the Auth Tab API when available (Chrome 137+), else fall back to the
@@ -134,6 +156,8 @@ enum OidcAuthTabMode {
 /// NOTE: auth URLs are frequently single-use / nonce-bound, so prefetch benefit
 /// can be marginal, and `mayLaunch` must receive the actual authorize URL to
 /// help. Defaults to [none].
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcCustomTabsWarmup {
   /// No pre-warming.
@@ -150,9 +174,11 @@ enum OidcCustomTabsWarmup {
 ///
 /// Colors are 32-bit ARGB ints (e.g. `0xFF2196F3`); the native side reads them
 /// as 64-bit and applies opaque alpha where required.
+///
+/// {@category Configuration}
 @JsonSerializable()
 class OidcColorSchemeParams {
-  ///
+  /// Creates the colors for one scheme; null leaves a color to the browser.
   const OidcColorSchemeParams({
     this.toolbarColor,
     this.secondaryToolbarColor,
@@ -172,17 +198,21 @@ class OidcColorSchemeParams {
   /// ARGB navigation-bar divider color.
   final int? navigationBarDividerColor;
 
+  /// Converts these parameters to a JSON map.
   Map<String, dynamic> toJson() => _$OidcColorSchemeParamsToJson(this);
 
+  /// Creates parameters from a JSON map produced by [toJson].
   factory OidcColorSchemeParams.fromJson(Map<String, dynamic> src) =>
       _$OidcColorSchemeParamsFromJson(src);
 }
 
 /// Color configuration for the Custom Tab (maps to `setColorScheme` +
 /// `setColorSchemeParams` / `setDefaultColorSchemeParams`).
+///
+/// {@category Configuration}
 @JsonSerializable(explicitToJson: true)
 class OidcCustomTabsColorSchemes {
-  ///
+  /// Creates a color configuration that follows the system scheme by default.
   const OidcCustomTabsColorSchemes({
     this.colorScheme = OidcColorScheme.system,
     this.lightParams,
@@ -202,16 +232,21 @@ class OidcCustomTabsColorSchemes {
   /// Params applied as the default scheme.
   final OidcColorSchemeParams? defaultParams;
 
+  /// Converts this configuration to a JSON map.
   Map<String, dynamic> toJson() => _$OidcCustomTabsColorSchemesToJson(this);
 
+  /// Creates a configuration from a JSON map produced by [toJson].
   factory OidcCustomTabsColorSchemes.fromJson(Map<String, dynamic> src) =>
       _$OidcCustomTabsColorSchemesFromJson(src);
 }
 
 /// Partial (bottom-sheet) Custom Tab configuration.
+///
+/// {@category Configuration}
 @JsonSerializable()
 class OidcPartialCustomTabs {
-  ///
+  /// Creates a partial tab configuration; a null height or radius leaves the
+  /// browser default.
   const OidcPartialCustomTabs({
     this.initialHeightPx,
     this.resizeBehavior = OidcPartialTabResizeBehavior.defaultBehavior,
@@ -232,16 +267,20 @@ class OidcPartialCustomTabs {
   /// (`setBackgroundInteractionEnabled`).
   final bool backgroundInteractionEnabled;
 
+  /// Converts this configuration to a JSON map.
   Map<String, dynamic> toJson() => _$OidcPartialCustomTabsToJson(this);
 
+  /// Creates a configuration from a JSON map produced by [toJson].
   factory OidcPartialCustomTabs.fromJson(Map<String, dynamic> src) =>
       _$OidcPartialCustomTabsFromJson(src);
 }
 
 /// Android options for the first-party Chrome Custom Tabs flow.
+///
+/// {@category Configuration}
 @JsonSerializable(explicitToJson: true)
 class OidcNativeOptionsAndroid implements OidcPlatformOptionsMarker {
-  ///
+  /// Creates Android options, with every field at its default.
   const OidcNativeOptionsAndroid({
     this.colorSchemes,
     this.shareState = OidcCustomTabsShareState.browserDefault,
@@ -333,8 +372,10 @@ class OidcNativeOptionsAndroid implements OidcPlatformOptionsMarker {
   /// next sign-in call from the same owner replaces it.
   final int? flowTimeoutSeconds;
 
+  /// Converts these options to a JSON map.
   Map<String, dynamic> toJson() => _$OidcNativeOptionsAndroidToJson(this);
 
+  /// Creates options from a JSON map produced by [toJson].
   factory OidcNativeOptionsAndroid.fromJson(Map<String, dynamic> src) =>
       _$OidcNativeOptionsAndroidFromJson(src);
 }
@@ -344,6 +385,8 @@ class OidcNativeOptionsAndroid implements OidcPlatformOptionsMarker {
 // =============================================================================
 
 /// Selects the `ASWebAuthenticationSession` callback type.
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcAppleCallbackMode {
   /// Derive from the `redirect_uri` scheme (https -> Universal Link, otherwise
@@ -364,6 +407,8 @@ enum OidcAppleCallbackMode {
 /// iOS ignores this setting — [asWebAuthenticationSession] is the only
 /// mechanism iOS supports (there is no iOS equivalent of opening the default
 /// system browser and binding a loopback listener).
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcAppleNavigationMode {
   /// Default. Preserves the current behavior: the flow runs inside an in-app
@@ -384,9 +429,11 @@ enum OidcAppleNavigationMode {
 }
 
 /// iOS / macOS options for the first-party `ASWebAuthenticationSession` flow.
+///
+/// {@category Configuration}
 @JsonSerializable()
 class OidcNativeOptionsApple implements OidcPlatformOptionsMarker {
-  ///
+  /// Creates iOS and macOS options, with every field at its default.
   const OidcNativeOptionsApple({
     this.prefersEphemeralWebBrowserSession = false,
     this.additionalHeaderFields,
@@ -465,26 +512,35 @@ class OidcNativeOptionsApple implements OidcPlatformOptionsMarker {
   /// [OidcAppleNavigationMode.loopbackSystemBrowser] flow. When null (default),
   /// `oidc_darwin` falls back to `package:url_launcher`.
   ///
-  /// Returning `false` means the browser could not be opened: the sign-in
-  /// fails at once with an `OidcBrowserLaunchException` instead of waiting for
-  /// a redirect or `flowTimeoutSeconds`. A thrown error is rethrown as it is,
-  /// after the loopback listener is closed and its port freed.
+  /// Returning `false` means the browser could not be opened: unless a
+  /// redirect or a cancel already ended the flow, the sign-in fails at once
+  /// with an `OidcBrowserLaunchException` instead of waiting for a redirect or
+  /// `flowTimeoutSeconds`. A thrown error is rethrown as it is, after the
+  /// loopback listener is closed and its port freed.
   ///
   /// Mirrors [OidcPlatformSpecificOptions_Native.launchUrl]; excluded from JSON
   /// since it is a Dart-only callback that never crosses the native boundary.
   @JsonKey(includeFromJson: false, includeToJson: false)
   final Future<bool> Function(Uri url)? launchUrl;
 
+  /// Converts these options to a JSON map.
   Map<String, dynamic> toJson() => _$OidcNativeOptionsAppleToJson(this);
 
+  /// Creates options from a JSON map produced by [toJson].
   factory OidcNativeOptionsApple.fromJson(Map<String, dynamic> src) =>
       _$OidcNativeOptionsAppleFromJson(src);
 }
 
+/// Options for the loopback listener flow used on Windows and Linux, which
+/// `oidc_desktop` consumes.
 ///
+/// The app opens the authorization URL in the system browser and receives the
+/// redirect on a local HTTP listener.
+///
+/// {@category Configuration}
 @JsonSerializable()
 class OidcPlatformSpecificOptions_Native {
-  ///
+  /// Creates desktop options, with the built-in success page, empty error responses and no timeout.
   const OidcPlatformSpecificOptions_Native({
     this.successfulPageResponse,
     this.methodMismatchResponse,
@@ -502,13 +558,16 @@ class OidcPlatformSpecificOptions_Native {
   /// What to return if a different path is used.
   final String? notFoundResponse;
 
-  /// Replaces the browser launcher (`package:url_launcher`), mainly for tests.
+  /// Replaces the function that opens the authorization URL in a browser,
+  /// mainly for tests.
   ///
+  /// When null, `oidc_desktop` opens the URL with `package:url_launcher`.
   /// Return `true` once the URL is opened. Returning `false` means the browser
-  /// could not be opened: the sign-in fails at once with an
-  /// `OidcBrowserLaunchException` instead of waiting for a redirect or
-  /// `flowTimeoutSeconds`. A thrown error is rethrown as it is, after the
-  /// loopback listener is closed and its port freed.
+  /// could not be opened: unless a redirect or a cancel already ended the
+  /// flow, the sign-in fails at once with an `OidcBrowserLaunchException`
+  /// instead of waiting for a redirect or `flowTimeoutSeconds`. A thrown error
+  /// is rethrown as it is, after the loopback listener is closed and its port
+  /// freed. It is excluded from JSON, since a callback can't be serialized.
   @JsonKey(includeFromJson: false, includeToJson: false)
   final Future<bool> Function(Uri url)? launchUrl;
 
@@ -524,16 +583,20 @@ class OidcPlatformSpecificOptions_Native {
   /// [OidcNativeOptionsAndroid.flowTimeoutSeconds].
   final int? flowTimeoutSeconds;
 
+  /// Converts these options to a JSON map.
   Map<String, dynamic> toJson() {
     return _$OidcPlatformSpecificOptions_NativeToJson(this);
   }
 
+  /// Creates options from a JSON map produced by [toJson].
   factory OidcPlatformSpecificOptions_Native.fromJson(
     Map<String, dynamic> src,
   ) => _$OidcPlatformSpecificOptions_NativeFromJson(src);
 }
 
 /// The possible navigation modes to use for web.
+///
+/// {@category Configuration}
 @JsonEnum()
 enum OidcPlatformSpecificOptions_Web_NavigationMode {
   /// NOT RECOMMENDED, since you have to reload your app and lose current ui state.
@@ -568,10 +631,13 @@ enum OidcPlatformSpecificOptions_Web_NavigationMode {
   hiddenIFrame,
 }
 
+/// Web options: how the authorization page is opened and how the redirect
+/// returns to the app.
 ///
+/// {@category Configuration}
 @JsonSerializable()
 class OidcPlatformSpecificOptions_Web {
-  ///
+  /// Creates web options, using the recommended new-page navigation mode.
   const OidcPlatformSpecificOptions_Web({
     this.navigationMode =
         OidcPlatformSpecificOptions_Web_NavigationMode.newPage,
@@ -630,10 +696,12 @@ class OidcPlatformSpecificOptions_Web {
   /// [OidcPlatformSpecificOptions_Native.flowTimeoutSeconds].
   final int? flowTimeoutSeconds;
 
+  /// Converts these options to a JSON map.
   Map<String, dynamic> toJson() {
     return _$OidcPlatformSpecificOptions_WebToJson(this);
   }
 
+  /// Creates options from a JSON map produced by [toJson].
   factory OidcPlatformSpecificOptions_Web.fromJson(
     Map<String, dynamic> src,
   ) => _$OidcPlatformSpecificOptions_WebFromJson(src);
