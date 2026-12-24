@@ -1,3 +1,46 @@
+## 5.0.0
+
+> Note: This release has breaking changes.
+
+ - **REFACTOR**(oidc_core): drop the unreachable generation guard from the token events timers. ([7c5b7f69](https://github.com/Bdaya-Dev/oidc/commit/7c5b7f6996bd952529ff2a61b05fd90883d4747f))
+ - **FIX**(oidc_core): fetch JARM and signed UserInfo JWKS through the configured httpClient. ([ac92a8ae](https://github.com/Bdaya-Dev/oidc/commit/ac92a8ae4074cb3fbd58ebcc8f70bc557416a496))
+ - **FIX**(oidc_core): stop deprecating the implicit and hybrid response fields. ([740c260f](https://github.com/Bdaya-Dev/oidc/commit/740c260f53a92487339d51566cd42740e49bb76f))
+ - **FIX**(oidc_core): a hung store delete no longer stalls init() while cleaning old states. ([d4e02e75](https://github.com/Bdaya-Dev/oidc/commit/d4e02e758d3416ccc31ba047b15864c070575536))
+ - **FIX**(oidc_core): a corrupt stored state no longer makes init() throw. ([30afc70d](https://github.com/Bdaya-Dev/oidc/commit/30afc70dfd07e3409c77c01bcbd38d2937421163))
+ - **FIX**(oidc_desktop,oidc_darwin,oidc_core): sign-in fails right away and frees the port when the browser can't be opened. ([a5d271bc](https://github.com/Bdaya-Dev/oidc/commit/a5d271bcda28a8dc812c1a270dc48c83addcd0f8))
+ - **FIX**(oidc_core): an old stored error redirect no longer makes init() throw. ([01881b27](https://github.com/Bdaya-Dev/oidc/commit/01881b27b28efc0b1f370a4e2b3b1b4ed2f45127))
+ - **FIX**(oidc_loopback_listener): serve localhost redirects on both 127.0.0.1 and ::1 ([#534](https://github.com/Bdaya-Dev/oidc/issues/534)). ([5d06f9f7](https://github.com/Bdaya-Dev/oidc/commit/5d06f9f7ca4228fdc61558a4169128b6581a8ba8))
+ - **FIX**(oidc_core): keep the expired-token throttle open after a clock jump. ([092fa0f2](https://github.com/Bdaya-Dev/oidc/commit/092fa0f29441b42ab91e1798c3d1958f6f893f62))
+ - **FIX**(oidc_core): refresh an expired token within 30s once the server is back. ([9b97e0a6](https://github.com/Bdaya-Dev/oidc/commit/9b97e0a63d2455e407e932af659589caed4870e3))
+ - **FIX**(oidc_core): check the expected state before surfacing an error response. ([96e2beb3](https://github.com/Bdaya-Dev/oidc/commit/96e2beb37eef5c7db6312f291ab020be547b4c4b))
+ - **FIX**(oidc_core): stop offline refresh retries from flooding the token endpoint. ([3e2f467e](https://github.com/Bdaya-Dev/oidc/commit/3e2f467ee4854ac33cfc338676d91cfe7164ebff))
+ - **FIX**(oidc_core): a refreshed token without an expiry no longer leaves the old token's expiry timers running. ([a93694bd](https://github.com/Bdaya-Dev/oidc/commit/a93694bd89686e250a28466e0bd7c9a290533062))
+ - **FIX**(oidc_core): resolveAuthorizeResponseParameters accepts the JARM response modes. ([eecfeca9](https://github.com/Bdaya-Dev/oidc/commit/eecfeca9f246a6001c5d0458b09c1fe2a399fa79))
+ - **FIX**(oidc_core): hold a JARM request to the parameters the parse actually reads. ([a687a986](https://github.com/Bdaya-Dev/oidc/commit/a687a986e737bd4de711f2196d786109df9be8b3))
+ - **FIX**(oidc_core): refuse a non-JARM redirect when the request asked for JARM. ([64dc52a4](https://github.com/Bdaya-Dev/oidc/commit/64dc52a458303f8b46c5a20c2134abfa65c47d02))
+ - **FIX**(oidc_example): lifecycle dead-flow scenarios init the manager before stopping its instance; desktop shared-port test registers no skipped tests. ([332efa25](https://github.com/Bdaya-Dev/oidc/commit/332efa25f62290ddf85b95d769bc705dfe1e73cd))
+ - **FIX**(oidc_core): apply the RFC 9207 iss check only to authorization error responses. ([7f906f7a](https://github.com/Bdaya-Dev/oidc/commit/7f906f7a0b6985142096437a8d05630bcd6db680))
+ - **FIX**(oidc_core): log cleanup errors after a successful login, match sessions by sub and sid, observe background futures. ([1fcdfe3d](https://github.com/Bdaya-Dev/oidc/commit/1fcdfe3d4fc05496705079fa53d06fd232a54df4))
+ - **FIX**(oidc_core): log UserInfo claim names, not the response body. ([0fb510f5](https://github.com/Bdaya-Dev/oidc/commit/0fb510f57c32714a3c50b74f1cc0a0642432232c))
+ - **FIX**(oidc_core): keep invalid values and duplicate extra out of the cause. ([743e0747](https://github.com/Bdaya-Dev/oidc/commit/743e0747949af234a02c39387c816183c4e87adb))
+ - **FIX**(oidc_core): start the stale-state sweep without blocking init. ([ef58158d](https://github.com/Bdaya-Dev/oidc/commit/ef58158d6e34efe437afe5bcd8858897245a19eb))
+ - **FIX**(oidc_core): name the cause in OidcException.toString(). ([df12f060](https://github.com/Bdaya-Dev/oidc/commit/df12f0601f465cd834929541dbdae340bb8a358f))
+ - **FIX**(oidc_core): chain stale-state deletes so a failed delete is retried by the next sweep. ([0f8ae7fc](https://github.com/Bdaya-Dev/oidc/commit/0f8ae7fc71687f6c8bd7a744b18fce0625433235))
+ - **FIX**(oidc_android): wait for the minimize report after the host resumes. ([379405ce](https://github.com/Bdaya-Dev/oidc/commit/379405ce2d9ee148b9b9f482a5176fa047141478))
+ - **FIX**(oidc_core): warn about front-channel tokens for space-delimited response types. ([ac324a8b](https://github.com/Bdaya-Dev/oidc/commit/ac324a8b5ee01d2ecdd67ab8e4f8d2de40fa5c31))
+ - **FIX**(oidc_core): delete the state key last in the authorization-code cleanup. ([10c6cecd](https://github.com/Bdaya-Dev/oidc/commit/10c6cecdeab935b6fd326590f10d1bc93a3a5043))
+ - **FIX**(oidc_core): keep the original error when [#507](https://github.com/Bdaya-Dev/oidc/issues/507) redirect cleanup fails. ([4634c460](https://github.com/Bdaya-Dev/oidc/commit/4634c460112b55669cb5a25543ec836a00f0c054))
+ - **FIX**(oidc_core): only forget the user for authorization-endpoint errors in reAuthorizeUser. ([6c8d8e47](https://github.com/Bdaya-Dev/oidc/commit/6c8d8e4702baa7e354adce64848485d5313de876))
+ - **FIX**(oidc_core): consume a stored error authorization response once in init(). ([68325561](https://github.com/Bdaya-Dev/oidc/commit/68325561a6d0ffb8cf717e1cd2fb6a67412da23a))
+ - **FEAT**(oidc_core): add an optional httpTimeout setting for manager requests. ([738484fa](https://github.com/Bdaya-Dev/oidc/commit/738484fa12581a172d4605d87d10fd5e26aac057))
+ - **FEAT**(oidc_core): match a JARM redirect to its flow by the JWT state, then require the verified state to equal it. ([5fb0dff3](https://github.com/Bdaya-Dev/oidc/commit/5fb0dff3aa6e741474c62db39571281f9356f9c3))
+ - **FEAT**(oidc_android): cancel() dismisses the Custom Tab or Auth Tab so a queued flow starts. ([8981a539](https://github.com/Bdaya-Dev/oidc/commit/8981a539ae7706426baeccfbce6418f87c106560))
+ - **FEAT**(oidc_core): verify JARM responses on interactive sign-ins in the user manager. ([8498428d](https://github.com/Bdaya-Dev/oidc/commit/8498428dadf7976a334a923822df94dfca5f9b99))
+ - **DOCS**: native flow queue, flow timeouts and native signInSilent. ([0e81dba7](https://github.com/Bdaya-Dev/oidc/commit/0e81dba758435965fe5e43aa4beb1e8b5a18b0f2))
+ - **DOCS**: rewrite library package READMEs and docs pages (batch F). ([9669b240](https://github.com/Bdaya-Dev/oidc/commit/9669b240a9429768e394964dd8e9b5f4845d81c9))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_core,oidc_loopback_listener): a browser that can't be opened fails sign-in at once. ([e0086bcd](https://github.com/Bdaya-Dev/oidc/commit/e0086bcdc57025507ecd25e344903a6d258f1a37))
+ - **BREAKING** **FEAT**(oidc_core): interactive flow owner context, cancelInteraction, typed flow exceptions, no native prompt=none by default. ([fd50e999](https://github.com/Bdaya-Dev/oidc/commit/fd50e999a4fe310105fb0088354f8f588ca47350))
+
 ## 4.0.0
 
 > Note: This release has breaking changes.
