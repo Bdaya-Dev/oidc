@@ -647,6 +647,7 @@ void main() {
         // the code exchange only happens once the JARM signature verified,
         // and that needs the JWKS from the manager's client.
         final second = build();
+        addTearDown(second.dispose);
         try {
           await second.init();
         } on Object {
@@ -654,6 +655,7 @@ void main() {
           // matters here.
         }
         expect(client.paths, contains('/token'));
+        expect(client.paths, contains('/jwks'));
         expect(
           client.paths.indexOf('/jwks'),
           lessThan(client.paths.indexOf('/token')),

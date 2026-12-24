@@ -1,5 +1,7 @@
 # pointycastle_plus
 
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
+
 A maintained fork of [Pointy Castle](https://github.com/bcgit/pc-dart)
 (`package:pointycastle`), the Dart port of the
 [Bouncy Castle](https://www.bouncycastle.org) cryptography library. All of the

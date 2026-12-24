@@ -2,6 +2,8 @@
 
 Thanks for helping with `oidc`. This repository is a Dart workspace with several packages under `packages/`, managed with [melos](https://melos.invertase.dev/).
 
+By taking part you agree to follow the [code of conduct](CODE_OF_CONDUCT.md).
+
 ## Set up
 
 You need the stable [Flutter SDK](https://docs.flutter.dev/get-started/install), version 3.41 or newer (the root `pubspec.yaml` sets the exact constraint).
