@@ -333,6 +333,40 @@ class _FlakyServer {
   Future<void> close() => _socket.close();
 }
 
+/// Registers a test whose [body] runs in fake time. The clock is advanced
+/// until [body] completes, so no test here waits on a real timer and none
+/// depends on how fast the machine is.
+void _fakeTest(
+  String description,
+  Future<void> Function(FakeAsync async) body,
+) {
+  test(description, () {
+    fakeAsync((async) {
+      var done = false;
+      Object? error;
+      StackTrace? stackTrace;
+      unawaited(
+        body(async).then(
+          (_) => done = true,
+          onError: (Object e, StackTrace st) {
+            error = e;
+            stackTrace = st;
+            done = true;
+          },
+        ),
+      );
+      // Up to a fake day, a second at a time.
+      for (var i = 0; !done && i < 24 * 60 * 60; i++) {
+        async.elapse(const Duration(seconds: 1));
+      }
+      if (error case final e?) {
+        Error.throwWithStackTrace(e, stackTrace!);
+      }
+      expect(done, isTrue, reason: 'the test did not finish in fake time');
+    });
+  });
+}
+
 void main() {
   group('OidcHttpRetrySettings', () {
     test('defaults: one retry after 500 ms, capped at 5 s, with jitter', () {
@@ -356,9 +390,9 @@ void main() {
   });
 
   group('the safe-GET view retries', () {
-    test(
+    _fakeTest(
       'a GET that times out (OidcHttpTimeoutException) and then succeeds',
-      () async {
+      (_) async {
         final op = _OpClient({
           '/jwks': [const _Stall()],
         });
@@ -381,7 +415,7 @@ void main() {
       ('SocketException', const SocketException('Connection reset')),
       ('TimeoutException', TimeoutException('stalled')),
     ]) {
-      test('a GET that fails with $name and then succeeds', () async {
+      _fakeTest('a GET that fails with $name and then succeeds', (_) async {
         final op = _OpClient({
           '/jwks': [_Throw(error)],
         });
@@ -393,7 +427,9 @@ void main() {
       });
     }
 
-    test('every attempt sends a new request with the same contents', () async {
+    _fakeTest('every attempt sends a new request with the same contents', (
+      _,
+    ) async {
       final op = _OpClient({
         '/jwks': [_Throw(_connectFailure()), _Throw(_connectFailure())],
       });
@@ -416,7 +452,7 @@ void main() {
   });
 
   group('the safe-GET view does not retry', () {
-    test('a POST, even after a connection failure', () async {
+    _fakeTest('a POST, even after a connection failure', (_) async {
       final failure = _connectFailure();
       final op = _OpClient({
         '/token': [_Throw(failure)],
@@ -429,7 +465,7 @@ void main() {
     });
 
     for (final code in [500, 502, 503, 504, 429, 404]) {
-      test('an HTTP $code response', () async {
+      _fakeTest('an HTTP $code response', (_) async {
         final op = _OpClient({
           '/jwks': [_Status(code)],
         });
@@ -446,7 +482,7 @@ void main() {
       ('HandshakeException', const HandshakeException('bad certificate')),
       ('FormatException', const FormatException('not JSON')),
     ]) {
-      test('a GET that fails with $name', () async {
+      _fakeTest('a GET that fails with $name', (_) async {
         final op = _OpClient({
           '/jwks': [_Throw(error)],
         });
@@ -458,7 +494,9 @@ void main() {
       });
     }
 
-    test('a GET sent through the plain client instead of the view', () async {
+    _fakeTest('a GET sent through the plain client instead of the view', (
+      _,
+    ) async {
       final op = _OpClient({
         '/userinfo': [_Throw(_connectFailure())],
       });
@@ -469,7 +507,7 @@ void main() {
       expect(op.count('/userinfo'), 1);
     });
 
-    test('with maxAttempts 1', () async {
+    _fakeTest('with maxAttempts 1', (_) async {
       final op = _OpClient({
         '/jwks': [_Throw(_connectFailure())],
       });
@@ -481,7 +519,9 @@ void main() {
     });
   });
 
-  test('when attempts run out, the last error is thrown unchanged', () async {
+  _fakeTest('when attempts run out, the last error is thrown unchanged', (
+    _,
+  ) async {
     final errors = [
       _connectFailure('first'),
       _connectFailure('second'),
@@ -574,6 +614,10 @@ void main() {
     });
   });
 
+  // JWS signature verification in jose_plus never completes under fake_async,
+  // so the tests that verify a token run in real time. They script errors
+  // instead of stalls and wait zero between attempts, so no timer can race
+  // and the speed of the machine doesn't matter.
   group('JWKS fetches', () {
     Future<OidcUser> verify(http.Client client, {OidcStore? cacheStore}) =>
         OidcUser.fromIdToken(
@@ -600,7 +644,7 @@ void main() {
             '/jwks': [_Throw(_connectFailure()), _Throw(_connectFailure())],
           });
           final user = await verify(
-            _retry(op),
+            _retry(op, initialDelay: Duration.zero),
             cacheStore: withStore ? OidcMemoryStore() : null,
           );
           expect(user.claims.subject, 'user-1');
@@ -636,17 +680,20 @@ void main() {
         );
 
     test('JARM verification retries a JWKS GET that timed out', () async {
+      // The timeout client's own error, as it throws it for a stalled GET.
+      // The stall itself is covered in fake time by the client-level test.
       final op = _OpClient({
-        '/jwks': [const _Stall()],
-      });
-      final resp = await parseJarm(
-        _retry(
-          OidcTimeoutHttpClient(
-            timeout: const Duration(milliseconds: 200),
-            inner: op,
+        '/jwks': [
+          _Throw(
+            OidcHttpTimeoutException(
+              method: 'GET',
+              uri: Uri.parse('$_issuer/jwks'),
+              timeout: const Duration(seconds: 20),
+            ),
           ),
-        ),
-      );
+        ],
+      });
+      final resp = await parseJarm(_retry(op, initialDelay: Duration.zero));
       expect(resp.code, 'c1');
       expect(op.count('/jwks'), 2);
     });
@@ -655,7 +702,10 @@ void main() {
       final op = _OpClient({
         '/jwks': [const _Status(500)],
       });
-      await expectLater(parseJarm(_retry(op)), throwsA(anything));
+      await expectLater(
+        parseJarm(_retry(op, initialDelay: Duration.zero)),
+        throwsA(anything),
+      );
       expect(op.count('/jwks'), 1);
     });
 
@@ -678,7 +728,7 @@ void main() {
           expectedIssuer: Uri.parse(_issuer),
           allowedAlgorithms: const ['RS256'],
           cacheStore: store,
-          client: _retry(op),
+          client: _retry(op, initialDelay: Duration.zero),
         );
         expect(merged.issuer, Uri.parse(_issuer));
         expect(op.count('/jwks'), 2, reason: 'store: ${store != null}');
@@ -714,8 +764,8 @@ void main() {
 
     const timeout = Duration(milliseconds: 200);
 
-    test('retry on: a stalled discovery GET is sent again and init() '
-        'succeeds', () async {
+    _fakeTest('retry on: a stalled discovery GET is sent again and init() '
+        'succeeds', (_) async {
       final op = _OpClient({
         _discoveryUri.path: [const _Stall()],
       });
@@ -728,8 +778,8 @@ void main() {
       expect(op.count(_discoveryUri.path), 2);
     });
 
-    test('retry off: the same stall fails init() after one request, as '
-        'before', () async {
+    _fakeTest('retry off: the same stall fails init() after one request, as '
+        'before', (_) async {
       final op = _OpClient({
         _discoveryUri.path: [const _Stall()],
       });
@@ -747,7 +797,9 @@ void main() {
       expect(op.count(_discoveryUri.path), 1);
     });
 
-    test('attempts run out: init() keeps the timeout as its cause', () async {
+    _fakeTest('attempts run out: init() keeps the timeout as its cause', (
+      _,
+    ) async {
       final op = _OpClient({
         _discoveryUri.path: [const _Stall(), const _Stall()],
       });
@@ -773,7 +825,7 @@ void main() {
     });
 
     for (final code in [500, 503]) {
-      test('a discovery $code is not retried', () async {
+      _fakeTest('a discovery $code is not retried', (_) async {
         final op = _OpClient({
           _discoveryUri.path: [_Status(code)],
         });
@@ -786,18 +838,26 @@ void main() {
     test(
       'no httpClient: a stalled connection is retried on a new connection',
       () async {
+        // Real sockets need real time, so this is the one test with a real
+        // timeout. The assertions are on what the server saw, not on how long
+        // anything took. The timeout only has to cut off the stalled first
+        // connection; the second one is answered at once over loopback, so 2 s
+        // leaves it a wide margin on a slow runner.
         final server = await _FlakyServer.start(['stall']);
         addTearDown(server.close);
         final manager = lazy(
           null,
-          _settings(httpTimeout: timeout, httpRetry: _fastRetry),
+          _settings(
+            httpTimeout: const Duration(seconds: 2),
+            httpRetry: _fastRetry,
+          ),
           uri: server.discovery,
         );
         await manager.init();
         expect(manager.discoveryDocument.issuer?.host, '127.0.0.1');
         expect(server.connections, 2);
         // The stalled connection was closed, not left open.
-        await server.allClosed().timeout(const Duration(seconds: 5));
+        await server.allClosed();
       },
     );
 
@@ -825,7 +885,7 @@ void main() {
       httpClient: op,
     );
 
-    test('a token POST is never retried', () async {
+    _fakeTest('a token POST is never retried', (_) async {
       final failure = _connectFailure();
       final op = _OpClient({
         '/token': [_Throw(failure)],
@@ -837,7 +897,7 @@ void main() {
       expect(op.count('/token'), 1);
     });
 
-    test('a UserInfo GET is not retried', () async {
+    _fakeTest('a UserInfo GET is not retried', (_) async {
       final op = _OpClient({
         '/userinfo': [_Throw(_connectFailure())],
       });
@@ -866,7 +926,7 @@ void main() {
         _settings(
           httpRetry: const OidcHttpRetrySettings(
             maxAttempts: 3,
-            initialDelay: Duration(milliseconds: 20),
+            initialDelay: Duration.zero,
             jitter: false,
           ),
         ),
@@ -888,7 +948,7 @@ void main() {
       expect(op.count('/token'), 1);
     });
 
-    test('several managers keep their own retry setting', () async {
+    _fakeTest('several managers keep their own retry setting', (_) async {
       final op = _OpClient({
         '/a/.well-known/openid-configuration': [_Throw(_connectFailure())],
         '/b/.well-known/openid-configuration': [_Throw(_connectFailure())],
