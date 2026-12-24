@@ -131,7 +131,8 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
       );
     } on Object catch (e, st) {
       _logger.warning(
-        'Fetched the JWKS from $uri, but could not store it.',
+        'Writing the JWKS from $uri to the store failed; using the keys just '
+        'fetched.',
         e,
         st,
       );

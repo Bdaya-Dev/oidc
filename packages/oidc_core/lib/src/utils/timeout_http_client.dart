@@ -70,7 +70,10 @@ class OidcTimeoutHttpClient extends http.BaseClient {
       // Read the body inside the bound, so a body that stalls after the
       // headers also times out.
       final body = await _readBody(response, request.url);
-      return http.StreamedResponse(
+      final url = response is http.BaseResponseWithUrl
+          ? (response as http.BaseResponseWithUrl).url
+          : null;
+      final buffered = http.StreamedResponse(
         http.ByteStream.fromBytes(body),
         response.statusCode,
         contentLength: body.length,
@@ -80,6 +83,8 @@ class OidcTimeoutHttpClient extends http.BaseClient {
         persistentConnection: response.persistentConnection,
         reasonPhrase: response.reasonPhrase,
       );
+      // Keep where the response came from: the JWKS loader checks it.
+      return url == null ? buffered : _ResponseWithUrl(buffered, url);
     }
 
     try {
@@ -137,4 +142,22 @@ class OidcTimeoutHttpClient extends http.BaseClient {
     }
     return copy;
   }
+}
+
+class _ResponseWithUrl extends http.StreamedResponse
+    implements http.BaseResponseWithUrl {
+  _ResponseWithUrl(http.StreamedResponse response, this.url)
+    : super(
+        response.stream,
+        response.statusCode,
+        contentLength: response.contentLength,
+        request: response.request,
+        headers: response.headers,
+        isRedirect: response.isRedirect,
+        persistentConnection: response.persistentConnection,
+        reasonPhrase: response.reasonPhrase,
+      );
+
+  @override
+  final Uri url;
 }

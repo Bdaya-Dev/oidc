@@ -568,8 +568,8 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
   final Map<Uri, MapEntry<DateTime, String>> _cache = {};
   final Duration _cacheExpiry;
 
-  /// How long an `http(s)` request for a key set may take, headers and body,
-  /// before it fails with a [JoseException]. `null` disables the limit, for
+  /// How long fetching a key set over `http(s)` may take, redirects, headers
+  /// and body together, before it fails with a [JoseException]. `null` disables the limit, for
   /// callers whose [http.Client] already bounds its requests.
   ///
   /// The loader stops waiting when the limit is reached; the request itself may
@@ -587,8 +587,14 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
   /// If the response includes valid "date" and "expires" headers, those are
   /// used instead of [cacheExpiry].
   ///
-  /// See [timeout] and [maxBytes] for the limits on each request. The defaults
-  /// are 10 seconds and 1 MiB.
+  /// See [timeout] and [maxBytes] for the limits on a fetch. The defaults are
+  /// 10 seconds and 1 MiB.
+  ///
+  /// Up to 5 redirects are followed. Each target must use `https`; an `http`
+  /// loopback URL may also redirect to an `http` loopback URL. Outside a browser
+  /// the loader follows redirects itself and checks each one before sending to
+  /// it. A browser follows them on its own, so only the URL the response came
+  /// from is checked, after the requests were made.
   DefaultJsonWebKeySetLoader({
     http.Client? httpClient,
     Duration cacheExpiry = const Duration(minutes: 5),
@@ -628,9 +634,74 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
     }
   }
 
-  /// GETs [uri], reading no more than [maxBytes] of the body.
+  /// Whether redirects are left to the HTTP client. A browser follows them
+  /// itself and only tells where the response came from: with any other mode,
+  /// `fetch` either fails on a redirect or hides its `Location`.
+  static const _clientFollowsRedirects =
+      bool.fromEnvironment('dart.library.js_interop');
+
+  static const _redirectStatuses = {301, 302, 303, 307, 308};
+
+  static const _maxRedirects = 5;
+
+  /// GETs [uri], following up to [_maxRedirects] redirects and reading no more
+  /// than [maxBytes] of the body.
+  ///
+  /// Outside a browser each `Location` is checked before anything is sent to
+  /// it. The URL a response reports is checked too, which is all there is in a
+  /// browser, and catches a client that follows redirects although asked not
+  /// to.
   Future<http.Response> _get(Uri uri) async {
-    final response = await _httpClient.send(http.Request('GET', uri));
+    var current = uri;
+    for (var redirects = 0;; redirects++) {
+      final response = await _httpClient.send(http.Request('GET', current)
+        ..followRedirects = _clientFollowsRedirects);
+      if (response case http.BaseResponseWithUrl(:final url)) {
+        final from = current.resolveUri(url);
+        if (from != current) {
+          try {
+            _checkRedirect(current, from);
+          } on JoseException {
+            await response.stream.listen(null).cancel();
+            rethrow;
+          }
+        }
+      }
+      final location = response.headers['location'];
+      if (location == null ||
+          !_redirectStatuses.contains(response.statusCode)) {
+        return _read(current, response);
+      }
+      await response.stream.listen(null).cancel();
+      if (redirects >= _maxRedirects) {
+        throw JoseException(
+            'The key set URL $uri redirected more than $_maxRedirects times.');
+      }
+      final Uri next;
+      try {
+        next = current.resolve(location);
+      } on FormatException {
+        throw JoseException(
+            'The key set URL $current redirected to an invalid URL.');
+      }
+      _checkRedirect(current, next);
+      current = next;
+    }
+  }
+
+  /// A redirect has to pass [checkKeySetUri] and must not leave `https`. A
+  /// loopback `http` URL is for a test provider that is addressed that way, not
+  /// somewhere a remote server can send the request.
+  void _checkRedirect(Uri from, Uri to) {
+    checkKeySetUri(to);
+    if (to.scheme != 'https' &&
+        (to.scheme != 'http' || from.scheme != 'http')) {
+      throw JoseException('The key set URL $from must not redirect from '
+          '${from.scheme} to ${to.scheme}; use https.');
+    }
+  }
+
+  Future<http.Response> _read(Uri uri, http.StreamedResponse response) async {
     final body = BytesBuilder(copy: false);
     await for (final chunk in response.stream) {
       body.add(chunk);

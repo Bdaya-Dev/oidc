@@ -523,31 +523,47 @@ void main() {
   });
 
   group('a failed store write', () {
-    test('uses the fetched keys and logs the failure', () async {
+    test('after a key rotation uses the fetched keys, and logs that the '
+        'write failed', () async {
+      JsonWebKey withKid(String kid) => JsonWebKey.fromJson({
+        ...JsonWebKey.generate('RS256').toJson(),
+        'kid': kid,
+      })!;
+      final keyA = withKid('kid-a');
+      final keyB = withKid('kid-b');
       final store = _ReadOnlyStore();
       await store.init();
       await store.setMany(
         OidcStoreNamespace.discoveryDocument,
-        values: _entry(_jwksUri, _jwksOf(_oldKey)),
+        values: _entry(_jwksUri, _jwksOf(keyA)),
       );
       store.readOnly = true;
 
       final logs = <LogRecord>[];
-      final sub = Logger.root.onRecord.listen(logs.add);
+      final sub = Logger.root.onRecord
+          .where((r) => r.loggerName == 'Oidc.JwksStoreLoader')
+          .listen(logs.add);
       addTearDown(sub.cancel);
 
       final user = await _verify(
-        _newKey,
+        keyB,
         keystore: JsonWebKeyStore()..addKeySetUrl(_jwksUri),
-        httpClient: _Jwks([_answer(_jwksOf(_newKey))]),
+        httpClient: _Jwks([_answer(_jwksOf(keyB))]),
         cacheStore: store,
       );
       expect(user.claims.subject, 'user-1');
+
+      final record = logs.single;
+      expect(record.level, greaterThanOrEqualTo(Level.WARNING));
+      expect(record.error, isA<StateError>());
+      // It names the write as what failed, not the fetch.
       expect(
-        logs.where(
-          (r) => r.level >= Level.WARNING && r.error is StateError,
+        record.message.toLowerCase(),
+        allOf(
+          contains('writing'),
+          contains('store failed'),
+          isNot(contains('fetching')),
         ),
-        isNotEmpty,
       );
     });
   });
