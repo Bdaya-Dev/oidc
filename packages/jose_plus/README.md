@@ -1,5 +1,7 @@
 # jose_plus
 
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
+
 A Dart library for JSON Object Signing and Encryption (JOSE): JSON Web Signature (JWS), JSON Web Encryption (JWE), JSON Web Key (JWK) and JSON Web Token (JWT).
 
 `jose_plus` is a maintained fork of [`jose`](https://pub.dev/packages/jose) by Rik Bellens, kept in the [Bdaya-Dev/oidc](https://github.com/Bdaya-Dev/oidc/tree/main/packages/jose_plus) monorepo because [`oidc`](https://pub.dev/packages/oidc) depends on it. The original BSD license and copyright notice are kept in [LICENSE](LICENSE). Thank you to the original author for the library this builds on.
