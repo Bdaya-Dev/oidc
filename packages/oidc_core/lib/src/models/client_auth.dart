@@ -9,11 +9,23 @@ part 'client_auth.g.dart';
 
 final Codec<String, String> _utf8ThenBase64 = utf8.fuse(base64);
 
+/// How a client authenticates to the authorization server's token,
+/// revocation, introspection and similar endpoints.
+///
+/// Each named constructor is one method from RFC 6749, section 2.3, OpenID
+/// Connect Core section 9, or RFC 8705. The `token_endpoint_auth_method` value
+/// registered for the client decides which one to use. The request code puts
+/// the credentials in an `Authorization` header or in the form body, depending
+/// on the method.
 @JsonSerializable(
   createFactory: false,
   includeIfNull: false,
 )
 class OidcClientAuthentication {
+  /// Identifies the client without authenticating it (`none`).
+  ///
+  /// Used by public clients, such as native and browser apps, that hold no
+  /// secret (RFC 6749, section 2.1). Only `client_id` is sent.
   const OidcClientAuthentication.none({
     required this.clientId,
   }) : location = OidcConstants_ClientAuthenticationMethods.none,
@@ -24,6 +36,12 @@ class OidcClientAuthentication {
        _signingAlgorithm = null,
        _assertionLifetime = null;
 
+  /// Authenticates with the `client_secret_basic` method (RFC 6749, section
+  /// 2.3.1; OpenID Connect Core, section 9).
+  ///
+  /// Sends the client id and secret in an HTTP Basic `Authorization` header,
+  /// each form-urlencoded before encoding. The secret is then not repeated in
+  /// the request body.
   const OidcClientAuthentication.clientSecretBasic({
     required this.clientId,
     required String this.clientSecret,
@@ -34,6 +52,11 @@ class OidcClientAuthentication {
        _signingAlgorithm = null,
        _assertionLifetime = null;
 
+  /// Authenticates with the `client_secret_post` method (RFC 6749, section
+  /// 2.3.1; OpenID Connect Core, section 9).
+  ///
+  /// Sends `client_id` and `client_secret` as form parameters in the request
+  /// body.
   const OidcClientAuthentication.clientSecretPost({
     required this.clientId,
     required String this.clientSecret,
@@ -44,6 +67,17 @@ class OidcClientAuthentication {
        _signingAlgorithm = null,
        _assertionLifetime = null;
 
+  /// Authenticates with the `client_secret_jwt` method using an assertion you
+  /// already built (OpenID Connect Core, section 9; RFC 7523).
+  ///
+  /// [clientAssertion] is a JWT signed with an HMAC algorithm such as HS256,
+  /// using the client secret as the key. It is
+  /// sent as `client_assertion` with the `client_assertion_type` for JWT
+  /// bearer assertions. The library sends the assertion as given and does not
+  /// refresh it, so a server that expires assertions or rejects a replayed
+  /// `jti` fails later requests; prefer
+  /// [OidcClientAuthentication.clientSecretJwtGenerated], which signs a new
+  /// assertion for every request.
   const OidcClientAuthentication.clientSecretJwt({
     required this.clientId,
     required String this.clientAssertion,
@@ -54,6 +88,16 @@ class OidcClientAuthentication {
        _signingAlgorithm = null,
        _assertionLifetime = null;
 
+  /// Authenticates with the `private_key_jwt` method using an assertion you
+  /// already built (OpenID Connect Core, section 9; RFC 7523).
+  ///
+  /// [clientAssertion] is a JWT signed with the client's private key. It is sent
+  /// as `client_assertion` with the `client_assertion_type` for JWT bearer
+  /// assertions. The library sends the assertion as given and does not
+  /// refresh it, so a server that expires assertions or rejects a replayed
+  /// `jti` fails later requests; prefer
+  /// [OidcClientAuthentication.privateKeyJwtGenerated], which signs a new
+  /// assertion for every request.
   const OidcClientAuthentication.privateKeyJwt({
     required this.clientId,
     required String this.clientAssertion,
@@ -257,14 +301,37 @@ class OidcClientAuthentication {
     }
   }
 
+  /// The `token_endpoint_auth_method` this object implements, such as
+  /// `client_secret_basic` or `private_key_jwt`.
+  ///
+  /// It decides where the credentials go and is not itself sent.
   @JsonKey(includeToJson: false)
   final String location;
+
+  /// The `client_id` of the client (RFC 6749, section 2.2), sent with every
+  /// method.
   @JsonKey(name: OidcConstants_AuthParameters.clientId)
   final String clientId;
+
+  /// The `client_secret` of the client, or null for methods that carry no
+  /// secret.
+  ///
+  /// It is also null for `client_secret_jwt`, where the secret only signs the
+  /// assertion and is never sent.
   @JsonKey(name: OidcConstants_AuthParameters.clientSecret)
   final String? clientSecret;
+
+  /// The `client_assertion_type` URN for JWT bearer assertions (RFC 7523,
+  /// section 2.2), or null for methods without an assertion.
   @JsonKey(name: OidcConstants_AuthParameters.clientAssertionType)
   final String? clientAssertionType;
+
+  /// The signed JWT sent as `client_assertion` (OpenID Connect Core, section
+  /// 9), or null for methods without an assertion.
+  ///
+  /// It is always null on objects from the `*Generated` constructors;
+  /// [resolveForRequest] returns a new object that carries the minted
+  /// assertion.
   @JsonKey(name: OidcConstants_AuthParameters.clientAssertion)
   final String? clientAssertion;
 
@@ -274,6 +341,12 @@ class OidcClientAuthentication {
   final String? _signingAlgorithm;
   final Duration? _assertionLifetime;
 
+  /// Returns the `Authorization` header value for this method, or null when the
+  /// method does not use one.
+  ///
+  /// Only `client_secret_basic` returns a value: `Basic` followed by the
+  /// base64 of `client_id:client_secret`, with both parts form-urlencoded first
+  /// (RFC 6749, section 2.3.1).
   String? getAuthorizationHeader() {
     if (location !=
         OidcConstants_ClientAuthenticationMethods.clientSecretBasic) {
@@ -292,6 +365,12 @@ class OidcClientAuthentication {
     return 'Basic ${_utf8ThenBase64.encode(concat)}';
   }
 
+  /// Returns the form parameters that carry this client's authentication.
+  ///
+  /// The map holds `client_id` plus whichever of `client_secret`,
+  /// `client_assertion_type` and `client_assertion` the method uses. Request
+  /// code leaves these out of the body when [getAuthorizationHeader] returned a
+  /// value.
   Map<String, String> getBodyParameters() =>
       _$OidcClientAuthenticationToJson(this).cast<String, String>();
 
