@@ -1,6 +1,5 @@
 # The macOS desktop integration job (conformance, offline and shared-port
-# suites), shared by tests.yaml's `macos` job and the nightly native-sheet run
-# in macos-native-nightly.yaml.
+# suites), called by tests.yaml's `macos` job.
 #
 # Which browser the sign-ins use depends on the runner, not on an input, so a
 # caller can't pair the self-hosted Mac with the default browser by mistake:
@@ -12,7 +11,8 @@
 #   its sheet to the default browser, so the native sheet never runs there.
 #   Headless Chrome also doesn't need an unlocked screen; the native sheet
 #   timed out on every login once the screen locked (run 51112676229).
-# * Hosted runners (fork PRs, the nightly): ASWebAuthenticationSession, the
+# * Hosted runners (the default: pushes, workflow_dispatch and every PR
+#   without the ci:self-hosted-mac label): ASWebAuthenticationSession, the
 #   macOS default (CONFORMANCE_BROWSER=native). Safari is the default browser
 #   there.
 #
@@ -48,6 +48,33 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
+      - name: Check CocoaPods and Ruby
+        # The example's iOS/macOS builds run `pod install`. The job's shell is
+        # non-login (`--noprofile --norc`), and the hosted image only puts its
+        # gem bin dir on PATH through ~/.bashrc, so find it through Ruby
+        # itself rather than by sourcing a profile. The self-hosted Mac has
+        # its own gem bin dir on PATH already (the runner's .path).
+        run: |
+          if ! command -v ruby > /dev/null; then
+            echo "::error::ruby is not on PATH; CocoaPods can't run."
+            exit 1
+          fi
+          if ! command -v pod > /dev/null; then
+            for dir in "$(ruby -e 'print Gem.bindir')" "$(ruby -e 'print File.join(Gem.user_dir, "bin")')"; do
+              if [ -x "$dir/pod" ]; then
+                echo "pod found in $dir (not on PATH); adding it."
+                echo "$dir" >> "$GITHUB_PATH"
+                export PATH="$dir:$PATH"
+                break
+              fi
+            done
+          fi
+          if ! command -v pod > /dev/null; then
+            echo "::error::CocoaPods (pod) is not on PATH or in Ruby's gem bin dirs; the iOS/macOS builds would fail at pod install."
+            exit 1
+          fi
+          echo "ruby: $(command -v ruby) ($(ruby -e 'print RUBY_VERSION'))"
+          echo "pod: $(command -v pod) ($(pod --version))"
       - name: Set up Environment
         uses: ./.github/actions/integration_test_base
       - name: Run flutter precache
