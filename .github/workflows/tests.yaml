@@ -151,7 +151,7 @@ jobs:
           fi
       - name: "[Verify step] Artifact scrubber self-test"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -1372,7 +1372,8 @@ jobs:
       # logcat-android.txt. Stop it before the scrub step reads that file.
       - name: Stop the Android logcat stream
         if: always()
-        run: ./tool/ci/stop_logcat_stream.sh
+        # The job's default working-directory is packages/oidc/example.
+        run: "$GITHUB_WORKSPACE/tool/ci/stop_logcat_stream.sh"
       # Same role as the iOS diagnostics artifact: the patrol log, the full
       # logcat (where the Dart exception and stack live) and gradle's own
       # per-test report, kept whether the run passed or not.
