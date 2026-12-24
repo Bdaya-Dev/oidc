@@ -104,6 +104,12 @@ class OidcSimpleAuthorizationRequestContainer {
     required this.stateData,
   });
 
+  /// The authorization request to send to the authorization endpoint.
   final OidcAuthorizeRequest request;
+
+  /// The state that goes with [request], used to match and validate the response
+  /// when it comes back.
+  ///
+  /// The prepare calls already save it when you pass them a store.
   final OidcAuthorizeState stateData;
 }

@@ -1239,6 +1239,27 @@ class OidcEndpoints {
     }
   }
 
+  /// Fetches the claims about the end-user from the UserInfo endpoint (OpenID
+  /// Connect Core 1.0, section 5.3).
+  ///
+  /// Sends the request to [userInfoEndpoint] with [requestMethod], presenting
+  /// [accessToken] as [tokenLocation] says. Throws an [OidcException] if
+  /// [tokenLocation] is [OidcUserInfoAccessTokenLocations.formParameter] and
+  /// [requestMethod] is not POST. With a [dpopManager] the token is sent with the
+  /// `DPoP` scheme plus a proof, and one `use_dpop_nonce` challenge is retried.
+  ///
+  /// The response may be JSON or a JWT (`application/jwt`). A JWT is verified
+  /// with [keyStore] and [allowedAlgorithms], with `none` removed from the
+  /// allowed algorithms. Without a [keyStore] a JWT response is rejected with an
+  /// [OidcException]. Extra request [headers] are added, and [client] sends the
+  /// requests when given.
+  ///
+  /// When [followDistributedClaims] is true, aggregated and distributed claims
+  /// are resolved and merged into the result. Distributed sources that lack their
+  /// own token get one from [getAccessTokenForDistributedSource]. The remaining
+  /// parameters control validation of signed responses: [expectedIssuer],
+  /// [clientId], [validateSignedResponseClaims], [requireSignedResponseIssAud] and
+  /// [claimsExpiryTolerance].
   static Future<OidcUserInfoResponse> userInfo({
     required Uri userInfoEndpoint,
     required String accessToken,
