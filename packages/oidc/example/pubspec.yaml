@@ -47,12 +47,12 @@ dev_dependencies:
   # Pinned to the versions of the last green CI run, together with
   # the patrol_cli_plus that tests.yaml activates. Bump them all together on
   # purpose.
-  # 5.6.4 also carries the Xcode 26 iOS CI fixes (terminate suppression) that
-  # needed >=5.6.1. The CLI's own patrol_log_plus still floats, because
+  # patrol_cli_plus builds its test bundle against patrol_plus APIs, so a newer
+  # CLI needs a newer patrol_plus. The CLI's own patrol_log_plus still floats, because
   # `dart pub global activate` can't pin transitive dependencies.
-  patrol_plus: 5.6.4
-  patrol_finders_plus: 5.0.2
-  patrol_log_plus: 5.0.2
+  patrol_plus: 5.8.0
+  patrol_finders_plus: 5.1.0
+  patrol_log_plus: 5.1.0
   url_launcher_platform_interface: ^2.3.2
   very_good_analysis: ^10.0.0
 
