@@ -74,12 +74,24 @@ class Rules(unittest.TestCase):
         self.assertEqual(problems(check, save), [])
 
 
-    def test_a_flutter_sdk_cache_on_linux_fails(self):
+    def test_a_flutter_sdk_cache_off_macos_fails(self):
         step = {"uses": "actions/cache/restore@v6",
                 "with": {"path": "${{ env.FLUTTER_SDK_CACHE_PATH }}"}}
         self.assertTrue(problems(step))
-        step["if"] = "runner.environment != 'self-hosted' && runner.os != 'Linux'"
+        step["if"] = "runner.os != 'Linux'"
+        self.assertTrue(problems(step))
+        step["if"] = "runner.environment != 'self-hosted' && runner.os == 'macOS'"
         self.assertEqual(problems(step), [])
+
+    # A snapshot nothing saves costs a boot, and the emulator can hang when it
+    # is stopped to write one.
+    def test_an_avd_snapshot_generated_off_main_fails(self):
+        create = {"uses": "reactivecircus/android-emulator-runner@v2",
+                  "with": {"force-avd-creation": True},
+                  "if": "steps.avd-cache.outputs.cache-hit != 'true'"}
+        self.assertTrue(problems(create))
+        create["if"] = MAIN + " && " + create["if"]
+        self.assertEqual(problems(create), [])
 
 
 class Repository(unittest.TestCase):
