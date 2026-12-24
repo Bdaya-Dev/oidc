@@ -14,10 +14,10 @@ jobs:
 
   # melos writes package CHANGELOGs from commit subjects and lists every
   # feat/fix/perf/refactor/revert/docs subject that touches a package
-  # folder. This fails a PR whose title (the squash-merge subject) would put
-  # CI, test or example-only work into a CHANGELOG, and warns, without
-  # failing, about branch commits that would do so if the PR is merged with
-  # a merge commit. See CONTRIBUTING.md, "Commits and changelogs".
+  # folder. The merge queue squashes a PR into its title with a blank body, so
+  # this fails a title that would put CI, test or example-only work into a
+  # CHANGELOG, or that has no `!` although a commit is breaking. See
+  # CONTRIBUTING.md, "Commits and changelogs".
   changelog-commits:
     name: Commit types match what ships
     # The merge queue (merge_group) carries no PR SHAs or title; the title was already checked on the PR.
@@ -34,15 +34,15 @@ jobs:
       - name: Self-test the checker
         if: github.event.action != 'edited'
         run: python3 -m unittest tool/ci/test_check_changelog_commits.py
-      # On `edited` only the title (or body) changed, so only the title is
-      # checked; the commit warnings were already reported for this head.
-      - name: Check the PR title and commits
+      # `edited` runs the whole check too: removing `!` from the title must be
+      # caught against the commits, and the latest run replaces the earlier
+      # result for the same head.
+      - name: Check the PR title against the diff and commits
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_TITLE: ${{ github.event.pull_request.title }}
-          TITLE_ONLY: ${{ github.event.action == 'edited' && '--title-only' || '' }}
-        run: python3 tool/ci/check_changelog_commits.py "$BASE_SHA" "$HEAD_SHA" --title "$PR_TITLE" $TITLE_ONLY
+        run: python3 tool/ci/check_changelog_commits.py "$BASE_SHA" "$HEAD_SHA" --title "$PR_TITLE"
   # spellcheck:
   #   runs-on: 'ubuntu-latest'
   #   steps:

@@ -56,8 +56,9 @@ melos:
     # ci, test, chore, build and style commits are never listed. melos has no
     # option to filter by type, scope or path, so the rule is enforced on
     # subjects instead: tool/ci/check_changelog_commits.py (the
-    # `changelog-commits` job in ci.yaml) fails a PR whose title would list
-    # CI-, test- or example-only work and warns about such commits. See
+    # `changelog-commits` job in ci.yaml) fails a PR whose title, which the
+    # merge queue uses as the squash commit's subject, would list CI-, test-
+    # or example-only work or would hide a breaking change. See
     # CONTRIBUTING.md.
     #
     # Commit bodies stay out of the CHANGELOG (melos's default,

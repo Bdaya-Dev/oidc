@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Flag commit subjects that melos would list in a package CHANGELOG by mistake.
+"""Check a PR title against the changelog that melos would write from it.
 
 `melos version` builds each package's CHANGELOG from `git log -- .` run in
 the package folder, one entry per commit. A commit is listed when its
@@ -9,36 +9,21 @@ scopes or paths, so a `fix(ci): ...` commit that edits
 `packages/oidc/example/...` shows up in oidc's CHANGELOG as a bug fix and
 bumps its version.
 
-The repository allows two merge methods, and what melos reads depends on
-which one is used:
+The merge queue squashes each PR into one commit on main. Its subject is the
+PR title and its body is blank, so the title is all that melos reads. The
+check fails when:
 
-* squash merge: one commit on main, whose subject is the PR title (the
-  repository's squash setting always uses the PR title).
-* merge commit: melos skips the merge commit itself but reads every commit
-  of the branch.
+* the title has a listed type and a CI or test scope (`fix(ci)`,
+  `feat(test)`, ...) and the PR touches a published package;
+* the title has a listed type other than docs and the PR changes only files
+  of published packages that don't ship to users (test/, example/, tool/,
+  ...);
+* a commit of the PR is breaking and the title has no `!`. The blank body
+  drops the commit's footers, so the major version bump would be lost.
 
-A subject is a problem when it has a listed type and either
+Usage: check_changelog_commits.py <base-ref> <head-ref> --title <PR title>
 
-* a CI or test scope (`fix(ci)`, `feat(test)`, ...) and touches a published
-  package, or
-* (any listed type except docs) changes only files of published packages
-  that don't ship to users (test/, example/, tool/, ...).
-
-With `--title`, the script checks the PR title against the PR's whole diff
-and fails when the title is a problem. A title can be edited at any time, so
-nothing needs a rebase. Each commit is checked too, but commit problems are
-warnings only, with what they mean for each merge method: pushed commits are
-never required to change.
-
-`--title-only` (with `--title`) skips the commit checks. CI uses it when
-only the PR title or description was edited.
-
-Without `--title` (local use, before pushing), commit problems fail.
-
-Usage: check_changelog_commits.py <base-ref> <head-ref> [--title <PR title>] [--title-only]
-
-Exit codes: 0 no problems or warnings only, 1 problems found, 2 usage or git
-error.
+Exit codes: 0 no problems, 1 problems found, 2 usage or git error.
 Self-test: python3 -m unittest tool/ci/test_check_changelog_commits.py
 """
 
@@ -120,6 +105,39 @@ def parse_header(message: str):
         or "BREAKING CHANGE: " in message
     )
     return match.group("type").lower(), scopes, breaking
+
+
+# Conventional Commits 1.0.0 (https://www.conventionalcommits.org/en/v1.0.0/):
+# a breaking change is marked by `!` before the colon of the subject (§13) or
+# by a `BREAKING CHANGE: ` footer (§11, §12), `BREAKING-CHANGE` being a synonym
+# (§16). The token must be uppercase (§15). Footers start after a blank line
+# and are `token: value` or `token #value` lines (§8, §9); a value may go on
+# over further lines (§10), and may follow blank lines.
+_BREAKING_SUBJECT = re.compile(r"^[A-Za-z0-9_-]+(\([^()]*\))?!:")
+_FOOTER = re.compile(r"^(BREAKING[ -]CHANGE|[A-Za-z0-9-]+)(: | #)")
+_BREAKING_FOOTER = re.compile(r"^BREAKING[ -]CHANGE: ")
+
+
+def is_breaking(message: str) -> bool:
+    """Whether a commit message declares a breaking change."""
+    subject, *rest = message.splitlines() or [""]
+    if _BREAKING_SUBJECT.match(subject):
+        return True
+    in_footers = False
+    after_blank = False
+    for line in rest:
+        if after_blank and _FOOTER.match(line):
+            in_footers = True
+        if in_footers and _BREAKING_FOOTER.match(line):
+            return True
+        after_blank = not line.strip()
+    return False
+
+
+def title_has_bang(title: str) -> bool:
+    """Whether melos reads a `!` in the title."""
+    match = _HEADER.match(title)
+    return match is not None and bool(match.group("breaking"))
 
 
 def _user_facing_example_files(package_name: str) -> set[str]:
@@ -235,16 +253,10 @@ def git(*args: str) -> str:
     ).stdout
 
 
-def load_commits(base: str, head: str) -> list[Commit]:
-    shas = git("rev-list", "--no-merges", "--reverse", f"{base}..{head}").split()
-    commits = []
-    for sha in shas:
-        message = git("log", "-1", "--format=%B", sha).strip()
-        # -z: without it git quotes names with non-ASCII bytes, quotes or
-        # tabs, and the quoted form never matches a package folder.
-        files = git("diff-tree", "-z", "--no-commit-id", "--name-only", "-r", sha).split("\0")
-        commits.append(Commit(sha, message, [f for f in files if f]))
-    return commits
+def load_commits(base: str, head: str) -> list[tuple[str, str]]:
+    """(sha, message) of every commit the PR adds, oldest first."""
+    shas = git("rev-list", "--reverse", f"{base}..{head}").split()
+    return [(sha, git("log", "-1", "--format=%B", sha).strip()) for sha in shas]
 
 
 def changed_files(base: str, head: str) -> list[str]:
@@ -266,105 +278,65 @@ def write_summary(lines: list[str]) -> None:
 
 
 def parse_args(argv: list[str]):
-    """Returns (base, head, title, title_only) or None on a usage error."""
-    args = list(argv[1:])
-    title = None
-    title_only = "--title-only" in args
-    if title_only:
-        args.remove("--title-only")
-    if "--title" in args:
-        at = args.index("--title")
-        if at + 1 >= len(args):
-            return None
-        title = args[at + 1]
-        del args[at:at + 2]
-    if len(args) != 2 or (title_only and title is None):
+    """Returns (base, head, title) or None on a usage error."""
+    args = argv[1:]
+    if len(args) != 4 or args[2] != "--title":
         return None
-    return args[0], args[1], title, title_only
+    return args[0], args[1], args[3]
 
 
 def main(argv: list[str]) -> int:
     parsed = parse_args(argv)
     if parsed is None:
         print(
-            "usage: check_changelog_commits.py <base-ref> <head-ref> "
-            "[--title <PR title>] [--title-only]",
+            "usage: check_changelog_commits.py <base-ref> <head-ref> --title <PR title>",
             file=sys.stderr,
         )
         return 2
-    base, head, title, title_only = parsed
+    base, head, title = parsed
     try:
         root = git("rev-parse", "--show-toplevel").strip()
         package_dirs = discover_package_dirs(root)
-        commits = [] if title_only else load_commits(base, head)
-        pr_files = changed_files(base, head) if title is not None else []
+        commits = load_commits(base, head)
+        pr_files = changed_files(base, head)
     except (subprocess.CalledProcessError, OSError) as error:
         print(f"git failed: {error}", file=sys.stderr)
         return 2
 
-    commit_problems = [p for c in commits if (p := check_commit(c, package_dirs))]
-    title_problem = None
-    if title is not None:
-        title_problem = check_commit(Commit("PR title", title, pr_files), package_dirs)
-
-    if title_only:
-        print(f"Checked the PR title against {len(package_dirs)} published packages.")
-    else:
-        print(f"Checked {len(commits)} commit(s) against {len(package_dirs)} published packages.")
+    print(f"Checked {len(commits)} commit(s) against {len(package_dirs)} published packages.")
     summary = ["## Changelog check", ""]
+    failed = False
 
-    if title is not None:
-        if title_problem:
-            print(annotation(
-                "error",
-                "PR title would reach a CHANGELOG",
-                f'"{title}" touches {", ".join(title_problem.packages)}: '
-                f"{title_problem.reason}. A squash merge uses the title as the "
-                f"commit subject. Edit the PR title; no commit needs to change. {ADVICE}",
-            ))
-            summary.append(f"- PR title: fails, because {title_problem.reason}. Edit the title.")
-        else:
-            print(f'PR title passes: "{title}"')
-            summary.append("- PR title: passes.")
-
-    for p in commit_problems:
-        if title is not None:
-            level = "warning"
-            consequence = (
-                "With a merge commit, this subject goes into the CHANGELOG of "
-                f"{', '.join(p.packages)}. A squash merge uses the PR title instead, "
-                "so squash-merge this PR. Pushed commits don't need to change."
-            )
-        else:
-            level = "error"
-            consequence = "Reword it before you push."
+    problem = check_commit(Commit("PR title", title, pr_files), package_dirs)
+    if problem:
+        failed = True
         print(annotation(
-            level,
-            "Commit subject would reach a CHANGELOG",
-            f'{p.sha[:10]} "{p.header}" touches {", ".join(p.packages)}: '
-            f"{p.reason}. {consequence}",
+            "error",
+            "PR title would reach a CHANGELOG",
+            f'"{title}" touches {", ".join(problem.packages)}: {problem.reason}. '
+            "The merge queue uses the title as the commit subject. Edit the PR "
+            f"title. {ADVICE}",
         ))
-    if commit_problems:
-        print("\n" + ADVICE)
+        summary.append(f"- PR title fails, because {problem.reason}. Edit the title.")
 
-    if title is not None:
-        if title_only:
-            summary.append("- Commits: not checked (only the title or description changed).")
-        elif commit_problems:
-            summary.append(
-                f"- Commits: {len(commit_problems)} would be listed in a CHANGELOG if the PR "
-                "is merged with a merge commit (see the warnings). To keep them out, "
-                "squash-merge it: the squash commit's subject is the PR title."
-            )
-        else:
-            summary.append("- Commits: none would put CI or test-only work in a CHANGELOG.")
-        write_summary(summary)
+    breaking = [(sha, message) for sha, message in commits if is_breaking(message)]
+    if breaking and not title_has_bang(title):
+        failed = True
+        listed = ", ".join(f'{sha[:10]} "{message.splitlines()[0]}"' for sha, message in breaking)
+        print(annotation(
+            "error",
+            "PR title hides a breaking change",
+            f"Breaking commit(s): {listed}. The merge queue squashes the PR with "
+            'a blank body, so add "!" before the colon of the PR title, for '
+            "example `feat(oidc_core)!: ...`.",
+        ))
+        summary.append('- PR title fails, because a commit is breaking. Add "!" to the title.')
 
-    if title_problem or (title is None and commit_problems):
-        return 1
-    if not commit_problems and not title_only:
-        print("No commit would put CI or test-only work in a package CHANGELOG.")
-    return 0
+    if not failed:
+        print(f'PR title passes: "{title}"')
+        summary.append("- PR title passes.")
+    write_summary(summary)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

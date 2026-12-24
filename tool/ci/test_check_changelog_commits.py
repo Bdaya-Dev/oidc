@@ -104,6 +104,34 @@ class CheckCommitTest(unittest.TestCase):
         self.assertEqual(p.packages, ["oidc"])
 
 
+class BreakingCommitTest(unittest.TestCase):
+    def test_bang_before_the_colon(self):
+        for message in ("feat!: x", "fix(oidc_core)!: x", "refactor(a/b.c)!: x"):
+            self.assertTrue(ccc.is_breaking(message), message)
+
+    def test_footers(self):
+        for message in (
+            "feat: x\n\nBREAKING CHANGE: the api is gone",
+            "feat: x\n\nBREAKING-CHANGE: the api is gone",
+            "feat: x\n\nSome body.\n\nRefs: #1\nBREAKING CHANGE: the api is gone",
+            "feat: x\n\nReviewed-by: a\n\nBREAKING CHANGE: the api is gone",
+            "feat: x\r\n\r\nBREAKING CHANGE: the api is gone",
+        ):
+            self.assertTrue(ccc.is_breaking(message), message)
+
+    def test_not_a_footer(self):
+        for message in (
+            "feat: x",
+            "feat: say breaking change: in the subject",
+            "feat: x\n\nThis is not a breaking change.",
+            "feat: x\n\nThe old note read\nBREAKING CHANGE: nothing, it is quoted prose.",
+            "feat: x\nBREAKING CHANGE: no blank line before it",
+            "feat: x\n\nbreaking change: the token is case sensitive",
+            "feat: x\n\n  BREAKING CHANGE: indented, so a quote",
+        ):
+            self.assertFalse(ccc.is_breaking(message), message)
+
+
 class DiscoverPackagesTest(unittest.TestCase):
     def test_skips_unpublished_and_non_packages(self):
         with tempfile.TemporaryDirectory() as root:
@@ -152,14 +180,58 @@ class EndToEndTest(unittest.TestCase):
             text=True,
         )
 
-    def test_title_mode_only_warns_about_commits(self):
+    def breaking_branch(self, message):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/lib/a.dart", "void a() {}\n")
+        self.commit(message)
+        self.write("packages/oidc_core/lib/b.dart", "void b() {}\n")
+        self.commit("test(oidc_core): a later commit")
+
+    def test_breaking_subject_needs_a_bang_title(self):
+        self.breaking_branch("feat(oidc_core)!: drop an api")
+        result = self.run_script("--title", "feat(oidc_core): drop an api")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error title=PR title hides a breaking change", result.stdout)
+
+    def test_breaking_footer_needs_a_bang_title(self):
+        self.breaking_branch("feat(oidc_core): drop an api\n\nBREAKING CHANGE: it is gone")
+        result = self.run_script("--title", "feat(oidc_core): drop an api")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error title=PR title hides a breaking change", result.stdout)
+
+    def test_breaking_commit_with_a_bang_title_passes(self):
+        self.breaking_branch("feat(oidc_core): drop an api\n\nBREAKING CHANGE: it is gone")
+        result = self.run_script("--title", "feat(oidc_core)!: drop an api")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_non_breaking_commits_pass_with_any_valid_title(self):
+        self.breaking_branch("feat(oidc_core): add an api\n\nNot a breaking change.")
+        for title in ("feat(oidc_core): add an api", "fix: a fix", "chore(oidc_core)!: stricter"):
+            result = self.run_script("--title", title)
+            self.assertEqual(result.returncode, 0, title + result.stdout + result.stderr)
+
+    def test_breaking_commit_already_on_main_is_ignored(self):
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/lib/a.dart", "void a() {}\n")
+        self.commit("fix(oidc_core): a real fix")
+        self.git("checkout", "-q", "main")
+        self.write("packages/oidc_core/lib/m.dart", "void m() {}\n")
+        self.commit("feat(oidc_core)!: on main")
+        self.git("checkout", "-q", "topic")
+        self.git("merge", "-q", "--no-edit", "main")
+        result = self.run_script("--title", "fix(oidc_core): a real fix")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_commit_subjects_are_not_checked(self):
         self.git("checkout", "-q", "-b", "topic")
         self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
         self.commit("fix(oidc_core): flaky test")
         result = self.run_script("--title", "test(oidc_core): deflake a test")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("::warning", result.stdout)
-        self.assertNotIn("::error", result.stdout)
+        self.assertNotIn("::warning", result.stdout)
+
+    def test_missing_title_exits_2(self):
+        self.assertEqual(self.run_script().returncode, 2)
 
     def test_title_mode_fails_a_bad_title(self):
         self.git("checkout", "-q", "-b", "topic")
@@ -194,42 +266,7 @@ class EndToEndTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         with open(summary) as f:
-            self.assertIn("PR title: passes", f.read())
-
-    def test_single_commit_warning_points_at_squash_merge(self):
-        self.git("checkout", "-q", "-b", "topic")
-        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
-        self.commit("fix(oidc_core): flaky test")
-        result = self.run_script("--title", "test(oidc_core): deflake a test")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("A squash merge uses the PR title instead", result.stdout)
-
-    def test_multi_commit_warning_points_at_squash_merge(self):
-        self.git("checkout", "-q", "-b", "topic")
-        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
-        self.commit("fix(oidc_core): flaky test")
-        self.write("packages/oidc_core/test/b_test.dart", "void main() {}\n")
-        self.commit("test(oidc_core): another case")
-        result = self.run_script("--title", "test(oidc_core): deflake tests")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("A squash merge uses the PR title instead", result.stdout)
-        self.assertNotIn("rebase", result.stdout)
-        self.assertNotIn("force", result.stdout)
-
-    def test_merge_from_main_is_not_checked(self):
-        # main gains a bad commit after the branch starts; the branch merges main.
-        self.git("checkout", "-q", "-b", "topic")
-        self.write("packages/oidc_core/lib/a.dart", "void a() {}\n")
-        self.commit("fix(oidc_core): a real fix")
-        self.git("checkout", "-q", "main")
-        self.write("packages/oidc_core/test/m_test.dart", "void main() {}\n")
-        self.commit("fix(oidc_core): flaky test on main")
-        self.git("checkout", "-q", "topic")
-        self.git("merge", "-q", "--no-edit", "main")
-        result = self.run_script("--title", "fix(oidc_core): a real fix")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("flaky test on main", result.stdout)
-        self.assertIn("Checked 1 commit(s)", result.stdout)
+            self.assertIn("PR title passes", f.read())
 
     def test_title_ignores_files_merged_in_from_main(self):
         # The PR only adds a test, so a fix title fails even though main's merged
@@ -251,52 +288,16 @@ class EndToEndTest(unittest.TestCase):
         self.git("checkout", "-q", "-b", "topic")
         self.write("packages/oidc_core/test/café_test.dart", "void main() {}\n")
         self.commit("fix(oidc_core): flaky test")
-        result = self.run_script()
+        result = self.run_script("--title", "fix(oidc_core): flaky test")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("touches oidc_core", result.stdout)
-
-    def test_title_only_skips_commits(self):
-        self.git("checkout", "-q", "-b", "topic")
-        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
-        self.commit("fix(oidc_core): flaky test")
-        result = self.run_script("--title", "test(oidc_core): deflake a test", "--title-only")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("::warning", result.stdout)
-        self.assertIn("Checked the PR title", result.stdout)
-
-    def test_title_only_still_fails_a_bad_title(self):
-        self.git("checkout", "-q", "-b", "topic")
-        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
-        self.commit("test(oidc_core): cover a case")
-        result = self.run_script("--title", "fix(ci): deflake", "--title-only")
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-
-    def test_title_only_without_title_exits_2(self):
-        self.assertEqual(self.run_script("--title-only").returncode, 2)
 
     def test_missing_title_value_exits_2(self):
         self.assertEqual(self.run_script("--title").returncode, 2)
 
-    def test_flags_a_test_only_fix_on_a_branch(self):
-        self.git("checkout", "-q", "-b", "topic")
-        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
-        self.commit("fix(oidc_core): flaky test")
-        result = self.run_script()
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("::error", result.stdout)
-
-    def test_passes_a_clean_branch(self):
-        self.git("checkout", "-q", "-b", "topic")
-        self.write("packages/oidc_core/test/a_test.dart", "void main() {}\n")
-        self.commit("test(oidc_core): cover a case")
-        self.write("packages/oidc_core/lib/a.dart", "void a() {}\n")
-        self.commit("fix(oidc_core): a real fix")
-        result = self.run_script()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
     def test_bad_ref_exits_2(self):
         result = subprocess.run(
-            [sys.executable, os.path.join(HERE, "check_changelog_commits.py"), "nope", "HEAD"],
+            [sys.executable, os.path.join(HERE, "check_changelog_commits.py"), "nope", "HEAD", "--title", "fix: x"],
             cwd=self.root,
             capture_output=True,
             text=True,
