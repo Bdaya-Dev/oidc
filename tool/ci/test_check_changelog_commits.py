@@ -340,6 +340,25 @@ class EndToEndTest(RepoTestCase):
         result = self.run_script("--title", "refactor(oidc_core): change something")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_shipping_file_with_a_non_ascii_name_counts(self):
+        # An unlisted type, so only the commit's own file list can make it count.
+        # Without -z, git would print this name quoted and escaped.
+        self.git("config", "core.quotepath", "true")
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("packages/oidc_core/lib/\u00fcn\u00efcode.dart", "void a() {}\n")
+        self.commit("chore!: drop an api")
+        self.assert_needs_bang("fix(oidc_core): drop an api")
+
+    def test_upper_case_listed_type_counts(self):
+        # The files don't ship, so only the listed type can make it count.
+        self.two_commits(
+            "FEAT(oidc_core)!: announce",
+            ["packages/oidc_core/test/a_test.dart"],
+            "refactor(oidc_core): remove an api",
+            "packages/oidc_core/lib/a.dart",
+        )
+        self.assert_needs_bang("refactor(oidc_core): remove an api")
+
     def test_reverted_breaking_change_needs_no_bang(self):
         # The PR ships nothing in the end, so a `!` title would fail too.
         self.git("checkout", "-q", "-b", "topic")
