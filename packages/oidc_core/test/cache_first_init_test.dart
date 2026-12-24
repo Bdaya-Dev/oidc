@@ -213,6 +213,39 @@ _Manager _lazyManager({
       settings ?? OidcUserManagerSettings(redirectUri: Uri.parse('app://cb')),
 );
 
+/// A store whose secureTokens removals never complete (a hung keychain).
+class _HangingSecureRemoveStore extends OidcMemoryStore {
+  @override
+  Future<void> removeMany(
+    OidcStoreNamespace namespace, {
+    required Set<String> keys,
+    String? managerId,
+  }) {
+    if (namespace == OidcStoreNamespace.secureTokens) {
+      return Completer<void>().future;
+    }
+    return super.removeMany(namespace, keys: keys, managerId: managerId);
+  }
+}
+
+/// A store that counts, and slows down, listings of the state namespace: one
+/// listing is one stale-state sweep.
+class _SweepCountingStore extends OidcMemoryStore {
+  int stateListings = 0;
+
+  @override
+  Future<Set<String>> getAllKeys(
+    OidcStoreNamespace namespace, {
+    String? managerId,
+  }) async {
+    if (namespace == OidcStoreNamespace.state) {
+      stateListings++;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    return super.getAllKeys(namespace, managerId: managerId);
+  }
+}
+
 void main() {
   group('cacheFirst init (new default)', () {
     test(
@@ -767,5 +800,101 @@ void main() {
         await manager.dispose();
       },
     );
+  });
+
+  group('stale-state sweep under cacheFirst', () {
+    test(
+      'a hanging stale-state delete does not block a cache-first init',
+      () async {
+        final store = _HangingSecureRemoveStore();
+        await store.init();
+        await store.setMany(
+          OidcStoreNamespace.discoveryDocument,
+          values: {
+            _wellKnown.toString(): jsonEncode(_metadataJson()),
+            '$_wellKnown::oidc_discovery_fetched_at': clock
+                .now()
+                .millisecondsSinceEpoch
+                .toString(),
+          },
+        );
+        await store.setMany(
+          OidcStoreNamespace.secureTokens,
+          values: {OidcConstants_Store.currentToken: _tokenJson()},
+        );
+        // An abandoned state: the sweep removes it and then hangs on the
+        // secureTokens (code verifier) delete.
+        await store.setStateData(state: 'old', stateData: 'not-json');
+        final manager = _lazyManager(store: store, client: _client([]));
+        await manager.init().timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => fail('cache-first init() waited for the sweep'),
+        );
+        // It took the cache-first path (a restored, not yet verified user) and
+        // the sweep is still stuck in the background.
+        expect(manager.currentUser, isNotNull);
+        expect(manager.staleStateSweep, isNotNull);
+        var sweepDone = false;
+        unawaited(manager.staleStateSweep!.then((_) => sweepDone = true));
+        await pumpEventQueue();
+        expect(sweepDone, isFalse);
+        await manager.dispose();
+      },
+    );
+
+    test(
+      'a cache-first init that falls back to the blocking path sweeps once',
+      () async {
+        final store = _SweepCountingStore();
+        await store.init();
+        await store.setMany(
+          OidcStoreNamespace.discoveryDocument,
+          values: {
+            _wellKnown.toString(): jsonEncode(_metadataJson()),
+            '$_wellKnown::oidc_discovery_fetched_at': clock
+                .now()
+                .millisecondsSinceEpoch
+                .toString(),
+          },
+        );
+        // A token that cannot be restored locally: cache-first starts its
+        // sweep, fails to restore, and hands over to the blocking path, which
+        // used to start a second sweep while the first was still running.
+        await store.setMany(
+          OidcStoreNamespace.secureTokens,
+          values: {OidcConstants_Store.currentToken: 'not-json'},
+        );
+        final manager = _lazyManager(store: store, client: _client([]));
+        try {
+          await manager.init();
+        } on Object {
+          // The blocking path may reject the unusable token; only the number of
+          // sweeps matters here.
+        }
+        await manager.staleStateSweep;
+        expect(store.stateListings, 1);
+        await manager.dispose();
+      },
+    );
+
+    test('a finished sweep does not block a later one', () async {
+      final store = _SweepCountingStore();
+      await store.init();
+      final manager = _lazyManager(store: store, client: _client([]));
+      // ignore: invalid_use_of_protected_member
+      await manager.clearUnusedStates();
+      // ignore: invalid_use_of_protected_member
+      await manager.clearUnusedStates();
+      expect(store.stateListings, 2);
+      // Two calls while one is running share it.
+      // ignore: invalid_use_of_protected_member
+      final a = manager.clearUnusedStates();
+      // ignore: invalid_use_of_protected_member
+      final b = manager.clearUnusedStates();
+      expect(identical(a, b), isTrue);
+      await a;
+      expect(store.stateListings, 3);
+      await manager.dispose();
+    });
   });
 }

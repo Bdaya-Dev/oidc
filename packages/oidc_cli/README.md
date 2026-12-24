@@ -1,5 +1,7 @@
 # oidc_cli
 
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/Bdaya-Dev/oidc/main/logo.svg" alt="oidc_cli logo" width="200">
 </p>

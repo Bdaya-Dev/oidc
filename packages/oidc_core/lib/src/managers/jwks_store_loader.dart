@@ -1,5 +1,6 @@
 import 'package:clock/clock.dart';
 import 'package:jose_plus/jose.dart';
+import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 
 /// Appends a unique query parameter to [uri] so a request through it defeats
@@ -18,6 +19,8 @@ Uri cacheBustJwksUri(Uri uri) => uri.replace(
     '_oidc_jwks_refresh': clock.now().toUtc().microsecondsSinceEpoch.toString(),
   },
 );
+
+final _logger = Logger('Oidc.JwksStoreLoader');
 
 /// A [JsonWebKeySetLoader] that persists each fetched key set in an
 /// [OidcStore] and falls back to that copy when the live `jwks_uri` fetch
@@ -125,6 +128,11 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
         // window: do NOT serve the cached key set.
         rethrow;
       }
+      // Report the failed fetch even though the cached copy is served.
+      _logger.warning(
+        'Fetching the JWKS from $uri failed; using the stored copy.',
+        e,
+      );
       return cached;
     }
   }
