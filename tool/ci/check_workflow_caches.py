@@ -51,6 +51,8 @@ def check_steps(label: str, steps: list) -> list[str]:
             problems.append(f"{where}: set cache-read-only off the default branch")
         if INIT_SCRIPT in script:
             configured = True
+            if f"$GITHUB_WORKSPACE/tool/ci/gradle/{INIT_SCRIPT}" not in script:
+                problems.append(f"{where}: copy {INIT_SCRIPT} from $GITHUB_WORKSPACE")
         elif RUNS_GRADLE.search(script) and not configured:
             problems.append(f"{where}: runs Gradle before {INIT_SCRIPT} is installed")
     return problems

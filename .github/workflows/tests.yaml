@@ -1195,7 +1195,7 @@ jobs:
       - name: Install the CI Gradle init script
         run: |
           mkdir -p ~/.gradle/init.d
-          cp tool/ci/gradle/ci-repositories.init.gradle ~/.gradle/init.d/
+          cp "$GITHUB_WORKSPACE/tool/ci/gradle/ci-repositories.init.gradle" ~/.gradle/init.d/
       - name: Gradle cache
         uses: gradle/actions/setup-gradle@v6
         with:
