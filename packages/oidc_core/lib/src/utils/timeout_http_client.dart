@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:jose_plus/jose.dart';
 import 'package:oidc_core/oidc_core.dart';
 
 /// Bounds every request sent through it at [timeout], headers and body.
@@ -22,13 +24,39 @@ import 'package:oidc_core/oidc_core.dart';
 /// Either way the call fails with [OidcHttpTimeoutException].
 class OidcTimeoutHttpClient extends http.BaseClient {
   /// Creates a client that bounds each request at [timeout].
-  OidcTimeoutHttpClient({required this.timeout, this.inner});
+  OidcTimeoutHttpClient({
+    required this.timeout,
+    this.inner,
+    this.maxResponseBytes,
+  });
 
   /// The bound on each request.
   final Duration timeout;
 
   /// The app's own client, or `null` to use a fresh client per request.
   final http.Client? inner;
+
+  /// The largest response body that is read, or `null` for no limit. A larger
+  /// body stops being read and fails with a [JoseException], which the retry
+  /// client does not retry.
+  final int? maxResponseBytes;
+
+  Future<List<int>> _readBody(http.StreamedResponse response, Uri uri) async {
+    final limit = maxResponseBytes;
+    if (limit == null) {
+      return response.stream.toBytes();
+    }
+    final body = BytesBuilder(copy: false);
+    await for (final chunk in response.stream) {
+      body.add(chunk);
+      if (body.length > limit) {
+        throw JoseException(
+          'The response from $uri is larger than $limit bytes.',
+        );
+      }
+    }
+    return body.takeBytes();
+  }
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
@@ -41,7 +69,7 @@ class OidcTimeoutHttpClient extends http.BaseClient {
       final response = await client.send(toSend);
       // Read the body inside the bound, so a body that stalls after the
       // headers also times out.
-      final body = await response.stream.toBytes();
+      final body = await _readBody(response, request.url);
       return http.StreamedResponse(
         http.ByteStream.fromBytes(body),
         response.statusCode,

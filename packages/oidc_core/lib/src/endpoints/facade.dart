@@ -9,6 +9,7 @@ import 'package:nonce/nonce.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:uuid/uuid.dart';
 
+import '../utils/jwks_http_client.dart';
 import '../utils/retry_http_client.dart';
 
 const _authorizationHeaderKey = 'Authorization';
@@ -645,11 +646,13 @@ class OidcEndpoints {
             ? (client == null
                   ? null
                   : DefaultJsonWebKeySetLoader(
-                      httpClient: OidcRetryHttpClient.safeGetsOf(client),
+                      httpClient: oidcJwksHttpClient(client),
+                      timeout: null,
                     ))
             : OidcJwksStoreLoader(
                 store: cacheStore,
-                httpClient: OidcRetryHttpClient.safeGetsOf(client),
+                httpClient: oidcJwksHttpClient(client),
+                timeout: null,
                 staleCacheMaxAge: jwksCacheMaxAge,
               ),
       );
@@ -939,7 +942,8 @@ class OidcEndpoints {
       : JsonWebKeySetLoader.runZoned(
           verify,
           loader: DefaultJsonWebKeySetLoader(
-            httpClient: OidcRetryHttpClient.safeGetsOf(client),
+            httpClient: oidcJwksHttpClient(client),
+            timeout: null,
           ),
         );
 
@@ -1093,6 +1097,8 @@ class OidcEndpoints {
             ? null
             : OidcJwksStoreLoader(
                 store: cacheStore,
+                httpClient: oidcJwksHttpClient(null),
+                timeout: null,
                 staleCacheMaxAge: jwksCacheMaxAge,
               ),
       );

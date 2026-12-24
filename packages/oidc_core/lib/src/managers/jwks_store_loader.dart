@@ -29,6 +29,7 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
     this.forceFresh = false,
     super.cacheExpiry,
     super.httpClient,
+    super.timeout,
   });
 
   /// The store to check first for the cached jws
@@ -68,22 +69,14 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
   Future<String> readAsString(Uri uri) async {
     final key = uri.toString();
     final sidecarKey = '$key$_fetchedAtSuffix';
+    // Refused before the fallback below, so that a stored copy of a key set
+    // that may not be fetched is not served either.
+    checkKeySetUri(uri);
+    final String result;
     try {
-      final result = await super.readAsString(
+      result = await super.readAsString(
         forceFresh ? cacheBustJwksUri(uri) : uri,
       );
-      // Persist the JWKS alongside a fetched-at timestamp in one write so the
-      // value and its age are co-stored. Always keyed by the CANONICAL uri
-      // (not the cache-busted one), so a forced refetch refreshes the same
-      // offline-fallback entry a normal read would use.
-      await store.setMany(
-        OidcStoreNamespace.discoveryDocument,
-        values: {
-          key: result,
-          sidecarKey: clock.now().toUtc().millisecondsSinceEpoch.toString(),
-        },
-      );
-      return result;
     } catch (e) {
       // The persisted copy is an OFFLINE fallback only. Refuse to serve it past
       // [staleCacheMaxAge] so a rotated/compromised key is not trusted forever
@@ -121,6 +114,29 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
       );
       return cached;
     }
+
+    // A failed write must not discard the keys that were just fetched: the
+    // stored copy is older, and may predate a key rotation.
+    try {
+      // Persist the JWKS alongside a fetched-at timestamp in one write so the
+      // value and its age are co-stored. Always keyed by the CANONICAL uri
+      // (not the cache-busted one), so a forced refetch refreshes the same
+      // offline-fallback entry a normal read would use.
+      await store.setMany(
+        OidcStoreNamespace.discoveryDocument,
+        values: {
+          key: result,
+          sidecarKey: clock.now().toUtc().millisecondsSinceEpoch.toString(),
+        },
+      );
+    } on Object catch (e, st) {
+      _logger.warning(
+        'Fetched the JWKS from $uri, but could not store it.',
+        e,
+        st,
+      );
+    }
+    return result;
   }
 }
 
@@ -137,7 +153,7 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
 /// generous `Cache-Control`/`Expires`) can otherwise mask a just-rotated
 /// signing key for its full cache lifetime.
 class OidcForceFreshJwksLoader extends DefaultJsonWebKeySetLoader {
-  OidcForceFreshJwksLoader({super.httpClient});
+  OidcForceFreshJwksLoader({super.httpClient, super.timeout});
 
   @override
   Future<String> readAsString(Uri uri) =>

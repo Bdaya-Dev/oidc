@@ -194,7 +194,7 @@ Settings that control the behavior of the instance.
 
 - `Duration? Function(OidcTokenResponse tokenResponse)? getExpiresIn`: a function that overrides a token's `expires_in` value. It exists for testing; leave it alone otherwise.
 
-- `Duration? httpTimeout`: the longest the manager waits for one HTTP request, from sending it to the end of the response body. It covers every request the manager makes: discovery, JWKS, token, UserInfo, revocation, pushed authorization requests, dynamic client registration and the other back-channel calls. A request that takes longer is cancelled and fails with `OidcHttpTimeoutException`, which names the method and the URL. When a wrapping call fails because of it (for example `init()` failing to fetch the discovery document), that exception is the cause. The default is `null`, which means no timeout. See [httpClient](#httpclient) for how it works with your own client.
+- `Duration? httpTimeout`: the longest the manager waits for one HTTP request, from sending it to the end of the response body. It covers every request the manager makes: discovery, JWKS, token, UserInfo, revocation, pushed authorization requests, dynamic client registration and the other back-channel calls. A request that takes longer is cancelled and fails with `OidcHttpTimeoutException`, which names the method and the URL. When a wrapping call fails because of it (for example `init()` failing to fetch the discovery document), that exception is the cause. The default is `null`, which means no timeout, except for JWKS requests, which are given 10 seconds. See [httpClient](#httpclient) for how it works with your own client.
 
     !!! Warning "Keep it generous"
         A timeout only stops the manager waiting; the server may still have processed the request. If a refresh-token request times out after the server already rotated the refresh token, the manager keeps the old one, the next refresh fails with `invalid_grant`, and the user has to sign in again. Use tens of seconds, not a few.
@@ -236,7 +236,7 @@ Settings that control the behavior of the instance.
     The constructor throws an `ArgumentError` if `maxAttempts` is below 1, `initialDelay` is negative or `maxDelay` is not positive.
 
     !!! Note "Set httpTimeout too"
-        Each attempt gets its own `httpTimeout`. Without a timeout, a request that stalls never ends, so it is never retried; only failed connections are. The longest one fetch can take is `maxAttempts` times `httpTimeout`, plus the waits in between. Retries also delay the fallbacks that run after a failed fetch: a cached discovery document, and a stored JWKS within `jwksCacheMaxAge`.
+        Each attempt gets its own `httpTimeout`. Without one, a JWKS request is still cut off after 10 seconds and retried, but a discovery request that stalls never ends, so it is never retried; only failed connections are. The longest one fetch can take is `maxAttempts` times `httpTimeout`, plus the waits in between. Retries also delay the fallbacks that run after a failed fetch: a cached discovery document, and a stored JWKS within `jwksCacheMaxAge`.
 
     With your own [httpClient](#httpclient), every attempt goes through it. Without one, each attempt uses a new client and so a new connection, which is what gets past a connection that stalled.
 

@@ -87,6 +87,7 @@ class _OidcClientSecretKeyStore extends JsonWebKeyStore {
   _OidcClientSecretKeyStore({
     required this.inner,
     required this.currentClientSecret,
+    required this.discoveryJwksUri,
   });
 
   /// The store the app supplied (or the manager's own). Every mutation is
@@ -94,6 +95,13 @@ class _OidcClientSecretKeyStore extends JsonWebKeyStore {
   final JsonWebKeyStore inner;
 
   final String? Function() currentClientSecret;
+
+  /// The `jwks_uri` of the discovery document in use.
+  ///
+  /// It is looked up here and never added to [inner], which cannot remove a
+  /// source: a `jwks_uri` the provider has retired would stay, and its errors
+  /// would stop verification before the current one was tried.
+  final Uri? Function() discoveryJwksUri;
 
   String? _derivedFrom;
   JsonWebKeyStore? _derived;
@@ -119,6 +127,13 @@ class _OidcClientSecretKeyStore extends JsonWebKeyStore {
       yield* _keyStoreFor(secret).findJsonWebKeys(header, operation);
     }
     yield* inner.findJsonWebKeys(header, operation);
+    final jwksUri = discoveryJwksUri();
+    if (jwksUri != null && header.algorithm != 'none') {
+      yield* (JsonWebKeyStore()..addKeySetUrl(jwksUri)).findJsonWebKeys(
+        header,
+        operation,
+      );
+    }
   }
 
   JsonWebKeyStore _keyStoreFor(String secret) {
@@ -282,7 +297,11 @@ abstract class OidcUserManagerBase {
   late final JsonWebKeyStore keyStore = _OidcClientSecretKeyStore(
     inner: _keyStore ??= JsonWebKeyStore(),
     currentClientSecret: () => clientCredentials.clientSecret,
+    discoveryJwksUri: () => _discoveryJwksUri,
   );
+
+  /// Set by [setupKeyStore].
+  Uri? _discoveryJwksUri;
 
   OidcDPoPManager? _dpopManager;
 
@@ -6352,7 +6371,9 @@ abstract class OidcUserManagerBase {
         useMtlsAliases: settings.useMtlsEndpointAliases,
       );
 
-  /// Registers the current [discoveryDocument]'s `jwks_uri` with [keyStore].
+  /// Makes [keyStore] read keys from the current [discoveryDocument]'s
+  /// `jwks_uri`, in place of any earlier one. The URL is not added to the key
+  /// store the app passed to the constructor.
   ///
   /// The symmetric HS* key (RFC 7518 §3.2, the `client_secret` octets) is
   /// deliberately NOT added here: [keyStore] derives it from the CURRENT
@@ -6361,10 +6382,7 @@ abstract class OidcUserManagerBase {
   /// manager's whole life, since [JsonWebKeyStore] cannot remove a key.
   @protected
   void setupKeyStore() {
-    final jwksUri = currentDiscoveryDocument?.jwksUri;
-    if (jwksUri != null) {
-      keyStore.addKeySetUrl(jwksUri);
-    }
+    _discoveryJwksUri = currentDiscoveryDocument?.jwksUri;
   }
 
   /// Attaches the manager's lifecycle stream subscriptions (front-channel
