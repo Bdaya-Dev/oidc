@@ -76,42 +76,39 @@ void main() {
     expect(inners.single.closed, isTrue);
   });
 
-  test(
-    'a lookup that never answers fails with ConformanceHttpTimeoutException '
-    'and aborts the request',
-    () async {
-      final inners = <_FakeInner>[];
-      final client = ConformanceHttpClient(
-        timeout: const Duration(milliseconds: 100),
-        innerFactory: () {
-          // Never answers: only close() can end this request.
-          final inner = _FakeInner(
-            (_) => Completer<http.StreamedResponse>().future,
-          );
-          inners.add(inner);
-          return inner;
-        },
-      );
-      addTearDown(client.close);
+  test('a lookup that never answers fails with ConformanceHttpTimeoutException '
+      'and aborts the request', () async {
+    final inners = <_FakeInner>[];
+    final client = ConformanceHttpClient(
+      timeout: const Duration(milliseconds: 100),
+      innerFactory: () {
+        // Never answers: only close() can end this request.
+        final inner = _FakeInner(
+          (_) => Completer<http.StreamedResponse>().future,
+        );
+        inners.add(inner);
+        return inner;
+      },
+    );
+    addTearDown(client.close);
 
-      final stopwatch = Stopwatch()..start();
-      await expectLater(
-        resolveIssuerViaWebFinger(identifier, client: client),
-        throwsA(
-          isA<ConformanceHttpTimeoutException>()
-              .having((e) => e.url.host, 'url.host', 'example.com')
-              .having((e) => e.method, 'method', 'GET'),
-        ),
-      );
+    final stopwatch = Stopwatch()..start();
+    await expectLater(
+      resolveIssuerViaWebFinger(identifier, client: client),
+      throwsA(
+        isA<ConformanceHttpTimeoutException>()
+            .having((e) => e.url.host, 'url.host', 'example.com')
+            .having((e) => e.method, 'method', 'GET'),
+      ),
+    );
 
-      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
-      expect(inners, hasLength(1));
-      expect(
-        inners.single.closed,
-        isTrue,
-        reason: 'the timed-out request must be aborted, not abandoned',
-      );
-      expect(inners.single.requests, hasLength(1), reason: 'never retried');
-    },
-  );
+    expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
+    expect(inners, hasLength(1));
+    expect(
+      inners.single.closed,
+      isTrue,
+      reason: 'the timed-out request must be aborted, not abandoned',
+    );
+    expect(inners.single.requests, hasLength(1), reason: 'never retried');
+  });
 }
