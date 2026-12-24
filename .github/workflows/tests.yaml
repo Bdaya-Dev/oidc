@@ -171,6 +171,9 @@ jobs:
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py
+      - name: "[Verify step] Test report checker self-tests"
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: python3 -m unittest tool/ci/test_check_test_reports.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -188,6 +191,26 @@ jobs:
         # crypto leg; normal runs take 1.5-3m.
         timeout-minutes: 30
         run: bash tool/ci/run_vm_tests.sh ${{ matrix.packages }}
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/vm.json' --package ${{ matrix.packages }}
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-unit-core-${{ matrix.sdk }}-${{ matrix.group }}
+          path: |
+            packages/*/build/test-reports
+          if-no-files-found: error
       - name: "[Coverage] Format VM coverage for each package"
         if: ${{ matrix.sdk == 'stable' }}
         run: |
@@ -261,7 +284,7 @@ jobs:
         run: |
           set +e
           for attempt in 1 2 3; do
-            timeout --foreground -k 10 300 dart test --suite-load-timeout 4m --concurrency=1 --platform chrome --chain-stack-traces
+            timeout --foreground -k 10 300 dart test --suite-load-timeout 4m --concurrency=1 --platform chrome --chain-stack-traces --file-reporter json:build/test-reports/chrome.json
             rc=$?
             if [ "$rc" -eq 0 ]; then exit 0; fi
             echo "chrome PR-scope attempt $attempt exited rc=$rc; retrying" || true
@@ -275,7 +298,7 @@ jobs:
         if: ${{ github.event_name == 'pull_request' }}
         timeout-minutes: 8
         working-directory: packages/oidc_core
-        run: timeout --foreground -k 10 300 dart test --suite-load-timeout 4m --platform chrome --chain-stack-traces test/offline_retry_delay_test.dart
+        run: timeout --foreground -k 10 300 dart test --suite-load-timeout 4m --platform chrome --chain-stack-traces --file-reporter json:build/test-reports/chrome-retry-delay.json test/offline_retry_delay_test.dart
       # Push scope: full multi-package sweep (all web-tested Dart packages
       # except jose_plus/oidc_cli -- see test:web:single's packageFilters).
       # timeout-minutes is the backstop of last resort -- a browser wedge
@@ -287,6 +310,32 @@ jobs:
         if: ${{ github.event_name != 'pull_request' }}
         timeout-minutes: 150
         run: melos run test:web:chrome
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet 'pyyaml==6.0.2'
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            expected=(--melos-script test:web:pr:single --package oidc_core)
+          else
+            expected=(--melos-script test:web:single)
+          fi
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/chrome*.json' "${expected[@]}"
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-unit-chrome-${{ matrix.sdk }}
+          path: |
+            packages/*/build/test-reports
+          if-no-files-found: error
 
   # Dart Web tests in Firefox -- mirrors unit_chrome. The PR-scope Firefox
   # step keeps continue-on-error: true (unchanged): forensics on the #372
@@ -316,6 +365,7 @@ jobs:
       - run: |
           echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
       - name: "[Verify step] Test Dart packages [Firefox, PR scope]"
+        id: firefox_pr
         if: ${{ github.event_name == 'pull_request' }}
         timeout-minutes: 18
         continue-on-error: true
@@ -325,7 +375,7 @@ jobs:
         run: |
           set +e
           for attempt in 1 2 3; do
-            timeout --foreground -k 10 300 dart test --suite-load-timeout 4m --concurrency=1 --platform firefox --chain-stack-traces
+            timeout --foreground -k 10 300 dart test --suite-load-timeout 4m --concurrency=1 --platform firefox --chain-stack-traces --file-reporter json:build/test-reports/firefox.json
             rc=$?
             if [ "$rc" -eq 0 ]; then exit 0; fi
             echo "firefox PR-scope attempt $attempt exited rc=$rc; retrying" || true
@@ -335,6 +385,37 @@ jobs:
         if: ${{ github.event_name != 'pull_request' }}
         timeout-minutes: 150
         run: melos run test:web:firefox
+      # The PR-scope Firefox step is advisory: when it did not pass, this still
+      # says what is wrong with its report, without failing the job.
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        continue-on-error: ${{ github.event_name == 'pull_request' && steps.firefox_pr.outcome != 'success' }}
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet 'pyyaml==6.0.2'
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            expected=test:web:pr:single
+          else
+            expected=test:web:single
+          fi
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/firefox*.json' --melos-script "$expected"
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          # The advisory PR step may die before it writes a report.
+          allow-empty: ${{ github.event_name == 'pull_request' }}
+          paths: |
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-unit-firefox-${{ matrix.sdk }}
+          path: |
+            packages/*/build/test-reports
+          if-no-files-found: ${{ github.event_name == 'pull_request' && 'warn' || 'error' }}
 
   # jose_plus per-file Chrome runs, sharded N=4 ways. jose's multi-suite
   # `dart test` completes every suite then never exits on Firefox/Chrome
@@ -416,8 +497,28 @@ jobs:
           done
           echo "Shard $MY_SHARD/$SHARDS running ${#MY_FILES[@]} file(s): ${MY_FILES[*]}"
           for f in "${MY_FILES[@]}"; do
-            dart test "$f" --timeout 60m --suite-load-timeout 2h --platform chrome --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
+            dart test "$f" --timeout 60m --suite-load-timeout 2h --platform chrome --chain-stack-traces --file-reporter "json:build/test-reports/chrome-$(basename "$f" .dart).json" ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
           done
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_test_reports.py" --root "$GITHUB_WORKSPACE" --reports 'packages/{package}/build/test-reports/chrome-*.json' --package jose_plus
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-unit-jose-chrome-${{ matrix.sdk }}-${{ matrix.shard }}
+          path: |
+            packages/*/build/test-reports
+          if-no-files-found: error
 
   # Mirrors unit_jose_chrome for Firefox. No continue-on-error (unchanged --
   # only the PR-scope oidc_web_core Firefox step in unit_firefox is
@@ -486,8 +587,28 @@ jobs:
           done
           echo "Shard $MY_SHARD/$SHARDS running ${#MY_FILES[@]} file(s): ${MY_FILES[*]}"
           for f in "${MY_FILES[@]}"; do
-            dart test "$f" --timeout 60m --suite-load-timeout 2h --platform firefox --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
+            dart test "$f" --timeout 60m --suite-load-timeout 2h --platform firefox --chain-stack-traces --file-reporter "json:build/test-reports/firefox-$(basename "$f" .dart).json" ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
           done
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_test_reports.py" --root "$GITHUB_WORKSPACE" --reports 'packages/{package}/build/test-reports/firefox-*.json' --package jose_plus
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-unit-jose-firefox-${{ matrix.sdk }}-${{ matrix.shard }}
+          path: |
+            packages/*/build/test-reports
+          if-no-files-found: error
 
   # oidc_web_core browser coverage (per-file, hang-safe): the only package
   # whose browser coverage isn't a duplicate of its VM coverage, so the only
@@ -514,8 +635,28 @@ jobs:
           set -e
           rm -rf coverage/chrome
           for f in test/*_test.dart; do
-            dart test "$f" --suite-load-timeout 4m --platform chrome --coverage=coverage/chrome --chain-stack-traces
+            dart test "$f" --suite-load-timeout 4m --platform chrome --coverage=coverage/chrome --chain-stack-traces --file-reporter "json:build/test-reports/chrome-$(basename "$f" .dart).json"
           done
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/chrome-*.json' --package oidc_web_core
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-unit-webcore-stable
+          path: |
+            packages/*/build/test-reports
+          if-no-files-found: error
       - name: "[Coverage] Format oidc_web_core coverage"
         run: |
           set -e
@@ -564,21 +705,27 @@ jobs:
       - name: "[Verify step] Test oidc_web [Chrome]"
         timeout-minutes: 10
         run: melos run test:oidc_web:chrome:ci
-      - name: "[Security] Scrub secrets before: Upload oidc_web Chrome diagnostics"
-        id: scrub_web_chrome
-        if: failure()
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet 'pyyaml==6.0.2'
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/chrome.json' --melos-script test:oidc_web:chrome:ci
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
-            packages/oidc_web/build/test-reports
-      - name: Upload oidc_web Chrome diagnostics
-        if: failure() && steps.scrub_web_chrome.outcome == 'success'
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: oidc-web-chrome-${{ matrix.sdk }}-diagnostics
-          path: packages/oidc_web/build/test-reports
-          if-no-files-found: warn
+          path: |
+            packages/*/build/test-reports
+          if-no-files-found: error
 
   # dart2wasm leg. Every other web job compiles tests with dart2js, which
   # hides wasm-only breakage: a conditional import on a legacy
@@ -599,6 +746,10 @@ jobs:
       fail-fast: false
       matrix:
         sdk: [stable, beta]
+    # What the three test steps run, and what the report check expects.
+    env:
+      WASM_DART_PACKAGES: pointycastle_plus crypto_keys_plus x509_plus oidc_core oidc_web_core
+      WASM_FLUTTER_PACKAGES: oidc_default_store oidc oidc_web
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
@@ -613,9 +764,9 @@ jobs:
         timeout-minutes: 25
         run: |
           set -e
-          for pkg in pointycastle_plus crypto_keys_plus x509_plus oidc_core oidc_web_core; do
+          for pkg in $WASM_DART_PACKAGES; do
             echo "::group::$pkg"
-            (cd "packages/$pkg" && dart test --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces)
+            (cd "packages/$pkg" && dart test --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces --file-reporter json:build/test-reports/wasm.json)
             echo "::endgroup::"
           done
       - name: "[Verify step] Test jose_plus [Chrome, dart2wasm]"
@@ -626,12 +777,14 @@ jobs:
           for f in test/*_test.dart; do
             echo "::group::$f"
             rc=0
-            dart test "$f" --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"} || rc=$?
+            report="build/test-reports/wasm-$(basename "$f" .dart).json"
+            dart test "$f" --file-reporter "json:$report" --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"} || rc=$?
             echo "::endgroup::"
             # dart test exits 79 when every test in the file is excluded by
             # tag, which happens for the files tagged slow-web-crypto on PRs.
             if [ "$rc" -eq 79 ] && [ -n "$WEB_EXCLUDE_TAGS" ]; then
               echo "$f: every test is tagged $WEB_EXCLUDE_TAGS; skipped on this event"
+              rm -f "$report"
             elif [ "$rc" -ne 0 ]; then
               exit "$rc"
             fi
@@ -643,7 +796,7 @@ jobs:
         timeout-minutes: 15
         run: |
           set -e
-          for pkg in oidc_default_store oidc oidc_web; do
+          for pkg in $WASM_FLUTTER_PACKAGES; do
             echo "::group::$pkg"
             # run_tallied.sh: `flutter test` exits 0 when killed; see the macos job.
             # A suite normally starts within 15s; see the oidc_web Chrome job
@@ -657,26 +810,27 @@ jobs:
               -- flutter test --platform chrome --wasm -v)
             echo "::endgroup::"
           done
-      - name: "[Security] Scrub secrets before: Upload wasm Chrome diagnostics"
-        id: scrub_wasm_chrome
-        if: failure()
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          # shellcheck disable=SC2086 # the lists are meant to split into names
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/wasm*.json' --package $WASM_DART_PACKAGES jose_plus $WASM_FLUTTER_PACKAGES
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
-            packages/oidc_default_store/build/test-reports
-            packages/oidc/build/test-reports
-            packages/oidc_web/build/test-reports
-      - name: Upload wasm Chrome diagnostics
-        if: failure() && steps.scrub_wasm_chrome.outcome == 'success'
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: wasm-chrome-${{ matrix.sdk }}-diagnostics
           path: |
-            packages/oidc_default_store/build/test-reports
-            packages/oidc/build/test-reports
-            packages/oidc_web/build/test-reports
-          if-no-files-found: warn
+            packages/*/build/test-reports
+          if-no-files-found: error
 
   # Flutter-package unit tests + the example's own unit tests (the latter is
   # test signal only, not part of CI's coverage upload -- unchanged from the
@@ -721,6 +875,30 @@ jobs:
         working-directory: packages/oidc/example
         # run_tallied.sh: `flutter test` exits 0 when killed; see the macos job.
         run: bash tool/run_tallied.sh json 1 build/test-reports/unit.json -- flutter test
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet 'pyyaml==6.0.2'
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/flutter.json' --melos-script test:flutter:ci
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/unit.json' --package oidc/example
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/*/build/test-reports
+            packages/oidc/example/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-unit-flutter-${{ matrix.sdk }}
+          path: |
+            packages/*/build/test-reports
+            packages/oidc/example/build/test-reports
+          if-no-files-found: error
       - name: "[Coverage] Flatten Flutter package coverage for upload"
         if: ${{ matrix.sdk == 'stable' }}
         run: |
@@ -1343,6 +1521,26 @@ jobs:
           flutter build apk --config-only 2>&1 | tee "$RUNNER_TEMP/first-gradle.log"
           cd android
           ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests 2>&1 | tee -a "$RUNNER_TEMP/first-gradle.log"
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_test_reports.py" --root "$GITHUB_WORKSPACE" --reports 'packages/oidc/example/build/oidc_android/test-results/testDebugUnitTest/*.xml' --package oidc_android
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/build/oidc_android/test-results/testDebugUnitTest/*.xml
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-android-native-${{ matrix.shard }}-api${{ matrix.api-level }}
+          path: |
+            packages/oidc/example/build/oidc_android/test-results/testDebugUnitTest/*.xml
+          if-no-files-found: error
       # Tripwire, not a test-result gate: when AGP downloads an SDK package
       # itself, a new <package>/source.properties appears under $ANDROID_HOME.
       # Everything this job needs is installed above, so a new one means a
@@ -1865,7 +2063,32 @@ jobs:
       - name: Swift tests
         run: |
           packages/oidc_darwin/darwin/coordinator_tests/tool/sync.sh
-          swift test --package-path packages/oidc_darwin/darwin/coordinator_tests
+          mkdir -p "$GITHUB_WORKSPACE/packages/oidc_darwin/build/test-reports"
+          # SwiftPM writes XCTest results to the xUnit file only with --parallel;
+          # one worker keeps the tests serial. The package has no Swift Testing.
+          swift test --package-path packages/oidc_darwin/darwin/coordinator_tests \
+            --parallel --num-workers 1 --disable-swift-testing \
+            --xunit-output "$GITHUB_WORKSPACE/packages/oidc_darwin/build/test-reports/coordinator.xml"
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/coordinator*.xml' --package oidc_darwin
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc_darwin/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-darwin-coordinator
+          path: |
+            packages/oidc_darwin/build/test-reports
+          if-no-files-found: error
 
   ios:
     # Gating iOS environment: macos-26 image, Xcode 26.6 (selected explicitly
