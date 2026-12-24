@@ -2,6 +2,8 @@
   'chrome': Skip('Excessive time / resource consumption on this platform'),
   'node': Skip('Excessive time / resource consumption on this platform')
 })
+library;
+
 import 'dart:math';
 import 'dart:typed_data';
 

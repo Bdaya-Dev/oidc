@@ -1,6 +1,6 @@
 // See file LICENSE for more information.
 
-library impl.block_cipher.twofish;
+library;
 
 import 'dart:core';
 import 'dart:typed_data';
@@ -10,7 +10,7 @@ import 'package:pointycastle_plus/src/impl/base_block_cipher.dart';
 import 'package:pointycastle_plus/src/registry/registry.dart';
 
 /// A class that provides Twofish encryption operations.
-/// Author Nguyen Van Nguyen <nguyennv1981@gmail.com>
+/// Author Nguyen Van Nguyen `<nguyennv1981@gmail.com>`
 class TwofishEngine extends BaseBlockCipher {
   static final FactoryConfig factoryConfig = StaticFactoryConfig(
     BlockCipher,
