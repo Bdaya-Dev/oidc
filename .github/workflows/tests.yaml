@@ -1395,8 +1395,11 @@ jobs:
           script: echo "Generated AVD snapshot for caching."
       - name: Run flutter precache
         run: flutter precache -v
+      # Built from the fork until patrol_cli_plus 5.8.0 is on pub.dev: 5.5.2
+      # collects no coverage from a test longer than 15 seconds
+      # (Bdaya-Dev/patrol#87). Every job below pins the same commit.
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate --source git https://github.com/Bdaya-Dev/patrol.git --git-path packages/patrol_cli_plus --git-ref 4630ce07b9698c2e4a38fee23c9e5a5a88cff73d
       - name: Prepare Android integration script
         run: |
           cat <<'EOF' > android_emulator_ci.sh
@@ -2036,7 +2039,7 @@ jobs:
       - name: Activate Patrol CLI (patrol_cli_plus)
         # patrol_cli_plus >= 5.4.1 defaults xcodebuild -destination-timeout to 30s,
         # fixing the exit-70 device-resolution race on the slow macos-26 simulator.
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate --source git https://github.com/Bdaya-Dev/patrol.git --git-path packages/patrol_cli_plus --git-ref 4630ce07b9698c2e4a38fee23c9e5a5a88cff73d
       - name: Wait for Simulator to be Ready
         # `xcrun simctl boot` (kicked off above, in the background) only
         # *initiates* the boot and returns almost immediately; `simctl list
@@ -2321,7 +2324,7 @@ jobs:
         # supplied certificate in its own Dart-side readiness probe
         # (Bdaya-Dev/patrol#44). All three are needed to serve the RP at the
         # conformant origin the step below builds; 5.4.1 has none of them.
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate --source git https://github.com/Bdaya-Dev/patrol.git --git-path packages/patrol_cli_plus --git-ref 4630ce07b9698c2e4a38fee23c9e5a5a88cff73d
       # ubuntu-latest is 24.04, which restricts unprivileged user namespaces via
       # AppArmor; re-allow them so Playwright's Chromium sandbox can initialize.
       # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
@@ -2604,7 +2607,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate --source git https://github.com/Bdaya-Dev/patrol.git --git-path packages/patrol_cli_plus --git-ref 4630ce07b9698c2e4a38fee23c9e5a5a88cff73d
       - name: Integration Tests (Patrol)
         working-directory: packages/oidc/example
         env:
@@ -2689,7 +2692,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate --source git https://github.com/Bdaya-Dev/patrol.git --git-path packages/patrol_cli_plus --git-ref 4630ce07b9698c2e4a38fee23c9e5a5a88cff73d
       - name: Integration Tests (Patrol)
         working-directory: packages/oidc/example
         run: |
@@ -2863,6 +2866,23 @@ jobs:
             exit 1
           fi
           echo "guard: all ${found} integration coverage file(s) carry real source records"
+      # A report can list every file and still have lost whole tests: Patrol's
+      # collector once gave up after 15 seconds, so each conformance plan was
+      # dropped and the jobs stayed green. Without a conformance token no test
+      # signs in, so there is nothing to look for. Web and macOS collect
+      # coverage by other means.
+      - name: "[Coverage] Assert the sign-in tests' coverage was collected"
+        env:
+          HAS_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN != '' }}
+        run: |
+          if [ "$HAS_CONFORMANCE_TOKEN" != "true" ]; then
+            echo "::notice::no conformance token, so no test signed in"
+            exit 0
+          fi
+          cd packages/oidc/example
+          shopt -s nullglob
+          reports=(coverage/{android,ios,linux,windows}-*-coverage.info)
+          dart tool/coverage_canary.dart "${reports[@]}"
       - name: Combine Coverage Results
         env:
           REPO_PATH: ${{ github.workspace }}
