@@ -1373,7 +1373,7 @@ jobs:
       - name: Stop the Android logcat stream
         if: always()
         # The job's default working-directory is packages/oidc/example.
-        run: "$GITHUB_WORKSPACE/tool/ci/stop_logcat_stream.sh"
+        run: '"$GITHUB_WORKSPACE/tool/ci/stop_logcat_stream.sh"'
       # Same role as the iOS diagnostics artifact: the patrol log, the full
       # logcat (where the Dart exception and stack live) and gradle's own
       # per-test report, kept whether the run passed or not.
