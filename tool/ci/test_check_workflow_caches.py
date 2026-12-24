@@ -1,0 +1,63 @@
+"""Tests for check_workflow_caches.py."""
+
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import check_workflow_caches as checker
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+MAIN = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+
+
+def problems(*steps):
+    return checker.check_steps("w.yaml:job", list(steps))
+
+
+class Rules(unittest.TestCase):
+    def test_restore_is_accepted(self):
+        self.assertEqual(problems({"uses": "actions/cache/restore@v6"}), [])
+
+    def test_combined_cache_saves_on_pull_requests(self):
+        self.assertTrue(problems({"uses": "actions/cache@v6"}))
+
+    def test_save_gated_on_main_is_accepted(self):
+        step = {"uses": "actions/cache/save@v6", "if": "x != 'y' && " + MAIN}
+        self.assertEqual(problems(step), [])
+
+    def test_save_without_a_main_gate_fails(self):
+        self.assertTrue(problems({"uses": "actions/cache/save@v6"}))
+        self.assertTrue(problems({"uses": "actions/cache/save@v6", "if": "always()"}))
+
+    def test_save_with_an_or_beside_the_gate_fails(self):
+        step = {"uses": "actions/cache/save@v6", "if": "always() || " + MAIN}
+        self.assertTrue(problems(step))
+
+    def test_setup_gradle_needs_read_only_off_main(self):
+        uses = "gradle/actions/setup-gradle@v6"
+        self.assertTrue(problems({"uses": uses}))
+        self.assertEqual(problems({"uses": uses, "with": {
+            "cache-read-only": "${{ github.ref_name != github.event.repository.default_branch }}",
+        }}), [])
+
+    def test_gradle_before_the_mirror_init_script_fails(self):
+        build = {"run": "flutter build apk --config-only"}
+        install = {"run": "cp tool/ci/gradle/ci-repositories.init.gradle ~/.gradle/init.d/"}
+        self.assertTrue(problems(build))
+        self.assertTrue(problems(build, install))
+        self.assertTrue(problems({"run": "./gradlew test"}))
+        self.assertEqual(problems(install, build), [])
+
+
+class Repository(unittest.TestCase):
+    def test_every_workflow_and_action_obeys_the_rules(self):
+        self.assertEqual(checker.check(REPO), [])
+
+    def test_no_files_is_a_failure(self):
+        self.assertTrue(checker.check(REPO / "docs"))
+
+
+if __name__ == "__main__":
+    unittest.main()
