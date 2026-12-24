@@ -385,10 +385,11 @@ jobs:
         if: ${{ github.event_name != 'pull_request' }}
         timeout-minutes: 150
         run: melos run test:web:firefox
-      # The PR-scope Firefox step is advisory, so its report is checked only when
-      # it claims to have passed.
+      # The PR-scope Firefox step is advisory: when it did not pass, this still
+      # says what is wrong with its report, without failing the job.
       - name: "[Verify step] Every expected suite ran and passed"
-        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.firefox_pr.outcome == 'success') }}
+        if: ${{ !cancelled() }}
+        continue-on-error: ${{ github.event_name == 'pull_request' && steps.firefox_pr.outcome != 'success' }}
         run: |
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet 'pyyaml==6.0.2'
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
@@ -403,6 +404,8 @@ jobs:
         uses: ./.github/actions/scrub_artifacts
         with:
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          # The advisory PR step may die before it writes a report.
+          allow-empty: ${{ github.event_name == 'pull_request' }}
           paths: |
             packages/*/build/test-reports
       - name: Upload test reports
@@ -412,7 +415,7 @@ jobs:
           name: test-reports-unit-firefox-${{ matrix.sdk }}
           path: |
             packages/*/build/test-reports
-          if-no-files-found: error
+          if-no-files-found: ${{ github.event_name == 'pull_request' && 'warn' || 'error' }}
 
   # jose_plus per-file Chrome runs, sharded N=4 ways. jose's multi-suite
   # `dart test` completes every suite then never exits on Firefox/Chrome
