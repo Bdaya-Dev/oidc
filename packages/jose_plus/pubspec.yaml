@@ -7,7 +7,7 @@ documentation: https://github.com/Bdaya-Dev/oidc/blob/main/packages/jose_plus/RE
 topics: ["jose", "jwt", "jws", "jwe", "jwk"]
 homepage: https://bdaya-dev.github.io/oidc/
 funding:
-  - https://github.com/sponsors/rbellens
+  - https://github.com/sponsors/Bdaya-Dev
 resolution: workspace
 
 environment:

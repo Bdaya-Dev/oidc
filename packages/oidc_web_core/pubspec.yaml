@@ -4,6 +4,8 @@ version: 1.2.2
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_web_core
 issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
 documentation: https://bdaya-dev.github.io/oidc/oidc_web_core/
+funding:
+  - https://github.com/sponsors/Bdaya-Dev
 topics: ["oidc", "openidconnect", "oauth", "authentication"]
 homepage: https://bdaya-dev.github.io/oidc/
 resolution: workspace
