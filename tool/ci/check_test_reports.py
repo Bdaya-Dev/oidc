@@ -8,31 +8,35 @@ Usage:
 PATTERN is a glob relative to --root (default: the current directory).
 `{package}` in it is replaced by each expected package, a directory under
 packages/ (`oidc_core`, `oidc/example`). --melos-script adds the packages that
-melos script's packageFilters select, read from the root pubspec.yaml (needs
-PyYAML).
+`melos list` returns for that script's packageFilters, read from the root
+pubspec.yaml (needs PyYAML, and melos on PATH).
 
 A report is package:test's JSON reporter output (*.json, as written by
 `--file-reporter json:`) or JUnit XML (*.xml). The check fails when an expected
 package has no report matching a pattern, a report cannot be parsed or has no
 executed test (skipped and hidden tests do not count), or a report records a
-failure, an error or a run that did not finish successfully.
+failure, an error or a run that did not finish successfully. It also fails when
+a package that is not expected has a report matching a `{package}` pattern.
 """
 
 from __future__ import annotations
 
 import argparse
 import collections
-import fnmatch
 import glob
 import json
 import os
 import pathlib
+import re
+import shutil
+import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
 
 Count = collections.namedtuple("Count", "path executed skipped")
 
-SUPPORTED_FILTERS = {"scope", "ignore", "flutter", "dirExists"}
+# packageFilters key -> the `melos list` option that applies it.
+FILTER_OPTIONS = {"scope": "--scope", "ignore": "--ignore", "dirExists": "--dir-exists"}
 
 
 def read_dart_json(text: str) -> tuple[int, int, list[str]]:
@@ -92,6 +96,32 @@ def read_junit(text: str) -> tuple[int, int, list[str]]:
     return executed, skipped, problems
 
 
+def find(root, pattern: str) -> list[str]:
+    """Files matching the glob, relative to root, with forward slashes."""
+    # Not glob's root_dir=: a Mac's /usr/bin/python3 is 3.9.
+    return sorted(
+        os.path.relpath(match, root).replace("\\", "/") for match in
+        glob.glob(os.path.join(glob.escape(str(root)), pattern), recursive=True))
+
+
+def unexpected(root, packages: list[str], pattern: str) -> list[str]:
+    """Problems for reports of packages that the pattern should not have."""
+    if "{package}" not in pattern:
+        return []
+    before, after = pattern.split("{package}", 1)
+    shape = re.compile(re.escape(before) + r"(.+?)/" + re.escape(after.lstrip("/"))
+                       .replace(r"\*", "[^/]*"))
+    problems = []
+    # packages/<name> and one level down, such as packages/oidc/example.
+    for depth in ("*", "*/*"):
+        for path in find(root, pattern.replace("{package}", depth)):
+            match = shape.fullmatch(path)
+            if match and match[1] not in packages:
+                problems.append(f"{match[1]}: has a report but is not an expected "
+                                f"package ({path})")
+    return sorted(set(problems))
+
+
 def check(root, packages: list[str], patterns: list[str]):
     """Returns (problems, counts) for the reports the patterns match."""
     root = pathlib.Path(root)
@@ -100,27 +130,25 @@ def check(root, packages: list[str], patterns: list[str]):
     problems: list[str] = []
     counts: list[Count] = []
     seen: set[str] = set()
+    for pattern in patterns:
+        problems.extend(unexpected(root, packages, pattern))
     for package in packages:
         for pattern in patterns:
             wanted = pattern.replace("{package}", package)
-            # Not glob's root_dir=: a Mac's /usr/bin/python3 is 3.9.
-            matches = sorted(
-                os.path.relpath(match, root) for match in
-                glob.glob(os.path.join(glob.escape(str(root)), wanted), recursive=True))
+            matches = find(root, wanted)
             if not matches:
                 problems.append(f"{package}: no report matches {wanted}")
-            for match in matches:
-                if match in seen:
+            for path in matches:
+                if path in seen:
                     continue
-                seen.add(match)
-                path = match.replace("\\", "/")
+                seen.add(path)
                 reader = {".json": read_dart_json, ".xml": read_junit}.get(
-                    pathlib.Path(match).suffix)
+                    pathlib.Path(path).suffix)
                 if reader is None:
                     problems.append(f"{path}: not a .json or .xml report")
                     continue
                 try:
-                    text = (root / match).read_text(encoding="utf-8")
+                    text = (root / path).read_text(encoding="utf-8")
                 except (OSError, UnicodeDecodeError) as error:
                     problems.append(f"{path}: cannot be read: {error}")
                     continue
@@ -136,46 +164,41 @@ def as_list(value) -> list:
     return value if isinstance(value, list) else [value]
 
 
-def melos_packages(root, script: str) -> list[str]:
-    """The packages/ directories that a melos script's packageFilters select."""
+def run_melos(arguments: list[str], cwd) -> tuple[int, str]:
+    melos = shutil.which("melos")
+    if melos is None:
+        raise ValueError("melos is not on PATH")
+    done = subprocess.run([melos, *arguments], cwd=cwd, stdout=subprocess.PIPE,
+                          encoding="utf-8", timeout=300)
+    return done.returncode, done.stdout
+
+
+def melos_packages(root, script: str, run=run_melos) -> list[str]:
+    """The packages/ directories melos selects for a script's packageFilters."""
     import yaml  # Only this mode needs it.
 
-    root = pathlib.Path(root)
-
-    def load(path):
-        return yaml.safe_load(path.read_text(encoding="utf-8"))
-
-    pubspec = load(root / "pubspec.yaml")
+    root = pathlib.Path(root).resolve()
+    pubspec = yaml.safe_load((root / "pubspec.yaml").read_text(encoding="utf-8"))
     scripts = pubspec["melos"]["scripts"]
     if script not in scripts:
         raise ValueError(f"no melos script '{script}'")
-    filters = scripts[script].get("packageFilters", {})
-    unknown = set(filters) - SUPPORTED_FILTERS
-    if unknown:
-        raise ValueError(f"unsupported packageFilters in '{script}': {sorted(unknown)}")
 
-    selected = []
-    for entry in pubspec["workspace"]:
-        directory = root / entry
-        package = load(directory / "pubspec.yaml")
-        name = package["name"]
+    arguments = ["list", "--json"]
+    for key, value in scripts[script].get("packageFilters", {}).items():
+        if key == "flutter":
+            arguments.append("--flutter" if value else "--no-flutter")
+        elif key in FILTER_OPTIONS:
+            values = value if isinstance(value, list) else [value]
+            arguments.extend(f"{FILTER_OPTIONS[key]}={v}" for v in values)
+        else:
+            raise ValueError(f"unsupported packageFilters in '{script}': {key}")
 
-        def matches(key):
-            return any(fnmatch.fnmatchcase(name, g) for g in as_list(filters[key]))
-
-        if "scope" in filters and not matches("scope"):
-            continue
-        if "ignore" in filters and matches("ignore"):
-            continue
-        if "flutter" in filters:
-            is_flutter = "flutter" in (package.get("dependencies") or {})
-            if is_flutter != filters["flutter"]:
-                continue
-        if "dirExists" in filters and not all(
-                (directory / d).is_dir() for d in as_list(filters["dirExists"])):
-            continue
-        selected.append(entry.removeprefix("packages/"))
-    return sorted(selected)
+    status, output = run(arguments, root)
+    if status != 0:
+        raise ValueError(f"melos {' '.join(arguments)} exited {status}")
+    return sorted(
+        os.path.relpath(package["location"], root / "packages").replace("\\", "/")
+        for package in json.loads(output))
 
 
 def main(argv: list[str]) -> int:
