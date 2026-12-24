@@ -21,6 +21,7 @@ import 'package:oidc_example/app_state.dart' as app_state;
 
 import 'conformance/api.dart';
 import 'conformance/manager.dart';
+import 'e2e_events/recorder.dart';
 import 'helpers.dart';
 
 /// A harness-agnostic "launch the example app (and settle)" hook. Each runner
@@ -347,6 +348,7 @@ String _describeToken(OidcToken token) {
 /// ever received the authorization request.
 Future<void> _recordModuleVerdict({
   required Dio dio,
+  required String planName,
   required String instanceId,
   required List<String> moduleFailures,
   required Logger logger,
@@ -369,7 +371,18 @@ Future<void> _recordModuleVerdict({
     '${pollError == null ? '' : ', last poll error: $pollError'}.',
   );
   final terminal = isTerminalConformanceStatus(status);
-  if (terminal && isAcceptableConformanceResult(result)) {
+  final accepted = terminal && isAcceptableConformanceResult(result);
+  e2eEvents().emit('module_verdict', {
+    'plan': planName,
+    'module': moduleName,
+    'instance_id': instanceId,
+    'status': status,
+    'result': result,
+    'accepted': accepted,
+    'client': authDescription,
+    'poll_error': pollError,
+  });
+  if (accepted) {
     return;
   }
   final suiteLog = describeSuiteLogForFailure(
@@ -513,6 +526,17 @@ Future<void> runManagerSmokeTest(LaunchApp launchApp) async {
   print('Verified that manager is initialized');
 }
 
+/// Skips the current plan with [reason], after recording a `plan_skipped`
+/// event so the CI gate can tell an allowed skip from a plan that never ran.
+void _skipPlan(String planName, String reasonCode, String reason) {
+  e2eEvents().emit('plan_skipped', {
+    'plan': planName,
+    'reason_code': reasonCode,
+    'reason': reason,
+  });
+  markTestSkipped(reason);
+}
+
 /// Full OIDC conformance flow against certification.openid.net.
 /// Runs one OpenID Connect RP certification plan end to end.
 ///
@@ -579,34 +603,40 @@ Future<void> runOidcConformanceTest(
   _testLogger.info('Detected platform: $platform');
 
   if (isThirdPartyInitPlan(planName)) {
-    markTestSkipped(
+    _skipPlan(
+      planName,
+      'third_party_init',
       '$planName needs the RP to host an initiate_login_uri the OP can call '
-      '(OIDC Core §4). This example app hosts no such endpoint on any '
-      'platform, so the module waits for a call that never arrives.',
+          '(OIDC Core §4). This example app hosts no such endpoint on any '
+          'platform, so the module waits for a call that never arrives.',
     );
     return;
   }
 
   if (planNeedsHostedRequestUri(planName)) {
-    markTestSkipped(
+    _skipPlan(
+      planName,
+      'hosted_request_uri',
       '$planName pins request_type=request_uri for every module and the suite '
-      'fetches that URI (FetchRequestUriAndExtractRequestObject, '
-      'AbstractOIDCCClientTest.java:1019). The RP would have to serve a signed '
-      'request object at an https URL reachable from '
-      'certification.openid.net, which a CI runner behind NAT cannot. PAR does '
-      'not substitute: ClientRequestType has no PAR value. Dynamic client '
-      'registration itself IS implemented and covered by the oidc_core suite.',
+          'fetches that URI (FetchRequestUriAndExtractRequestObject, '
+          'AbstractOIDCCClientTest.java:1019). The RP would have to serve a signed '
+          'request object at an https URL reachable from '
+          'certification.openid.net, which a CI runner behind NAT cannot. PAR does '
+          'not substitute: ClientRequestType has no PAR value. Dynamic client '
+          'registration itself IS implemented and covered by the oidc_core suite.',
     );
     return;
   }
 
   if (isBackChannelLogoutPlan(planName)) {
-    markTestSkipped(
+    _skipPlan(
+      planName,
+      'backchannel_logout',
       '$planName needs the OP to POST a logout token directly to the RP, and a '
-      'CI runner listening on loopback is not reachable from '
-      'certification.openid.net. Every module timed out waiting for that POST '
-      'while the plan reported success, because the aggregate counted logins '
-      'only. Unskip once the runner is publicly reachable.',
+          'CI runner listening on loopback is not reachable from '
+          'certification.openid.net. Every module timed out waiting for that POST '
+          'while the plan reported success, because the aggregate counted logins '
+          'only. Unskip once the runner is publicly reachable.',
     );
     return;
   }
@@ -621,18 +651,20 @@ Future<void> runOidcConformanceTest(
     // module sits at status=WAITING forever -- no poll timeout fixes a
     // module waiting on an interaction that structurally never happens on
     // this platform. See [supportsSessionManagement] for why.
-    markTestSkipped(
+    _skipPlan(
+      planName,
+      'session_management_unsupported',
       '$planName needs the RP to host check_session_iframe in a frame it '
-      'controls and read back its postMessage result. RFC 8252 section 8.12 '
-      'requires $platform to run login in an external user-agent (no '
-      'embedded WebView), and OpenID Connect Session Management 1.0 section '
-      "3.2 ties check_session_iframe's answer to the OP session cookie held "
-      'by THAT external user-agent -- a cookie this app has no access to and '
-      'no frame to host against. package:oidc implements session-status '
-      "monitoring for web only; see packages/oidc/README.md's Session "
-      'Management section for native alternatives '
-      '(OidcTokenRefreshFailedEvent, OidcUserInfoFailedEvent, back-channel '
-      'logout, OpenID Connect Native SSO).',
+          'controls and read back its postMessage result. RFC 8252 section 8.12 '
+          'requires $platform to run login in an external user-agent (no '
+          'embedded WebView), and OpenID Connect Session Management 1.0 section '
+          "3.2 ties check_session_iframe's answer to the OP session cookie held "
+          'by THAT external user-agent -- a cookie this app has no access to and '
+          'no frame to host against. package:oidc implements session-status '
+          "monitoring for web only; see packages/oidc/README.md's Session "
+          'Management section for native alternatives '
+          '(OidcTokenRefreshFailedEvent, OidcUserInfoFailedEvent, back-channel '
+          'logout, OpenID Connect Native SSO).',
     );
     return;
   }
@@ -641,14 +673,16 @@ Future<void> runOidcConformanceTest(
       !canGenerateSessionState(getPlatformRedirectUri())) {
     // Not a client defect and not a skipped failure: the suite aborts before it
     // ever issues a redirect, so there is no client behaviour to observe.
-    markTestSkipped(
+    _skipPlan(
+      planName,
+      'session_state_unavailable',
       '$planName runs GenerateSessionState on the AUTHORIZATION request, which '
-      'builds an origin as scheme://host from redirect_uri '
-      '(GenerateSessionState.java:69). $platform redirects to '
-      '${getPlatformRedirectUri()}, a private-use scheme with no authority, so '
-      'getHost() is null and the suite throws before issuing any redirect. '
-      'RFC 8252 section 7.1 requires that shape, so the redirect URI is correct '
-      'and the suite cannot run these modules against it.',
+          'builds an origin as scheme://host from redirect_uri '
+          '(GenerateSessionState.java:69). $platform redirects to '
+          '${getPlatformRedirectUri()}, a private-use scheme with no authority, so '
+          'getHost() is null and the suite throws before issuing any redirect. '
+          'RFC 8252 section 7.1 requires that shape, so the redirect URI is correct '
+          'and the suite cannot run these modules against it.',
     );
     return;
   }
@@ -659,12 +693,14 @@ Future<void> runOidcConformanceTest(
     // so there is no outcome to test. Two distinct reasons share this gate:
     // a custom scheme is not an HTTP endpoint (no browser can POST to it), and
     // a web page script cannot read the request body that delivered it.
-    markTestSkipped(
+    _skipPlan(
+      planName,
+      'form_post_unsupported',
       '$planName delivers the response as a form POST, which $platform cannot '
-      'receive: ${platform.toLowerCase() == 'web' ? 'redirect.html reads '
-                'location.hash/search, and a page script has no access to a '
-                'POST body' : '${getPlatformRedirectUri().scheme}: is not an '
-                'HTTP endpoint, so no browser can POST to it'}.',
+          'receive: ${platform.toLowerCase() == 'web' ? 'redirect.html reads '
+                    'location.hash/search, and a page script has no access to a '
+                    'POST body' : '${getPlatformRedirectUri().scheme}: is not an '
+                    'HTTP endpoint, so no browser can POST to it'}.',
     );
     return;
   }
@@ -731,6 +767,14 @@ Future<void> runOidcConformanceTest(
   _testLogger.info(
     'Test plan created: id=$testPlanId, modules=${testPlanModules.length}.',
   );
+  e2eEvents().emit('plan_start', {
+    'plan': planName,
+    'plan_id': testPlanId,
+    'modules': [
+      for (final m in testPlanModules.whereType<Map<String, dynamic>>())
+        m['testModule'] as String,
+    ],
+  });
 
   final archive = Archive();
 
@@ -791,6 +835,12 @@ Future<void> runOidcConformanceTest(
       );
 
       final testInstanceId = testInstance['id'] as String;
+      e2eEvents().emit('module_start', {
+        'plan': planName,
+        'module': moduleName,
+        'instance_id': testInstanceId,
+        'attempt': attempt,
+      });
       final logger = Logger('oidc.conformance.$moduleName.$testInstanceId');
       final logsToWrite = <String>[];
       final sub = Logger.root.onRecord.listen((record) {
@@ -918,6 +968,12 @@ Future<void> runOidcConformanceTest(
           logger.info('Rejected at discovery, as the module requires: $e');
         }
         issuerMismatchRejected = rejected;
+        e2eEvents().emit('discovery_check', {
+          'plan': planName,
+          'module': moduleName,
+          'instance_id': testInstanceId,
+          'rejected': rejected,
+        });
         print('[e2e] $moduleName -> rejected at discovery: $rejected');
         if (rejected) {
           final verdict = await pollConformanceModuleVerdict(
@@ -926,6 +982,7 @@ Future<void> runOidcConformanceTest(
           );
           await _recordModuleVerdict(
             dio: dio,
+            planName: planName,
             instanceId: testInstanceId,
             moduleFailures: moduleFailures,
             logger: logger,
@@ -961,6 +1018,7 @@ Future<void> runOidcConformanceTest(
         );
         await _recordModuleVerdict(
           dio: dio,
+          planName: planName,
           instanceId: testInstanceId,
           moduleFailures: moduleFailures,
           logger: logger,
@@ -1042,6 +1100,13 @@ Future<void> runOidcConformanceTest(
         loginStopwatch
           ..reset()
           ..start();
+        e2eEvents().emit('login_start', {
+          'plan': planName,
+          'module': moduleName,
+          'instance_id': testInstanceId,
+          'flow': flowName,
+          'response_types': responseTypes,
+        });
         try {
           if (!hasCode) {
             // No code comes back, so there is nothing to exchange. Deprecated in
@@ -1063,6 +1128,26 @@ Future<void> runOidcConformanceTest(
         } finally {
           loginStopwatch.stop();
         }
+      }
+
+      // Pairs every login_start with a login_end, including the key-rotation
+      // module's second login.
+      void emitLoginEnd(OidcUser? result, {bool forcedStall = false}) {
+        e2eEvents().emit('login_end', {
+          'plan': planName,
+          'module': moduleName,
+          'instance_id': testInstanceId,
+          'outcome': forcedStall
+              ? 'forced_stall'
+              : result != null
+              ? 'ok'
+              : loginException != null
+              ? 'threw'
+              : 'null_user',
+          'duration_ms': loginStopwatch.elapsed.inMilliseconds,
+          ...describeError(forcedStall ? null : loginException),
+          'browser_events': List<String>.of(browserTimeline),
+        });
       }
 
       // CONFORMANCE_FORCE_STALL_MODULE (test-only, off by default): the first
@@ -1087,6 +1172,7 @@ Future<void> runOidcConformanceTest(
       } else {
         authResult = await attemptLogin();
       }
+      emitLoginEnd(authResult, forcedStall: forceStall);
       if (authResult == null && attempt <= maxModuleReruns) {
         // Did the browser reach the suite at all? Only the suite's own log can
         // say, and only a "no" from it lets this instance be discarded (see
@@ -1124,6 +1210,12 @@ Future<void> runOidcConformanceTest(
           );
           // A rerun must be visible on the run itself, not only in its log.
           conformanceRerunCount++;
+          e2eEvents().emit('module_rerun', {
+            'plan': planName,
+            'module': moduleName,
+            'instance_id': testInstanceId,
+            'reason': rerunNote,
+          });
           print(
             conformanceRerunAnnotation(
               moduleName: moduleName,
@@ -1164,6 +1256,7 @@ Future<void> runOidcConformanceTest(
             'the key rotation and re-verification...',
           );
           final secondAuthResult = await attemptLogin();
+          emitLoginEnd(secondAuthResult);
           logger.info(
             secondAuthResult == null
                 ? 'Second login for $moduleName did not complete; the suite '
@@ -1239,45 +1332,38 @@ Future<void> runOidcConformanceTest(
             }
             successfulLogouts++;
             logger.info('Logout completed.');
+            e2eEvents().emit('logout_end', {
+              'plan': planName,
+              'module': moduleName,
+              'instance_id': testInstanceId,
+              'outcome':
+                  expected == LogoutStateOutcome.timeout ||
+                      expected == LogoutStateOutcome.stateMismatch
+                  ? 'unexpected'
+                  : 'ok',
+              'expected': expected.name,
+            });
           } catch (e, stackTrace) {
-            switch (expected) {
-              case LogoutStateOutcome.timeout:
-                if (e is OidcFlowTimeoutException) {
-                  print(
-                    '[e2e] $moduleName logout ended with '
-                    'OidcFlowTimeoutException, as expected for a response '
-                    'whose state is missing or foreign',
-                  );
-                } else {
-                  moduleFailures.add(
-                    '$moduleName: expected OidcFlowTimeoutException, got $e',
-                  );
-                }
-              case LogoutStateOutcome.stateMismatch:
-                if (e is OidcException &&
-                    e is! OidcFlowTimeoutException &&
-                    e.message.contains('correct state value')) {
-                  print(
-                    '[e2e] $moduleName logout failed at once with the state '
-                    'mismatch, as expected for a foreign state: ${e.message}',
-                  );
-                } else {
-                  moduleFailures.add(
-                    '$moduleName: expected the state-mismatch OidcException, '
-                    'got $e',
-                  );
-                }
-              case LogoutStateOutcome.returnsAtOnce:
-                moduleFailures.add(
-                  '$moduleName: expected logout to return at once, got $e',
-                );
-              case LogoutStateOutcome.unconstrained:
-                break;
+            // One classification feeds both the failure list and the event.
+            final verdict = classifyLogoutFailure(moduleName, expected, e);
+            if (verdict.note case final note?) {
+              print('[e2e] $note');
+            }
+            if (verdict.failure case final failure?) {
+              moduleFailures.add(failure);
             }
             // Some logout modules deliberately break the end-session response;
             // record it rather than failing the whole plan here, matching how the
             // login step treats its own negative modules.
             logger.severe('Logout threw for $moduleName', e, stackTrace);
+            e2eEvents().emit('logout_end', {
+              'plan': planName,
+              'module': moduleName,
+              'instance_id': testInstanceId,
+              'outcome': verdict.outcome,
+              'expected': expected.name,
+              ...describeError(e),
+            });
           }
         }
       }
@@ -1354,6 +1440,7 @@ Future<void> runOidcConformanceTest(
       );
       await _recordModuleVerdict(
         dio: dio,
+        planName: planName,
         instanceId: testInstanceId,
         moduleFailures: moduleFailures,
         logger: logger,
@@ -1395,6 +1482,17 @@ Future<void> runOidcConformanceTest(
       break;
     }
   }
+
+  // Written before the plan's assertions, so a plan that fails one still has
+  // its plan_end; a missing plan_end means the module loop itself stopped.
+  e2eEvents().emit('plan_end', {
+    'plan': planName,
+    'plan_id': testPlanId,
+    'module_count': testPlanModules.length,
+    'successful_logins': successfulLogins,
+    'successful_logouts': successfulLogouts,
+    'rejected_modules': moduleFailures.length,
+  });
 
   expect(
     issuerMismatchRejected,

@@ -156,6 +156,15 @@ jobs:
           PY
           echo "CONFORMANCE_BROWSER=devtools:$endpoint" >> "$GITHUB_ENV"
 
+      # The harness writes its structured events (integration_test/e2e_events/)
+      # to Directory.systemTemp, which for the sandboxed app is its container's
+      # tmp. The self-hosted Mac keeps that container between runs, so the
+      # directory is emptied first and only this run's files are collected.
+      - name: Clear E2E events from earlier runs
+        run: |
+          set -euo pipefail
+          rm -rf "$HOME/Library/Containers/com.example.myplugin.example/Data/tmp/oidc_e2e"
+
       - name: Integration Tests
         run: |
           # tool/run_tallied.sh fails the step unless each file's run provably
@@ -263,6 +272,36 @@ jobs:
             fi
           fi
 
+      - name: Collect E2E events
+        if: always()
+        run: |
+          set -euo pipefail
+          src="$HOME/Library/Containers/com.example.myplugin.example/Data/tmp/oidc_e2e"
+          mkdir -p e2e-events
+          if [ -d "$src" ]; then
+            find "$src" -maxdepth 1 -name '*.jsonl' -exec cp {} e2e-events/ \;
+          else
+            echo "no event directory at $src"
+          fi
+          ls -l e2e-events
+      - name: "[Security] Scrub secrets before: Upload E2E events"
+        id: scrub_events_macos
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          # An empty e2e-events directory is a valid result (a run that wrote
+          # no events); the upload below only warns then.
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/e2e-events
+      - name: Upload E2E events
+        if: always() && steps.scrub_events_macos.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-events-macos
+          path: packages/oidc/example/e2e-events
+          if-no-files-found: warn
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_7
         uses: ./.github/actions/scrub_artifacts
