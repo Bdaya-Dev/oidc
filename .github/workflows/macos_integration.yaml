@@ -91,7 +91,7 @@ jobs:
           # differ from the reviewed copy in tool/ci/self_hosted_mac/.
           for hook in lib.sh job-started.sh job-completed.sh; do
             if ! cmp -s "$HOME/actions-runners/hooks/$hook" "$GITHUB_WORKSPACE/tool/ci/self_hosted_mac/$hook"; then
-              echo "::warning::runner hook $hook on this Mac differs from tool/ci/self_hosted_mac/$hook"
+              echo "::warning::runner hook $hook on this Mac differs from the reviewed copy in the repo"
             fi
           done
           # The app under test is a GUI app: it needs the runner in the
