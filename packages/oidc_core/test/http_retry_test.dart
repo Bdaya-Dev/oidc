@@ -248,6 +248,21 @@ class _OpClient extends http.BaseClient {
   }
 }
 
+/// Sends through [inner] and counts how often it is closed.
+class _ClosingClient extends http.BaseClient {
+  _ClosingClient(this.inner, this.onClose);
+
+  final http.Client inner;
+  final void Function() onClose;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) =>
+      inner.send(request);
+
+  @override
+  void close() => onClose();
+}
+
 http.ClientException _connectFailure([String m = 'Connection refused']) =>
     http.ClientException(m, _discoveryUri);
 
@@ -375,6 +390,49 @@ void main() {
       expect(s.initialDelay, const Duration(milliseconds: 500));
       expect(s.maxDelay, const Duration(seconds: 5));
       expect(s.jitter, isTrue);
+    });
+
+    test('settings that cannot work are rejected when they are built', () {
+      // Runtime values, so the asserts run here and not at compile time.
+      var attempts = 0;
+      var zero = Duration.zero;
+      var negative = const Duration(milliseconds: -1);
+      expect(
+        () => OidcHttpRetrySettings(maxAttempts: attempts),
+        throwsA(isA<AssertionError>()),
+      );
+      expect(
+        () => OidcHttpRetrySettings(maxDelay: zero),
+        throwsA(isA<AssertionError>()),
+      );
+      expect(
+        () => OidcHttpRetrySettings(initialDelay: negative),
+        throwsA(isA<AssertionError>()),
+      );
+      attempts = 1;
+      zero = const Duration(milliseconds: 1);
+      negative = Duration.zero;
+      expect(OidcHttpRetrySettings(maxAttempts: attempts).maxAttempts, 1);
+      expect(OidcHttpRetrySettings(maxDelay: zero).maxDelay, zero);
+      expect(
+        OidcHttpRetrySettings(initialDelay: negative).initialDelay,
+        Duration.zero,
+      );
+    });
+
+    test('delayAfter stays at maxDelay for any attempt number', () {
+      const s = OidcHttpRetrySettings(
+        initialDelay: Duration(seconds: 1),
+        maxDelay: Duration(days: 30),
+      );
+      for (final attempt in [1, 10, 40, 63, 64, 1000, 1 << 40]) {
+        expect(
+          s.delayAfter(attempt),
+          lessThanOrEqualTo(const Duration(days: 30)),
+          reason: 'attempt $attempt',
+        );
+      }
+      expect(s.delayAfter(1 << 40), const Duration(days: 30));
     });
 
     test('the delay doubles per attempt and stops at maxDelay', () {
@@ -535,6 +593,130 @@ void main() {
       throwsA(same(errors.last)),
     );
     expect(op.count('/jwks'), 3);
+  });
+
+  group('limits and lifecycle', () {
+    _fakeTest('a delay of hours, with jitter, still retries', (_) async {
+      // Random.nextInt only takes bounds up to 2^32, which is about 71 minutes
+      // in microseconds; a jittered wait of hours must not trip over it.
+      final op = _OpClient({
+        '/jwks': [_Throw(_connectFailure())],
+      });
+      final res = await _retry(
+        op,
+        maxAttempts: 2,
+        initialDelay: const Duration(hours: 3),
+        maxDelay: const Duration(hours: 3),
+        jitter: true,
+      ).safeGets.get(Uri.parse('$_issuer/jwks'));
+      expect(res.statusCode, 200);
+      expect(op.count('/jwks'), 2);
+    });
+
+    test('a very large attempt count never throws a RangeError', () {
+      fakeAsync((async) {
+        final failure = _connectFailure();
+        final op = _OpClient({
+          '/jwks': [for (var i = 0; i < 64; i++) _Throw(failure)],
+        });
+        Object? error;
+        unawaited(
+          _retry(
+                op,
+                maxAttempts: 64,
+                initialDelay: const Duration(seconds: 1),
+                maxDelay: const Duration(days: 30),
+                jitter: true,
+              ).safeGets
+              .get(Uri.parse('$_issuer/jwks'))
+              .then<void>((_) {}, onError: (Object e) => error = e),
+        );
+        async.elapse(const Duration(days: 30 * 64));
+        expect(error, same(failure));
+        expect(op.count('/jwks'), 64);
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+
+    _fakeTest('an abortable GET is sent once', (_) async {
+      final failure = _connectFailure();
+      final op = _OpClient({
+        '/jwks': [_Throw(failure)],
+      });
+      await expectLater(
+        _retry(
+          op,
+        ).safeGets.send(
+          http.AbortableRequest('GET', Uri.parse('$_issuer/jwks')),
+        ),
+        throwsA(same(failure)),
+      );
+      expect(op.count('/jwks'), 1);
+    });
+
+    _fakeTest(
+      'with no inner client, each attempt uses its own client and closes it',
+      (_) async {
+        final op = _OpClient({
+          '/jwks': [_Throw(_connectFailure())],
+        });
+        var created = 0;
+        var closed = 0;
+        final res = await http.runWithClient(
+          () => OidcRetryHttpClient(
+            retry: const OidcHttpRetrySettings(jitter: false),
+          ).safeGets.get(Uri.parse('$_issuer/jwks')),
+          () {
+            created++;
+            return _ClosingClient(op, () => closed++);
+          },
+        );
+        expect(res.statusCode, 200);
+        expect(created, 2);
+        expect(closed, 2);
+      },
+    );
+
+    test('close() ends a backoff wait with the last error and sends nothing '
+        'more', () {
+      fakeAsync((async) {
+        final failure = _connectFailure();
+        final op = _OpClient({
+          '/jwks': [for (var i = 0; i < 5; i++) _Throw(failure)],
+        });
+        final client = _retry(
+          op,
+          maxAttempts: 5,
+          initialDelay: const Duration(seconds: 1),
+        );
+        Object? error;
+        unawaited(
+          client.safeGets
+              .get(Uri.parse('$_issuer/jwks'))
+              .then<void>((_) {}, onError: (Object e) => error = e),
+        );
+        async.flushMicrotasks();
+        expect(op.count('/jwks'), 1);
+        client.close();
+        async.flushMicrotasks();
+        // The wait ended at once, without its timer firing.
+        expect(error, same(failure));
+        expect(async.pendingTimers, isEmpty);
+        async.elapse(const Duration(minutes: 1));
+        expect(op.count('/jwks'), 1);
+
+        // After close(), a GET is still sent, but only once.
+        Object? later;
+        unawaited(
+          client.safeGets
+              .get(Uri.parse('$_issuer/jwks'))
+              .then<void>((_) {}, onError: (Object e) => later = e),
+        );
+        async.elapse(const Duration(minutes: 1));
+        expect(later, same(failure));
+        expect(op.count('/jwks'), 2);
+      });
+    });
   });
 
   test('safeGetsOf leaves other clients and null as they are', () {
@@ -876,6 +1058,54 @@ void main() {
         expect(server.connections, 2);
       },
     );
+
+    test('dispose() during a backoff wait: no request after it, init() fails '
+        'with the original cause, and no timer is left', () {
+      fakeAsync((async) {
+        final failure = _connectFailure();
+        final op = _OpClient({
+          _discoveryUri.path: [for (var i = 0; i < 5; i++) _Throw(failure)],
+        });
+        final manager = lazy(
+          op,
+          _settings(
+            httpRetry: const OidcHttpRetrySettings(
+              maxAttempts: 5,
+              initialDelay: Duration(seconds: 1),
+              jitter: false,
+            ),
+          ),
+        );
+        Object? error;
+        var done = false;
+        unawaited(
+          manager.init().then<void>(
+            (_) => done = true,
+            onError: (Object e) {
+              error = e;
+              done = true;
+            },
+          ),
+        );
+        async.flushMicrotasks();
+        expect(op.count(_discoveryUri.path), 1);
+        unawaited(manager.dispose());
+        async
+          ..flushMicrotasks()
+          ..elapse(const Duration(minutes: 1));
+        expect(op.count(_discoveryUri.path), 1);
+        expect(done, isTrue);
+        expect(
+          error,
+          isA<OidcException>().having(
+            (e) => e.internalException,
+            'cause',
+            same(failure),
+          ),
+        );
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
 
     _M signedIn(_OpClient op, OidcUserManagerSettings settings) => _M(
       discoveryDocument: OidcProviderMetadata.fromJson(_opJson()),
