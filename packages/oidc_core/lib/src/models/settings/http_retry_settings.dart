@@ -48,9 +48,11 @@ import 'package:oidc_core/oidc_core.dart';
 /// callers see the same error type as without a retry.
 ///
 /// A stalled request only fails when something ends it, so set
-/// [OidcUserManagerSettings.httpTimeout] together with this setting. Without a
-/// timeout, only connection failures are retried. The worst case for one
-/// fetch is `maxAttempts * httpTimeout` plus the delays between attempts.
+/// [OidcUserManagerSettings.httpTimeout] together with this setting. Without
+/// it, each JWKS request still ends after 10 seconds, but a stalled discovery
+/// request is never retried; only its connection failures are. The worst case
+/// for one fetch is `maxAttempts * httpTimeout` plus the delays between
+/// attempts.
 class OidcHttpRetrySettings {
   /// Creates retry settings. The defaults send a failed request once more,
   /// after a wait of 250 to 500 ms.

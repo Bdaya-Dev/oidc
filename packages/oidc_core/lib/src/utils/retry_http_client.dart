@@ -16,8 +16,9 @@ final _logger = Logger('Oidc.RetryHttpClient');
 ///
 /// [send] sends each request once through [inner], exactly as the manager
 /// would without a retry. Only requests sent through [safeGets] are retried.
-/// The manager sends its discovery and JWKS fetches that way (see
-/// [safeGetsOf]), so they are the only requests that are retried.
+/// The manager sends its discovery fetch that way (see [safeGetsOf]) and its
+/// JWKS fetches through [safeGetsThrough], so they are the only requests that
+/// are retried.
 ///
 /// With no [inner] client, each attempt gets its own `http.Client`, closed
 /// when the attempt ends, so a retry opens a new connection. The app's client
@@ -50,7 +51,7 @@ class OidcRetryHttpClient extends http.BaseClient {
   /// Returns the retrying view of [client] when it is an
   /// [OidcRetryHttpClient], and [client] itself otherwise.
   ///
-  /// Call this where a discovery or JWKS fetch picks its client. Any other
+  /// Call this where the discovery fetch picks its client. Any other
   /// client, or `null`, is returned as it is, so callers that never set
   /// [OidcUserManagerSettings.httpRetry] see no change.
   static http.Client? safeGetsOf(http.Client? client) =>
@@ -59,6 +60,11 @@ class OidcRetryHttpClient extends http.BaseClient {
   /// A view of this client that retries `GET` requests on a timeout or a
   /// connection failure. Any other method is sent once.
   late final http.Client safeGets = _OidcSafeGetRetryClient(this);
+
+  /// The same retrying view as [safeGets], with every attempt sent through
+  /// [attempts] instead of [inner].
+  http.Client safeGetsThrough(http.Client attempts) =>
+      _OidcSafeGetRetryClient(this, attempts);
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) =>
@@ -154,9 +160,15 @@ class OidcRetryHttpClient extends http.BaseClient {
 }
 
 class _OidcSafeGetRetryClient extends http.BaseClient {
-  _OidcSafeGetRetryClient(this._parent);
+  _OidcSafeGetRetryClient(this._parent, [this._attempts]);
 
   final OidcRetryHttpClient _parent;
+
+  /// The client each attempt goes through, or `null` for the parent's own.
+  final http.Client? _attempts;
+
+  Future<http.StreamedResponse> _sendOnce(http.BaseRequest request) =>
+      _attempts?.send(request) ?? _parent._sendOnce(request);
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
@@ -167,7 +179,7 @@ class _OidcSafeGetRetryClient extends http.BaseClient {
     if (request.method != 'GET' ||
         request is! http.Request ||
         request is http.Abortable) {
-      return _parent._sendOnce(request);
+      return _sendOnce(request);
     }
     final maxAttempts = max(1, _parent.retry.maxAttempts);
     final method = request.method;
@@ -194,7 +206,7 @@ class _OidcSafeGetRetryClient extends http.BaseClient {
 
     for (var attempt = 1; ; attempt++) {
       try {
-        return await _parent._sendOnce(copy());
+        return await _sendOnce(copy());
       } on Object catch (e, st) {
         if (attempt >= maxAttempts ||
             _parent._closed ||

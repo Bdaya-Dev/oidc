@@ -4,7 +4,7 @@ import 'package:jose_plus/jose.dart';
 import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
 
-import '../utils/retry_http_client.dart';
+import '../utils/jwks_http_client.dart';
 
 /// Minimum time between forced cache-busting JWKS refetches triggered by an
 /// id_token verification failure, per issuer. Prevents a forged/garbage `kid`
@@ -116,9 +116,10 @@ class OidcUser {
     http.Client? httpClient,
   ) async {
     JsonWebToken webToken;
-    // JWKS GETs are safe to send again; with the manager's retry client this
-    // is its retrying view.
-    final jwksClient = OidcRetryHttpClient.safeGetsOf(httpClient);
+    // Bounds each JWKS request and, with the manager's retry client, sends it
+    // again when it fails before a response. The loaders that use it pass
+    // `timeout: null`.
+    final jwksClient = oidcJwksHttpClient(httpClient);
 
     if (keystore == null) {
       webToken = JsonWebToken.unverified(idToken);
@@ -148,18 +149,25 @@ class OidcUser {
                     // bypasses BOTH this call's own cache AND the long-lived
                     // process-wide default loader's TTL cache (which can
                     // otherwise mask a just-rotated key for its full TTL).
-                    ? OidcForceFreshJwksLoader(httpClient: jwksClient)
+                    ? OidcForceFreshJwksLoader(
+                        httpClient: jwksClient,
+                        timeout: null,
+                      )
                     // First attempt: preserve existing behavior (the
                     // process-wide default loader) unless a caller supplied
                     // an explicit httpClient (e.g. for testing).
-                    : (jwksClient == null
+                    : (httpClient == null
                           ? null
-                          : DefaultJsonWebKeySetLoader(httpClient: jwksClient)))
+                          : DefaultJsonWebKeySetLoader(
+                              httpClient: jwksClient,
+                              timeout: null,
+                            )))
               : OidcJwksStoreLoader(
                   store: cacheStore,
                   staleCacheMaxAge: jwksCacheMaxAge,
                   forceFresh: forceFreshJwks,
                   httpClient: jwksClient,
+                  timeout: null,
                 ),
         );
       }
