@@ -12,14 +12,19 @@ on:
     tags:
       - "v*.*.*"
   pull_request:
-    # `labeled` so that adding ci:self-hosted-mac (see darwin-coordinator)
-    # starts a run on the Mac without a new push.
+    # `labeled` so that adding ci:self-hosted-mac (see the `ios` job) starts
+    # a run on the Mac without a new push.
     types: [opened, synchronize, reopened, labeled]
     branches:
       - main
   # The merge queue's checks: a queue that requires ci-gate waits for this
-  # event's run, not the PR's.
+  # event's run, not the PR's. It always runs every job (see `changes`).
   merge_group:
+  # Nightly full run. The toolchain floats (Flutter stable and beta with no
+  # pinned version, the hosted Xcode image, the hosted conformance suite), so
+  # without it drift would surface on whichever PR happens to be next.
+  schedule:
+    - cron: "23 3 * * *"
   workflow_dispatch:
     inputs:
       ios_heavy_diagnostics:
@@ -36,8 +41,10 @@ on:
 permissions:
   contents: read
 
+# The nightly run gets a group of its own, so it and a push to main never
+# cancel each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -103,8 +110,22 @@ jobs:
   #         test job runs only when it is 'true'.
   #   e2e:  something beyond docs changed: a path other than *.md and docs/,
   #         or a .dart file whose tokens differ with comments left out
-  #         (tool/ci/e2e_changed.sh). The E2E jobs (android, darwin-
-  #         coordinator, ios, macos, linux, web, windows) also need it.
+  #         (tool/ci/e2e_changed.sh).
+  #   android, apple, linux, windows, web: the E2E job groups
+  #         (tool/ci/job_select.py; apple is ios, macos and
+  #         darwin-coordinator). A pull request runs a group when e2e is
+  #         'true' and one of its changed paths can affect that group. Paths
+  #         no rule recognises run every group.
+  #   selection: JSON for the ci-gate escape log (mode, range, and what PR
+  #         selection would have run for this range).
+  # Which runs select:
+  #   pull_request (opened, synchronize, reopened): by changed path.
+  #   push to main: no E2E group when a merge_group run of this workflow
+  #         already passed for this exact commit with every job run (the
+  #         queue lands the commit it tested); everything otherwise,
+  #         including when the API call fails.
+  #   merge_group, schedule, workflow_dispatch, tags, and any other
+  #         pull_request activity (a `labeled` event): everything.
   # Analyze, format and the unit tests still run on comment-only changes.
   # A new output goes in `outputs:` below and in tool/ci/ci_gate_policy.json,
   # which tells ci-gate which jobs may skip when it is 'false'; ci-gate
@@ -112,26 +133,39 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # actions: read for the merge_group run lookup on pushes to main.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       code: ${{ steps.decide.outputs.code }}
       e2e: ${{ steps.decide.outputs.e2e }}
+      android: ${{ steps.decide.outputs.android }}
+      apple: ${{ steps.decide.outputs.apple }}
+      linux: ${{ steps.decide.outputs.linux }}
+      windows: ${{ steps.decide.outputs.windows }}
+      web: ${{ steps.decide.outputs.web }}
+      selection: ${{ steps.decide.outputs.selection }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
         with:
           # Full history for the merge base. No blobs up front: the name-only
-          # diffs compare trees, and the few .dart blobs the token comparison
-          # reads are fetched on demand.
+          # diffs compare trees, and the blobs the token comparison and the
+          # job selection read (a few .dart files, the pubspecs, tests.yaml)
+          # are fetched on demand.
           fetch-depth: 0
           filter: blob:none
       # A pull request compares its merge base with its head (what the PR
       # changes), a merge group its base with its head (what the group adds
       # to main), a branch push before with after. Anything else leaves the
-      # range empty, which both scripts answer with 'true'. That covers tags,
-      # workflow_dispatch, and pull_request activity other than opened,
-      # synchronize and reopened (a `labeled` event, for example): those
-      # always run everything, so a label never produces a fresh green
-      # ci-gate from a narrower answer.
+      # range empty, which every script answers with 'true'. That covers tags,
+      # schedule, workflow_dispatch, and pull_request activity other than
+      # opened, synchronize and reopened (a `labeled` event, for example):
+      # those always run everything, so a label never produces a fresh green
+      # ci-gate from a narrower answer. A merge group or a push to main also
+      # runs everything (see the job comment); their range only feeds the
+      # escape log.
       - name: Pick the commits to compare
         id: range
         env:
@@ -205,38 +239,65 @@ jobs:
             e2e=$(tool/ci/e2e_changed.sh tokens "$BASE" "$HEAD")
           fi
           echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
-      # A job whose output is anything but 'true' skips, so refuse any answer
-      # that is not exactly 'true' or 'false', and an e2e answer that would
-      # run the E2E jobs without the code jobs they build on.
+      # The per-path classification, written to a file for `Decide`. It
+      # answers every group 'true' on any doubt; if the script itself fails,
+      # `Decide` gets no selection and runs everything.
+      - name: Select E2E job groups
+        if: steps.range.outputs.base != '' && steps.range.outputs.head != ''
+        env:
+          BASE: ${{ steps.range.outputs.base }}
+          HEAD: ${{ steps.range.outputs.head }}
+        run: |
+          if ! python3 tool/ci/job_select.py select "$BASE" "$HEAD" > "$RUNNER_TEMP/select.json"; then
+            echo "::warning::job_select.py select failed; running every E2E job"
+            rm -f "$RUNNER_TEMP/select.json"
+          fi
+      - name: Ask whether the merge queue already tested this commit
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          if ! python3 tool/ci/job_select.py queue-tested "$SHA" > "$RUNNER_TEMP/queue.json"; then
+            echo "::warning::job_select.py queue-tested failed; running every E2E job"
+            rm -f "$RUNNER_TEMP/queue.json"
+          fi
+          if [ -f "$RUNNER_TEMP/queue.json" ]; then
+            cat "$RUNNER_TEMP/queue.json"
+          fi
+      # A job whose output is anything but 'true' skips, so job_select.py
+      # refuses any code/e2e answer that is not exactly 'true' or 'false', and
+      # an e2e answer that would run the E2E jobs without the code jobs they
+      # build on.
       - name: Decide
         id: decide
         env:
           CODE: ${{ steps.paths.outputs.code }}
           E2E_PATHS: ${{ steps.paths.outputs.e2e }}
           E2E_TOKENS: ${{ steps.tokens.outputs.e2e }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          REF: ${{ github.ref }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
-          code=$CODE
-          e2e=$E2E_PATHS
-          if [ "$e2e" = dart ]; then
-            e2e=$E2E_TOKENS
+          E2E=$E2E_PATHS
+          if [ "$E2E" = dart ]; then
+            E2E=$E2E_TOKENS
           fi
-          for answer in "code=$code" "e2e=$e2e"; do
-            case "$answer" in
-              *=true | *=false) ;;
-              *) echo "::error::changes answered '$answer'"; exit 1 ;;
-            esac
-          done
-          if [ "$code" = false ] && [ "$e2e" = true ]; then
-            echo "::error::e2e=true with code=false"
+          SELECT=""
+          if [ -f "$RUNNER_TEMP/select.json" ]; then
+            SELECT=$(cat "$RUNNER_TEMP/select.json")
+          fi
+          QUEUE=""
+          if [ -f "$RUNNER_TEMP/queue.json" ]; then
+            QUEUE=$(cat "$RUNNER_TEMP/queue.json")
+          fi
+          export E2E SELECT QUEUE
+          if ! answers=$(python3 tool/ci/job_select.py decide); then
+            echo "$answers"
             exit 1
           fi
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
-          {
-            echo "Test jobs run: $code"
-            echo
-            echo "E2E jobs run: $e2e"
-          } >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$answers" >> "$GITHUB_OUTPUT"
 
   # VM tests (both channels), split into three serial legs per SDK (see the
   # matrix below), plus format + analyze (stable, on the cli-jose leg) and VM
@@ -1063,7 +1124,7 @@ jobs:
   # integration tests
   android:
     needs: changes
-    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    if: ${{ needs.changes.outputs.android == 'true' }}
     runs-on: ubuntu-latest
     env:
       # The Android Emulator revision this job installs and caches (see "Restore
@@ -1991,41 +2052,23 @@ jobs:
 
   darwin-coordinator:
     needs: changes
-    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    if: ${{ needs.changes.outputs.apple == 'true' }}
     # #503: unit tests for the pure-Foundation iOS flow coordinator (settle gate,
     # queue, flow timeout, multi-manager semantics). Short and unsharded. The plugin
     # package itself cannot be `swift test`ed (its FlutterFramework dependency is
     # generated by the flutter tool), so tool/sync.sh copies the coordinator
     # source into a test-only package.
     #
-    # Hosted by default. The self-hosted Mac (runner label bdaya-mac) is
-    # opt-in: only a same-repo PR carrying the `ci:self-hosted-mac` label runs
-    # there. Labels need triage access, so a maintainer opts a PR in. Pushes,
-    # workflow_dispatch and every other PR use the hosted image. Fork PRs
-    # never reach the Mac: their head repo differs. Dependabot's PRs come from
-    # branches of this repo, so they are excluded by author: they would run new
-    # dependency code (actions, pub build hooks, podspecs) as the Mac owner's
-    # user. The same guard is on `ios` and `macos`. Never switch this workflow
-    # to pull_request_target, which would hand fork code the self-hosted
-    # runner. After adding the label, push or re-add the label rather than
-    # using "Re-run": a re-run reuses the original event, whose label list
-    # predates the label. The runner runs one job at a time; its job-completed
-    # hook deletes the workspace, CI DerivedData and CI simulators, and its
-    # job-started hook refuses to run below 19 GB free (a job uses up to about
-    # 4 GB while it runs, and the machine keeps at least 15 GB).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && fromJSON('["self-hosted","macOS","ARM64","bdaya-mac"]') || 'macos-26' }}
+    # Runs on Linux: the coordinator and its tests import only Foundation and
+    # XCTest (no UIKit, AuthenticationServices or other Darwin-only API), so a
+    # macOS runner adds nothing and would take a slot from the scarce macOS
+    # pool. The macOS platform in Package.swift is ignored there.
+    runs-on: ubuntu-latest
+    container: swift:6.0
     timeout-minutes: 10
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
-      - name: Select Xcode 26.6
-        # Hosted image only; the self-hosted Mac uses its default Xcode and
-        # has no passwordless sudo.
-        run: |
-          if [ "$RUNNER_ENVIRONMENT" != "self-hosted" ] && [ -d /Applications/Xcode_26.6.app ]; then
-            sudo xcode-select -s /Applications/Xcode_26.6.app
-          fi
-          xcodebuild -version
       - name: Swift tests
         run: |
           packages/oidc_darwin/darwin/coordinator_tests/tool/sync.sh
@@ -2033,7 +2076,7 @@ jobs:
 
   ios:
     needs: changes
-    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    if: ${{ needs.changes.outputs.apple == 'true' }}
     # Gating iOS environment: macos-26 image, Xcode 26.6 (selected explicitly
     # in the step below), iOS 26 simulator. Previously pinned to macos-15
     # (Xcode 16.4) because XCUITest's app relaunch between patrolTests failed
@@ -2063,15 +2106,15 @@ jobs:
     # (shared across standard AND larger runners -- see
     # https://docs.github.com/en/actions/reference/limits, "Usage limits"),
     # separately from and far below the general concurrent-job limit (20-60).
-    # This job, `macos` and `darwin-coordinator` are the macOS-pool
-    # consumers in this workflow. A first attempt sharded both 4 ways each
+    # This job and `macos` are the macOS-pool consumers in this workflow
+    # (darwin-coordinator runs on Linux). A first attempt sharded both 4 ways each
     # (8 concurrent macOS-pool requests against a cap of 5): run 37398194429
     # measured iOS shards starting at 01:15:08/01:18:23/01:29:43/01:39:46 and
     # finishing at 01:57:49 -- 42 minutes end-to-end, WORSE than the ~29min
     # unsharded baseline, because 3 of the 4 shards queued behind the cap
     # instead of running in parallel. At 2 shards here + macos' now-single job
-    # (see that job's comment -- it reverted to unsharded) + darwin-coordinator,
-    # this workflow's own macOS-pool demand is 4, under 5.
+    # (see that job's comment -- it reverted to unsharded), this workflow's
+    # own macOS-pool demand is 3, under 5.
     #
     # `needs: [... ios ...]` on upload-coverage already waits for every
     # matrix leg and skips if any fails/cancels -- no separate aggregator job
@@ -2108,9 +2151,23 @@ jobs:
     # ios_force_stall_module, empty by default) forces one such stall to
     # prove the path end to end.
     #
-    # Hosted unless the PR opts in to the self-hosted Mac (see
-    # darwin-coordinator). With one runner instance the two shards run one
-    # after the other there.
+    # Hosted by default. The self-hosted Mac (runner label bdaya-mac) is
+    # opt-in: only a same-repo PR carrying the `ci:self-hosted-mac` label runs
+    # there. Labels need triage access, so a maintainer opts a PR in. Pushes,
+    # workflow_dispatch and every other PR use the hosted image. Fork PRs
+    # never reach the Mac: their head repo differs. Dependabot's PRs come from
+    # branches of this repo, so they are excluded by author: they would run new
+    # dependency code (actions, pub build hooks, podspecs) as the Mac owner's
+    # user. The same guard is on `ios` and `macos`. Never switch this workflow
+    # to pull_request_target, which would hand fork code the self-hosted
+    # runner. After adding the label, push or re-add the label rather than
+    # using "Re-run": a re-run reuses the original event, whose label list
+    # predates the label. The runner runs one job at a time; its job-completed
+    # hook deletes the workspace, CI DerivedData and CI simulators, and its
+    # job-started hook refuses to run below 19 GB free (a job uses up to about
+    # 4 GB while it runs, and the machine keeps at least 15 GB).
+    # With one runner instance the two iOS shards run one after the other
+    # there.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && fromJSON('["self-hosted","macOS","ARM64","bdaya-mac"]') || 'macos-26' }}
     timeout-minutes: 60
     env:
@@ -2424,7 +2481,7 @@ jobs:
 
   web:
     needs: changes
-    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    if: ${{ needs.changes.outputs.web == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -2700,8 +2757,8 @@ jobs:
           if-no-files-found: warn
 
   macos:
-    # The hosted image unless the PR opts in to the self-hosted Mac (see
-    # darwin-coordinator). macos_integration.yaml picks the sign-in browser
+    # The hosted image unless the PR opts in to the self-hosted Mac (see the
+    # `ios` job). macos_integration.yaml picks the sign-in browser
     # from the runner: on hosted runners, ASWebAuthenticationSession with
     # Safari; on the Mac, the loopback flow with a pinned headless Chrome for
     # Testing (never the owner's default browser).
@@ -2719,9 +2776,9 @@ jobs:
     #    3 form-post plans skip because a custom scheme can't receive an HTTP
     #    POST. (The self-hosted Mac's loopback mode runs those plans, as
     #    linux and windows do.) Sharding has nothing worth parallelizing here.
-    # 2. It would actively hurt. This job, `ios` and `darwin-coordinator`
-    #    are the consumers, in this workflow, of GitHub's *concurrent macOS
-    #    jobs* pool, which is capped at 5 on Free/Pro/Team regardless of the
+    # 2. It would actively hurt. This job and `ios` are the consumers, in
+    #    this workflow, of GitHub's *concurrent macOS jobs* pool (darwin-
+    #    coordinator runs on Linux), which is capped at 5 on Free/Pro/Team regardless of the
     #    much larger general concurrent-job limit (see
     #    https://docs.github.com/en/actions/reference/limits, "Usage
     #    limits"). An earlier version of this job sharded 4 ways, which
@@ -2732,17 +2789,17 @@ jobs:
     #    unsharded baseline, because most shards queued behind the cap
     #    instead of running in parallel. Leaving this job as the single
     #    consumer it always was, plus ios's reduced 2-way split (see that
-    #    job's comment) and darwin-coordinator, brings this workflow's own
-    #    macOS-pool demand down to 4 -- under 5.
+    #    job's comment), brings this workflow's own macOS-pool demand down
+    #    to 3 -- under 5.
     uses: ./.github/workflows/macos_integration.yaml
     with:
       runs_on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-latest"' }}
     secrets: inherit
     needs: changes
-    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    if: ${{ needs.changes.outputs.apple == 'true' }}
   linux:
     needs: changes
-    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    if: ${{ needs.changes.outputs.linux == 'true' }}
     runs-on: ubuntu-latest
     # Sharded 4 ways like android (see that job's comment on why 4, not the
     # 2 ios uses): setup here is cheap (apt packages + flutter precache, no
@@ -2839,7 +2896,7 @@ jobs:
           if-no-files-found: warn
   windows:
     needs: changes
-    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    if: ${{ needs.changes.outputs.windows == 'true' }}
     runs-on: windows-latest
     # Sharded like linux (see that job's comment): cheap setup, so splitting
     # the 13 conformance plans into parallel matrix legs is close to a pure
@@ -2917,14 +2974,19 @@ jobs:
     # `needs:` replaces the old single `unit_tests` job with every job the
     # 2026 unit-test split introduced (see that block's header comment).
     # unit_jose_chrome/unit_jose_firefox/unit_webcore_coverage skip entirely
-    # on PRs (job-level `if:`), and GitHub's default needs-cascade would
-    # therefore skip THIS job on every PR run too -- exactly the behavior
-    # change this `if:` exists to prevent. It requires every job to have
-    # actually succeeded, except those three, which may legitimately be
-    # 'skipped'; `always()` is required for the `if:` to even evaluate once
-    # any dependency is skipped rather than succeeded.
+    # on PRs (job-level `if:`), and an E2E job skips when the `changes` job
+    # did not select its group. GitHub's default needs-cascade would then
+    # skip THIS job too, so `always()` lets the `if:` evaluate, and the `if:`
+    # requires every job to have succeeded, except those three, which may be
+    # 'skipped', and an E2E job, which may be 'skipped' only when its group's
+    # output was 'false'.
+    #
+    # Each group uploads under its own Codecov flag (unit, android, apple,
+    # linux, windows, web); codecov.yml marks them carryforward, so a pull
+    # request that ran only some groups keeps the others' last reports.
     needs:
       [
+        changes,
         unit_core,
         unit_chrome,
         unit_firefox,
@@ -2944,6 +3006,8 @@ jobs:
       ]
     if: |
       always() &&
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.code == 'true' &&
       needs.unit_core.result == 'success' &&
       needs.unit_chrome.result == 'success' &&
       needs.unit_firefox.result == 'success' &&
@@ -2954,12 +3018,12 @@ jobs:
       needs.unit_wasm.result == 'success' &&
       needs.unit_flutter.result == 'success' &&
       needs.unit_tests_coverage.result == 'success' &&
-      needs.android.result == 'success' &&
-      needs.ios.result == 'success' &&
-      needs.web.result == 'success' &&
-      needs.macos.result == 'success' &&
-      needs.linux.result == 'success' &&
-      needs.windows.result == 'success'
+      (needs.android.result == 'success' || (needs.android.result == 'skipped' && needs.changes.outputs.android == 'false')) &&
+      (needs.ios.result == 'success' || (needs.ios.result == 'skipped' && needs.changes.outputs.apple == 'false')) &&
+      (needs.web.result == 'success' || (needs.web.result == 'skipped' && needs.changes.outputs.web == 'false')) &&
+      (needs.macos.result == 'success' || (needs.macos.result == 'skipped' && needs.changes.outputs.apple == 'false')) &&
+      (needs.linux.result == 'success' || (needs.linux.result == 'skipped' && needs.changes.outputs.linux == 'false')) &&
+      (needs.windows.result == 'success' || (needs.windows.result == 'skipped' && needs.changes.outputs.windows == 'false'))
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
@@ -2977,6 +3041,7 @@ jobs:
           rm -rf coverage/downloaded
           ls -lR coverage
       - name: Download integration coverages
+        if: needs.changes.outputs.android == 'true' || needs.changes.outputs.apple == 'true' || needs.changes.outputs.linux == 'true' || needs.changes.outputs.windows == 'true' || needs.changes.outputs.web == 'true'
         uses: actions/download-artifact@v8
         with:
           path: packages/oidc/example/coverage/
@@ -2984,6 +3049,7 @@ jobs:
           merge-multiple: true
 
       - name: Normalize macOS-absolute SF paths
+        if: needs.changes.outputs.android == 'true' || needs.changes.outputs.apple == 'true' || needs.changes.outputs.linux == 'true' || needs.changes.outputs.windows == 'true' || needs.changes.outputs.web == 'true'
         env:
           REPO_PATH: ${{ github.workspace }}
         # The ios and macos jobs run on macOS runners, so their lcov files
@@ -3005,35 +3071,21 @@ jobs:
           echo "macOS-absolute SF entries remaining after normalization: $remaining"
       # A platform that stops running tests emits an empty lcov, and nothing else
       # catches that: `if-no-files-found: error` only asserts the file exists, and
-      # codecov.yml disables every status (`patch: false`, `project: false`). The
-      # sibling guard below covers unit_tests' packages but not these.
-      #
+      # codecov.yml disables every status (`patch: false`, `project: false`).
       # An empty lcov is not a coverage regression, it is proof the platform ran
-      # nothing, so fail and name it.
-      - name: "[Coverage] Assert every integration coverage is non-empty"
+      # nothing, so coverage_flags.py fails and names it. It also fails when a
+      # group that ran has no coverage file, or one that was skipped has one,
+      # and writes one lcov per Codecov flag with repository-relative paths.
+      - name: "[Coverage] Check every group's coverage and split it by flag"
+        env:
+          GROUPS: ${{ toJSON(needs.changes.outputs) }}
+          REPO_PATH: ${{ github.workspace }}
         run: |
-          missing=0
-          found=0
-          for f in packages/oidc/example/coverage/*-coverage.info; do
-            [ -e "$f" ] || continue
-            found=$((found + 1))
-            bytes=$(wc -c < "$f")
-            sf=$(grep -c '^SF:' "$f" || true)
-            sf=${sf:-0}
-            echo "guard: $(basename "$f") -> ${bytes} bytes, ${sf} SF record(s)"
-            if [ "$sf" -eq 0 ]; then
-              echo "::error::$(basename "$f") has zero source records - that platform executed no tests."
-              missing=1
-            fi
-          done
-          if [ "$found" -eq 0 ]; then
-            echo "::error::no *-coverage.info found at all - every integration job failed to produce coverage"
-            missing=1
-          fi
-          if [ "$missing" -ne 0 ]; then
-            exit 1
-          fi
-          echo "guard: all ${found} integration coverage file(s) carry real source records"
+          groups=$(jq -c '{android, apple, linux, windows, web}' <<< "$GROUPS")
+          mkdir -p packages/oidc/example/coverage
+          GROUPS=$groups python3 tool/ci/coverage_flags.py "$REPO_PATH" \
+            packages/oidc/example/coverage coverage/package-coverage.info \
+            "$RUNNER_TEMP/coverage-flags"
       - name: Combine Coverage Results
         env:
           REPO_PATH: ${{ github.workspace }}
@@ -3058,13 +3110,104 @@ jobs:
         with:
           name: final-coverage
           path: coverage/lcov.info
-      - name: Report to Codecov
+      - name: Report unit coverage to Codecov
         uses: codecov/codecov-action@v7
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
         with:
-          files: coverage/lcov.info          
+          files: ${{ runner.temp }}/coverage-flags/unit.info
+          disable_search: true
+          flags: unit
           fail_ci_if_error: false
+      - name: Report android coverage to Codecov
+        if: needs.changes.outputs.android == 'true'
+        uses: codecov/codecov-action@v7
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        with:
+          files: ${{ runner.temp }}/coverage-flags/android.info
+          disable_search: true
+          flags: android
+          fail_ci_if_error: false
+      - name: Report apple coverage to Codecov
+        if: needs.changes.outputs.apple == 'true'
+        uses: codecov/codecov-action@v7
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        with:
+          files: ${{ runner.temp }}/coverage-flags/apple.info
+          disable_search: true
+          flags: apple
+          fail_ci_if_error: false
+      - name: Report linux coverage to Codecov
+        if: needs.changes.outputs.linux == 'true'
+        uses: codecov/codecov-action@v7
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        with:
+          files: ${{ runner.temp }}/coverage-flags/linux.info
+          disable_search: true
+          flags: linux
+          fail_ci_if_error: false
+      - name: Report windows coverage to Codecov
+        if: needs.changes.outputs.windows == 'true'
+        uses: codecov/codecov-action@v7
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        with:
+          files: ${{ runner.temp }}/coverage-flags/windows.info
+          disable_search: true
+          flags: windows
+          fail_ci_if_error: false
+      - name: Report web coverage to Codecov
+        if: needs.changes.outputs.web == 'true'
+        uses: codecov/codecov-action@v7
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        with:
+          files: ${{ runner.temp }}/coverage-flags/web.info
+          disable_search: true
+          flags: web
+          fail_ci_if_error: false
+
+  # The job selection's own proof: the classifier's table tests, the 40
+  # replayed pull requests and the adversarial cases (tool/ci/test_job_select.py),
+  # a mutation check that breaks each rule and requires a fixture case to
+  # fail (tool/ci/mutation_check_job_select.py), and the completeness check
+  # (every tracked file classifies, every workspace member and heavy job has a
+  # group). The replayed cases read old commits, hence the full history.
+  ci_selection_tests:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Test the job selection
+        env:
+          JOB_SELECT_CACHE: ${{ runner.temp }}/job-select-cache
+        run: |
+          mkdir -p "$JOB_SELECT_CACHE"
+          python3 -m unittest tool/ci/test_job_select.py
+      - name: Mutation check of the job selection
+        env:
+          JOB_SELECT_CACHE: ${{ runner.temp }}/job-select-cache
+        run: python3 tool/ci/mutation_check_job_select.py --report "$RUNNER_TEMP/job-select-mutants.json"
+      - name: Every tracked file, workspace member and heavy job has a group
+        run: python3 tool/ci/job_select.py check --report "$RUNNER_TEMP/job-select-check.json"
+      - name: Upload the job selection proof
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: job-selection-proof
+          path: |
+            ${{ runner.temp }}/job-select-mutants.json
+            ${{ runner.temp }}/job-select-check.json
+          if-no-files-found: warn
 
   # The one check from this workflow that branch protection and the merge
   # queue require. It needs every other job and runs `if: always()`, so a
@@ -3093,6 +3236,7 @@ jobs:
         unit_wasm,
         unit_flutter,
         unit_tests_coverage,
+        ci_selection_tests,
         android,
         darwin-coordinator,
         ios,
@@ -3107,10 +3251,6 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
-        with:
-          sparse-checkout: |
-            tool/ci
-            .github/workflows
       - name: Set up Dart
         uses: dart-lang/setup-dart@v1
         with:
@@ -3126,6 +3266,26 @@ jobs:
         run: python3 -m unittest tool/ci/test_ci_gate.py
       - name: Check that ci-gate needs every job and the policy matches
         run: yq -o=json '.jobs' .github/workflows/tests.yaml | tool/ci/ci_gate.sh coverage tool/ci/ci_gate_policy.json ci-gate
+      # On a full run (merge queue, nightly, an untested push to main), every
+      # failed E2E job whose group PR selection would have skipped for this
+      # run's range is an escape: a rule in tool/ci/job_select.py is wrong and
+      # needs fixing. Written before the verdict so a red run still records it.
+      - name: Write the job selection escape log
+        if: always()
+        env:
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+          NEEDS: ${{ toJSON(needs) }}
+          SELECTION: ${{ needs.changes.outputs.selection || '{}' }}
+          ESCAPE_LOG: ${{ runner.temp }}/job-selection-escapes.json
+        run: python3 tool/ci/job_select.py escapes
+      - name: Upload the escape log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: job-selection-escapes
+          path: ${{ runner.temp }}/job-selection-escapes.json
+          if-no-files-found: error
       - name: Every needed job succeeded or skipped where the policy allows
         env:
           EVENT: ${{ github.event_name }}

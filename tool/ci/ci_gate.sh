@@ -9,14 +9,21 @@
 #   ci_gate.sh coverage <policy.json> <gate-job>
 #       stdin: the workflow's `jobs` map as JSON (yq -o=json '.jobs').
 #       Exits 0 when <gate-job> runs `if: always()` and needs every other
-#       job, and the policy names only real jobs and exactly the outputs of
-#       the `changes` job; 1 otherwise. A job missing from `needs` would never
+#       job, the policy names only real jobs and exactly the outputs of the
+#       `changes` job, and each job in a group may skip on exactly its
+#       group's output; 1 otherwise. A job missing from `needs` would never
 #       reach the gate.
 #
 # The policy (tool/ci/ci_gate_policy.json) is:
 #   {"outputs": ["code", ...],
+#    "data_outputs": ["selection", ...],          (optional)
 #    "skip_when_false": {"*": ["code"], "<job>": ["<output>", ...], ...},
+#    "groups": {"<output>": ["<job>", ...], ...},  (optional)
+#    "no_group": ["<job>", ...],                   (optional, job_select.py)
 #    "allowed_skips": {"<event>": ["<job>", ...], ...}}
+# "data_outputs" are `changes` outputs that carry data rather than an answer
+# (the job selection's JSON); they are not checked for "true"/"false".
+# "groups" are tool/ci/job_select.py's E2E job groups.
 # `changes` must succeed and answer each of "outputs" with exactly "true" or
 # "false". Every other job must succeed, except that it may be skipped when
 #   - one of the outputs listed for it, or for "*", is "false" (the change
@@ -41,7 +48,11 @@ defs='
     and (.skip_when_false | type == "object")
     and all(.skip_when_false[]; strings)
     and (.allowed_skips | type == "object")
-    and all(.allowed_skips[]; strings);
+    and all(.allowed_skips[]; strings)
+    and ((.data_outputs // []) | strings)
+    and ((.no_group // []) | strings)
+    and ((.groups // {}) | type == "object")
+    and all((.groups // {})[]; strings);
   def gates($p; $job): ($p.skip_when_false["*"] // []) + ($p.skip_when_false[$job] // []);
 '
 
@@ -111,9 +122,20 @@ coverage() {
         (if (.[$g].if // "" | tostring | gsub("[${} ]"; "")) == "always()" then empty
          else "if: must be always(), is \(.[$g].if // "unset" | tostring)" end),
         ((.changes.outputs // {} | keys) as $have
-         | if ($p.outputs | sort) == $have then empty
-           else "policy outputs \($p.outputs | sort) differ from the changes outputs \($have)" end),
-        ([($p.skip_when_false | keys[] | select(. != "*")), $p.allowed_skips[][]]
+         | ($p.outputs + ($p.data_outputs // []) | sort) as $want
+         | if $want == $have then empty
+           else "policy outputs \($want) differ from the changes outputs \($have)" end),
+        (($p.groups // {}) | to_entries[]
+         | .key as $g
+         | (if IN($p.outputs[]; $g) then empty else "policy group \($g) is not an output" end),
+           (.value[] | . as $j
+            | if IN($jobs[]; $j) | not then "policy group \($g) names unknown job \($j)"
+              elif ($p.skip_when_false[$j] // []) != [$g] then
+                "\($j) is in group \($g), so skip_when_false must be [\"\($g)\"], is \($p.skip_when_false[$j] // [] | tojson)"
+              else empty end)),
+        ([($p.groups // {})[][]] | group_by(.)[] | select(length > 1)
+         | "job \(.[0]) is in more than one group"),
+        ([($p.skip_when_false | keys[] | select(. != "*")), $p.allowed_skips[][], ($p.no_group // [])[]]
          | unique[] | select(IN($jobs[]) | not) | "policy names unknown job \(.)"),
         ([$p.skip_when_false[][]] | unique[] | select(IN($p.outputs[]) | not)
          | "policy skips on unknown output \(.)")
