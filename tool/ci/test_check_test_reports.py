@@ -6,6 +6,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -111,6 +112,17 @@ class DartJson(Base):
         start = json.dumps({"type": "testStart", "test": {"id": 9, "name": "hangs"}})
         self.report("a", start + "\n" + events(PASS))
         self.assert_problem(["a"], "never finished")
+
+    def test_report_that_cannot_be_read_fails(self):
+        target = self.root / "packages/a/build/test-reports/vm.json"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"\xff\xfe\x00")
+        self.assert_problem(["a"], "cannot be read")
+
+    def test_report_with_another_suffix_fails(self):
+        self.report("a", events(PASS), "vm.log")
+        self.assert_problem(["a"], "not a .json or .xml report",
+                            "packages/{package}/build/test-reports/vm.log")
 
     def test_truncated_line_fails(self):
         self.report("a", events(PASS) + '{"type": "testSt')
@@ -219,6 +231,13 @@ class Main(Base):
         base = ["--root", str(self.root), "--reports", PATTERN, "--package"]
         self.assertEqual(checker.main(base + ["a"]), 0)
         self.assertEqual(checker.main(base + ["a", "b"]), 1)
+
+    def test_melos_script_that_selects_nothing_fails_beside_a_package(self):
+        self.report("a", events(PASS))
+        argv = ["--root", str(self.root), "--reports", PATTERN,
+                "--package", "a", "--melos-script", "s"]
+        with mock.patch.object(checker, "melos_packages", return_value=[]):
+            self.assertEqual(checker.main(argv), 1)
 
 
 if __name__ == "__main__":
