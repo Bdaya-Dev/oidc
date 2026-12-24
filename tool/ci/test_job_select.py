@@ -645,7 +645,7 @@ class CoverageFlagsTest(unittest.TestCase):
             out = os.path.join(d, "flags")
             g = {k: "true" if k in groups else "false" for k in ["android", "apple", "linux", "windows", "web"]}
             r = subprocess.run([sys.executable, self.SCRIPT, repo, idir, os.path.join(d, "unit.info"), out],
-                               env=dict(os.environ, GROUPS=json.dumps(g)), capture_output=True, text=True)
+                               env=dict(os.environ, E2E_GROUPS=json.dumps(g)), capture_output=True, text=True)
             written = {}
             if os.path.isdir(out):
                 for n in os.listdir(out):
@@ -691,7 +691,7 @@ class CoverageFlagsTest(unittest.TestCase):
             for groups in ["", "{}", json.dumps({"android": "yes"})]:
                 with self.subTest(groups=groups):
                     r = subprocess.run([sys.executable, self.SCRIPT, "/r", d, os.path.join(d, "u"), d],
-                                       env=dict(os.environ, GROUPS=groups), capture_output=True, text=True)
+                                       env=dict(os.environ, E2E_GROUPS=groups), capture_output=True, text=True)
                     self.assertEqual(r.returncode, 1)
 
 

@@ -3078,12 +3078,13 @@ jobs:
       # and writes one lcov per Codecov flag with repository-relative paths.
       - name: "[Coverage] Check every group's coverage and split it by flag"
         env:
-          GROUPS: ${{ toJSON(needs.changes.outputs) }}
+          # Not GROUPS: bash keeps that name for the user's group ids.
+          CHANGES_OUTPUTS: ${{ toJSON(needs.changes.outputs) }}
           REPO_PATH: ${{ github.workspace }}
         run: |
-          groups=$(jq -c '{android, apple, linux, windows, web}' <<< "$GROUPS")
+          groups=$(jq -c '{android, apple, linux, windows, web}' <<< "$CHANGES_OUTPUTS")
           mkdir -p packages/oidc/example/coverage
-          GROUPS=$groups python3 tool/ci/coverage_flags.py "$REPO_PATH" \
+          E2E_GROUPS=$groups python3 tool/ci/coverage_flags.py "$REPO_PATH" \
             packages/oidc/example/coverage coverage/package-coverage.info \
             "$RUNNER_TEMP/coverage-flags"
       - name: Combine Coverage Results

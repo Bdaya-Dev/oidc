@@ -10,6 +10,9 @@ Rules, for every .github/workflows/*.y{a,}ml:
   1. A job-level `defaults.run` must set `shell`, and the shell must keep
      pipefail: the keyword `bash`, or a custom `bash ... pipefail ...` template.
   2. A workflow-level `defaults.run.shell`, when present, keeps pipefail too.
+  3. No `env:` (workflow, job or step) sets a name bash keeps for itself.
+     Bash ignores or overwrites these, so a script reading `$GROUPS` gets
+     the user's group ids instead of the value the workflow set.
 
 Run:  python3 tool/ci/check_workflow_shell.py [--self-test]
 """
@@ -24,6 +27,31 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 # Reusable workflows with no callers, which #545 deletes; not worth a fix that
 # would conflict with that deletion.
 EXEMPT = {"dart_package.yaml", "flutter_package.yaml"}
+
+
+# Bash variables whose value comes from bash, not the environment
+# (bash(1), "Shell Variables").
+BASH_OWNED = {
+    "BASHPID", "BASH_ARGC", "BASH_ARGV", "BASH_COMMAND", "BASH_LINENO", "BASH_SOURCE",
+    "BASH_SUBSHELL", "EPOCHREALTIME", "EPOCHSECONDS", "EUID", "FUNCNAME", "GROUPS",
+    "HISTCMD", "LINENO", "OLDPWD", "PIPESTATUS", "PPID", "PWD", "RANDOM", "SECONDS",
+    "SHLVL", "SRANDOM", "UID",
+}
+
+
+def env_errors(doc: dict, label: str) -> list[str]:
+    errors: list[str] = []
+
+    def scan(env, where):
+        for key in env or {}:
+            if str(key) in BASH_OWNED:
+                errors.append(f"{label}: {where} env {key} is a name bash sets itself; rename it")
+    scan(doc.get("env"), "workflow")
+    for name, job in (doc.get("jobs") or {}).items():
+        scan(job.get("env"), f"job {name!r}")
+        for i, step in enumerate(job.get("steps") or []):
+            scan(step.get("env"), f"job {name!r} step {step.get('name') or i!r}")
+    return errors
 
 
 def keeps_pipefail(shell: str) -> bool:
@@ -47,7 +75,7 @@ def check(doc: dict, label: str) -> list[str]:
             )
         elif not keeps_pipefail(str(run["shell"])):
             errors.append(f"{label}: job {name!r} defaults.run.shell {run['shell']!r} has no pipefail")
-    return errors
+    return errors + env_errors(doc, label)
 
 
 def check_files() -> list[str]:
@@ -66,6 +94,9 @@ def self_test() -> int:
         ("job shell without pipefail", {"jobs": {"a": {"defaults": {"run": {"shell": "bash -e {0}"}}}}}),
         ("job shell is sh", {"jobs": {"a": {"defaults": {"run": {"shell": "sh"}}}}}),
         ("workflow shell without pipefail", {"defaults": {"run": {"shell": "bash -e {0}"}}, "jobs": {}}),
+        ("step env GROUPS", {"jobs": {"a": {"steps": [{"env": {"GROUPS": "x"}, "run": "echo"}]}}}),
+        ("job env RANDOM", {"jobs": {"a": {"env": {"RANDOM": "1"}}}}),
+        ("workflow env PWD", {"env": {"PWD": "/"}, "jobs": {}}),
     ]
     bad = 0
     if check(good, "good"):
@@ -92,4 +123,4 @@ if __name__ == "__main__":
     if problems:
         print("\n".join(f"::error::{p}" for p in problems))
         sys.exit(1)
-    print("ok: every job-level defaults.run keeps pipefail")
+    print("ok: every job-level defaults.run keeps pipefail; no env sets a bash-owned name")

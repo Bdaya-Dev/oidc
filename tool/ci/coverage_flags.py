@@ -6,7 +6,7 @@ skipped a group, Codecov keeps that group's last report instead of showing
 its files as uncovered.
 
 Usage: coverage_flags.py <repo-path> <integration-dir> <unit-lcov> <out-dir>
-    GROUPS (environment): JSON {"android": "true", "apple": "false", ...},
+    E2E_GROUPS (environment): JSON {"android": "true", "apple": "false", ...},
     the `changes` job's group outputs.
 
 For each group that ran, every one of its files must exist and hold at least
@@ -54,12 +54,12 @@ def main(argv):
         return 2
     repo, idir, unit, out = argv[1:]
     try:
-        groups = json.loads(os.environ.get("GROUPS", ""))
+        groups = json.loads(os.environ.get("E2E_GROUPS", ""))
     except ValueError:
-        print("::error::coverage_flags: GROUPS is not JSON")
+        print("::error::coverage_flags: E2E_GROUPS is not JSON")
         return 1
     if sorted(groups) != sorted(PREFIXES) or not all(v in ("true", "false") for v in groups.values()):
-        print(f"::error::coverage_flags: GROUPS must answer 'true' or 'false' for {sorted(PREFIXES)}")
+        print(f"::error::coverage_flags: E2E_GROUPS must answer 'true' or 'false' for {sorted(PREFIXES)}")
         return 1
     os.makedirs(out, exist_ok=True)
     summary, errors = {}, []
