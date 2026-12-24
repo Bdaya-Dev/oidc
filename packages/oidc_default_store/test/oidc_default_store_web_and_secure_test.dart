@@ -11,6 +11,9 @@ import 'package:shared_preferences_platform_interface/shared_preferences_async_p
 
 import 'support/web_storage.dart';
 
+// These tests use test(), not testWidgets(): none of them builds a widget,
+// and on the web init() awaits IndexedDB and WebCrypto, which never
+// complete inside testWidgets' fake-async zone.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -28,8 +31,8 @@ void main() {
 
     for (final webSessionManagementLocation
         in OidcDefaultStoreWebSessionManagementLocation.values) {
-      testWidgets('exercises the html.window based storage paths for '
-          '$webSessionManagementLocation', (tester) async {
+      test('exercises the html.window based storage paths for '
+          '$webSessionManagementLocation', () async {
         // .insecure(): these tests drive the plaintext html.window paths. The
         // encrypted web path is covered by the browser suite.
         final store = OidcDefaultStore.insecure(
@@ -71,26 +74,23 @@ void main() {
       });
     }
 
-    testWidgets(
-      'session namespace on web with sessionStorage location does not leak '
-      'into localStorage',
-      (tester) async {
-        final store = OidcDefaultStore.insecure()..testIsWeb = true;
-        await store.init();
+    test('session namespace on web with sessionStorage location does not leak '
+        'into localStorage', () async {
+      final store = OidcDefaultStore.insecure()..testIsWeb = true;
+      await store.init();
 
-        await store.set(
-          OidcStoreNamespace.session,
-          key: 'sessionKey',
-          value: 'sessionValue',
-        );
+      await store.set(
+        OidcStoreNamespace.session,
+        key: 'sessionKey',
+        value: 'sessionValue',
+      );
 
-        // it must be readable back through the store.
-        expect(
-          await store.get(OidcStoreNamespace.session, key: 'sessionKey'),
-          'sessionValue',
-        );
-      },
-    );
+      // it must be readable back through the store.
+      expect(
+        await store.get(OidcStoreNamespace.session, key: 'sessionKey'),
+        'sessionValue',
+      );
+    });
   });
 
   group(
@@ -103,60 +103,51 @@ void main() {
         FlutterSecureStorage.setMockInitialValues({});
       });
 
-      testWidgets(
-        'routes secureTokens through FlutterSecureStorage, not through '
-        'SharedPreferences',
-        (tester) async {
-          const secureStorage = FlutterSecureStorage();
-          final store = OidcDefaultStore(secureStorageInstance: secureStorage);
-          await store.init();
+      test('routes secureTokens through FlutterSecureStorage, not through '
+          'SharedPreferences', () async {
+        const secureStorage = FlutterSecureStorage();
+        final store = OidcDefaultStore(secureStorageInstance: secureStorage);
+        await store.init();
 
-          await store.setMany(
-            OidcStoreNamespace.secureTokens,
-            values: {'access_token': 'secret-value'},
-          );
+        await store.setMany(
+          OidcStoreNamespace.secureTokens,
+          values: {'access_token': 'secret-value'},
+        );
 
-          // readable through the secure storage instance directly.
-          expect(
-            await secureStorage.read(key: 'oidc.secureTokens.access_token'),
-            'secret-value',
-          );
+        // readable through the secure storage instance directly.
+        expect(
+          await secureStorage.read(key: 'oidc.secureTokens.access_token'),
+          'secret-value',
+        );
 
-          // readable through the store's getMany/get.
-          expect(
-            await store.get(
-              OidcStoreNamespace.secureTokens,
-              key: 'access_token',
-            ),
-            'secret-value',
-          );
+        // readable through the store's getMany/get.
+        expect(
+          await store.get(OidcStoreNamespace.secureTokens, key: 'access_token'),
+          'secret-value',
+        );
 
-          // must NOT have leaked into SharedPreferences in plaintext.
-          final prefs = await SharedPreferences.getInstance();
-          expect(prefs.getString('oidc.secureTokens.access_token'), isNull);
+        // must NOT have leaked into SharedPreferences in plaintext.
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString('oidc.secureTokens.access_token'), isNull);
 
-          // removeMany must delete it from the secure storage backend.
-          await store.removeMany(
-            OidcStoreNamespace.secureTokens,
-            keys: {'access_token'},
-          );
-          expect(
-            await secureStorage.read(key: 'oidc.secureTokens.access_token'),
-            isNull,
-          );
-          expect(
-            await store.get(
-              OidcStoreNamespace.secureTokens,
-              key: 'access_token',
-            ),
-            isNull,
-          );
-        },
-      );
+        // removeMany must delete it from the secure storage backend.
+        await store.removeMany(
+          OidcStoreNamespace.secureTokens,
+          keys: {'access_token'},
+        );
+        expect(
+          await secureStorage.read(key: 'oidc.secureTokens.access_token'),
+          isNull,
+        );
+        expect(
+          await store.get(OidcStoreNamespace.secureTokens, key: 'access_token'),
+          isNull,
+        );
+      });
 
-      testWidgets(
+      test(
         'secureTokens keys are still tracked in the namespace key index',
-        (tester) async {
+        () async {
           const secureStorage = FlutterSecureStorage();
           final store = OidcDefaultStore(secureStorageInstance: secureStorage);
           await store.init();
@@ -189,49 +180,43 @@ void main() {
           InMemorySharedPreferencesAsync.empty();
     });
 
-    testWidgets(
-      'the same key in different namespaces does not clash, and clearing '
-      'one namespace does not affect another',
-      (tester) async {
-        final store = OidcDefaultStore();
-        await store.init();
+    test('the same key in different namespaces does not clash, and clearing '
+        'one namespace does not affect another', () async {
+      final store = OidcDefaultStore();
+      await store.init();
 
-        await store.set(
-          OidcStoreNamespace.state,
-          key: 'shared',
-          value: 'state-value',
-        );
-        await store.set(
-          OidcStoreNamespace.request,
-          key: 'shared',
-          value: 'request-value',
-        );
+      await store.set(
+        OidcStoreNamespace.state,
+        key: 'shared',
+        value: 'state-value',
+      );
+      await store.set(
+        OidcStoreNamespace.request,
+        key: 'shared',
+        value: 'request-value',
+      );
 
-        expect(
-          await store.get(OidcStoreNamespace.state, key: 'shared'),
-          'state-value',
-        );
-        expect(
-          await store.get(OidcStoreNamespace.request, key: 'shared'),
-          'request-value',
-        );
+      expect(
+        await store.get(OidcStoreNamespace.state, key: 'shared'),
+        'state-value',
+      );
+      expect(
+        await store.get(OidcStoreNamespace.request, key: 'shared'),
+        'request-value',
+      );
 
-        // removing from `state` must not affect `request`.
-        await store.remove(OidcStoreNamespace.state, key: 'shared');
-        expect(
-          await store.get(OidcStoreNamespace.state, key: 'shared'),
-          isNull,
-        );
-        expect(
-          await store.get(OidcStoreNamespace.request, key: 'shared'),
-          'request-value',
-        );
-      },
-    );
+      // removing from `state` must not affect `request`.
+      await store.remove(OidcStoreNamespace.state, key: 'shared');
+      expect(await store.get(OidcStoreNamespace.state, key: 'shared'), isNull);
+      expect(
+        await store.get(OidcStoreNamespace.request, key: 'shared'),
+        'request-value',
+      );
+    });
 
-    testWidgets(
+    test(
       'different managerIds keep fully isolated data and key indexes',
-      (tester) async {
+      () async {
         final store = OidcDefaultStore();
         await store.init();
         const ns = OidcStoreNamespace.discoveryDocument;
@@ -272,24 +257,21 @@ void main() {
       },
     );
 
-    testWidgets(
-      'removeMany only removes the requested keys from the index, leaving '
-      'the rest intact',
-      (tester) async {
-        final store = OidcDefaultStore();
-        await store.init();
-        const ns = OidcStoreNamespace.stateResponse;
+    test('removeMany only removes the requested keys from the index, leaving '
+        'the rest intact', () async {
+      final store = OidcDefaultStore();
+      await store.init();
+      const ns = OidcStoreNamespace.stateResponse;
 
-        await store.setMany(ns, values: {'a': '1', 'b': '2', 'c': '3'});
-        await store.removeMany(ns, keys: {'b'});
+      await store.setMany(ns, values: {'a': '1', 'b': '2', 'c': '3'});
+      await store.removeMany(ns, keys: {'b'});
 
-        final remainingKeys = await store.getAllKeys(ns);
-        expect(remainingKeys, {'a', 'c'});
+      final remainingKeys = await store.getAllKeys(ns);
+      expect(remainingKeys, {'a', 'c'});
 
-        final remainingValues = await store.getMany(ns, keys: remainingKeys);
-        expect(remainingValues, {'a': '1', 'c': '3'});
-      },
-    );
+      final remainingValues = await store.getMany(ns, keys: remainingKeys);
+      expect(remainingValues, {'a': '1', 'c': '3'});
+    });
   });
 
   group('html_stub.dart (non-web conditional-import shim)', () {
