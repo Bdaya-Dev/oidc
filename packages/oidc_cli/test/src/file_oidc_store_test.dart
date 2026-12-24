@@ -284,13 +284,9 @@ void main() {
             'session/a.b/k': 'm-a.b',
             'session/response/k': 'm-response',
           });
-          // A default-manager operation never moves a named manager's data.
-          expect(await store.getAllKeys(OidcStoreNamespace.session), {
-            'k',
-            'a/k',
-            'a.b/k',
-            'response/k',
-          });
+          // A default-manager operation never moves a named manager's data,
+          // and does not list it either.
+          expect(await store.getAllKeys(OidcStoreNamespace.session), {'k'});
           expect(raw().keys, contains('session/a/k'));
           expect(
             await store.getMany(
@@ -346,6 +342,69 @@ void main() {
           expect(raw()['session/k'], 'default');
         },
       );
+
+      group("the default manager's forgetUser sweep", () {
+        const ns = OidcStoreNamespace.secureTokens;
+        const registration = 'client_registration.https://op.example.com';
+        const named = {'refresh_token': 'work-rt', registration: 'work-reg'};
+
+        // What `OidcUserManagerBase.forgetUser` does through `cleanUpStore`
+        // for a manager with a null id.
+        Future<void> sweep() async {
+          final keys = await store.getAllKeys(ns);
+          await store.removeMany(
+            ns,
+            keys: keys
+                .where((k) => !k.startsWith('client_registration.'))
+                .toSet(),
+          );
+        }
+
+        Future<Map<String, String>> readWork() => store.getMany(
+          ns,
+          managerId: 'work',
+          keys: named.keys.toSet(),
+        );
+
+        setUp(() {
+          writeLegacy({
+            'secureTokens/refresh_token': 'default-rt',
+            'secureTokens/$registration': 'default-reg',
+            'secureTokens/work/refresh_token': 'work-rt',
+            'secureTokens/work/$registration': 'work-reg',
+          });
+        });
+
+        Future<void> expectDefaultSwept() async {
+          expect(
+            await store.getMany(ns, keys: {'refresh_token', registration}),
+            {registration: 'default-reg'},
+          );
+        }
+
+        test('before the named manager runs keeps its data', () async {
+          await sweep();
+          expect(await readWork(), named);
+          await expectDefaultSwept();
+        });
+
+        test('after the named manager ran keeps its data', () async {
+          expect(await readWork(), named);
+          await sweep();
+          expect(await readWork(), named);
+          await expectDefaultSwept();
+        });
+      });
+
+      test('an exact default key containing "/" stays usable', () async {
+        const ns = OidcStoreNamespace.secureTokens;
+        writeLegacy({'secureTokens/x/y': 'v'});
+        expect(await store.getMany(ns, keys: {'x/y'}), {'x/y': 'v'});
+        await store.setMany(ns, values: {'x/y': 'w'});
+        expect(await store.getMany(ns, keys: {'x/y'}), {'x/y': 'w'});
+        await store.removeMany(ns, keys: {'x/y'});
+        expect(await store.getMany(ns, keys: {'x/y'}), isEmpty);
+      });
 
       group('default keys that contain "/" or "."', () {
         const ns = OidcStoreNamespace.secureTokens;

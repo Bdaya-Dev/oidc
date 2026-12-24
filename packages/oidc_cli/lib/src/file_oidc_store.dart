@@ -129,9 +129,9 @@ class FileOidcStore implements OidcStore {
   /// entry stays, because the default manager's URL keys can have the same
   /// shape. A `null` id never moves anything.
   ///
-  /// Until each named manager has run once, the default manager's view
-  /// (`getAllKeys(managerId: null)`) can still list that manager's old
-  /// entries, as 1.0.4 did.
+  /// Until a named manager has run once, its old entries are still in the file
+  /// in the default shape. [getAllKeys] leaves them out of the default
+  /// manager's listing, so a sweep cannot delete them.
   Future<Map<String, dynamic>> _readUpgraded(String? managerId) async {
     final data = await _read();
     // An id of `@` would make the old prefix the current managed prefix.
@@ -189,14 +189,27 @@ class FileOidcStore implements OidcStore {
     final data = await _readUpgraded(managerId);
     final prefix = _getPrefix(namespace, managerId);
     final managedPrefix = '${namespace.value}/$_managedMarker/';
-    return data.keys
+    final keys = data.keys
         .where(
           (k) =>
               k.startsWith(prefix) &&
               // The default prefix is also a prefix of every managed entry.
               (managerId != null || !k.startsWith(managedPrefix)),
         )
-        .map((k) => k.substring(prefix.length))
+        .map((k) => k.substring(prefix.length));
+    if (managerId != null ||
+        namespace == OidcStoreNamespace.discoveryDocument) {
+      return keys.toSet();
+    }
+    // Outside discoveryDocument, a default key only holds `/` when it is a
+    // client registration. Anything else with a `/` may be a named manager's
+    // old entry, so it is not listed. Exact-key get, set and remove still work.
+    return keys
+        .where(
+          (k) =>
+              !k.contains('/') ||
+              k.startsWith(OidcUserManagerBase.clientRegistrationKeyPrefix),
+        )
         .toSet();
   }
 
