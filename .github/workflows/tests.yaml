@@ -1,22 +1,25 @@
 # Heavily inspired by https://github.com/cfug/dio/blob/main/.github/workflows/tests.yml
 name: Test and Code Coverage
 
+# No `paths-ignore` here: a workflow skipped by a path filter never reports
+# its checks, so a required check would stay "Expected" on a docs-only PR and
+# block it. The `changes` job does the filtering instead, and `ci-gate`
+# reports one result for the whole run (see both jobs below).
 on:
   push:
     branches:
       - main
     tags:
       - "v*.*.*"
-    paths-ignore:
-      - "**.md"
   pull_request:
     # `labeled` so that adding ci:self-hosted-mac (see darwin-coordinator)
     # starts a run on the Mac without a new push.
     types: [opened, synchronize, reopened, labeled]
     branches:
       - main
-    paths-ignore:
-      - "**.md"
+  # The merge queue's checks: a queue that requires ci-gate waits for this
+  # event's run, not the PR's.
+  merge_group:
   workflow_dispatch:
     inputs:
       ios_heavy_diagnostics:
@@ -93,6 +96,148 @@ defaults:
 # introduces must be accounted for there, same as `unit_tests` was before).
 # ---------------------------------------------------------------------------
 jobs:
+  # Decides which test jobs a change can affect. Each output is 'true' or
+  # 'false', and 'true' whenever the answer is unclear:
+  #   code: anything but Markdown changed (tool/ci/code_changed.sh, the rule
+  #         the old workflow-level `paths-ignore: ["**.md"]` applied). Every
+  #         test job runs only when it is 'true'.
+  #   e2e:  something beyond docs changed: a path other than *.md and docs/,
+  #         or a .dart file whose tokens differ with comments left out
+  #         (tool/ci/e2e_changed.sh). The E2E jobs (android, darwin-
+  #         coordinator, ios, macos, linux, web, windows) also need it.
+  # Analyze, format and the unit tests still run on comment-only changes.
+  # A new output goes in `outputs:` below and in tool/ci/ci_gate_policy.json,
+  # which tells ci-gate which jobs may skip when it is 'false'; ci-gate
+  # checks that the two lists match.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      code: ${{ steps.decide.outputs.code }}
+      e2e: ${{ steps.decide.outputs.e2e }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          # Full history for the merge base. No blobs up front: the name-only
+          # diffs compare trees, and the few .dart blobs the token comparison
+          # reads are fetched on demand.
+          fetch-depth: 0
+          filter: blob:none
+      # A pull request compares its merge base with its head (what the PR
+      # changes), a merge group its base with its head (what the group adds
+      # to main), a branch push before with after. Anything else leaves the
+      # range empty, which both scripts answer with 'true'. That covers tags,
+      # workflow_dispatch, and pull_request activity other than opened,
+      # synchronize and reopened (a `labeled` event, for example): those
+      # always run everything, so a label never produces a fresh green
+      # ci-gate from a narrower answer.
+      - name: Pick the commits to compare
+        id: range
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          REF_TYPE: ${{ github.ref_type }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          base=""
+          head=""
+          case "$EVENT/$ACTION" in
+            pull_request/opened | pull_request/synchronize | pull_request/reopened)
+              if base=$(git merge-base "$PR_BASE" "$PR_HEAD"); then
+                head=$PR_HEAD
+              else
+                echo "::warning::no merge base for $PR_BASE and $PR_HEAD"
+                base=""
+              fi
+              ;;
+            merge_group/*)
+              base=$MG_BASE
+              head=$MG_HEAD
+              ;;
+            push/*)
+              if [ "$REF_TYPE" = branch ]; then
+                base=$PUSH_BEFORE
+                head=$PUSH_AFTER
+              fi
+              ;;
+          esac
+          echo "Comparing '$base'..'$head' for $EVENT/$ACTION"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+      - name: Classify changed paths
+        id: paths
+        env:
+          BASE: ${{ steps.range.outputs.base }}
+          HEAD: ${{ steps.range.outputs.head }}
+        run: |
+          code=$(tool/ci/code_changed.sh "$BASE" "$HEAD")
+          e2e=$(tool/ci/e2e_changed.sh paths "$BASE" "$HEAD")
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
+      # Only when every non-docs change is an edit to an existing .dart file.
+      # If Dart can't be set up, the next step answers 'true'.
+      - name: Set up Dart for the token comparison
+        if: steps.paths.outputs.e2e == 'dart'
+        continue-on-error: true
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.14.3
+      - name: Compare .dart files without comments
+        id: tokens
+        if: steps.paths.outputs.e2e == 'dart'
+        env:
+          BASE: ${{ steps.range.outputs.base }}
+          HEAD: ${{ steps.range.outputs.head }}
+        run: |
+          if ! command -v dart >/dev/null; then
+            echo "::warning::Dart is not set up; running the E2E jobs"
+            e2e=true
+          elif ! (cd tool/ci/dart_tokens && dart pub get --enforce-lockfile); then
+            echo "::warning::dart pub get failed; running the E2E jobs"
+            e2e=true
+          else
+            e2e=$(tool/ci/e2e_changed.sh tokens "$BASE" "$HEAD")
+          fi
+          echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
+      # A job whose output is anything but 'true' skips, so refuse any answer
+      # that is not exactly 'true' or 'false', and an e2e answer that would
+      # run the E2E jobs without the code jobs they build on.
+      - name: Decide
+        id: decide
+        env:
+          CODE: ${{ steps.paths.outputs.code }}
+          E2E_PATHS: ${{ steps.paths.outputs.e2e }}
+          E2E_TOKENS: ${{ steps.tokens.outputs.e2e }}
+        run: |
+          code=$CODE
+          e2e=$E2E_PATHS
+          if [ "$e2e" = dart ]; then
+            e2e=$E2E_TOKENS
+          fi
+          for answer in "code=$code" "e2e=$e2e"; do
+            case "$answer" in
+              *=true | *=false) ;;
+              *) echo "::error::changes answered '$answer'"; exit 1 ;;
+            esac
+          done
+          if [ "$code" = false ] && [ "$e2e" = true ]; then
+            echo "::error::e2e=true with code=false"
+            exit 1
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
+          {
+            echo "Test jobs run: $code"
+            echo
+            echo "E2E jobs run: $e2e"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # VM tests (both channels), split into three serial legs per SDK (see the
   # matrix below), plus format + analyze (stable, on the cli-jose leg) and VM
   # coverage formatting (stable only).
@@ -105,6 +250,8 @@ jobs:
   # wrapper never returned after every package had finished. Running the
   # packages through a plain per-package-timeout loop removes that wrapper.
   unit_core:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     name: unit_core (${{ matrix.sdk }}, ${{ matrix.group }})
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -233,6 +380,8 @@ jobs:
   # checkout or melos bootstrap) with no bound of its own. Measured actual
   # durations are far smaller (~2-4m PR-scope, ~4-7m push-scope).
   unit_chrome:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 160
     strategy:
@@ -299,6 +448,8 @@ jobs:
   # backstop above this job's own step-level bounds (18m PR-scope, 150m
   # push-scope), not the primary gate.
   unit_firefox:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 160
     strategy:
@@ -356,7 +507,8 @@ jobs:
   # of silently losing coverage.
   unit_jose_chrome:
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -424,7 +576,8 @@ jobs:
   # advisory; this full per-file sweep is blocking, same as the original job).
   unit_jose_firefox:
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -496,7 +649,8 @@ jobs:
   # unchanged from the original job.
   unit_webcore_coverage:
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 20
     steps:
       - name: Checkout Code
@@ -540,6 +694,8 @@ jobs:
   # timeout-minutes (job level): backstop above the 10m step-level bound
   # already on the test step below (setup overhead ~2-3m).
   unit_oidc_web_chrome:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -593,6 +749,8 @@ jobs:
   # process like its dart2js jobs do, and honors WEB_EXCLUDE_TAGS on PRs.
   # timeout-minutes: backstop above the step-level bounds below.
   unit_wasm:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -688,6 +846,8 @@ jobs:
   # the example app is the one step here that hasn't been individually
   # measured in isolation.
   unit_flutter:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -902,6 +1062,8 @@ jobs:
 
   # integration tests
   android:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     runs-on: ubuntu-latest
     env:
       # The Android Emulator revision this job installs and caches (see "Restore
@@ -1812,6 +1974,8 @@ jobs:
           if-no-files-found: error
 
   darwin-coordinator:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     # #503: unit tests for the pure-Foundation iOS flow coordinator (settle gate,
     # queue, flow timeout, multi-manager semantics). Short and unsharded. The plugin
     # package itself cannot be `swift test`ed (its FlutterFramework dependency is
@@ -1852,6 +2016,8 @@ jobs:
           swift test --package-path packages/oidc_darwin/darwin/coordinator_tests
 
   ios:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     # Gating iOS environment: macos-26 image, Xcode 26.6 (selected explicitly
     # in the step below), iOS 26 simulator. Previously pinned to macos-15
     # (Xcode 16.4) because XCUITest's app relaunch between patrolTests failed
@@ -1893,12 +2059,9 @@ jobs:
     #
     # `needs: [... ios ...]` on upload-coverage already waits for every
     # matrix leg and skips if any fails/cancels -- no separate aggregator job
-    # is needed for that. No branch-protection required status check
-    # currently names "ios" on this repo (checked via `gh api
-    # repos/Bdaya-Dev/oidc/branches/main/protection` -> 404 "Required status
-    # checks not enabled"), so the per-shard context names ("ios (heavy)" /
-    # "ios (light)" instead of a single "ios") are not a breaking change
-    # today; revisit if required checks are ever turned on for this branch.
+    # is needed for that. Branch protection requires `ci-gate` (the last job
+    # in this file), never a job's own check, so the per-shard context names
+    # ("ios (heavy)" / "ios (light)") can change without touching it.
     #
     # The simulator boot is kicked off in the background (`simctl boot &`,
     # detached with `disown`) right AFTER "Set up Environment", so it overlaps
@@ -2244,6 +2407,8 @@ jobs:
           if-no-files-found: error
 
   web:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -2557,7 +2722,11 @@ jobs:
     with:
       runs_on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-latest"' }}
     secrets: inherit
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
   linux:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     runs-on: ubuntu-latest
     # Sharded 4 ways like android (see that job's comment on why 4, not the
     # 2 ios uses): setup here is cheap (apt packages + flutter precache, no
@@ -2653,6 +2822,8 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
   windows:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     runs-on: windows-latest
     # Sharded like linux (see that job's comment): cheap setup, so splitting
     # the 13 conformance plans into parallel matrix legs is close to a pure
@@ -2878,3 +3049,69 @@ jobs:
         with:
           files: coverage/lcov.info          
           fail_ci_if_error: false
+
+  # The one check from this workflow that branch protection and the merge
+  # queue require. It needs every other job and runs `if: always()`, so a
+  # failed dependency cannot skip it: GitHub reports a skipped job as
+  # passing, so a skipped gate would let a red run merge. It passes when
+  # `changes` succeeded with exact 'true'/'false' answers and every other job
+  # succeeded, or skipped where tool/ci/ci_gate_policy.json allows: its
+  # `changes` output was 'false', or it is an allowed skip for this event
+  # (the alls-green `allowed-skips` model). Any other skip, a failure or a
+  # cancellation fails it. Sources: GitHub's "Handling skipped but required
+  # checks" (docs.github.com, troubleshooting required status checks) and
+  # re-actors/alls-green. A job added to this file must be added to `needs`
+  # below; the "needs every job" step fails until it is.
+  ci-gate:
+    if: always()
+    needs:
+      [
+        changes,
+        unit_core,
+        unit_chrome,
+        unit_firefox,
+        unit_jose_chrome,
+        unit_jose_firefox,
+        unit_webcore_coverage,
+        unit_oidc_web_chrome,
+        unit_wasm,
+        unit_flutter,
+        unit_tests_coverage,
+        android,
+        darwin-coordinator,
+        ios,
+        web,
+        macos,
+        linux,
+        windows,
+        upload-coverage,
+      ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            tool/ci
+            .github/workflows
+      - name: Set up Dart
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.14.3
+      - name: Test the token comparison tool
+        working-directory: tool/ci/dart_tokens
+        run: |
+          dart pub get --enforce-lockfile
+          dart format --output=none --set-exit-if-changed .
+          dart analyze --fatal-infos
+          dart test
+      - name: Test the gate and the change filters
+        run: python3 -m unittest tool/ci/test_ci_gate.py
+      - name: Check that ci-gate needs every job and the policy matches
+        run: yq -o=json '.jobs' .github/workflows/tests.yaml | tool/ci/ci_gate.sh coverage tool/ci/ci_gate_policy.json ci-gate
+      - name: Every needed job succeeded or skipped where the policy allows
+        env:
+          EVENT: ${{ github.event_name }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: tool/ci/ci_gate.sh results tool/ci/ci_gate_policy.json "$EVENT" <<< "$NEEDS"
