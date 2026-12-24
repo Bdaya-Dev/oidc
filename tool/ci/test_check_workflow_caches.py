@@ -42,13 +42,20 @@ class Rules(unittest.TestCase):
             "cache-read-only": "${{ github.ref_name != github.event.repository.default_branch }}",
         }}), [])
 
-    def test_gradle_before_the_mirror_init_script_fails(self):
+    def test_gradle_before_the_ci_init_script_fails(self):
         build = {"run": "flutter build apk --config-only"}
         install = {"run": "cp tool/ci/gradle/ci-repositories.init.gradle ~/.gradle/init.d/"}
         self.assertTrue(problems(build))
         self.assertTrue(problems(build, install))
         self.assertTrue(problems({"run": "./gradlew test"}))
         self.assertEqual(problems(install, build), [])
+
+    def test_a_flutter_sdk_cache_on_linux_fails(self):
+        step = {"uses": "actions/cache/restore@v6",
+                "with": {"path": "${{ env.FLUTTER_SDK_CACHE_PATH }}"}}
+        self.assertTrue(problems(step))
+        step["if"] = "runner.environment != 'self-hosted' && runner.os != 'Linux'"
+        self.assertEqual(problems(step), [])
 
 
 class Repository(unittest.TestCase):
