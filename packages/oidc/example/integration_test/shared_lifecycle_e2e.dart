@@ -172,17 +172,36 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
         isAcceptableConformanceResult(result);
   }
 
+  // Every native browser event, whichever manager owns it. A disposed
+  // manager's own events() stream ends, but the platform keeps working on its
+  // flow, and that is what a failed scenario's message has to show.
+  var currentScenario = 'setup';
+  final scenarioEvents = <OidcNativeBrowserEvent>[];
+  final nativeSub = OidcPlatform.instance.nativeBrowserEvents().listen((e) {
+    scenarioEvents.add(e);
+    print(lifecycleNativeEventLine(e, scenario: currentScenario));
+  });
+
   final outcomes = <LifecycleOutcome>[];
   Future<void> scenario(
     String name,
     Future<LifecycleOutcome> Function() body,
   ) async {
     print('[lifecycle] $name ...');
+    currentScenario = name;
+    scenarioEvents.clear();
     LifecycleOutcome outcome;
     try {
       outcome = await body();
     } on Object catch (e, st) {
       outcome = LifecycleOutcome.failed(name, 'threw $e\n$st');
+    }
+    if (!outcome.passed) {
+      outcome = LifecycleOutcome.failed(
+        name,
+        '${outcome.detail}\nnative events: '
+        '${lifecycleNativeEventTrace(scenarioEvents)}',
+      );
     }
     print('[lifecycle] $outcome');
     outcomes.add(outcome);
@@ -556,6 +575,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     for (final m in managers) {
       await disposeManager(m);
     }
+    await nativeSub.cancel();
   }
 
   print('[lifecycle] summary on $platform:');
