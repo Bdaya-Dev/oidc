@@ -268,13 +268,19 @@ void main() {
       final (code, out) = await _finish(await start('xcresult', 'lossy'));
       expect(code, 0, reason: out);
       expect(out, contains('xcresult tally passes'));
-      final report = jsonDecode(
-        File('${_tmp.path}/patrol-ios.log.xcresult-tally.json')
-            .readAsStringSync(),
-      ) as Map<String, dynamic>;
+      final report =
+          jsonDecode(
+                File(
+                  '${_tmp.path}/patrol-ios.log.xcresult-tally.json',
+                ).readAsStringSync(),
+              )
+              as Map<String, dynamic>;
       expect(report['result'], 'passed');
       expect(report['expected_tests'], 2);
-      expect(report['cases'], contains(containsPair('name', 'RunnerUITests/b')));
+      expect(
+        report['cases'],
+        contains(containsPair('name', 'RunnerUITests/b')),
+      );
       expect(
         File('${_tmp.path}/patrol-ios.log').readAsStringSync(),
         contains('Total: 2'),
@@ -294,20 +300,26 @@ void main() {
       expect(out, contains('RunnerUITests/b'));
     });
 
-    test('fails when the run wrote no bundle, and says so in the JSON', () async {
-      // A bundle from an earlier run doesn't count, however close in time it
-      // was written: it is told apart by name, not by timestamp.
-      Directory('$bundles/ios_results_old.xcresult').createSync();
-      final (code, out) = await _finish(await start('xcresult', 'nobundle'));
-      expect(code, 1, reason: out);
-      expect(out, contains('no .xcresult bundle was written'));
-      final report = jsonDecode(
-        File('${_tmp.path}/patrol-ios.log.xcresult-tally.json')
-            .readAsStringSync(),
-      ) as Map<String, dynamic>;
-      expect(report['schema'], 'oidc.xcresult_tally/1');
-      expect(report['result'], 'no_bundle');
-    });
+    test(
+      'fails when the run wrote no bundle, and says so in the JSON',
+      () async {
+        // A bundle from an earlier run doesn't count, however close in time it
+        // was written: it is told apart by name, not by timestamp.
+        Directory('$bundles/ios_results_old.xcresult').createSync();
+        final (code, out) = await _finish(await start('xcresult', 'nobundle'));
+        expect(code, 1, reason: out);
+        expect(out, contains('no .xcresult bundle was written'));
+        final report =
+            jsonDecode(
+                  File(
+                    '${_tmp.path}/patrol-ios.log.xcresult-tally.json',
+                  ).readAsStringSync(),
+                )
+                as Map<String, dynamic>;
+        expect(report['schema'], 'oidc.xcresult_tally/1');
+        expect(report['result'], 'no_bundle');
+      },
+    );
 
     test('fails when the test process is killed mid-run', () async {
       final process = await start('xcresult', 'hang');
@@ -317,35 +329,37 @@ void main() {
       expect(out, contains('did not complete'));
     });
 
-    test('requires --xcresult-dir and --expectations, only for xcresult',
-        () async {
-      for (final given in [
-        ['--xcresult-dir', bundles],
-        ['--expectations', expectations],
-      ]) {
-        final missing = await Process.run('bash', [
+    test(
+      'requires --xcresult-dir and --expectations, only for xcresult',
+      () async {
+        for (final given in [
+          ['--xcresult-dir', bundles],
+          ['--expectations', expectations],
+        ]) {
+          final missing = await Process.run('bash', [
+            _wrapper,
+            'xcresult',
+            'two',
+            '${_tmp.path}/p.log',
+            ...given,
+            '--',
+            'true',
+          ]);
+          expect(missing.exitCode, 64, reason: given.first);
+        }
+        final misplaced = await Process.run('bash', [
           _wrapper,
-          'xcresult',
-          'two',
+          'patrol',
+          '1',
           '${_tmp.path}/p.log',
-          ...given,
+          '--xcresult-dir',
+          bundles,
           '--',
           'true',
         ]);
-        expect(missing.exitCode, 64, reason: given.first);
-      }
-      final misplaced = await Process.run('bash', [
-        _wrapper,
-        'patrol',
-        '1',
-        '${_tmp.path}/p.log',
-        '--xcresult-dir',
-        bundles,
-        '--',
-        'true',
-      ]);
-      expect(misplaced.exitCode, 64);
-    });
+        expect(misplaced.exitCode, 64);
+      },
+    );
   });
 
   group('json --first-suite-timeout', () {
