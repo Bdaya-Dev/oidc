@@ -317,7 +317,7 @@ jobs:
           fi
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_check_swift_tests_ran.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -2016,10 +2016,22 @@ jobs:
             sudo xcode-select -s /Applications/Xcode_26.6.app
           fi
           xcodebuild -version
+      # --parallel because SwiftPM writes XCTest results to --xunit-output only
+      # in parallel mode. The check then fails the job if any `func test...()`
+      # in the sources is missing from the results: XCTest silently skips a
+      # test declared outside an XCTestCase subclass, which once hid three
+      # tests here.
       - name: Swift tests
         run: |
+          set -euo pipefail
           packages/oidc_darwin/darwin/coordinator_tests/tool/sync.sh
-          swift test --package-path packages/oidc_darwin/darwin/coordinator_tests
+          swift test --parallel --xunit-output "$RUNNER_TEMP/coordinator-xunit.xml" \
+            --package-path packages/oidc_darwin/darwin/coordinator_tests
+      - name: "[Verify step] Every declared Swift test ran"
+        run: >-
+          python3 tool/ci/check_swift_tests_ran.py
+          "$RUNNER_TEMP/coordinator-xunit.xml"
+          packages/oidc_darwin/darwin/coordinator_tests/Tests
 
   ios:
     needs: changes
