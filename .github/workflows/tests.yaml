@@ -18,7 +18,8 @@ on:
     branches:
       - main
   # The merge queue's checks: a queue that requires ci-gate waits for this
-  # event's run, not the PR's. It always runs every job (see `changes`).
+  # event's run, not the PR's. It selects groups from the group's combined
+  # diff, like a pull request (see `changes`).
   merge_group:
   # Nightly full run. The toolchain floats (Flutter stable and beta with no
   # pinned version, the hosted Xcode image, the hosted conformance suite), so
@@ -120,11 +121,14 @@ jobs:
   #         selection would have run for this range).
   # Which runs select:
   #   pull_request (opened, synchronize, reopened): by changed path.
+  #   merge_group: by the paths changed between the group's base_sha and
+  #         head_sha, which is exactly what lands. Everything when that
+  #         diff cannot be computed.
   #   push to main: no E2E group when a merge_group run of this workflow
-  #         already passed for this exact commit with every job run (the
+  #         already passed for this exact commit with ci-gate green (the
   #         queue lands the commit it tested); everything otherwise,
   #         including when the API call fails.
-  #   merge_group, schedule, workflow_dispatch, tags, and any other
+  #   schedule (nightly), workflow_dispatch, tags, and any other
   #         pull_request activity (a `labeled` event): everything.
   # Analyze, format and the unit tests still run on comment-only changes.
   # A new output goes in `outputs:` below and in tool/ci/ci_gate_policy.json,
@@ -3267,7 +3271,7 @@ jobs:
         run: python3 -m unittest tool/ci/test_ci_gate.py
       - name: Check that ci-gate needs every job and the policy matches
         run: yq -o=json '.jobs' .github/workflows/tests.yaml | tool/ci/ci_gate.sh coverage tool/ci/ci_gate_policy.json ci-gate
-      # On a full run (merge queue, nightly, an untested push to main), every
+      # On a full run (nightly, manual, an untested push to main), every
       # failed E2E job whose group PR selection would have skipped for this
       # run's range is an escape: a rule in tool/ci/job_select.py is wrong and
       # needs fixing. Written before the verdict so a red run still records it.

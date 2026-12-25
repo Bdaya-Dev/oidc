@@ -281,6 +281,28 @@ def adversarial_cases(scratch):
     case("docs image", {"docs/zz.png": "x\n"}, [])
     case("codecov.yml", {"codecov.yml": edit(s, head, "codecov.yml", "\n# x\n")}, [])
     case(".gitattributes", {".gitattributes": edit(s, head, ".gitattributes", "\n# x\n")}, ALL)
+    # Merge groups: the queue tests base_sha..head_sha, the combined diff of
+    # every PR in the group, each PR a commit on top of the last.
+    def group(cid, prs, expected):
+        tip = head
+        for changes in prs:
+            tip = s.commit(tip, changes)
+        cases.append((cid, head, tip, sorted(expected), None))
+    group("merge group: oidc_android lib, then oidc_web lib",
+          [{android_lib: edit(s, head, android_lib)}, {web_lib: edit(s, head, web_lib)}],
+          ["android", "web"])
+    group("merge group: docs, then an oidc_core unit test",
+          [{"README.md": edit(s, head, "README.md")}, {"packages/oidc_core/test/zz_test.dart": "void main() {}\n"}],
+          [])
+    group("merge group: oidc_android lib, then a Swift source",
+          [{android_lib: edit(s, head, android_lib)}, {swift: edit(s, head, swift)}],
+          ["android", "apple"])
+    group("merge group: oidc_linux lib, then a PR that reverts it",
+          [{linux_lib: edit(s, head, linux_lib)}, {linux_lib: s.read(head, linux_lib)}],
+          ALL)
+    group("merge group: oidc_cli, then the example's ios runner",
+          [{cli_lib: edit(s, head, cli_lib)}, {"packages/oidc/example/ios/zz.txt": "x\n"}],
+          ["apple"])
     # Unclear inputs.
     cases.append(("empty diff", head, head, ALL, None))
     cases.append(("all-zero base", "0" * 40, head, ALL, None))
@@ -418,7 +440,7 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(s["mode"], "full")
 
     def test_labeled_and_other_events_run_everything(self):
-        for kw in [dict(ACTION="labeled"), dict(EVENT="merge_group", ACTION="checks_requested"),
+        for kw in [dict(ACTION="labeled"),
                    dict(EVENT="schedule", ACTION=""), dict(EVENT="workflow_dispatch", ACTION=""),
                    dict(EVENT="push", ACTION="", REF="refs/tags/v1.0.0", REF_TYPE="tag")]:
             with self.subTest(**kw):
@@ -426,9 +448,47 @@ class DecideTest(unittest.TestCase):
                 self.assertEqual(out, {k: "true" for k in out})
                 self.assertEqual(s["mode"], "full")
 
-    def test_merge_group_records_what_selection_would_run(self):
-        _, s = self.answers(EVENT="merge_group", ACTION="checks_requested", SELECT=sel("apple"))
-        self.assertEqual(s["would_run"], {g: g == "apple" for g in job_select.GROUPS})
+    MG = dict(EVENT="merge_group", ACTION="checks_requested", REF="refs/heads/gh-readonly-queue/main/pr-1-x")
+
+    def test_merge_group_runs_the_groups_its_combined_diff_selects(self):
+        out, s = self.answers(SELECT=sel("android", "web"), **self.MG)
+        self.assertEqual(out, {"code": "true", "e2e": "true", "android": "true", "apple": "false",
+                               "linux": "false", "windows": "false", "web": "true"})
+        self.assertEqual(s["mode"], "queue")
+        self.assertEqual(s["would_run"], {g: g in ("android", "web") for g in job_select.GROUPS})
+        out, _ = self.answers(SELECT=sel("apple"), **self.MG)
+        self.assertEqual({g: out[g] for g in job_select.GROUPS}, {g: str(g == "apple").lower() for g in job_select.GROUPS})
+
+    def test_merge_group_follows_code_and_e2e_like_a_pull_request(self):
+        out, _ = self.answers(CODE="true", E2E="false", SELECT=sel(*job_select.GROUPS), **self.MG)
+        self.assertEqual(out, {"code": "true", "e2e": "false", **{g: "false" for g in job_select.GROUPS}})
+        out, _ = self.answers(CODE="false", E2E="false", SELECT=sel(), **self.MG)
+        self.assertEqual(out["code"], "false")
+
+    def test_merge_group_without_a_selection_runs_everything(self):
+        out, s = self.answers(SELECT="", CODE="false", E2E="false", **self.MG)
+        self.assertEqual(out, {k: "true" for k in out})
+        self.assertEqual(s["mode"], "full")
+
+    def test_merge_group_fixture_end_to_end(self):
+        # select() over the fixture's merge-group commits, then decide().
+        scratch = Scratch()
+        try:
+            cases = [c for c in adversarial_cases(scratch) if c[0].startswith("merge group:")]
+            self.assertEqual(len(cases), 5)
+            repo = job_select.Repo(ROOT, env=scratch.env)
+            for cid, base, head, expected, _ in cases:
+                with self.subTest(cid):
+                    r = job_select.select(repo, base, head)
+                    out, _ = job_select.decide(env(SELECT=json.dumps(r), **self.MG))
+                    self.assertEqual(sorted(g for g in job_select.GROUPS if out[g] == "true"), expected)
+            # A diff that cannot be computed runs everything.
+            r = job_select.select(repo, "0123456789abcdef0123456789abcdef01234567", "HEAD")
+            out, _ = job_select.decide(env(SELECT=json.dumps(r), **self.MG))
+            self.assertEqual({g: out[g] for g in job_select.GROUPS}, {g: "true" for g in job_select.GROUPS})
+            self.assertTrue(json.loads(out["selection"])["unclear"])
+        finally:
+            scratch.cleanup()
 
     def test_main_push_skips_heavy_jobs_only_when_the_queue_tested_it(self):
         push = dict(EVENT="push", ACTION="", REF="refs/heads/main", SELECT=sel("web"))
@@ -498,20 +558,28 @@ class QueueTestedTest(unittest.TestCase):
         get, calls = self.fake(runs, jobs)
         return job_select.queue_tested(sha, "o/r", token, get=get), calls
 
-    def test_a_passing_full_merge_group_run_counts(self):
-        out, calls = self.ask([self.run_()], [{"name": "a", "conclusion": "success"}] * 3)
+    GATE = {"name": "ci-gate", "conclusion": "success"}
+
+    def test_a_passing_merge_group_run_counts(self):
+        out, calls = self.ask([self.run_()], [{"name": "a", "conclusion": "success"}] * 3 + [self.GATE])
         self.assertEqual(out["tested"], True)
         self.assertIn("event=merge_group", calls[0])
         self.assertIn(f"head_sha={SHA}", calls[0])
 
+    def test_groups_the_queue_skipped_still_count_when_ci_gate_passed(self):
+        # The queue selects too; ci-gate is what checked every skip was allowed.
+        out, _ = self.ask([self.run_()], [{"name": "a", "conclusion": "success"},
+                                          {"name": "ios (heavy)", "conclusion": "skipped"}, self.GATE])
+        self.assertEqual(out["tested"], True)
+
     def test_jobs_are_paged(self):
         out, calls = self.ask([self.run_()], [{"name": "a", "conclusion": "success"}] * 150
-                              + [{"name": "z", "conclusion": "skipped"}])
+                              + [self.GATE, {"name": "z", "conclusion": "failure"}])
         self.assertEqual(out["tested"], False)
         self.assertEqual(len(calls), 3)
 
     def test_anything_less_does_not_count(self):
-        ok = [{"name": "a", "conclusion": "success"}]
+        ok = [{"name": "a", "conclusion": "success"}, self.GATE]
         for runs, jobs in [
             ([], ok),
             ([self.run_(head_sha="b" * 40)], ok),
@@ -519,8 +587,13 @@ class QueueTestedTest(unittest.TestCase):
             ([self.run_(conclusion="failure")], ok),
             ([self.run_(path=".github/workflows/other.yaml")], ok),
             ([self.run_()], []),
-            ([self.run_()], ok + [{"name": "ios (heavy)", "conclusion": "skipped"}]),
+            ([self.run_()], ok[:1] + [{"name": "ios (heavy)", "conclusion": "skipped"}]),
+            ([self.run_()], ok[:1]),
+            ([self.run_()], ok[:1] + [{"name": "ci-gate", "conclusion": "skipped"}]),
+            ([self.run_()], ok[:1] + [{"name": "ci-gate", "conclusion": "failure"}]),
             ([self.run_()], ok + [{"name": "web", "conclusion": "cancelled"}]),
+            ([self.run_()], ok + [{"name": "web", "conclusion": "failure"}]),
+            ([self.run_()], ok + [{"name": "web", "conclusion": None}]),
         ]:
             with self.subTest(runs=runs, jobs=jobs):
                 self.assertEqual(self.ask(runs, jobs)[0]["tested"], False)

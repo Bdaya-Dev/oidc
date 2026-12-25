@@ -697,6 +697,12 @@ def decide(env):
     if pr_event and would_run is not None:
         mode, reason = "pr", "pull request: groups selected from the changed paths"
         run = dict(would_run)
+    elif event == "merge_group" and would_run is not None:
+        # The group's combined diff (base_sha..head_sha) is exactly what
+        # lands, so the PR rules apply to it. The nightly full run and the
+        # escape log back this up.
+        mode, reason = "queue", "merge queue: groups selected from the group's combined diff"
+        run = dict(would_run)
     elif main_push:
         queue = json.loads(env["QUEUE"]) if env.get("QUEUE") else {}
         if queue.get("tested") is True:
@@ -712,7 +718,7 @@ def decide(env):
     else:
         mode = "full"
         reason = {
-            "merge_group": "merge queue: everything runs",
+            "merge_group": "merge queue without a selection: everything runs",
             "schedule": "nightly: everything runs",
             "workflow_dispatch": "manual run: everything runs",
         }.get(event, f"{event}/{action}: everything runs")
@@ -747,8 +753,10 @@ def api_get(url, token):
 
 def queue_tested(sha, repo_slug, token, api="https://api.github.com", get=api_get):
     """{"tested": bool, ...}: true only for a merge_group run of tests.yaml on
-    exactly `sha` that concluded success and ran every job (none skipped).
-    Any error or doubt answers false, which runs everything."""
+    exactly `sha` that concluded success, whose `ci-gate` job succeeded and
+    whose every other job succeeded or skipped. The queue selects groups too,
+    and ci-gate is what checked that each skip was allowed. Any error or
+    doubt answers false, which runs everything."""
     try:
         if not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
             return {"tested": False, "reason": f"not a commit sha: {sha!r}"}
@@ -772,11 +780,14 @@ def queue_tested(sha, repo_slug, token, api="https://api.github.com", get=api_ge
                 page += 1
             if not jobs:
                 continue
-            not_success = [j.get("name") for j in jobs if j.get("conclusion") != "success"]
-            if not_success:
+            gate = [j for j in jobs if j.get("name") == "ci-gate"]
+            if len(gate) != 1 or gate[0].get("conclusion") != "success":
                 continue
-            return {"tested": True, "run_id": run["id"], "jobs": len(jobs)}
-        return {"tested": False, "reason": "no merge_group run passed with every job run"}
+            if any(j.get("conclusion") not in ("success", "skipped") for j in jobs):
+                continue
+            return {"tested": True, "run_id": run["id"], "jobs": len(jobs),
+                    "skipped": sum(1 for j in jobs if j.get("conclusion") == "skipped")}
+        return {"tested": False, "reason": "no merge_group run passed with ci-gate green"}
     except Exception as e:  # noqa: BLE001 - any doubt runs everything
         return {"tested": False, "reason": f"{type(e).__name__}: {e}"}
 
