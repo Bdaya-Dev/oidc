@@ -44,8 +44,9 @@ void main() {
 
     test('ANSI colour around the line does not matter', () {
       expect(
-        extractConformanceReruns('\x1B[90m${_event('e')}\x1B[0m')
-            .single['module'],
+        extractConformanceReruns(
+          '\x1B[90m${_event('e')}\x1B[0m',
+        ).single['module'],
         'e',
       );
     });
@@ -108,9 +109,9 @@ void main() {
 
     test('passes a job within its budget and reports the count', () {
       final report = checkConformanceReruns(
-        [extractConformanceReruns('${_event('a')}\n${_event('b')}')]
-            .expand((e) => e)
-            .toList(),
+        [
+          extractConformanceReruns('${_event('a')}\n${_event('b')}'),
+        ].expand((e) => e).toList(),
         policy,
       );
       expect(report['result'], 'passed');

@@ -1049,17 +1049,110 @@ Duration? flowTimeoutFor(
 
 /// The suite-clock epoch ms of the earliest entry in [suiteLog] that
 /// [suiteLogShowsAuthorizationRequest] counts as an authorization request
-/// arriving, or null when there is none (or none has a time).
+/// arriving, or null when there is none, or when any of them has no time (it
+/// could be the earliest).
 int? firstAuthorizationRequestAtMs(List<Map<String, dynamic>> suiteLog) {
   int? first;
   for (final e in suiteLog.where(_isAuthorizationRequestEntry)) {
     final time = (e['time'] as num?)?.toInt();
-    if (time != null && (first == null || time < first)) {
+    if (time == null) {
+      return null;
+    }
+    if (first == null || time < first) {
       first = time;
     }
   }
   return first;
 }
+
+/// What the native browser layer reported about one login attempt.
+typedef NativeFlowSummary = ({bool receivedRedirect, int? timeoutAtMs});
+
+/// Summarizes one attempt's native browser events (oidc_android,
+/// oidc_darwin): whether a redirect reached the client, and when the
+/// `flowTimeoutSeconds` timer fired, in device-clock epoch ms. Web and the
+/// desktop platforms send no events, so both are unknown there.
+NativeFlowSummary summarizeNativeBrowserEvents(
+  Iterable<OidcNativeBrowserEvent> events,
+) {
+  var receivedRedirect = false;
+  int? timeoutAtMs;
+  for (final event in events) {
+    switch (event) {
+      case OidcBrowserRedirectReceivedEvent():
+        receivedRedirect = true;
+      case OidcBrowserFlowFailedEvent(:final error)
+          when error.raw['code'] == OidcNativeErrorCodes.timeout:
+        timeoutAtMs ??= event.at.millisecondsSinceEpoch;
+      default:
+        break;
+    }
+  }
+  return (receivedRedirect: receivedRedirect, timeoutAtMs: timeoutAtMs);
+}
+
+/// When the client stopped listening for the redirect, in epoch ms, and how
+/// that was found.
+typedef ClientGaveUp = ({int atMs, String source});
+
+/// The moment the client gave up on a login: the native timeout event's own
+/// time ([timeoutEventAtMs]) when there is one, else the login start plus
+/// the time the login call took. Never [loginElapsed] measured against the
+/// flow timeout alone: the native timer starts after the login does (4.5s
+/// later in run 51688884935), and on iOS the call also waits for the sheet
+/// to settle, so neither number on its own is when the client stopped
+/// listening.
+ClientGaveUp? clientGaveUp({
+  required int? timeoutEventAtMs,
+  required int? loginStartedAtMs,
+  required Duration loginElapsed,
+}) {
+  if (timeoutEventAtMs != null) {
+    return (atMs: timeoutEventAtMs, source: 'native-timeout-event');
+  }
+  if (loginStartedAtMs != null) {
+    return (
+      atMs: loginStartedAtMs + loginElapsed.inMilliseconds,
+      source: 'login-start-plus-elapsed',
+    );
+  }
+  return null;
+}
+
+/// Why [conformanceRerunReason] discarded an instance.
+enum ConformanceRerunReason {
+  /// The suite's log shows no authorization request arriving.
+  noRequest('no-request'),
+
+  /// The request arrived only after the client had given up.
+  lateRequest('late-request');
+
+  const ConformanceRerunReason(this.id);
+
+  /// The name used in the rerun event.
+  final String id;
+}
+
+/// The prefix of a structured harness event line. Each event is one line,
+/// `<marker> <json>`, that tool/conformance_reruns.dart reads back from the
+/// job's log on every platform.
+const conformanceEventMarker = 'OIDC_E2E_EVENT';
+
+/// The structured event line recording one module rerun. Kept short: the iOS
+/// unified log keeps a message only up to about 1 KB.
+String conformanceRerunEvent({
+  required String module,
+  required String plan,
+  required String platform,
+  required String instanceId,
+  required int attempt,
+  required ConformanceRerunReason reason,
+  required int? loginStartedAtMs,
+  required int? firstRequestAtMs,
+  required ClientGaveUp? gaveUp,
+  required Duration? flowTimeout,
+}) =>
+    '$conformanceEventMarker ${jsonEncode({'schema': 'oidc.e2e_event/1', 'type': 'conformance_rerun', 'module': module, 'plan': plan, 'platform': platform, 'instance': instanceId, 'attempt': attempt, 'reason': reason.id, 'login_started_at_ms': loginStartedAtMs, 'first_request_at_ms': firstRequestAtMs, 'gave_up_at_ms': gaveUp?.atMs, 'gave_up_source': gaveUp?.source, 'flow_timeout_ms': flowTimeout?.inMilliseconds})}';
 
 /// The client-side outcome CONFORMANCE_FORCE_STALL_MODULE fakes: the browser
 /// was never opened.
@@ -1085,19 +1178,6 @@ bool isBrowserStallClientError(Object? error) =>
     error == null ||
     error is OidcFlowTimeoutException ||
     error is ConformanceForcedStall;
-
-/// A GitHub Actions `::warning` workflow command announcing a module rerun,
-/// so it shows up as an annotation on the run instead of a line nobody reads.
-String conformanceRerunAnnotation({
-  required String moduleName,
-  required String platform,
-  required String note,
-}) {
-  String escape(String v) =>
-      v.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
-  return '::warning title=conformance-rerun ($platform)::'
-      '${escape('$moduleName: $note')}';
-}
 
 /// The most times a module is run on a fresh instance after its browser never
 /// reached the suite. See [shouldRerunModuleOnFreshInstance].
@@ -1148,21 +1228,30 @@ const maxModuleReruns = 1;
 ///   * the login threw [OidcFlowTimeoutException];
 ///   * the client received no redirect ([clientReceivedRedirect] false);
 ///   * the first request ([firstAuthorizationRequestAtMs]) reached the suite
-///     at least [flowTimeout] after [clientLoginStartedAtMs].
-/// The last condition compares the suite's clock with the client's. Both
-/// are NTP-synced, and the flow timer starts after the login does (4.5s
-/// later in that run), so a request that arrived while the client was
-/// still listening falls short of it. A request that arrived inside the
-/// budget and still produced no login points at the client's redirect
-/// handling, which a rerun must not hide.
-bool shouldRerunModuleOnFreshInstance({
+///     at or after [clientGaveUpAtMs], the moment the client stopped
+///     listening ([clientGaveUp]).
+/// A request that arrived while the client was still listening and still
+/// produced no login points at the client's redirect handling (a wrong
+/// redirect URI, a rejected host, a dropped completion), which a rerun must
+/// not hide; that includes a request after the flow timeout but before the
+/// native timer, which starts after the login does, actually fired. The last
+/// condition compares the suite's clock with the device's, with no allowance
+/// for skew: a suite clock running ahead makes a rerun more likely, so the
+/// rerun events and the per-job cap (tool/conformance_reruns.dart) keep
+/// every rerun visible.
+///
+/// Web and desktop send no native browser events, so there
+/// [clientReceivedRedirect] is always false and [clientGaveUpAtMs] is the
+/// login start plus the time the login call took.
+///
+/// Returns null when the instance must keep its result.
+ConformanceRerunReason? conformanceRerunReason({
   required bool loggedIn,
   required int attempt,
   required String? suiteStatus,
   required List<Map<String, dynamic>> suiteLog,
   required Object? clientError,
-  required int? clientLoginStartedAtMs,
-  required Duration? flowTimeout,
+  required int? clientGaveUpAtMs,
   required bool clientReceivedRedirect,
 }) {
   if (loggedIn ||
@@ -1170,19 +1259,41 @@ bool shouldRerunModuleOnFreshInstance({
       attempt > maxModuleReruns ||
       suiteStatus != 'WAITING' ||
       suiteLog.isEmpty) {
-    return false;
+    return null;
+  }
+  if (!suiteLogShowsAuthorizationRequest(suiteLog)) {
+    return ConformanceRerunReason.noRequest;
   }
   final arrivedAt = firstAuthorizationRequestAtMs(suiteLog);
-  if (!suiteLogShowsAuthorizationRequest(suiteLog)) {
-    return true;
-  }
-  return clientError is OidcFlowTimeoutException &&
+  final late =
+      clientError is OidcFlowTimeoutException &&
       !clientReceivedRedirect &&
       arrivedAt != null &&
-      clientLoginStartedAtMs != null &&
-      flowTimeout != null &&
-      arrivedAt - clientLoginStartedAtMs >= flowTimeout.inMilliseconds;
+      clientGaveUpAtMs != null &&
+      arrivedAt >= clientGaveUpAtMs;
+  return late ? ConformanceRerunReason.lateRequest : null;
 }
+
+/// Whether [conformanceRerunReason] discards the instance.
+bool shouldRerunModuleOnFreshInstance({
+  required bool loggedIn,
+  required int attempt,
+  required String? suiteStatus,
+  required List<Map<String, dynamic>> suiteLog,
+  required Object? clientError,
+  required int? clientGaveUpAtMs,
+  required bool clientReceivedRedirect,
+}) =>
+    conformanceRerunReason(
+      loggedIn: loggedIn,
+      attempt: attempt,
+      suiteStatus: suiteStatus,
+      suiteLog: suiteLog,
+      clientError: clientError,
+      clientGaveUpAtMs: clientGaveUpAtMs,
+      clientReceivedRedirect: clientReceivedRedirect,
+    ) !=
+    null;
 
 /// Whether suite log entry message [msg] confirms the OP's
 /// `check_session_iframe` page completed one postMessage round trip with the

@@ -339,9 +339,9 @@ void main() {
       );
       expect(line, isNot(contains('\n')));
       expect(line, startsWith('$conformanceEventMarker {'));
-      final json = jsonDecode(
-        line.substring(conformanceEventMarker.length + 1),
-      ) as Map<String, dynamic>;
+      final json =
+          jsonDecode(line.substring(conformanceEventMarker.length + 1))
+              as Map<String, dynamic>;
       expect(json, {
         'schema': 'oidc.e2e_event/1',
         'type': 'conformance_rerun',

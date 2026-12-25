@@ -1034,11 +1034,14 @@ Future<void> runOidcConformanceTest(
       // separate channels, so the final event can land just after the login's
       // Future does. It is cancelled once the verdict is recorded.
       final browserTimeline = <String>[];
+      // The same events, kept whole for the rerun gate (summarizeNativeBrowserEvents).
+      final nativeEvents = <OidcNativeBrowserEvent>[];
       var loginStartedAt = DateTime.now();
       final browserEvents = manager.events().listen((event) {
         if (event is! OidcNativeBrowserEvent) {
           return;
         }
+        nativeEvents.add(event);
         final offset =
             event.at.difference(loginStartedAt).inMilliseconds / 1000;
         browserTimeline.add(
@@ -1048,6 +1051,7 @@ Future<void> runOidcConformanceTest(
       });
       Future<OidcUser?> attemptLogin() async {
         browserTimeline.clear();
+        nativeEvents.clear();
         loginError = null;
         loginException = null;
         loginStartedAt = DateTime.now();
@@ -1116,22 +1120,29 @@ Future<void> runOidcConformanceTest(
         final suiteLog = suiteStatus == 'WAITING'
             ? await fetchTestLogs(dio: dio, instanceId: testInstanceId)
             : const <Map<String, dynamic>>[];
-        if (shouldRerunModuleOnFreshInstance(
+        final nativeFlow = summarizeNativeBrowserEvents(nativeEvents);
+        final gaveUp = clientGaveUp(
+          timeoutEventAtMs: nativeFlow.timeoutAtMs,
+          loginStartedAtMs: loginStartedAtMs,
+          loginElapsed: loginStopwatch.elapsed,
+        );
+        final rerunReason = conformanceRerunReason(
           loggedIn: false,
           attempt: attempt,
           suiteStatus: suiteStatus,
           suiteLog: suiteLog,
           clientError: loginException,
-          clientLoginStartedAtMs: loginStartedAtMs,
-          flowTimeout: flowTimeoutFor(manager.settings.options, platform),
-          clientReceivedRedirect: browserTimeline.any(
-            (e) => e.startsWith('redirectReceived@'),
-          ),
-        )) {
-          final arrival = suiteLogShowsAuthorizationRequest(suiteLog)
-              ? 'the authorization request arriving only after the flow '
-                    'timeout had passed'
-              : 'NO authorization request arriving';
+          clientGaveUpAtMs: gaveUp?.atMs,
+          clientReceivedRedirect: nativeFlow.receivedRedirect,
+        );
+        if (rerunReason != null) {
+          final arrival = switch (rerunReason) {
+            ConformanceRerunReason.lateRequest =>
+              'the authorization request arriving only after the client '
+                  'gave up (${gaveUp?.source})',
+            ConformanceRerunReason.noRequest =>
+              'NO authorization request arriving',
+          };
           rerunNote =
               'RERUN: instance $testInstanceId (suite status=$suiteStatus, '
               'result=${summary['result']}) was discarded because its suite '
@@ -1144,13 +1155,23 @@ Future<void> runOidcConformanceTest(
             '[e2e] $moduleName -> $rerunNote; running it once more on a '
             'fresh instance',
           );
-          // A rerun must be visible on the run itself, not only in its log.
+          // A rerun must be visible on the run itself, not only in its log:
+          // tool/conformance_reruns.dart reads this event back from the job's
+          // log on every platform, annotates it, and holds the job to its
+          // rerun budget.
           conformanceRerunCount++;
           print(
-            conformanceRerunAnnotation(
-              moduleName: moduleName,
+            conformanceRerunEvent(
+              module: moduleName,
+              plan: planName,
               platform: platform,
-              note: rerunNote,
+              instanceId: testInstanceId,
+              attempt: attempt,
+              reason: rerunReason,
+              loginStartedAtMs: loginStartedAtMs,
+              firstRequestAtMs: firstAuthorizationRequestAtMs(suiteLog),
+              gaveUp: gaveUp,
+              flowTimeout: flowTimeoutFor(manager.settings.options, platform),
             ),
           );
           logger.warning(rerunNote);
