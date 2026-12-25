@@ -552,13 +552,18 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           : LifecycleOutcome.failed(name, problems.join('; '));
     });
 
-    // L9 (#518), a measurement: a flow cancelled before its sheet is up, with
-    // the next flow started before that sheet can appear. The debug-only hook
-    // makes A's cancel expire at the first poll and A settle at once. The
-    // scenario requires that ordering and B's sign-in, and prints a structured
-    // record of what the native flow queue did.
-    await scenario('cancel before the sheet, next flow starts first', () async {
-      const name = 'cancel before the sheet, next flow starts first';
+    // L9 (#518), a measurement. The debug-only hook makes a cancel that lands
+    // before the sheet expire at the first poll and the cancelled flow settle
+    // at once, and records every native event with all its fields. Three
+    // variants, three runs each, one ordered trace per run:
+    //   A alone, second cancel: when A's completion handler fires after the
+    //     early cancel(), and whether cancel() again dismisses its late sheet.
+    //   A then B, second cancel: whether B signs in once A's sheet is gone.
+    //   A then B, no second cancel (what main does): whether B hangs.
+    // B's outcome is data, not a pass condition. The scenario fails only when
+    // the forced ordering was not reached or a run's trace is incomplete.
+    await scenario('cancel before the sheet: late-sheet measurement', () async {
+      const name = 'cancel before the sheet: late-sheet measurement';
       if (platform != 'ios') {
         return const LifecycleOutcome.skipped(
           name,
@@ -566,138 +571,210 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
         );
       }
       const hooks = MethodChannel('dev.bdaya.oidc_darwin/test_hooks');
+      const watchMs = 30000;
+      Future<void> configure({required bool recancel}) =>
+          hooks.invokeMethod<void>('setCoordinatorTestConfig', {
+            'deferredCancelMaxMs': 0,
+            'cleanTicks': 1,
+            'minSettleNoSheetMs': 0,
+            'measureLateSheet': true,
+            'recancelLateSheet': recancel,
+            'lateSheetWatchMs': watchMs,
+          });
+      Future<List<Map<String, Object?>>> take() async {
+        final raw =
+            await hooks.invokeListMethod<String>('takeCoordinatorTrace') ??
+            const <String>[];
+        return [
+          for (final s in raw) (jsonDecode(s) as Map).cast<String, Object?>(),
+        ];
+      }
+
+      Future<Map<String, Object?>> cleanup() async =>
+          await hooks.invokeMapMethod<String, Object?>(
+            'dismissLeftoverSheets',
+          ) ??
+          const <String, Object?>{};
+
       try {
-        await hooks.invokeMethod<void>('setCoordinatorTestConfig', {
-          'deferredCancelMaxMs': 0,
-          'cleanTicks': 1,
-          'minSettleNoSheetMs': 0,
-        });
+        await configure(recancel: true);
       } on MissingPluginException {
         return const LifecycleOutcome.failed(
           name,
           'test hook missing: the iOS host is not a debug build',
         );
       }
-      // The platform stream, not a manager's events(): it still delivers A's
-      // events after A retired.
-      final trace = <OidcNativeBrowserEvent>[];
-      final sub = OidcPlatform.instance.nativeBrowserEvents().listen(trace.add);
-      String describe(OidcNativeBrowserEvent e) {
-        final what = switch (e) {
-          OidcBrowserNativeWarningEvent(:final code) => code,
-          OidcBrowserOpenedEvent() => 'opened',
-          OidcBrowserFlowCancelledEvent() => 'cancelled',
-          OidcBrowserFlowFailedEvent() => 'failed',
-          OidcBrowserRedirectReceivedEvent() => 'redirect',
-          OidcBrowserOpeningEvent() => 'opening',
-        };
-        final ms = e.at.difference(trace.first.at).inMilliseconds;
-        return '+${ms}ms ${e.flowId}:$what';
-      }
-
-      final bWatch = Stopwatch();
-      Object? bError;
+      const variants = [
+        (label: 'A alone, second cancel', withB: false, recancel: true),
+        (label: 'A then B, second cancel', withB: true, recancel: true),
+        (label: 'A then B, no second cancel', withB: true, recancel: false),
+      ];
+      const runsPerVariant = 3;
+      const resolvedCodes = {
+        'lateSheetGone',
+        'lateSheetStillPresent',
+        'noLateSheet',
+      };
+      final problems = <String>[];
+      final summaries = <String>[];
+      var n = 0;
       try {
-        final (a, override) = await holdOpenManager(
-          'lifecycle-late-sheet-a',
-          options: conformanceOptionsWithFlowTimeout(120),
-        );
-        final live = await readyInstance();
-        final b = await newManager('lifecycle-late-sheet-b', live.issuer);
-        final opened = Completer<void>();
-        eventSubs.add(
-          a.events().listen((e) {
-            if (e is OidcBrowserOpenedEvent && !opened.isCompleted) {
-              opened.complete();
-            }
-          }),
-        );
-        final aLogin = a.loginAuthorizationCodeFlow(
-          discoveryDocumentOverride: override,
-        );
-        unawaited(aLogin.then<OidcUser?>((_) => null, onError: (_) => null));
-        final problems = <String>[];
-        try {
-          await opened.future.timeout(const Duration(seconds: 60));
-        } on TimeoutException {
-          problems.add('A never reported its browser as opened');
-        }
-        // A's session started; its sheet is not up yet.
-        await a.cancelInteraction();
-        try {
-          await aLogin.timeout(_promptBound);
-        } on Object catch (e) {
-          problems.add('A threw $e instead of returning null');
-        }
-        OidcUser? bUser;
-        bWatch.start();
-        try {
-          bUser = await b.loginAuthorizationCodeFlow().timeout(_flowBound);
-        } on Object catch (e) {
-          bError = e;
-        }
-        bWatch.stop();
-        if (bError != null) {
-          problems.add('NEXT FLOW: B did not sign in: $bError');
-        } else if (bUser == null) {
-          problems.add('NEXT FLOW: B got no user');
-        }
-        if (plan.logsOut && bUser != null) {
-          await b.logout().timeout(_flowBound);
-        }
-        final v = await verdictOf(live.id);
-        if (bUser != null && !accepted(v)) {
-          problems.add('B instance verdict $v');
-        }
-        bool isWarning(OidcNativeBrowserEvent e, String code) =>
-            e is OidcBrowserNativeWarningEvent && e.code == code;
-        final aFlow = trace
-            .where((e) => isWarning(e, 'deferredCancelExpired'))
-            .map((e) => e.flowId)
-            .firstOrNull;
-        final aSettledAt = trace.indexWhere(
-          (e) => e.flowId == aFlow && isWarning(e, 'settled'),
-        );
-        final bOpenedAt = trace.indexWhere(
-          (e) => e is OidcBrowserOpenedEvent && e.flowId != aFlow,
-        );
-        if (aFlow == null) {
-          problems.add("LATE PATH: A's cancel did not land before its sheet");
-        } else if (aSettledAt == -1 ||
-            bOpenedAt == -1 ||
-            aSettledAt > bOpenedAt) {
-          problems.add('ORDER: B did not start right after A settled');
-        }
-        final described = trace.map(describe).toList();
-        final record = jsonEncode({
-          'schema': 'oidc.e2e_event/1',
-          'type': 'late_sheet_measurement',
-          'a_flow': aFlow,
-          'b_flow': bOpenedAt == -1 ? null : trace[bOpenedAt].flowId,
-          'b_signed_in': bUser != null,
-          'b_ms': bWatch.elapsedMilliseconds,
-          'b_error': bError?.toString(),
-        });
-        print('OIDC_E2E_EVENT $record');
-        print('[lifecycle] L9 native events: ${described.join(', ')}');
-        return problems.isEmpty
-            ? LifecycleOutcome.passed(
-                name,
-                'B signed in after ${bWatch.elapsedMilliseconds}ms, '
-                'verdict $v; events ${described.join(', ')}',
-              )
-            : LifecycleOutcome.failed(
-                name,
-                'native events: ${described.join(', ')}\n'
-                '${problems.join('; ')}',
+        runs:
+        for (final v in variants) {
+          for (var i = 1; i <= runsPerVariant; i++) {
+            n++;
+            final run = '${v.label} #$i';
+            final before = await cleanup();
+            await configure(recancel: v.recancel);
+            final trace = <Map<String, Object?>>[];
+            final (a, override) = await holdOpenManager(
+              'lifecycle-late-sheet-a$n',
+              options: conformanceOptionsWithFlowTimeout(120),
+            );
+            OidcUserManager? b;
+            if (v.withB) {
+              final live = await readyInstance();
+              b = await newManager(
+                'lifecycle-late-sheet-b$n',
+                live.issuer,
+                options: conformanceOptionsWithFlowTimeout(40),
               );
+            }
+            final opened = Completer<void>();
+            final sub = a.events().listen((e) {
+              if (e is OidcBrowserOpenedEvent && !opened.isCompleted) {
+                opened.complete();
+              }
+            });
+            final aLogin = a.loginAuthorizationCodeFlow(
+              discoveryDocumentOverride: override,
+            );
+            unawaited(
+              aLogin.then<OidcUser?>((_) => null, onError: (_) => null),
+            );
+            try {
+              await opened.future.timeout(const Duration(seconds: 60));
+            } on TimeoutException {
+              problems.add('$run: A never reported its browser as opened');
+            }
+            // A's session started; its sheet is not up yet.
+            await a.cancelInteraction();
+            try {
+              await aLogin.timeout(_promptBound);
+            } on Object catch (e) {
+              problems.add('$run: A threw $e instead of returning null');
+            }
+            final bWatch = Stopwatch();
+            OidcUser? bUser;
+            Object? bError;
+            if (b != null) {
+              bWatch.start();
+              try {
+                bUser = await b.loginAuthorizationCodeFlow().timeout(
+                  _flowBound,
+                );
+              } on Object catch (e) {
+                bError = e;
+              }
+              bWatch.stop();
+            }
+            // Wait for the watch on A to report: its late sheet went, stayed
+            // for the whole window, or never showed.
+            final deadline = DateTime.now().add(
+              const Duration(milliseconds: watchMs * 2 + 15000),
+            );
+            while (true) {
+              trace.addAll(await take());
+              final forced = trace.any(
+                (e) => e['code'] == 'deferredCancelExpired',
+              );
+              final resolved = trace.any(
+                (e) => resolvedCodes.contains(e['code']),
+              );
+              if (!forced || resolved || DateTime.now().isAfter(deadline)) {
+                break;
+              }
+              await Future<void>.delayed(const Duration(seconds: 1));
+            }
+            final after = await cleanup();
+            trace.addAll(await take());
+            await sub.cancel();
+            await disposeManager(a);
+            if (b != null) await disposeManager(b);
+
+            final summary = {
+              'schema': 'oidc.e2e_event/1',
+              'type': 'late_sheet_run',
+              'run': run,
+              ...lateSheetRunSummary(
+                trace,
+                bSignedIn: b == null ? null : bUser != null,
+                bMs: b == null ? null : bWatch.elapsedMilliseconds,
+                bError: bError?.toString(),
+              ),
+              'presented_before_run': before['before'],
+              'cleanup': after,
+            };
+            final text = lateSheetTraceText(trace);
+            for (final (seq, e) in trace.indexed) {
+              final line = jsonEncode({
+                'schema': 'oidc.e2e_event/1',
+                'type': 'late_sheet_trace',
+                'run': run,
+                'seq': seq + 1,
+                'of': trace.length,
+                'event': e,
+              });
+              print('OIDC_E2E_EVENT $line');
+            }
+            print('OIDC_E2E_EVENT ${jsonEncode(summary)}');
+            for (var k = 0; k < text.length; k += 10) {
+              final part = text.skip(k).take(10).join(', ');
+              print('[lifecycle] L9 $run trace: $part');
+            }
+            summaries.add(
+              '$run: A completion ${summary['a_completion_ms']}ms '
+              '(${summary['a_completion_state']}), late sheet '
+              '${summary['late_sheet_ms']}ms, ${summary['sheet_result']}'
+              '${summary['recancelled'] == true ? ' after second cancel' : ''}'
+              '${b == null ? '' : ', B signed in ${bUser != null} '
+                        '(${bWatch.elapsedMilliseconds}ms)'}',
+            );
+            if (summary['a_flow'] == null) {
+              problems.add(
+                "$run: LATE PATH: A's cancel did not land before its sheet",
+              );
+            } else if (b != null &&
+                summary['b_started_after_a_settled'] != true) {
+              problems.add(
+                '$run: ORDER: B did not start right after A settled',
+              );
+            }
+            if (summary['a_flow'] != null &&
+                summary['sheet_result'] == 'unresolved') {
+              problems.add('$run: the late-sheet watch never reported');
+            }
+            if ((after['after'] as num? ?? 0) > 0) {
+              problems.add(
+                '$run: a sheet survived cleanup; the remaining runs were '
+                'skipped',
+              );
+              break runs;
+            }
+          }
+        }
       } finally {
-        await sub.cancel();
         await hooks.invokeMethod<void>(
           'setCoordinatorTestConfig',
           <String, Object?>{},
         );
       }
+      return problems.isEmpty
+          ? LifecycleOutcome.passed(name, summaries.join('\n'))
+          : LifecycleOutcome.failed(
+              name,
+              '${summaries.join('\n')}\n${problems.join('; ')}',
+            );
     });
   } finally {
     for (final sub in eventSubs) {

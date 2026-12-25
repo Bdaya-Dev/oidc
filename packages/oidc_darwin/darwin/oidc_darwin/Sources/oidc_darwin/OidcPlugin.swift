@@ -30,11 +30,12 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
   // engine (#503). Each engine registers its own plugin instance, so there is
   // one coordinator per engine, not per process. Every OidcUserManager in the
   // engine shares it, and nothing is keyed by manager.
+  private lazy var nativeEvents = OidcNativeEvents(handler: eventStreamHandler)
   private lazy var coordinator = OidcFlowCoordinator(
     factory: OidcSessionFactory(),
     probe: OidcPlatformProbe(),
     scheduler: OidcMainScheduler(),
-    events: OidcNativeEvents(handler: eventStreamHandler))
+    events: nativeEvents)
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     let instance = OidcPlugin()
@@ -53,22 +54,44 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
     registrar.publish(instance)
     #if DEBUG
       // Test-only, never compiled into a release build: the integration tests
-      // use it to force the #518 late-sheet ordering (see
+      // use it to force the #518 late-sheet ordering and measure it (see
       // OidcFlowCoordinator.setTestConfig).
       let hooks = FlutterMethodChannel(
         name: "dev.bdaya.oidc_darwin/test_hooks", binaryMessenger: messenger)
       hooks.setMethodCallHandler { [weak instance] call, result in
-        guard let instance = instance, call.method == "setCoordinatorTestConfig" else {
+        guard let instance = instance else {
           result(FlutterMethodNotImplemented)
           return
         }
         let args = call.arguments as? [String: Any] ?? [:]
         func int(_ key: String) -> Int? { (args[key] as? NSNumber)?.intValue }
+        func bool(_ key: String) -> Bool? { (args[key] as? NSNumber)?.boolValue }
         onMain {
-          instance.coordinator.setTestConfig(
-            deferredCancelMaxMs: int("deferredCancelMaxMs"), cleanTicks: int("cleanTicks"),
-            minSettleNoSheetMs: int("minSettleNoSheetMs"))
-          result(nil)
+          switch call.method {
+          case "setCoordinatorTestConfig":
+            let measure = bool("measureLateSheet")
+            instance.coordinator.setTestConfig(
+              deferredCancelMaxMs: int("deferredCancelMaxMs"), cleanTicks: int("cleanTicks"),
+              minSettleNoSheetMs: int("minSettleNoSheetMs"), measureLateSheet: measure,
+              recancelLateSheet: bool("recancelLateSheet"),
+              lateSheetWatchMs: int("lateSheetWatchMs"))
+            instance.nativeEvents.recorded = measure == true ? [] : nil
+            result(nil)
+          case "takeCoordinatorTrace":
+            // Every native event since the last take, with all its fields, as
+            // JSON strings (the Dart event classes drop the extra fields).
+            let taken = instance.nativeEvents.recorded ?? []
+            if instance.nativeEvents.recorded != nil { instance.nativeEvents.recorded = [] }
+            result(taken)
+          case "dismissLeftoverSheets":
+            // Cleanup between measurement runs, not part of any fix: a late
+            // sheet that outlived the run would block the next run's sheet.
+            OidcTestCleanup.dismissPresented { before, after, ms in
+              result(["before": before, "after": after, "ms": ms])
+            }
+          default:
+            result(FlutterMethodNotImplemented)
+          }
         }
       }
     #endif
@@ -185,18 +208,45 @@ private func onMain(_ work: @escaping () -> Void) {
 /// Emits observability events to Dart on the main thread.
 private final class OidcNativeEvents: EventSink {
   let handler: OidcEventStreamHandler
+  #if DEBUG
+    /// Test-only (#518 measurement): every emitted event as JSON while the
+    /// debug hook has measurement on; nil otherwise.
+    var recorded: [String]?
+  #endif
   init(handler: OidcEventStreamHandler) { self.handler = handler }
 
   func emit(_ type: String, flowId: String, _ extra: [String: Any?]) {
-    guard let sink = handler.sink else { return }
     var event: [String: Any?] = [
       "type": type,
       "flowId": flowId,
       "timestampMs": Int(Date().timeIntervalSince1970 * 1000),
     ]
     for (k, v) in extra { event[k] = v }
+    #if DEBUG
+      if recorded != nil { record(event) }
+    #endif
+    guard let sink = handler.sink else { return }
     onMain { sink.success(event) }
   }
+
+  #if DEBUG
+    private func record(_ event: [String: Any?]) {
+      func plain(_ v: Any?) -> Any {
+        guard let v = v else { return NSNull() }
+        if let m = v as? [String: Any?] { return m.mapValues { plain($0) } }
+        return v
+      }
+      let object = event.mapValues { plain($0) }
+      guard JSONSerialization.isValidJSONObject(object),
+        let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+        let json = String(data: data, encoding: .utf8)
+      else {
+        recorded?.append("{\"type\":\"unrecordable\"}")
+        return
+      }
+      recorded?.append(json)
+    }
+  #endif
 
   func emitCompletion(flowId: String, _ result: Result<URL?, NSError>) {
     switch result {
@@ -375,6 +425,42 @@ private struct OidcPlatformProbe: PresentationProbe {
     func snapshot() -> PresentedSnapshot { PresentedSnapshot() }
   #endif
 }
+
+#if DEBUG
+  /// Test-only cleanup between #518 measurement runs.
+  private enum OidcTestCleanup {
+    /// Dismisses whatever is presented over each window's root controller and
+    /// reports how many controllers were presented before and after (polled
+    /// for up to 5 s). macOS has nothing to dismiss.
+    static func dismissPresented(_ done: @escaping (Int, Int, Int) -> Void) {
+      #if os(iOS)
+        let started = Date()
+        let before = OidcPlatformProbe().snapshot().refs.count
+        guard before > 0 else {
+          done(0, 0, 0)
+          return
+        }
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+          for window in scene.windows where window.rootViewController?.presentedViewController != nil {
+            window.rootViewController?.dismiss(animated: false)
+          }
+        }
+        func check() {
+          let left = OidcPlatformProbe().snapshot().refs.filter { $0.object != nil }.count
+          let ms = Int(Date().timeIntervalSince(started) * 1000)
+          if left == 0 || ms >= 5000 {
+            done(before, left, ms)
+          } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100), execute: check)
+          }
+        }
+        check()
+      #else
+        done(0, 0, 0)
+      #endif
+    }
+  }
+#endif
 
 /// Captures the Pigeon event sink for the observability stream.
 private final class OidcEventStreamHandler: StreamNativeEventsStreamHandler {

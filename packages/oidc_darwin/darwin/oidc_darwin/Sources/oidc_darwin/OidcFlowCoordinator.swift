@@ -97,6 +97,12 @@ struct CoordinatorConfig {
   /// Upper bound for a cancel that was deferred until the sheet appears. It
   /// only runs after a cancel was requested, so it never ends a live login.
   var deferredCancelMaxMs = 2000
+  // Test-only #518 measurement, off unless setTestConfig turns it on: record
+  // every completion handler call and watch a flow cancelled before its sheet
+  // showed for a late sheet; optionally cancel that session a second time.
+  var measureLateSheet = false
+  var recancelLateSheet = false
+  var lateSheetWatchMs = 30000
   static let `default` = CoordinatorConfig()
 }
 
@@ -155,6 +161,28 @@ final class OidcFlowCoordinator {
     }
   }
 
+  /// Test-only (#518 measurement): watches a flow that was cancelled before
+  /// its sheet showed. It keeps the session handle so the experiment can
+  /// cancel it a second time.
+  private final class LateSheetWatch {
+    let flowId: String
+    let handle: SessionHandle
+    let baseline: PresentedSnapshot
+    let startedAt: TimeInterval
+    var sheet: WeakRef?
+    var sheetId = ""
+    var seenAt: TimeInterval = 0
+    var recancelledAt: TimeInterval?
+    var lastSheets = ""
+    var timer: Cancellable?
+    init(flowId: String, handle: SessionHandle, baseline: PresentedSnapshot, at: TimeInterval) {
+      self.flowId = flowId
+      self.handle = handle
+      self.baseline = baseline
+      self.startedAt = at
+    }
+  }
+
   private struct Queued {
     let flowId: String
     let req: FlowRequest
@@ -172,6 +200,9 @@ final class OidcFlowCoordinator {
   private var settling: Settling?
   private var queued: Queued?
   private var flowTimer: (id: String, timer: Cancellable)?
+  private var watches: [LateSheetWatch] = []
+  private var sheetIds: [(ref: WeakRef, id: String)] = []
+  private var sheetIdCounter = 0
 
   init(
     factory: SessionFactory, probe: PresentationProbe, scheduler: Scheduler,
@@ -191,10 +222,18 @@ final class OidcFlowCoordinator {
   /// `minSettleNoSheetMs` 0, a flow that saw no sheet settles at once. Together
   /// they let the integration test reach the #518 ordering on a real
   /// simulator: the next flow starts before the cancelled flow's late sheet.
-  func setTestConfig(deferredCancelMaxMs: Int?, cleanTicks: Int?, minSettleNoSheetMs: Int?) {
+  /// `measureLateSheet`, `recancelLateSheet` and `lateSheetWatchMs` turn on
+  /// the #518 measurement events (see CoordinatorConfig).
+  func setTestConfig(
+    deferredCancelMaxMs: Int? = nil, cleanTicks: Int? = nil, minSettleNoSheetMs: Int? = nil,
+    measureLateSheet: Bool? = nil, recancelLateSheet: Bool? = nil, lateSheetWatchMs: Int? = nil
+  ) {
     config.deferredCancelMaxMs = deferredCancelMaxMs ?? initialConfig.deferredCancelMaxMs
     config.cleanTicks = cleanTicks ?? initialConfig.cleanTicks
     config.minSettleNoSheetMs = minSettleNoSheetMs ?? initialConfig.minSettleNoSheetMs
+    config.measureLateSheet = measureLateSheet ?? initialConfig.measureLateSheet
+    config.recancelLateSheet = recancelLateSheet ?? initialConfig.recancelLateSheet
+    config.lateSheetWatchMs = lateSheetWatchMs ?? initialConfig.lateSheetWatchMs
   }
 
   // MARK: public
@@ -246,6 +285,8 @@ final class OidcFlowCoordinator {
   func teardown() {
     flowTimer?.timer.cancel()
     flowTimer = nil
+    for w in watches { w.timer?.cancel() }
+    watches = []
     if let q = queued {
       queued = nil
       q.req.reply(.failure(.cancelled))
@@ -367,6 +408,7 @@ final class OidcFlowCoordinator {
   // MARK: completion and settle gate
 
   private func completed(_ id: String, _ r: Result<URL?, NSError>) {
+    if config.measureLateSheet { recordCompletion(id, r) }
     guard let a = active, a.flowId == id else { return }
     events.emitCompletion(flowId: id, r)
     switch r {
@@ -379,6 +421,11 @@ final class OidcFlowCoordinator {
     active = nil
     a.presenceTimer?.cancel()
     cancelFlowTimer()
+    if config.measureLateSheet, probe.isActive, a.req.preferEphemeral, !a.sawSheet,
+      case .failure = result
+    {
+      watchForLateSheet(a)
+    }
     let s = Settling(from: a, result: result, settleStart: scheduler.now())
     settling = s
     if !probe.isActive {
@@ -441,6 +488,107 @@ final class OidcFlowCoordinator {
     guard settling == nil, active == nil, let q = queued else { return }
     queued = nil
     begin(q.flowId, q.req)
+  }
+
+  // MARK: #518 measurement (test-only, see CoordinatorConfig)
+
+  private func recordCompletion(_ id: String, _ r: Result<URL?, NSError>) {
+    let state =
+      active?.flowId == id ? "active" : settling?.flowId == id ? "settling" : "retired"
+    var extra: [String: Any?] = ["code": "sessionCompleted", "flowState": state]
+    switch r {
+    case .success(let url): extra["outcome"] = url == nil ? "noCallback" : "callback"
+    case .failure(let e):
+      extra["outcome"] = "error"
+      extra["nativeDomain"] = e.domain
+      extra["nativeCode"] = e.code
+    }
+    events.emit("warning", flowId: id, extra)
+  }
+
+  /// An id per presented controller, in order of first sight, so a trace can
+  /// say which sheet is which without guessing whose it is.
+  private func sheetId(_ ref: WeakRef) -> String {
+    sheetIds.removeAll { $0.ref.object == nil }
+    if let known = sheetIds.first(where: { $0.ref.object === ref.object }) { return known.id }
+    sheetIdCounter += 1
+    let id = "s\(sheetIdCounter)"
+    sheetIds.append((ref, id))
+    return id
+  }
+
+  private func watchForLateSheet(_ a: Active) {
+    let w = LateSheetWatch(
+      flowId: a.flowId, handle: a.handle, baseline: a.baseline, at: scheduler.now())
+    watches.append(w)
+    pollWatch(w)
+  }
+
+  private func endWatch(_ w: LateSheetWatch) {
+    w.timer?.cancel()
+    watches.removeAll { $0 === w }
+  }
+
+  private func pollWatch(_ w: LateSheetWatch) {
+    w.timer = scheduler.after(ms: config.presencePollMs) { [weak self, weak w] in
+      guard let self = self, let w = w, self.watches.contains(where: { $0 === w }) else { return }
+      self.watchTick(w)
+    }
+  }
+
+  private func watchTick(_ w: LateSheetWatch) {
+    let added = probe.snapshot().added(relativeTo: w.baseline)
+    let sheets = added.map { sheetId($0) }.joined(separator: ",")
+    if sheets != w.lastSheets {
+      w.lastSheets = sheets
+      events.emit(
+        "warning", flowId: w.flowId,
+        [
+          "code": "presentedChanged", "sheets": sheets, "activeFlowId": active?.flowId,
+          "activeSawSheet": active?.sawSheet, "settlingFlowId": settling?.flowId,
+        ])
+    }
+    let now = scheduler.now()
+    func ms(_ t: TimeInterval) -> Int { Int(((now - t) * 1000).rounded()) }
+    if let tracked = w.sheet {
+      let gone = tracked.object == nil || !added.contains { $0.object === tracked.object }
+      var timing: [String: Any?] = ["sheet": w.sheetId, "sinceSeenMs": ms(w.seenAt)]
+      if let at = w.recancelledAt { timing["sinceRecancelMs"] = ms(at) }
+      if gone {
+        timing["code"] = "lateSheetGone"
+        events.emit("warning", flowId: w.flowId, timing)
+        endWatch(w)
+        return
+      }
+      if ms(w.recancelledAt ?? w.seenAt) >= config.lateSheetWatchMs {
+        timing["code"] = "lateSheetStillPresent"
+        events.emit("warning", flowId: w.flowId, timing)
+        endWatch(w)
+        return
+      }
+    } else if let first = added.first {
+      w.sheet = first
+      w.sheetId = sheetId(first)
+      w.seenAt = now
+      events.emit(
+        "warning", flowId: w.flowId,
+        [
+          "code": "lateSheetSeen", "sheet": w.sheetId, "class": first.className,
+          "sinceRetireMs": ms(w.startedAt), "activeFlowId": active?.flowId,
+          "activeSawSheet": active?.sawSheet,
+        ])
+      if config.recancelLateSheet {
+        w.handle.cancel()
+        w.recancelledAt = now
+        events.emit("warning", flowId: w.flowId, ["code": "recancelled", "sheet": w.sheetId])
+      }
+    } else if ms(w.startedAt) >= config.lateSheetWatchMs {
+      events.emit(
+        "warning", flowId: w.flowId, ["code": "noLateSheet", "afterMs": ms(w.startedAt)])
+      endWatch(w)
+      return
+    }
+    pollWatch(w)
   }
 
   // MARK: timeout

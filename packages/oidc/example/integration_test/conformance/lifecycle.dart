@@ -122,3 +122,136 @@ final class LifecycleOutcome {
       '${skipped ? 'SKIP' : (passed ? 'PASS' : 'FAIL')} $name'
       '${detail.isEmpty ? '' : ': $detail'}';
 }
+
+/// Native event records (the debug hook's `takeCoordinatorTrace`) whose
+/// warning code is [code], optionally for [flow].
+Iterable<Map<String, Object?>> _warnings(
+  List<Map<String, Object?>> trace,
+  String code, {
+  String? flow,
+}) => trace.where(
+  (e) =>
+      e['type'] == 'warning' &&
+      e['code'] == code &&
+      (flow == null || e['flowId'] == flow),
+);
+
+int? _ms(Map<String, Object?>? e) => (e?['timestampMs'] as num?)?.toInt();
+
+/// The #518 late-sheet measurement of one run, from the ordered native event
+/// records. Times are milliseconds after A's `cancelled` event. [bSignedIn]
+/// is null when the run started no second flow.
+Map<String, Object?> lateSheetRunSummary(
+  List<Map<String, Object?>> trace, {
+  bool? bSignedIn,
+  int? bMs,
+  String? bError,
+}) {
+  final aFlow = _warnings(
+    trace,
+    'deferredCancelExpired',
+  ).map((e) => e['flowId'] as String?).firstOrNull;
+  final cancelledAt = trace.indexWhere(
+    (e) => e['type'] == 'cancelled' && e['flowId'] == aFlow,
+  );
+  final t0 = cancelledAt == -1 ? null : _ms(trace[cancelledAt]);
+  int? rel(Map<String, Object?>? e) {
+    final t = _ms(e);
+    return t == null || t0 == null ? null : t - t0;
+  }
+
+  final settledAt = trace.indexWhere(
+    (e) =>
+        e['type'] == 'warning' &&
+        e['code'] == 'settled' &&
+        e['flowId'] == aFlow,
+  );
+  final bOpenedAt = trace.indexWhere(
+    (e) => e['type'] == 'opened' && e['flowId'] != aFlow,
+  );
+  final bFlow = bOpenedAt == -1 ? null : trace[bOpenedAt]['flowId'] as String?;
+  final aDone = _warnings(trace, 'sessionCompleted', flow: aFlow).firstOrNull;
+  final late = _warnings(trace, 'lateSheetSeen', flow: aFlow).firstOrNull;
+  final gone = _warnings(trace, 'lateSheetGone', flow: aFlow).firstOrNull;
+  final still = _warnings(
+    trace,
+    'lateSheetStillPresent',
+    flow: aFlow,
+  ).firstOrNull;
+  final none = _warnings(trace, 'noLateSheet', flow: aFlow).firstOrNull;
+  final bSheet = bFlow == null
+      ? null
+      : _warnings(trace, 'sheetSeen', flow: bFlow).firstOrNull;
+  final bDone = bFlow == null
+      ? null
+      : _warnings(trace, 'sessionCompleted', flow: bFlow).firstOrNull;
+  final aDoneMs = rel(aDone);
+  final lateMs = rel(late);
+  return {
+    'a_flow': aFlow,
+    'b_flow': bFlow,
+    'b_started_after_a_settled': bFlow == null
+        ? null
+        : settledAt != -1 && settledAt < bOpenedAt,
+    'a_completion_ms': aDoneMs,
+    'a_completion_state': aDone?['flowState'],
+    'a_completion_outcome': aDone?['outcome'],
+    'a_completion_code': aDone?['nativeCode'],
+    'late_sheet_ms': lateMs,
+    'late_sheet_id': late?['sheet'],
+    'late_sheet_active_flow': late?['activeFlowId'],
+    'completion_before_late_sheet': aDoneMs == null || lateMs == null
+        ? null
+        : aDoneMs < lateMs,
+    'recancelled': _warnings(trace, 'recancelled', flow: aFlow).isNotEmpty,
+    'sheet_result': gone != null
+        ? 'gone'
+        : still != null
+        ? 'stillPresent'
+        : none != null
+        ? 'none'
+        : 'unresolved',
+    'gone_after_recancel_ms': gone?['sinceRecancelMs'],
+    'gone_after_seen_ms': gone?['sinceSeenMs'],
+    'still_present_after_ms':
+        still?['sinceRecancelMs'] ?? still?['sinceSeenMs'],
+    'b_sheet_seen_ms': rel(bSheet),
+    'b_completion_ms': rel(bDone),
+    'b_completion_outcome': bDone?['outcome'],
+    'b_signed_in': bSignedIn,
+    'b_ms': bMs,
+    'b_error': bError,
+  };
+}
+
+/// One ordered, human-readable line per native event record, with times
+/// relative to the first record.
+List<String> lateSheetTraceText(List<Map<String, Object?>> trace) {
+  final start = trace.isEmpty ? 0 : _ms(trace.first) ?? 0;
+  return [for (final e in trace) _traceLine(e, start)];
+}
+
+String _traceLine(Map<String, Object?> e, int start) {
+  final what = e['type'] == 'warning' ? e['code'] : e['type'];
+  return '+${(_ms(e) ?? start) - start}ms ${e['flowId']}:$what'
+      '${_traceDetail(e)}';
+}
+
+String _traceDetail(Map<String, Object?> e) {
+  final parts = <String>[
+    for (final key in const [
+      'sheets',
+      'sheet',
+      'flowState',
+      'outcome',
+      'nativeCode',
+      'activeFlowId',
+      'sinceRecancelMs',
+      'sinceSeenMs',
+      'afterMs',
+      'waitedMs',
+    ])
+      if (e[key] != null) '$key=${e[key]}',
+  ];
+  return parts.isEmpty ? '' : '(${parts.join(' ')})';
+}

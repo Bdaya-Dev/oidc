@@ -176,4 +176,139 @@ void main() {
     }
     expect(desktopSharedPortRedirectUri().port, isNot(0));
   });
+
+  group('late-sheet measurement (#518)', () {
+    Map<String, Object?> w(
+      String flow,
+      int at,
+      String code, [
+      Map<String, Object?> more = const {},
+    ]) => {
+      'type': 'warning',
+      'flowId': flow,
+      'timestampMs': at,
+      'code': code,
+      ...more,
+    };
+    Map<String, Object?> ev(String flow, int at, String type) => {
+      'type': type,
+      'flowId': flow,
+      'timestampMs': at,
+    };
+    const domain = 'com.apple.AuthenticationServices.WebAuthenticationSession';
+
+    // A then B with the second cancel on: A's completion fires right after
+    // its cancel, its late sheet shows 2 s later and goes 600 ms after the
+    // second cancel, and B signs in.
+    final aThenB = [
+      ev('5', 1000, 'opening'),
+      ev('5', 1100, 'opened'),
+      w('5', 1150, 'deferredCancelExpired', {'waitedMs': 0}),
+      ev('5', 1150, 'cancelled'),
+      w('5', 1170, 'settled'),
+      ev('6', 1200, 'opening'),
+      ev('6', 1210, 'opened'),
+      w('5', 1300, 'sessionCompleted', {
+        'flowState': 'retired',
+        'outcome': 'error',
+        'nativeDomain': domain,
+        'nativeCode': 1,
+      }),
+      w('5', 3150, 'presentedChanged', {'sheets': 's1', 'activeFlowId': '6'}),
+      w('5', 3150, 'lateSheetSeen', {'sheet': 's1', 'activeFlowId': '6'}),
+      w('5', 3150, 'recancelled', {'sheet': 's1'}),
+      w('6', 3160, 'sheetSeen'),
+      w('5', 3750, 'lateSheetGone', {
+        'sheet': 's1',
+        'sinceSeenMs': 600,
+        'sinceRecancelMs': 600,
+      }),
+      w('6', 9000, 'sessionCompleted', {
+        'flowState': 'active',
+        'outcome': 'callback',
+      }),
+    ];
+
+    test('answers the three questions from one ordered trace', () {
+      final s = lateSheetRunSummary(aThenB, bSignedIn: true, bMs: 8000);
+      expect(s['a_flow'], '5');
+      expect(s['b_flow'], '6');
+      expect(s['b_started_after_a_settled'], isTrue);
+      expect(s['a_completion_ms'], 150);
+      expect(s['a_completion_state'], 'retired');
+      expect(s['a_completion_code'], 1);
+      expect(s['late_sheet_ms'], 2000);
+      expect(s['late_sheet_active_flow'], '6');
+      expect(s['completion_before_late_sheet'], isTrue);
+      expect(s['recancelled'], isTrue);
+      expect(s['sheet_result'], 'gone');
+      expect(s['gone_after_recancel_ms'], 600);
+      expect(s['b_sheet_seen_ms'], 2010);
+      expect(s['b_completion_ms'], 7850);
+      expect(s['b_completion_outcome'], 'callback');
+      expect(s['b_signed_in'], isTrue);
+    });
+
+    test('reports a sheet that stays, and a run with no late sheet', () {
+      final stays = lateSheetRunSummary([
+        w('1', 0, 'deferredCancelExpired'),
+        ev('1', 0, 'cancelled'),
+        w('1', 900, 'lateSheetSeen', {'sheet': 's1'}),
+        w('1', 30900, 'lateSheetStillPresent', {
+          'sheet': 's1',
+          'sinceSeenMs': 30000,
+        }),
+      ]);
+      expect(stays['sheet_result'], 'stillPresent');
+      expect(stays['still_present_after_ms'], 30000);
+      expect(stays['recancelled'], isFalse);
+      expect(stays['b_flow'], isNull);
+      expect(stays['b_started_after_a_settled'], isNull);
+      expect(stays['a_completion_ms'], isNull);
+      expect(stays['completion_before_late_sheet'], isNull);
+
+      final none = lateSheetRunSummary([
+        w('1', 0, 'deferredCancelExpired'),
+        ev('1', 0, 'cancelled'),
+        w('1', 30000, 'noLateSheet', {'afterMs': 30000}),
+      ]);
+      expect(none['sheet_result'], 'none');
+    });
+
+    test('flags a run that never reached the forced ordering', () {
+      final s = lateSheetRunSummary([
+        ev('1', 0, 'opened'),
+        w('1', 40, 'sheetSeen'),
+        ev('1', 60, 'cancelled'),
+      ]);
+      expect(s['a_flow'], isNull);
+      expect(s['sheet_result'], 'unresolved');
+    });
+
+    test('B opened before A settled is not the forced ordering', () {
+      final s = lateSheetRunSummary([
+        w('1', 0, 'deferredCancelExpired'),
+        ev('1', 0, 'cancelled'),
+        ev('2', 5, 'opened'),
+        w('1', 10, 'settled'),
+      ]);
+      expect(s['b_started_after_a_settled'], isFalse);
+    });
+
+    test('the trace text keeps the order and the measured fields', () {
+      final lines = lateSheetTraceText(aThenB);
+      expect(lines, hasLength(aThenB.length));
+      expect(lines.first, '+0ms 5:opening');
+      expect(
+        lines[7],
+        '+300ms 5:sessionCompleted(flowState=retired outcome=error '
+        'nativeCode=1)',
+      );
+      expect(
+        lines[12],
+        '+2750ms 5:lateSheetGone(sheet=s1 sinceRecancelMs=600 '
+        'sinceSeenMs=600)',
+      );
+    });
+  });
 }
