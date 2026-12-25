@@ -474,8 +474,22 @@ def classify_tests_yaml(ctx):
     return frozenset(groups), "tests.yaml: changed jobs " + ", ".join(changed)
 
 
+def without_sparse_checkouts(data):
+    """`data` minus the sparse-checkout lists of actions/checkout steps. A
+    path a job checks out is not a use of every helper under it: ci-gate
+    checks out tool/ci, and runs only a few scripts in it."""
+    if isinstance(data, list):
+        return [without_sparse_checkouts(v) for v in data]
+    if not isinstance(data, dict):
+        return data
+    out = {k: without_sparse_checkouts(v) for k, v in data.items()}
+    if str(out.get("uses", "")).startswith("actions/checkout@") and isinstance(out.get("with"), dict):
+        out["with"] = {k: v for k, v in out["with"].items() if k != "sparse-checkout"}
+    return out
+
+
 def workflow_text(data):
-    return json.dumps(data, sort_keys=True, ensure_ascii=False)
+    return json.dumps(without_sparse_checkouts(data), sort_keys=True, ensure_ascii=False)
 
 
 def name_pattern(name):

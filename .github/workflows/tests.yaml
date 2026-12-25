@@ -3270,6 +3270,12 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
+        # Only what the steps below read. tool/ci/job_select.py ignores this
+        # list when it looks for the jobs that use a helper.
+        with:
+          sparse-checkout: |
+            tool/ci
+            .github/workflows
       - name: Set up Dart
         uses: dart-lang/setup-dart@v1
         with:
