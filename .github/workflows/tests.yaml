@@ -1719,8 +1719,15 @@ jobs:
           # before patrol builds the app (the emulator action's installs are
           # done by now).
           find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-before-patrol.txt"
+          # --no-uninstall: before and after the tests patrol_cli_plus 5.5.2
+          # would uninstall through adb_plus 5.1.0, which first loops on `adb
+          # shell service list` with no time limit, so one unresponsive binder
+          # service hangs the step until its timeout. Every leg boots its own
+          # emulator, and the orchestrator's clearPackageData resets the app
+          # between tests. Remove with the Patrol release that bounds the call.
           set +e
           patrol_plus test \
+            --no-uninstall \
             --coverage \
             --coverage-ignore="**/*.g.dart" \
             --coverage-workspace \
@@ -1776,8 +1783,7 @@ jobs:
           # for the app's redirect scheme. If it resolves, capture is wired and a
           # remaining failure is browser or flow side; if not, the wiring is.
           # Read the manifest from the APK patrol built, not from the device:
-          # patrol uninstalls the app when it finishes, so an adb probe afterwards
-          # always reports it missing. This reads the bytes that were installed.
+          # this reads the bytes that were installed, and needs no device.
           echo "--- APK manifest: which scheme is OidcRedirectActivity registered for? ---"
           APK="$(find build/app/outputs -name 'app-debug.apk' -print -quit 2>/dev/null || true)"
           echo "apk: ${APK:-<none found>}"
