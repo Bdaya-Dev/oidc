@@ -39,10 +39,27 @@ APSD = "system/com.apple.apsd"
 NOT_LOADED = 113
 MOTION = ("com.apple.Accessibility", "ReduceMotionEnabled")
 MOTION_NOTIFY = "com.apple.accessibility.reduce.motion.status"
+# `defaults read` of a key that was never written.
+MOTION_UNSET = "does not exist"
+# Per simctl call. A booted simulator answers these in well under a second.
+TIMEOUT_S = 60
 
 
-def run_command(args):
-    p = subprocess.run(args, capture_output=True, text=True, check=False)
+def run_command(args, timeout=TIMEOUT_S):
+    """Runs a command; returns (exit status, stdout and stderr together).
+
+    A call that times out or cannot start returns a nonzero status and says
+    why, so the step fails with a record instead of hanging or raising.
+    """
+    try:
+        p = subprocess.run(
+            args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            check=False, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return 124, f"timed out after {timeout} s: {' '.join(args)}"
+    except OSError as e:
+        return 127, f"cannot run {args[0]}: {e}"
     return p.returncode, p.stdout
 
 
@@ -60,15 +77,21 @@ def _read_state(run, udid, expected, record, problems):
     read_rc, out = _spawn(run, udid, "defaults", "read", *MOTION)
     value = out.strip()
     on = read_rc == 0 and value == "1"
+    # Off only when the read says so: the value 0, or the key never written.
+    off = (read_rc == 0 and value == "0") or (read_rc != 0 and MOTION_UNSET in value)
     record["reduce_motion"]["read_rc"] = read_rc
     record["reduce_motion"]["read"] = value
-    record["reduce_motion"]["on"] = on
+    record["reduce_motion"]["on"] = True if on else False if off else None
     if expected["reduce_motion"] and not on:
         problems.append(
             f"Reduce Motion reads back {value!r} (exit {read_rc}), expected '1'"
         )
     elif not expected["reduce_motion"] and on:
         problems.append("Reduce Motion is on, but this leg expects it off")
+    elif not expected["reduce_motion"] and not off:
+        problems.append(
+            f"cannot read Reduce Motion: {value!r} (exit {read_rc})"
+        )
 
 
 def _record(phase, udid, expected):
@@ -91,9 +114,24 @@ def apply(udid, reduce_motion, run=run_command):
     expected = expected_levers(reduce_motion)
     record = _record("apply", udid, expected)
     problems = []
+    # print exits 113 for any label launchd doesn't have, so "not loaded"
+    # afterwards proves the bootout only if apsd was loaded before it.
+    before_rc = _spawn(run, udid, "launchctl", "print", APSD)[0]
+    record["apsd"]["print_rc_before"] = before_rc
+    if before_rc != 0:
+        problems.append(
+            f"apsd was not loaded before the bootout (launchctl print exit {before_rc}); "
+            f"is {APSD} still its label?"
+        )
     # Disable first so launchd does not start apsd again on demand.
-    record["apsd"]["disable_rc"] = _spawn(run, udid, "launchctl", "disable", APSD)[0]
-    record["apsd"]["bootout_rc"] = _spawn(run, udid, "launchctl", "bootout", APSD)[0]
+    disable_rc = _spawn(run, udid, "launchctl", "disable", APSD)[0]
+    record["apsd"]["disable_rc"] = disable_rc
+    if disable_rc != 0:
+        problems.append(f"launchctl disable {APSD} failed (exit {disable_rc})")
+    bootout_rc = _spawn(run, udid, "launchctl", "bootout", APSD)[0]
+    record["apsd"]["bootout_rc"] = bootout_rc
+    if before_rc == 0 and bootout_rc != 0:
+        problems.append(f"launchctl bootout {APSD} failed (exit {bootout_rc})")
     if reduce_motion:
         write_rc = _spawn(run, udid, "defaults", "write", *MOTION, "-bool", "true")[0]
         record["reduce_motion"]["write_rc"] = write_rc
@@ -128,6 +166,29 @@ def main(argv=None, run=run_command):
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     out = pathlib.Path(args.out)
+    try:
+        data, current = _run_phase(args, out, run)
+    except Exception as e:  # noqa: BLE001 - any failure must still leave a record
+        current = _record(
+            "apply" if args.phase == "apply" else "end", args.udid,
+            expected_levers(args.reduce_motion),
+        )
+        current["problems"] = [f"{type(e).__name__}: {e}"]
+        current["ok"] = False
+        try:
+            data = json.loads(out.read_text(encoding="utf-8")) if args.phase == "verify" else {}
+        except (OSError, ValueError):
+            data = {}
+        data[current["phase"]] = current
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(json.dumps(current, sort_keys=True))
+    for problem in current["problems"]:
+        print(f"::error::simulator load lever ({current['phase']}): {problem}")
+    return 0 if current["ok"] else 1
+
+
+def _run_phase(args, out, run):
     if args.phase == "apply":
         data = {"apply": apply(args.udid, args.reduce_motion, run=run)}
         current = data["apply"]
@@ -146,12 +207,7 @@ def main(argv=None, run=run_command):
         else:
             current = verify(args.udid, expected, run=run)
         data["end"] = current
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(json.dumps(current, sort_keys=True))
-    for problem in current["problems"]:
-        print(f"::error::simulator load lever ({current['phase']}): {problem}")
-    return 0 if current["ok"] else 1
+    return data, current
 
 
 if __name__ == "__main__":
