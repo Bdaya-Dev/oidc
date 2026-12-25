@@ -12,7 +12,7 @@ on:
     tags:
       - "v*.*.*"
   pull_request:
-    # `labeled` so that adding ci:self-hosted-mac (see darwin-coordinator)
+    # `labeled` so that adding ci:self-hosted-mac (see apple-runner)
     # starts a run on the Mac without a new push.
     types: [opened, synchronize, reopened, labeled]
     branches:
@@ -262,7 +262,8 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          # A merge group needs its commits since the base branch.
+          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '1' }}
           filter: blob:none
       - name: Pick the runner for the Apple jobs
         id: pick

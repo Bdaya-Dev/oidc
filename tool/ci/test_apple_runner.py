@@ -5,6 +5,7 @@ Run: python3 -m unittest tool/ci/test_apple_runner.py
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,22 @@ import apple_runner  # noqa: E402
 WORKFLOWS = os.path.join(HERE, os.pardir, os.pardir, ".github", "workflows")
 REPO = "Bdaya-Dev/oidc"
 LABEL = "ci:self-hosted-mac"
+HOOKS = os.path.join(HERE, "self_hosted_mac", "lib.sh")
+# How long a self-hosted job can wait in its job-started hook for another
+# repository's job: the hook's CI_LOCK_MAX_WAIT_S default.
+LOCK_MAX_WAIT_S = 3600
+# Minutes each job may run on the Mac on top of that wait.
+RUN_BUDGET_MIN = {"darwin-coordinator": 15, "ios": 30, "macos": 30}
+
+
+def self_hosted_minutes(job):
+    """The timeout-minutes a job gets when its condition says self-hosted."""
+    return int(re.search(r"&& (\d+) \|\|", job["timeout-minutes"]).group(1))
+
+
+def needs_of(job):
+    needs = job.get("needs", [])
+    return [needs] if isinstance(needs, str) else needs
 
 
 def pr(**over):
@@ -122,21 +139,38 @@ class WorkflowTest(unittest.TestCase):
     def test_apple_jobs_use_the_picked_runner(self):
         jobs = self.jobs("tests.yaml")
         picked = "needs.apple-runner.outputs.self_hosted == 'true'"
-        for name, runs_on, timeout in [("darwin-coordinator", "runs-on", 75),
-                                       ("ios", "runs-on", 120),
-                                       ("macos", "with", None)]:
+        for name in RUN_BUDGET_MIN:
             with self.subTest(job=name):
                 job = jobs[name]
-                self.assertIn("apple-runner", job["needs"])
-                value = job[runs_on]["runs_on"] if name == "macos" else job[runs_on]
+                self.assertIn("apple-runner", needs_of(job))
+                value = job["with"]["runs_on"] if name == "macos" else job["runs-on"]
                 self.assertIn(picked, value)
                 self.assertNotIn("github.event", value)
-                if timeout:
-                    self.assertIn(f"{picked} && {timeout} ||", job["timeout-minutes"])
+                if name != "macos":
+                    self.assertIn(f"{picked} &&", job["timeout-minutes"])
 
-    def test_self_hosted_macos_job_has_room_to_wait(self):
-        job = self.jobs("macos_integration.yaml")["macos"]
-        self.assertIn("'self-hosted') && 120 || 60", job["timeout-minutes"])
+    def test_self_hosted_timeouts_cover_the_lock_wait_and_the_run(self):
+        jobs = self.jobs("tests.yaml")
+        called = self.jobs("macos_integration.yaml")["macos"]
+        self.assertIn("contains(inputs.runs_on, 'self-hosted') &&",
+                      called["timeout-minutes"])
+        jobs["macos"] = called
+        for name, budget in RUN_BUDGET_MIN.items():
+            with self.subTest(job=name):
+                self.assertGreaterEqual(self_hosted_minutes(jobs[name]),
+                                        LOCK_MAX_WAIT_S // 60 + budget)
+
+    def test_lock_wait_matches_the_hook(self):
+        with open(HOOKS, encoding="utf-8") as f:
+            found = re.search(r"CI_LOCK_MAX_WAIT_S:-(\d+)", f.read())
+        if found is None:
+            self.skipTest("the hooks here have no job lock")
+        self.assertEqual(int(found.group(1)), LOCK_MAX_WAIT_S)
+
+    def test_full_history_only_for_a_merge_group(self):
+        checkout = self.jobs("tests.yaml")["apple-runner"]["steps"][0]
+        self.assertEqual(checkout["with"]["fetch-depth"],
+                         "${{ github.event_name == 'merge_group' && '0' || '1' }}")
 
 
 if __name__ == "__main__":

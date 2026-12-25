@@ -13,6 +13,10 @@ maintainers' self-hosted Mac. `tool/ci/apple_runner.py` decides, in the
 | PR from a branch of this repo labelled `ci:self-hosted-mac` | self-hosted |
 | Any other PR, pushes, manual runs | hosted |
 
+`tool/ci/apple_runner.py` is as sensitive as the workflows: an edit to it can
+send a run to the Mac. Check it before approving a fork's workflow run or adding
+a PR to the merge queue.
+
 ## When the Mac is offline
 
 A job waiting for an offline runner stalls the merge queue. Send the queue's
