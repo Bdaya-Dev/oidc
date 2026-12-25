@@ -59,6 +59,14 @@ final class FakeHandle: SessionHandle {
   var completed = false
   var onComplete: ((Result<URL?, NSError>) -> Void)!
   var onStart: ((FakeHandle) -> Void)?
+  // A realistic session: a sheet shows up whenever the system gets to it, even
+  // after a cancel() that landed before it was on screen (#504). Only the FIRST
+  // cancel() on a session can dismiss its sheet; later ones are no-ops (Apple:
+  // "Calling cancel() on an already canceled session has no effect"). Tests
+  // that set the probe's `presented` by hand never call present(), so they are
+  // unaffected.
+  weak var probe: FakeProbe?
+  var sheet: Sheet?
   init(name: String, log: Log) {
     self.name = name
     self.log = log
@@ -72,6 +80,18 @@ final class FakeHandle: SessionHandle {
   func cancel() {
     cancelCount += 1
     log.add("cancel:\(name)")
+    if cancelCount == 1, let s = sheet {
+      sheet = nil
+      probe?.presented.removeAll { $0 === s }
+    }
+  }
+  /// The system presents this session's sheet now.
+  @discardableResult
+  func present() -> Sheet {
+    let s = Sheet()
+    sheet = s
+    probe?.presented.append(s)
+    return s
   }
   func complete(_ r: Result<URL?, NSError>) {
     completed = true
@@ -83,6 +103,7 @@ final class FakeFactory: SessionFactory {
   var handles: [FakeHandle] = []
   var startResults: [Bool] = []
   var onStart: ((FakeHandle) -> Void)?
+  weak var probe: FakeProbe?
   let log: Log
   init(log: Log) { self.log = log }
   func make(_ req: FlowRequest, onComplete: @escaping (Result<URL?, NSError>) -> Void)
@@ -92,6 +113,7 @@ final class FakeFactory: SessionFactory {
     if !startResults.isEmpty { h.startResult = startResults.removeFirst() }
     h.onComplete = onComplete
     h.onStart = onStart
+    h.probe = probe
     handles.append(h)
     return h
   }
@@ -121,6 +143,7 @@ final class Rig {
   var replies: [String: Int] = [:]
   init(config: CoordinatorConfig = .default) {
     factory = FakeFactory(log: log)
+    factory.probe = probe
     coordinator = OidcFlowCoordinator(
       factory: factory, probe: probe, scheduler: clock, events: events, config: config)
   }
@@ -280,6 +303,45 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertEqual(r.events.warnings("deferredCancelExpired"), 1)
     r.clock.advance(400)
     XCTAssertNotNil(r.factory.last("B"))
+  }
+
+  func testFakeModelsTheTwoCancelRules() {
+    let r = Rig()
+    r.request("A")
+    let a = r.factory.last("A")!
+    a.cancel()  // before the sheet is up: does not stop it
+    let late = a.present()
+    XCTAssertTrue(r.probe.presented.contains { $0 === late }, "the late sheet shows")
+    a.cancel()  // a second cancel has no effect
+    XCTAssertTrue(r.probe.presented.contains { $0 === late }, "and it stays")
+    let r2 = Rig()
+    r2.request("A")
+    let a2 = r2.factory.last("A")!
+    a2.present()
+    a2.cancel()  // the first cancel on a presented sheet dismisses it
+    XCTAssertTrue(r2.probe.presented.isEmpty)
+  }
+
+  // What the coordinator guarantees when the cap runs out before the sheet:
+  // A is cancelled once, Dart gets its reply, the next flow starts. A sheet
+  // that shows up afterwards is not dismissed by a second cancel (Apple), so
+  // the coordinator does not issue one.
+  func testCapExpiryCancelsOnceAndNextFlowStarts() {
+    let r = Rig()
+    r.coordinator.setDeferredCancelMaxMsForTesting(0)
+    r.request("A")
+    r.request("B")
+    r.clock.advance(60)
+    XCTAssertEqual(r.events.warnings("deferredCancelExpired"), 1)
+    let a = r.factory.last("A")!
+    XCTAssertEqual(a.cancelCount, 1)
+    r.clock.advance(400)
+    XCTAssertNotNil(r.log.index("reply:A:superseded"))
+    XCTAssertNotNil(r.factory.last("B"), "the next flow starts")
+    a.present()  // the late sheet
+    r.clock.advance(500)
+    XCTAssertEqual(a.cancelCount, 1, "no repeated cancel")
+    XCTAssertEqual(r.factory.last("B")!.cancelCount, 0)
   }
 
   func testS8ThirdRequestCancelsQueuedImmediately() {
