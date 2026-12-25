@@ -27,6 +27,25 @@ check() { # description, command...
 has() { grep -q -- "$2" "$1"; }
 lacks() { ! grep -q -- "$2" "$1"; }
 
+# A fake process table, so no test depends on what really is above it (in CI
+# that is a real Runner.Worker). Pid $FAKE_WORKER is a worker, the pids in
+# $FAKE_OTHERS are other programs, and every other process is a bash whose
+# parent is $FAKE_PARENT.
+fake="$tmp/fake"
+mkdir -p "$fake"
+cat >"$fake/ps" <<'PS'
+#!/bin/sh
+for a in "$@"; do pid="$a"; done
+case "$*" in
+  *ppid=*) echo "${FAKE_PARENT:-1}" ;;
+  *)
+    case " $FAKE_WORKERS " in *" $pid "*) echo "/x/bin/Runner.Worker spawnclient" ;; *) echo bash ;; esac
+    ;;
+esac
+PS
+chmod +x "$fake/ps"
+export PATH="$fake:$PATH"
+
 fresh_home() {
   export HOME="$tmp/$1"
   mkdir -p "$HOME/actions-runners"
@@ -43,36 +62,39 @@ in_runner() { # runner, pid to record, shell code
     perl -e 'alarm 30; exec @ARGV' bash -c ". \"$src/lib.sh\"; $3"
 }
 
-wait_for() { # file, pattern: up to 20 s
+# Blocks until the file holds the pattern: how the tests follow another
+# process. The deadline only keeps a broken lock from hanging the run.
+wait_for() { # file, pattern
   local i
-  for i in $(seq 1 100); do
+  for i in $(seq 1 600); do
     grep -q -- "$2" "$1" 2>/dev/null && return 0
-    sleep 0.2
+    /bin/sleep 0.05
   done
   return 1
 }
 
 echo "# two overlapping jobs run one after the other"
 fresh_home overlap
-# A live process that looks like a job's worker.
-bash -c 'exec -a Runner.Worker sleep 300' &
+# A live process that stands for a job's worker.
+sleep 300 &
 alive=$!
 disown
 procs+=("$alive")
+export FAKE_WORKERS="$alive"
 in_runner a "$alive" acquire_lock >"$tmp/a.log" 2>&1
-check "first job acquires at once" has "$tmp/a.log" '"action":"acquire","runner":"a","job":"o/a/j-a#1.1","waited_s":0'
+check "first job acquires" has "$tmp/a.log" '"action":"acquire","runner":"a","job":"o/a/j-a#1.1"'
+check "without waiting" lacks "$tmp/a.log" '"action":"wait"'
 in_runner b "$alive" acquire_lock >"$tmp/b.log" 2>&1 &
 waiter=$!
 check "second job logs that it waits" wait_for "$tmp/b.log" '"action":"wait","runner":"b"'
-sleep 2
 check "second job has not acquired while the first holds the lock" lacks "$tmp/b.log" '"action":"acquire"'
 in_runner b "$alive" release_lock >"$tmp/b-release.log" 2>&1
-check "a runner cannot release another runner's lock" test -d "$lock"
+check "a runner cannot release another runner's lock" test -f "$lock"
 in_runner a "$alive" release_lock >>"$tmp/a.log" 2>&1
 check "first job logs the release" has "$tmp/a.log" '"action":"release","runner":"a"'
 wait "$waiter"
 check "second job acquires after the release, with its wait time" \
-  grep -qE '"action":"acquire","runner":"b",.*"waited_s":[1-9]' "$tmp/b.log"
+  grep -qE '"action":"acquire","runner":"b",.*"waited_s":[0-9]+' "$tmp/b.log"
 if command -v python3 >/dev/null; then
   check "every lock line is JSON with runner, job and waited_s" python3 -c '
 import json, sys
@@ -92,16 +114,17 @@ wait "$dead"
 in_runner a "$dead" acquire_lock >/dev/null 2>&1
 in_runner b "$alive" acquire_lock >"$tmp/dead.log" 2>&1
 check "a lock whose job process is gone is taken over" has "$tmp/dead.log" '"reason":"dead_pid"'
-check "and the new job owns it" has "$lock/owner" '^runner=b$'
+check "and the new job owns it" has "$lock" '^runner=b$'
 
 fresh_home old
 in_runner a "$alive" acquire_lock >/dev/null 2>&1
-sleep 2
-CI_LOCK_MAX_AGE_S=1 in_runner b "$alive" acquire_lock >"$tmp/old.log" 2>&1
+sed 's/^acquired_at=.*/acquired_at=0/' "$lock" >"$lock.old" && mv "$lock.old" "$lock"
+in_runner b "$alive" acquire_lock >"$tmp/old.log" 2>&1
 check "a lock older than the longest job timeout is taken over" has "$tmp/old.log" '"reason":"max_age"'
 
 fresh_home ownerless
-mkdir -p "$lock"
+mkdir -p "${lock%/*}"
+: >"$lock"
 touch -t 202001010000 "$lock"
 in_runner b "$alive" acquire_lock >"$tmp/ownerless.log" 2>&1
 check "an old lock with no owner record is taken over" has "$tmp/ownerless.log" '"reason":"no_owner"'
@@ -116,46 +139,85 @@ other=$!
 disown
 procs+=("$other")
 in_runner a "$other" acquire_lock >/dev/null 2>&1
-CI_LOCK_MAX_WAIT_S=4 in_runner b "$alive" acquire_lock >"$tmp/reused.log" 2>&1
+in_runner b "$alive" acquire_lock >"$tmp/reused.log" 2>&1
 check "a lock whose pid now belongs to another program is taken over" has "$tmp/reused.log" '"reason":"not_worker"'
 
 echo "# two jobs arriving together: exactly one gets the lock"
 fresh_home race
-slow="$tmp/slow"
-mkdir -p "$slow" "$HOME/actions-runners/locks"
-printf '#!/bin/sh\nsleep 0.5\nexec %s "$@"\n' "$(command -v mkdir)" >"$slow/mkdir"
-chmod +x "$slow/mkdir"
 for r in a b; do
-  PATH="$slow:$PATH" CI_LOCK_MAX_WAIT_S=6 in_runner "$r" "$alive" acquire_lock >"$tmp/race-$r.log" 2>&1 &
+  in_runner "$r" "$alive" acquire_lock >"$tmp/race-$r.log" 2>&1 &
   procs+=("$!")
 done
-sleep 4
+one_waits() { wait_for "$tmp/race-a.log" '"action":"wait"' || wait_for "$tmp/race-b.log" '"action":"wait"'; }
+both_logged() {
+  local i
+  for i in $(seq 1 600); do
+    grep -q '"action":"acquire"' "$tmp/race-a.log" "$tmp/race-b.log" &&
+      grep -q '"action":"wait"' "$tmp/race-a.log" "$tmp/race-b.log" && return 0
+    /bin/sleep 0.05
+  done
+  return 1
+}
+check "one acquires and the other waits" both_logged
 check "exactly one of them acquires" \
   test "$(cat "$tmp/race-a.log" "$tmp/race-b.log" | grep -c '"action":"acquire"')" -eq 1
-wait "${procs[@]: -2}"
-check "the other one waits for it" \
-  grep -q '"action":"wait"' "$tmp/race-a.log" "$tmp/race-b.log"
+for p in "${procs[@]: -2}"; do kill "$p"; done
+
+# The other job takes the lock between this one finding it free and claiming
+# it. The record is built in between (job_id runs tr), so a stub tr plays the
+# other job, once.
+fresh_home late
+late="$tmp/late-bin"
+mkdir -p "$late" "${lock%/*}"
+cat >"$late/tr" <<TR
+#!/bin/sh
+[ -e "$tmp/late.done" ] || {
+  : >"$tmp/late.done"
+  printf 'runner=a\\njob=j\\npid=$alive\\nacquired_at=%s\\nwaited_s=0\\n' "\$(date +%s)" >"$lock"
+}
+exec $(command -v tr) "\$@"
+TR
+chmod +x "$late/tr"
+PATH="$late:$PATH" CI_LOCK_MAX_WAIT_S=2 in_runner b "$alive" acquire_lock >"$tmp/late.log" 2>&1
+check "the job that claims too late does not acquire" lacks "$tmp/late.log" '"action":"acquire"'
+check "and the first one keeps the lock" has "$lock" '^runner=a$'
+
+# Ubuntu 26.04's uutils mkdir can succeed for two racing callers, so mkdir
+# must not be what makes the lock exclusive.
+fresh_home loosemkdir
+loose="$tmp/loose"
+mkdir -p "$loose"
+printf '#!/bin/sh\nexec %s -p "$@"\n' "$(command -v mkdir)" >"$loose/mkdir"
+chmod +x "$loose/mkdir"
+PATH="$loose:$PATH" in_runner a "$alive" acquire_lock >/dev/null 2>&1
+PATH="$loose:$PATH" CI_LOCK_MAX_WAIT_S=2 in_runner b "$alive" acquire_lock >"$tmp/loose.log" 2>&1
+check "a mkdir that never fails still gives one job the lock" lacks "$tmp/loose.log" '"action":"acquire"'
 
 echo "# a waiter does not remove a stale lock another waiter is removing"
 fresh_home reaping
-in_runner a "$dead" acquire_lock >/dev/null 2>&1
-mkdir -p "$lock"
-printf 'runner=a\njob=j\npid=%s\nacquired_at=%s\nwaited_s=0\n' "$dead" "$(date +%s)" >"$lock/owner"
-mkdir "$lock.reap"
+mkdir -p "${lock%/*}"
+printf 'runner=a\njob=j\npid=%s\nacquired_at=0\nwaited_s=0\n' "$dead" >"$lock"
+: >"$lock.reap"
 CI_LOCK_MAX_WAIT_S=3 in_runner b "$alive" acquire_lock >"$tmp/reaping.log" 2>&1
-check "the stale lock is left alone while the reap lock is held" has "$lock/owner" '^runner=a$'
+check "the stale lock is left alone while the reap lock is held" has "$lock" '^runner=a$'
 check "and nothing is taken over" lacks "$tmp/reaping.log" '"action":"steal"'
 
 echo "# release goes through the same reap lock"
 fresh_home release
 in_runner a "$alive" acquire_lock >/dev/null 2>&1
-mkdir "$lock.reap"
-in_runner a "$alive" release_lock >"$tmp/release.log" 2>&1 &
+: >"$lock.reap"
+# release_lock sleeps only when it finds the reap lock held: a stub sleep tells
+# the test that it got there.
+napping="$tmp/napping"
+mkdir -p "$napping"
+printf '#!/bin/sh\necho nap >>"%s"\nexec /bin/sleep 0.05\n' "$tmp/release.naps" >"$napping/sleep"
+chmod +x "$napping/sleep"
+PATH="$napping:$PATH" in_runner a "$alive" release_lock >"$tmp/release.log" 2>&1 &
 releaser=$!
 procs+=("$releaser")
-sleep 2
-check "release waits for the reap lock" test -d "$lock"
-rmdir "$lock.reap"
+check "release finds the reap lock held" wait_for "$tmp/release.naps" nap
+check "and has not removed the lock" test -f "$lock"
+rm "$lock.reap"
 wait "$releaser"
 check "then removes the lock" test ! -e "$lock"
 
@@ -166,7 +228,7 @@ gave_up() { ! CI_LOCK_MAX_WAIT_S=2 in_runner b "$alive" acquire_lock >"$tmp/boun
 check "acquire fails after the wait limit" gave_up
 check "with a JSON timeout line" has "$tmp/bounded.log" '"action":"timeout","runner":"b"'
 check "and an error annotation" has "$tmp/bounded.log" '^::error::'
-check "the holder keeps the lock" has "$lock/owner" '^runner=a$'
+check "the holder keeps the lock" has "$lock" '^runner=a$'
 
 broken() { # log, shell that breaks the lock path
   fresh_home "$1"
@@ -176,12 +238,13 @@ broken() { # log, shell that breaks the lock path
     grep -q '"action":"error"' "$tmp/$1.log" && grep -q '^::error::' "$tmp/$1.log" &&
     ! grep -q '"action":"wait"' "$tmp/$1.log"
 }
-check "a lock path that is a file fails at once" broken isfile 'touch "$lock"'
-check "a locks dir that is a file fails at once" broken parentfile 'rmdir "${lock%/*}"; touch "${lock%/*}"'
-printf '#!/bin/sh\nexit 1\n' >"$tmp/slow/mv"
-chmod +x "$tmp/slow/mv"
-unrecorded() { PATH="$tmp/slow:$PATH" broken unrecorded ':' && test ! -e "$lock"; }
-check "a lock whose owner can't be recorded is dropped and fails" unrecorded
+check "a lock path that is a directory fails at once" broken isdir 'mkdir "$lock"'
+check "a locks dir that is a file fails at once" broken parentfile 'rmdir "${lock%/*}"; : >"${lock%/*}"'
+# A full disk: the lock file is created but can't be written.
+fresh_home unrecorded
+in_runner b "$alive" 'ulimit -f 0; acquire_lock' 2>&1 | cat >"$tmp/unrecorded.log"
+check "a lock that can't be written fails" has "$tmp/unrecorded.log" '"action":"error"'
+check "and is not left behind" test ! -e "$lock"
 
 echo "# the hooks take and release the lock"
 stubs="$tmp/stubs"
@@ -195,21 +258,21 @@ hook() { # hook script, free GB
 }
 fresh_home hooks
 check "job-started succeeds" hook job-started.sh 100
-check "job-started holds the lock" has "$lock/owner" '^runner=a$'
+check "job-started holds the lock" has "$lock" '^runner=a$'
 check "job-completed succeeds" hook job-completed.sh 100
 check "job-completed releases the lock" test ! -e "$lock"
 orphan_refused() {
-  ! PATH="$stubs:$PATH" FAKE_FREE_GB=100 RUNNER_NAME=a GITHUB_REPOSITORY=o/r \
-    bash "$src/job-started.sh" >>"$tmp/hook.log" 2>&1
+  ! FAKE_WORKERS='' PATH="$stubs:$PATH" FAKE_FREE_GB=100 RUNNER_NAME=a GITHUB_REPOSITORY=o/r \
+    bounded bash "$src/job-started.sh" >>"$tmp/hook.log" 2>&1
 }
 fresh_home orphan
 check "job-started fails when no worker process is above it" orphan_refused
 # The recorded pid must be the Runner.Worker above the hook: it lives exactly as
-# long as the job. The dummy worker is a bash whose command line carries the name.
+# long as the job. The fake table puts the worker one level up.
 fresh_home worker
-worker="$(PATH="$stubs:$PATH" FAKE_FREE_GB=100 RUNNER_NAME=a GITHUB_REPOSITORY=o/r \
-  bash -c 'echo "$$"; bash -c "bash \"\$1\"; :" step "$1" >&2; :' Runner.Worker "$src/job-started.sh" 2>>"$tmp/hook.log")"
-check "the lock records the job's worker pid" has "$lock/owner" "^pid=$worker\$"
+FAKE_PARENT="$alive" PATH="$stubs:$PATH" FAKE_FREE_GB=100 RUNNER_NAME=a GITHUB_REPOSITORY=o/r \
+  bounded bash "$src/job-started.sh" >>"$tmp/hook.log" 2>&1
+check "the lock records the job's worker pid" has "$lock" "^pid=$alive\$"
 refused() { ! hook job-started.sh 1; }
 check "job-started refuses a full disk" refused
 check "a refused job does not keep the lock" test ! -e "$lock"

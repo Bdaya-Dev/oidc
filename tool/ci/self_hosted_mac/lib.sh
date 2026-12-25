@@ -20,7 +20,7 @@ TOOL_FLUTTER_KEEP=2
 # One job at a time across every runner on this Mac: two simulator jobs starve
 # each other on 16 GB. A lock older than this is stale even if its pid is alive;
 # keep it above the longest job timeout of any workflow that runs here.
-LOCK_DIR="$RUNNERS_ROOT/locks/job"
+LOCK_FILE="$RUNNERS_ROOT/locks/job"
 LOCK_MAX_AGE_S="${CI_LOCK_MAX_AGE_S:-7200}"
 LOCK_POLL_S="${CI_LOCK_POLL_S:-5}"
 LOCK_LOG_EVERY_S="${CI_LOCK_LOG_EVERY_S:-60}"
@@ -91,17 +91,28 @@ lock_log() { # action, waited_s, [key value]...
     "$action" "${RUNNER_NAME:-?}" "$(job_id)" "$waited" "$extra"
 }
 
+# Creates a file that must not exist yet (O_EXCL), so of two callers exactly
+# one succeeds: 1 if it is there already, 2 if it was created but not written.
+# Not mkdir: uutils mkdir (Ubuntu 26.04) can succeed for both.
+claim() { # file, content
+  (
+    set -C
+    exec 9>"$1" || exit 1
+    printf '%s' "$2" >&9 || exit 2
+  ) 2>/dev/null
+}
+
 lock_field() { # name
-  [ -f "$LOCK_DIR/owner" ] || return 0
-  sed -n "s/^$1=//p" "$LOCK_DIR/owner"
+  [ -f "$LOCK_FILE" ] || return 0
+  sed -n "s/^$1=//p" "$LOCK_FILE"
 }
 
 # Prints why the current lock can be taken over, or nothing if it is held.
 lock_stale_reason() {
-  [ -d "$LOCK_DIR" ] || return 0
-  if [ ! -f "$LOCK_DIR/owner" ]; then
-    # Another job may be between creating the lock and recording itself.
-    [ -z "$(find "$LOCK_DIR" -maxdepth 0 -mmin +1 2>/dev/null)" ] || echo no_owner
+  [ -f "$LOCK_FILE" ] || return 0
+  if [ -z "$(lock_field acquired_at)" ] || [ -z "$(lock_field pid)" ]; then
+    # Another job may be between creating the lock and writing it.
+    [ -z "$(find "$LOCK_FILE" -maxdepth 0 -mmin +1 2>/dev/null)" ] || echo no_owner
   elif [ "$(lock_field runner)" = "${RUNNER_NAME:-?}" ]; then
     # A runner runs one job at a time, so its own lock is a leftover.
     echo same_runner
@@ -118,9 +129,9 @@ lock_stale_reason() {
 # A second lock that makes "check the owner, then remove" one step, so nobody
 # removes a lock that was just taken.
 take_reap_lock() {
-  mkdir "$LOCK_DIR.reap" 2>/dev/null && return 0
+  claim "$LOCK_FILE.reap" "" && return 0
   # Left behind by a hook that was killed while holding it.
-  [ -z "$(find "$LOCK_DIR.reap" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$LOCK_DIR.reap"
+  [ -z "$(find "$LOCK_FILE.reap" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rm -f "$LOCK_FILE.reap"
   return 1
 }
 
@@ -130,10 +141,10 @@ reap_stale_lock() { # waited_s
   reason="$(lock_stale_reason)"
   if [ -n "$reason" ]; then
     holder="$(lock_field runner)"
-    rm -rf "$LOCK_DIR"
+    rm -f "$LOCK_FILE"
     lock_log steal "$1" reason "$reason" holder "$holder"
   fi
-  rmdir "$LOCK_DIR.reap"
+  rm -f "$LOCK_FILE.reap"
 }
 
 lock_fail() { # action, waited_s, message
@@ -142,41 +153,41 @@ lock_fail() { # action, waited_s, message
   return 1
 }
 
-record_owner() { # waited_s
-  local pid
-  pid="$(job_pid)" || return 1
-  printf 'runner=%s\njob=%s\npid=%s\nacquired_at=%s\nwaited_s=%s\n' \
-    "${RUNNER_NAME:-?}" "$(job_id)" "$pid" "$(date +%s)" "$1" \
-    >"$LOCK_DIR/owner.tmp" && mv "$LOCK_DIR/owner.tmp" "$LOCK_DIR/owner"
-}
-
 # Blocks until this runner's job holds the machine, or fails: a job never runs
 # without the lock. The wait counts against the job's timeout-minutes.
 acquire_lock() {
-  local start waited last=-1 broken=0
+  local start waited pid record rc last=-1 broken=0
   start="$(date +%s)"
-  if ! mkdir -p "${LOCK_DIR%/*}"; then
-    lock_fail error 0 "cannot create ${LOCK_DIR%/*}"
+  if ! mkdir -p "${LOCK_FILE%/*}"; then
+    lock_fail error 0 "cannot create ${LOCK_FILE%/*}"
+    return 1
+  fi
+  if ! pid="$(job_pid)"; then
+    lock_fail error 0 "no Runner.Worker above this hook to record as the lock's owner"
     return 1
   fi
   while true; do
     waited=$(($(date +%s) - start))
-    if mkdir "$LOCK_DIR" 2>/dev/null; then
-      if ! record_owner "$waited"; then
-        rm -rf "$LOCK_DIR"
-        lock_fail error "$waited" "cannot record this job as the owner of $LOCK_DIR"
-        return 1
-      fi
-      lock_log acquire "$waited" pid "$(lock_field pid)"
+    printf -v record 'runner=%s\njob=%s\npid=%s\nacquired_at=%s\nwaited_s=%s\n' \
+      "${RUNNER_NAME:-?}" "$(job_id)" "$pid" "$(date +%s)" "$waited"
+    rc=0
+    claim "$LOCK_FILE" "$record" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      lock_log acquire "$waited" pid "$pid"
       return 0
     fi
-    if [ -d "$LOCK_DIR" ]; then
+    if [ "$rc" -ne 1 ]; then
+      rm -f "$LOCK_FILE"
+      lock_fail error "$waited" "cannot write the lock $LOCK_FILE"
+      return 1
+    fi
+    if [ -f "$LOCK_FILE" ]; then
       broken=0
     else
       # Released between the two checks, unless it keeps happening.
       broken=$((broken + 1))
-      if [ -e "$LOCK_DIR" ] || [ "$broken" -ge 3 ]; then
-        lock_fail error "$waited" "cannot create the lock directory $LOCK_DIR"
+      if [ -e "$LOCK_FILE" ] || [ "$broken" -ge 3 ]; then
+        lock_fail error "$waited" "cannot create the lock $LOCK_FILE"
         return 1
       fi
       sleep 1
@@ -205,17 +216,17 @@ release_lock() {
     tries=$((tries + 1))
     if [ "$tries" -ge 90 ]; then
       # The next waiter takes it over once this job's worker is gone.
-      lock_fail error 0 "could not take $LOCK_DIR.reap to release the lock"
+      lock_fail error 0 "could not take $LOCK_FILE.reap to release the lock"
       return 1
     fi
     sleep 1
   done
   if [ "$(lock_field runner)" = "${RUNNER_NAME:-?}" ]; then
     waited="$(lock_field waited_s)"
-    rm -rf "$LOCK_DIR"
+    rm -f "$LOCK_FILE"
     lock_log release "${waited:-0}"
   fi
-  rmdir "$LOCK_DIR.reap"
+  rm -f "$LOCK_FILE.reap"
 }
 
 # Simulator devices this runner instance created ("ci-<runner name>__...").

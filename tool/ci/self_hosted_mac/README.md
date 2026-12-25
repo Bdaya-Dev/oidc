@@ -29,8 +29,8 @@ is idle, then run the script, `./svc.sh stop` and `./svc.sh start`.
 
 ## Job lock
 
-The lock is the directory `~/actions-runners/locks/job`; its `owner` file names
-the runner, job and worker pid. Each wait, acquire, takeover and release is one
+The lock is the file `~/actions-runners/locks/job`, which names the runner, job
+and worker pid. Each wait, acquire, takeover and release is one
 JSON line with `"event":"runner_lock"` in the job log. A lock is taken over when
 its pid is gone or is no longer a `Runner.Worker`, when it is older than
 `CI_LOCK_MAX_AGE_S` (default 2 hours), or when the same runner starts a new job.
