@@ -1,5 +1,4 @@
 include: package:lints/recommended.yaml
-
 analyzer:
   errors:
     constant_identifier_names: ignore
@@ -7,3 +6,7 @@ analyzer:
     no_leading_underscores_for_local_identifiers: ignore # should be fixed!
     non_constant_identifier_names: ignore
     unnecessary_library_directive: ignore # blocked by dartdoc changes
+    depend_on_referenced_packages: error
+linter:
+  rules:
+    depend_on_referenced_packages: true

@@ -514,6 +514,51 @@ class MergeQueueRangeTest(unittest.TestCase):
         self.assertNotIn("base=$MG_BASE", run)
 
 
+def lint_problems(read):
+    """Why depend_on_referenced_packages might not fail analyze, given
+    `read(path)` -> text or None. The package map follows declared
+    dependencies only; in a pub workspace an undeclared import still
+    resolves, and this lint is what rejects it."""
+    import yaml
+    problems = []
+    root = yaml.safe_load(read("pubspec.yaml"))
+    script = ((root.get("melos") or {}).get("scripts") or {}).get("analyze") or {}
+    if (script.get("exec") if isinstance(script, dict) else script) != "dart analyze":
+        problems.append(f"melos analyze is {script!r}, not `dart analyze` in each package")
+    for member in root["workspace"]:
+        text = read(f"{member}/analysis_options.yaml")
+        if text is None:
+            problems.append(f"{member} has no analysis_options.yaml")
+            continue
+        opts = yaml.safe_load(text) or {}
+        severity = ((opts.get("analyzer") or {}).get("errors") or {}).get("depend_on_referenced_packages")
+        if severity != "error":
+            problems.append(f"{member}: depend_on_referenced_packages is {severity!r}, not error")
+        rules = (opts.get("linter") or {}).get("rules")
+        on = (rules.get("depend_on_referenced_packages") is True if isinstance(rules, dict)
+              else isinstance(rules, list) and "depend_on_referenced_packages" in rules)
+        if not on:
+            problems.append(f"{member}: depend_on_referenced_packages is not enabled")
+    return problems
+
+
+class AnalysisOptionsTest(unittest.TestCase):
+    def test_undeclared_imports_fail_analyze_in_every_member(self):
+        def read(path):
+            full = os.path.join(ROOT, path)
+            if not os.path.exists(full):
+                return None
+            with open(full, encoding="utf-8") as f:
+                return f.read()
+        self.assertEqual(lint_problems(read), [])
+
+    def test_ci_runs_the_analyze_script(self):
+        with open(os.path.join(ROOT, job_select.WORKFLOW), encoding="utf-8") as f:
+            jobs = job_select.parse_yaml(f.read().encode())["jobs"]
+        runs = [st.get("run", "") for st in jobs["unit_core"]["steps"]]
+        self.assertIn("melos run analyze", [r.strip() for r in runs])
+
+
 class DecideTest(unittest.TestCase):
     def answers(self, **kw):
         outputs, _ = job_select.decide(env(**kw))

@@ -2,4 +2,9 @@ analyzer:
   exclude:
     - build/**
     - linux/**
+  errors:
+    depend_on_referenced_packages: error
 include: package:very_good_analysis/analysis_options.5.0.0.yaml
+linter:
+  rules:
+    depend_on_referenced_packages: true
