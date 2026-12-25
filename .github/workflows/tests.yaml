@@ -3024,6 +3024,23 @@ jobs:
             exit 1
           fi
           echo "guard: all ${found} integration coverage file(s) carry real source records"
+      # A report can list every file and still have lost whole tests: Patrol's
+      # collector once gave up after 15 seconds, so each conformance plan was
+      # dropped and the jobs stayed green. Without a conformance token no test
+      # signs in, so there is nothing to look for. Web and macOS collect
+      # coverage by other means.
+      - name: "[Coverage] Assert the sign-in tests' coverage was collected"
+        env:
+          HAS_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN != '' }}
+        run: |
+          if [ "$HAS_CONFORMANCE_TOKEN" != "true" ]; then
+            echo "::notice::no conformance token, so no test signed in"
+            exit 0
+          fi
+          cd packages/oidc/example
+          shopt -s nullglob
+          reports=(coverage/{android,ios,linux,windows}-*-coverage.info)
+          dart tool/coverage_canary.dart "${reports[@]}"
       - name: Combine Coverage Results
         env:
           REPO_PATH: ${{ github.workspace }}
