@@ -133,6 +133,8 @@ sleep 4
 check "exactly one of them acquires" \
   test "$(cat "$tmp/race-a.log" "$tmp/race-b.log" | grep -c '"action":"acquire"')" -eq 1
 wait "${procs[@]: -2}"
+check "the other one waits for it" \
+  grep -q '"action":"wait"' "$tmp/race-a.log" "$tmp/race-b.log"
 
 echo "# a waiter does not remove a stale lock another waiter is removing"
 fresh_home reaping
