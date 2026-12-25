@@ -571,7 +571,7 @@ void main() {
     });
   });
 
-  group('front-channel logout needs a page the RP serves over http(s)', () {
+  group('front-channel logout runs where package:oidc implements it', () {
     test('only the front-channel plans are front-channel plans', () {
       expect(
         isFrontChannelLogoutPlan('oidcc-client-front-channel-logout-rp-basic'),
@@ -587,23 +587,10 @@ void main() {
       }
     });
 
-    test('a private-use scheme redirect, with or without an authority, has '
-        'no page', () {
-      for (final uri in [
-        'com.bdayadev.oidc.example:/oauth2redirect',
-        'com.bdayadev.oidc.example://oidc-conformance/oauth2redirect',
-      ]) {
-        expect(canHostFrontChannelLogoutPage(Uri.parse(uri)), isFalse);
-      }
-    });
-
-    test('http(s) redirects keep running the plan', () {
-      for (final uri in [
-        'http://localhost:22434',
-        'http://localhost:22433/redirect.html',
-        'https://rp.oidc.test:22433/redirect.html',
-      ]) {
-        expect(canHostFrontChannelLogoutPage(Uri.parse(uri)), isTrue);
+    test('package:oidc handles it on the web only', () {
+      expect(platformSupportsFrontChannelLogout('Web'), isTrue);
+      for (final p in ['android', 'ios', 'macos', 'linux', 'windows']) {
+        expect(platformSupportsFrontChannelLogout(p), isFalse, reason: p);
       }
     });
   });
