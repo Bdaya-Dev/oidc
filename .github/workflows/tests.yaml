@@ -2359,10 +2359,21 @@ jobs:
           # sharded and run in every leg (they're fast and run no network
           # conformance flow).
           # tool/run_tallied.sh tees the output to patrol-ios.log and fails the
-          # step unless patrol printed a complete, reconciling summary with at
-          # least 4 tests (app_test + 3 offline), even if patrol exits 0 after
-          # being killed.
-          bash tool/run_tallied.sh patrol 4 patrol-ios.log -- \
+          # step unless the .xcresult bundle xcodebuild wrote under build/
+          # during this step holds exactly the leg's expected number of tests
+          # and each passed or is an allowlisted skip, even if patrol exits 0
+          # after being killed. Counts and allowlists per leg are in
+          # tool/ios_expected_tests.json; without OIDC_CONFORMANCE_TOKEN
+          # (Dependabot) app_test registers its smoke test instead of the plans,
+          # which is the no-token leg. It reads the bundle, not patrol's printed
+          # summary: patrol counts that from a log stream that drops lines
+          # under load (run 51688884935: 16 tests passed, patrol printed
+          # Total 14 / Successful 13). The verdict is in
+          # patrol-ios.log.xcresult-tally.json.
+          EXPECTED_LEG="${{ matrix.shard }}"
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG=no-token; fi
+          bash tool/run_tallied.sh xcresult "$EXPECTED_LEG" patrol-ios.log \
+            --xcresult-dir build --expectations tool/ios_expected_tests.json -- \
             patrol_plus test \
               --coverage \
               --coverage-ignore="**/*.g.dart" \
@@ -2384,6 +2395,11 @@ jobs:
           D="$RUNNER_TEMP/simlog"
           if [ "${{ job.status }}" != "success" ]; then
             xcrun simctl io "$SIMULATOR_UDID" screenshot "$D/final.png" || true
+          fi
+          # The test step's verdict, written by tool/xcresult_tally.dart. It
+          # is missing when the step failed before the tally ran.
+          if [ -f patrol-ios.log.xcresult-tally.json ]; then
+            cp patrol-ios.log.xcresult-tally.json "$D/xcresult-tally.json"
           fi
           # `|| true` throughout: this shell runs with -e and pipefail, and
           # video.pid only exists with heavy diagnostics on.
@@ -2439,6 +2455,7 @@ jobs:
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
+            ${{ runner.temp }}/simlog/xcresult-tally.json
       - name: Upload iOS diagnostics
         if: always() && steps.scrub_3.outcome == 'success'
         uses: actions/upload-artifact@v7
@@ -2449,6 +2466,7 @@ jobs:
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
+            ${{ runner.temp }}/simlog/xcresult-tally.json
           if-no-files-found: warn
       # Diagnostics only: this used to run unconditionally on every job, ahead
       # of the tests, costing ~148s (run 37346215172) for information that is
