@@ -238,6 +238,8 @@ final class OidcFlowCoordinator {
     /// presence poll sees no sheet. Its flow timeout then fires while the
     /// sheet is up but unseen, which is the race lookOnceMore covers.
     func hideNextFlowSheetFromPoll() { hideNextSheet = true }
+
+    func fireFlowTimeoutNow() {}
   #endif
 
   // MARK: public
