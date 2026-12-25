@@ -35,4 +35,5 @@ if [ "$free" -lt "$MIN_FREE_GB" ]; then
   echo "::error::Self-hosted Mac has only ${free} GB free (floor ${MIN_FREE_GB} GB) after cleanup; refusing to run this job."
   exit 1
 fi
+[ "$HOOK_FAILED" -eq 0 ] || exit 1
 log "ok, ${free} GB free"

@@ -308,32 +308,48 @@ check "a refused job does not keep the lock" test ! -e "$lock"
 
 # The runner starts hooks with `bash -e -o pipefail`, and simctl exits 149 when
 # asked to shut down a device that is already shut down.
-echo "# a CI simulator that is already shut down is still deleted"
+echo "# CI simulators are shut down only when running, and then deleted"
 sims="$tmp/sims"
 mkdir -p "$sims"
 cat >"$sims/xcrun" <<'XCRUN'
 #!/bin/sh
 case "$2" in
-  list) echo '{"devices":{"r":[{"name":"ci-a__1","udid":"U1"}]}}' ;;
-  shutdown) exit 149 ;;
-  delete) echo "$3" >>"$HOME/deleted" ;;
+  list) echo "{\"devices\":{\"r\":[{\"name\":\"ci-a__1\",\"udid\":\"U1\",\"state\":\"$SIM_STATE\"}]}}" ;;
+  shutdown) echo "shutdown $3" >>"$HOME/simctl"; exit "${SIM_SHUTDOWN_RC:-0}" ;;
+  delete) echo "delete $3" >>"$HOME/simctl" ;;
 esac
 XCRUN
 chmod +x "$sims/xcrun"
+sim_hook() { # case name, hook, state, shutdown exit code
+  fresh_home "sim-$1-$2"
+  ws="$HOME/actions-runners/r/_work/repo/repo"
+  mkdir -p "$ws"
+  out="$HOME/hook.log"
+  rc=0
+  PATH="$sims:$stubs:$PATH" FAKE_FREE_GB=100 RUNNER_NAME=a GITHUB_REPOSITORY=o/r \
+    GITHUB_WORKSPACE="$ws" CI_LOCK_PID="$alive" SIM_STATE="$3" SIM_SHUTDOWN_RC="$4" \
+    bounded bash -e -o pipefail "$src/$2" >"$out" 2>&1 || rc=$?
+}
+calls() { test "$(tr '\n' ',' <"$HOME/simctl")" = "$1"; }
 if [ -x /usr/bin/jq ]; then
   for h in job-started.sh job-completed.sh; do
-    fresh_home "sim-$h"
-    ws="$HOME/actions-runners/r/_work/repo/repo"
-    mkdir -p "$ws"
-    rc=0
-    PATH="$sims:$stubs:$PATH" FAKE_FREE_GB=100 RUNNER_NAME=a GITHUB_REPOSITORY=o/r \
-      GITHUB_WORKSPACE="$ws" CI_LOCK_PID="$alive" \
-      bounded bash -e -o pipefail "$src/$h" >>"$tmp/hook.log" 2>&1 || rc=$?
-    check "$h succeeds" test "$rc" -eq 0
-    check "$h deletes the simulator" has "$HOME/deleted" U1
+    sim_hook off "$h" Shutdown 149
+    check "$h succeeds with a simulator already shut down" test "$rc" -eq 0
+    check "$h deletes it without shutting it down" calls "delete U1,"
+    sim_hook booted "$h" Booted 0
+    check "$h succeeds with a booted simulator" test "$rc" -eq 0
+    check "$h shuts it down, then deletes it" calls "shutdown U1,delete U1,"
+    sim_hook raced "$h" Booted 149
+    check "$h accepts 149 for one that shut down meanwhile" test "$rc" -eq 0
+    check "$h logs it as JSON" has "$out" '{"event":"simulator_shutdown","udid":"U1","exit":149,"result":"already_shut_down"}'
+    sim_hook broken "$h" Booted 1
+    check "$h fails on any other shutdown status" test "$rc" -ne 0
+    check "$h logs that as JSON" has "$out" '{"event":"simulator_shutdown","udid":"U1","exit":1,"result":"error"}'
+    check "$h still deletes the simulator" calls "shutdown U1,delete U1,"
     if [ "$h" = job-completed.sh ]; then
-      check "$h goes on to remove the workspace" test ! -e "$ws"
+      check "$h still removes the workspace" test ! -e "$ws"
     fi
+    check "$h leaves no lock behind after failing" test ! -e "$lock"
   done
 else
   echo "FAIL /usr/bin/jq is needed"

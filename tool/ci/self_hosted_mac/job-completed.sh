@@ -32,4 +32,4 @@ if [ "$(free_gb)" -lt "$KEEP_FREE_GB" ]; then
   emergency_cleanup "$rd"
 fi
 log "free space ${before} GB -> $(free_gb) GB"
-exit 0
+exit "$HOOK_FAILED"

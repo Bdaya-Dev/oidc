@@ -234,23 +234,38 @@ release_lock() {
   rm -f "$LOCK_FILE.reap"
 }
 
+# Set when a cleanup step failed: the hook finishes cleaning, then fails.
+HOOK_FAILED=0
+
 # Simulator devices this runner instance created ("ci-<runner name>__...").
 # The "__" delimiter keeps runner "x-1" from matching runner "x-10"'s devices.
 delete_ci_simulators() {
   [ -n "${RUNNER_NAME:-}" ] || return 0
-  local prefix="ci-${RUNNER_NAME}__"
-  xcrun simctl list devices --json 2>/dev/null |
-    /usr/bin/jq -r --arg p "$prefix" '.devices[][] | select(.name | startswith($p)) | .udid' |
-    while read -r udid; do
-      [ -n "$udid" ] || continue
-      log "deleting CI simulator $udid"
-      # Shutting down an already-shut-down device fails harmlessly; a failed
-      # delete leaves a device (and any tokens in it) behind, so say so.
-      xcrun simctl shutdown "$udid" >/dev/null 2>&1
-      if ! out="$(xcrun simctl delete "$udid" 2>&1)"; then
-        echo "::error::runner hook: could not delete CI simulator $udid: $out"
-      fi
-    done
+  local prefix="ci-${RUNNER_NAME}__" udid state out
+  while read -r udid state; do
+    [ -n "$udid" ] || continue
+    [ "$state" = Shutdown ] || shutdown_simulator "$udid"
+    log "deleting CI simulator $udid"
+    # A failed delete leaves a device (and any tokens in it) behind, so say so.
+    if ! out="$(xcrun simctl delete "$udid" 2>&1)"; then
+      echo "::error::runner hook: could not delete CI simulator $udid: $out"
+    fi
+  done < <(xcrun simctl list devices --json 2>/dev/null |
+    /usr/bin/jq -r --arg p "$prefix" '.devices[][] | select(.name | startswith($p)) | "\(.udid) \(.state)"')
+}
+
+# simctl exits 149 for a device that is already shut down, which one can become
+# after it was listed. Any other failure fails the hook.
+shutdown_simulator() { # udid
+  local out rc=0 result=error
+  out="$(xcrun simctl shutdown "$1" 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  [ "$rc" -ne 149 ] || result=already_shut_down
+  printf '{"event":"simulator_shutdown","udid":"%s","exit":%d,"result":"%s"}\n' "$1" "$rc" "$result"
+  if [ "$result" = error ]; then
+    echo "::error::runner hook: could not shut down CI simulator $1: $out"
+    HOOK_FAILED=1
+  fi
 }
 
 # The example app's sandbox preferences, which hold a macOS test run's tokens.
