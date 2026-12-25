@@ -177,7 +177,7 @@ void main() {
     expect(desktopSharedPortRedirectUri().port, isNot(0));
   });
 
-  group('late-sheet measurement (#518)', () {
+  group('cancel before the sheet (#518)', () {
     Map<String, Object?> w(
       String flow,
       int at,
@@ -195,209 +195,117 @@ void main() {
       'flowId': flow,
       'timestampMs': at,
     };
-    const domain = 'com.apple.AuthenticationServices.WebAuthenticationSession';
 
-    // A then B with the second cancel on: A's completion fires right after
-    // its cancel, its late sheet shows 2 s later and goes 600 ms after the
-    // second cancel, and B signs in.
-    final aThenB = [
-      ev('5', 1000, 'opening'),
-      ev('5', 1100, 'opened'),
-      w('5', 1150, 'deferredCancelExpired', {'waitedMs': 0}),
-      ev('5', 1150, 'cancelled'),
-      w('5', 1170, 'settled'),
-      ev('6', 1200, 'opening'),
-      ev('6', 1210, 'opened'),
-      w('5', 1300, 'sessionCompleted', {
-        'flowState': 'retired',
-        'outcome': 'error',
-        'nativeDomain': domain,
-        'nativeCode': 1,
-      }),
-      w('5', 3150, 'presentedChanged', {'sheets': 's1', 'activeFlowId': '6'}),
-      w('5', 3150, 'lateSheetSeen', {'sheet': 's1', 'activeFlowId': '6'}),
-      w('5', 3150, 'recancelled', {'sheet': 's1'}),
-      w('6', 3160, 'sheetSeen'),
-      w('5', 3750, 'lateSheetGone', {
-        'sheet': 's1',
-        'sinceSeenMs': 600,
-        'sinceRecancelMs': 600,
-      }),
-      w('6', 9000, 'sessionCompleted', {
-        'flowState': 'active',
-        'outcome': 'callback',
-      }),
+    // The shipped path, timed like the simulator run: A's sheet shows about
+    // 100 ms after the cancel request, cancel() dismisses it, A settles and
+    // B opens about 1.3 s after the request.
+    final shipped = [
+      ev('7', 0, 'opening'),
+      ev('7', 5, 'opened'),
+      w('7', 60, 'cancelDeferred'),
+      ev('8', 70, 'opening'),
+      w('8', 70, 'waitingForDismissal'),
+      w('7', 164, 'sheetSeen', {'class': 'SFAuthenticationViewController'}),
+      ev('7', 164, 'cancelled'),
+      w('7', 1330, 'settled', {'waitedMs': 1166, 'capped': false}),
+      ev('8', 1331, 'opened'),
+      w('8', 1900, 'sheetSeen'),
     ];
+    Map<String, Object?> summary(
+      List<Map<String, Object?>> trace, {
+      bool bSignedIn = true,
+      int presentedAfter = 0,
+    }) => cancelBeforeSheetSummary(
+      trace,
+      bSignedIn: bSignedIn,
+      bMs: 3000,
+      presentedAfter: presentedAfter,
+      bError: bSignedIn ? null : 'TimeoutException',
+    );
 
-    test('answers the three questions from one ordered trace', () {
-      final s = lateSheetRunSummary(aThenB, bSignedIn: true, bMs: 8000);
-      expect(s['a_flow'], '5');
-      expect(s['b_flow'], '6');
-      expect(s['b_started_after_a_settled'], isTrue);
-      expect(s['a_completion_ms'], 150);
-      expect(s['a_completion_state'], 'retired');
-      expect(s['a_completion_code'], 1);
-      expect(s['late_sheet_ms'], 2000);
-      expect(s['late_sheet_active_flow'], '6');
-      expect(s['completion_before_late_sheet'], isTrue);
-      expect(s['recancelled'], isTrue);
-      expect(s['sheet_result'], 'gone');
-      expect(s['gone_after_recancel_ms'], 600);
-      expect(s['b_sheet_seen_ms'], 2010);
-      expect(s['b_completion_ms'], 7850);
-      expect(s['b_completion_outcome'], 'callback');
-      expect(s['b_signed_in'], isTrue);
-    });
-
-    test('reports a sheet that stays, and a run with no late sheet', () {
-      final stays = lateSheetRunSummary([
-        w('1', 0, 'deferredCancelExpired'),
-        ev('1', 0, 'cancelled'),
-        w('1', 900, 'lateSheetSeen', {'sheet': 's1'}),
-        w('1', 30900, 'lateSheetStillPresent', {
-          'sheet': 's1',
-          'sinceSeenMs': 30000,
-        }),
-      ]);
-      expect(stays['sheet_result'], 'stillPresent');
-      expect(stays['still_present_after_ms'], 30000);
-      expect(stays['recancelled'], isFalse);
-      expect(stays['b_flow'], isNull);
-      expect(stays['b_started_after_a_settled'], isNull);
-      expect(stays['a_completion_ms'], isNull);
-      expect(stays['completion_before_late_sheet'], isNull);
-
-      final none = lateSheetRunSummary([
-        w('1', 0, 'deferredCancelExpired'),
-        ev('1', 0, 'cancelled'),
-        w('1', 30000, 'noLateSheet', {'afterMs': 30000}),
-      ]);
-      expect(none['sheet_result'], 'none');
-    });
-
-    test('flags a run that never reached the forced ordering', () {
-      final s = lateSheetRunSummary([
-        ev('1', 0, 'opened'),
-        w('1', 40, 'sheetSeen'),
-        ev('1', 60, 'cancelled'),
-      ]);
-      expect(s['a_flow'], isNull);
-      expect(s['sheet_result'], 'unresolved');
-    });
-
-    test('B opened before A settled is not the forced ordering', () {
-      final s = lateSheetRunSummary([
-        w('1', 0, 'deferredCancelExpired'),
-        ev('1', 0, 'cancelled'),
-        ev('2', 5, 'opened'),
-        w('1', 10, 'settled'),
-      ]);
-      expect(s['b_started_after_a_settled'], isFalse);
-    });
-
-    test('places the completion relative to the cleanup dismissal', () {
-      final s = lateSheetRunSummary([
-        w('3', 0, 'deferredCancelExpired'),
-        ev('3', 0, 'cancelled'),
-        w('3', 60, 'lateSheetSeen', {'sheet': 's1'}),
-        w('3', 30060, 'lateSheetStillPresent', {'sheet': 's1'}),
-        {
-          'type': 'cleanup',
-          'flowId': '3',
-          'timestampMs': 30100,
-          'before': 3,
-          'after': 0,
-          'ms': 310,
-        },
-        w('3', 30400, 'sessionCompleted', {
-          'flowState': 'retired',
-          'outcome': 'error',
-          'nativeCode': 1,
-        }),
-      ]);
-      expect(s['cleanup_ms'], 30100);
-      expect(s['a_completion_ms'], 30400);
-      expect(s['completion_after_cleanup'], isTrue);
-      expect(s['completion_before_late_sheet'], isFalse);
-      expect(
-        lateSheetTraceText([
-          {
-            'type': 'cleanup',
-            'flowId': '3',
-            'timestampMs': 0,
-            'before': 3,
-            'after': 0,
-            'ms': 310,
-          },
-        ]).single,
-        '+0ms 3:cleanup(before=3 after=0 ms=310)',
-      );
-    });
-
-    test('option (c): times the deferred cancel, the dismissal and B', () {
-      final s = deferredCancelRunSummary(
-        [
-          ev('7', 0, 'opening'),
-          ev('7', 5, 'opened'),
-          w('7', 60, 'cancelDeferred'),
-          ev('8', 70, 'opening'),
-          w('8', 70, 'waitingForDismissal'),
-          w('7', 1260, 'sheetSeen'),
-          ev('7', 1260, 'cancelled'),
-          w('7', 1700, 'sessionCompleted', {'outcome': 'error'}),
-          w('7', 1800, 'settled', {'waitedMs': 540, 'capped': false}),
-          ev('8', 1801, 'opened'),
-          w('8', 2400, 'sheetSeen'),
-          {
-            'type': 'cleanup',
-            'flowId': '7',
-            'timestampMs': 9000,
-            'before': 0,
-            'after': 0,
-            'ms': 0,
-          },
-        ],
-        bSignedIn: true,
-        bMs: 6000,
-      );
+    test('times the wait for the sheet, the dismissal and B', () {
+      final s = summary(shipped);
       expect(s['a_flow'], '7');
       expect(s['b_flow'], '8');
-      expect(s['a_sheet_seen_ms'], 1200);
-      expect(s['a_cancelled_ms'], 1200);
-      expect(s['a_timed_out'], isFalse);
-      expect(s['a_settle_ms'], 540);
+      expect(s['cancel_deferred'], isTrue);
+      expect(s['a_sheet_seen_ms'], 104);
+      expect(s['a_cancelled_ms'], 104);
+      expect(s['a_wait_timed_out'], isFalse);
+      expect(s['a_settle_ms'], 1166);
       expect(s['a_settle_capped'], isFalse);
-      expect(s['a_completion_ms'], 1640);
-      expect(s['b_wait_ms'], 1731);
-      expect(s['b_sheet_seen_ms'], 2340);
-      expect(s['presented_at_cleanup'], 0);
-      expect(s['b_signed_in'], isTrue);
+      expect(s['stale_sheets'], 0);
+      expect(s['b_started_after_a_settled'], isTrue);
+      expect(s['b_wait_ms'], 1261);
+      expect(cancelBeforeSheetProblems(s), isEmpty);
     });
 
-    test('option (c): a cancel that came after the sheet has no a_flow', () {
-      final s = deferredCancelRunSummary([
+    test('a cancel that came after the sheet still has to leave nothing', () {
+      final s = summary([
         ev('1', 0, 'opened'),
         w('1', 40, 'sheetSeen'),
         ev('1', 60, 'cancelled'),
+        w('1', 900, 'settled', {'waitedMs': 840, 'capped': false}),
+        ev('2', 901, 'opened'),
       ]);
-      expect(s['a_flow'], isNull);
-      expect(s['a_settle_ms'], isNull);
+      expect(s['cancel_deferred'], isFalse);
+      expect(s['a_sheet_seen_ms'], isNull);
+      expect(cancelBeforeSheetProblems(s), isEmpty);
     });
 
-    test('the trace text keeps the order and the measured fields', () {
-      final lines = lateSheetTraceText(aThenB);
-      expect(lines, hasLength(aThenB.length));
-      expect(lines.first, '+0ms 5:opening');
+    test('fails a run whose cancel did not wait for the sheet', () {
+      final s = summary([
+        ev('1', 0, 'opened'),
+        w('1', 10, 'cancelDeferred'),
+        ev('1', 20, 'cancelled'),
+        w('1', 50, 'settled', {'waitedMs': 30, 'capped': false}),
+        ev('2', 51, 'opened'),
+        w('1', 150, 'staleSheetSeen'),
+      ], presentedAfter: 3);
+      expect(cancelBeforeSheetProblems(s), [
+        "A's sheet never showed after the cancel request",
+        'a late sheet showed after its flow had ended',
+        '3 controllers were still presented after B finished',
+      ]);
+    });
+
+    test('fails a run that gave up waiting, or where B is hurt', () {
+      final s = summary([
+        ev('1', 0, 'opened'),
+        w('1', 10, 'cancelDeferred'),
+        w('1', 60010, 'deferredCancelTimedOut', {'waitedMs': 60000}),
+        ev('1', 60010, 'cancelled'),
+        ev('2', 60020, 'opened'),
+        w('1', 60050, 'settled', {'waitedMs': 40, 'capped': false}),
+      ], bSignedIn: false);
+      expect(cancelBeforeSheetProblems(s), [
+        "A's sheet never showed after the cancel request",
+        "the cancel gave up waiting for A's sheet",
+        'B started before A settled',
+        'B did not sign in (TimeoutException)',
+      ]);
+    });
+
+    test('fails a run where A never opened or never settled', () {
+      expect(cancelBeforeSheetProblems(summary(const [])), [
+        "A's browser never opened",
+      ]);
       expect(
-        lines[7],
-        '+300ms 5:sessionCompleted(flowState=retired outcome=error '
-        'nativeCode=1)',
+        cancelBeforeSheetProblems(
+          summary([ev('1', 0, 'opened'), ev('1', 50, 'cancelled')]),
+        ),
+        ['A never settled', "B's browser never opened"],
       );
+    });
+
+    test('the trace text keeps the order and the useful fields', () {
+      final lines = coordinatorTraceText(shipped);
+      expect(lines, hasLength(shipped.length));
+      expect(lines.first, '+0ms 7:opening');
       expect(
-        lines[12],
-        '+2750ms 5:lateSheetGone(sheet=s1 sinceRecancelMs=600 '
-        'sinceSeenMs=600)',
+        lines[5],
+        '+164ms 7:sheetSeen(class=SFAuthenticationViewController)',
       );
+      expect(lines[7], '+1330ms 7:settled(waitedMs=1166 capped=false)');
     });
   });
 }
