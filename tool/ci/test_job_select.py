@@ -922,7 +922,7 @@ class CheckTest(unittest.TestCase):
 class CoverageFlagsTest(unittest.TestCase):
     SCRIPT = os.path.join(HERE, "coverage_flags.py")
 
-    def run_(self, files, groups, repo="/r"):
+    def run_(self, files, groups):
         with tempfile.TemporaryDirectory() as d:
             idir = os.path.join(d, "cov")
             os.makedirs(idir)
@@ -932,7 +932,7 @@ class CoverageFlagsTest(unittest.TestCase):
                     f.write(text)
             out = os.path.join(d, "flags")
             g = {k: "true" if k in groups else "false" for k in ["android", "apple", "linux", "windows", "web"]}
-            r = subprocess.run([sys.executable, self.SCRIPT, repo, idir, os.path.join(d, "unit.info"), out],
+            r = subprocess.run([sys.executable, self.SCRIPT, idir, os.path.join(d, "unit.info"), out],
                                env=dict(os.environ, E2E_GROUPS=json.dumps(g)), capture_output=True, text=True)
             written = {}
             if os.path.isdir(out):
@@ -941,9 +941,9 @@ class CoverageFlagsTest(unittest.TestCase):
                         written[n] = f.read()
             return r, written
 
-    REC = "SF:/r/packages/oidc_core/lib/a.dart\nDA:1,1\nend_of_record\n"
+    REC = "SF:packages/oidc_core/lib/a.dart\nDA:1,1\nend_of_record\n"
 
-    def test_each_group_gets_its_own_relative_lcov(self):
+    def test_each_group_gets_its_own_lcov(self):
         r, w = self.run_({"unit": "SF:packages/oidc_core/lib/a.dart\nend_of_record\n",
                           "android-basic-api33-coverage.info": self.REC,
                           "ios-heavy-coverage.info": self.REC, "macos-all-coverage.info": self.REC,
@@ -952,7 +952,6 @@ class CoverageFlagsTest(unittest.TestCase):
         self.assertEqual(sorted(w), ["android.info", "apple.info", "unit.info"] + ["web.info"])
         self.assertIn("SF:packages/oidc_core/lib/a.dart\n", w["android.info"])
         self.assertEqual(w["apple.info"].count("SF:"), 2)
-        self.assertNotIn("/r/", "".join(w.values()))
 
     def test_a_group_that_ran_without_coverage_fails(self):
         r, _ = self.run_({"unit": "", "ios-heavy-coverage.info": self.REC}, ["apple"])
@@ -969,16 +968,30 @@ class CoverageFlagsTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("windows did not run", r.stdout)
 
-    def test_a_path_outside_the_repository_fails(self):
-        r, _ = self.run_({"unit": "", "web-coverage.info": "SF:/elsewhere/a.dart\nend_of_record\n"}, ["web"])
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("outside /r", r.stdout)
+    def test_a_path_that_is_not_repository_relative_fails(self):
+        # Each producing job rewrites its own paths (relativize_lcov.py); one
+        # that did not must fail here, named.
+        for path in ["D:\\a\\oidc\\oidc\\packages\\oidc\\lib\\oidc.dart",
+                     "/Users/runner/work/oidc/oidc/packages/oidc/lib/oidc.dart",
+                     "/home/runner/work/oidc/oidc/packages/oidc/lib/oidc.dart",
+                     "/packages/oidc/lib/oidc.dart", "../../oidc_core/lib/a.dart",
+                     "packages\\oidc\\lib\\oidc.dart"]:
+            with self.subTest(path=path):
+                r, _ = self.run_({"unit": "", "web-coverage.info": f"SF:{path}\nend_of_record\n"}, ["web"])
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(f"web: web-coverage.info: SF:{path} is not repository-relative", r.stdout)
+
+    def test_web_may_run_without_coverage(self):
+        # The web job's coverage is best-effort, and no web lcov is produced today.
+        r, w = self.run_({"unit": self.REC}, ["web"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(sorted(w), ["unit.info"])
 
     def test_bad_groups_fail(self):
         with tempfile.TemporaryDirectory() as d:
             for groups in ["", "{}", json.dumps({"android": "yes"})]:
                 with self.subTest(groups=groups):
-                    r = subprocess.run([sys.executable, self.SCRIPT, "/r", d, os.path.join(d, "u"), d],
+                    r = subprocess.run([sys.executable, self.SCRIPT, d, os.path.join(d, "u"), d],
                                        env=dict(os.environ, E2E_GROUPS=groups), capture_output=True, text=True)
                     self.assertEqual(r.returncode, 1)
 
