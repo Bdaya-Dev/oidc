@@ -189,6 +189,21 @@ void main() {
       expect(report['result'], 'count_mismatch');
     });
 
+    test('a no-request rerun says no request arrived', () {
+      final event =
+          jsonDecode(
+                  _rerun(
+                    'a',
+                    reason: 'no-request',
+                  ).substring('OIDC_E2E_EVENT '.length),
+                )
+                as Map<String, dynamic>
+            ..['first_request_at_ms'] = null;
+      final line = rerunAnnotations([event]).single;
+      expect(line, contains('no authorization request reached the suite'));
+      expect(line, isNot(contains('at ?')));
+    });
+
     test('annotates each rerun with its module, reason and timing', () {
       final lines = rerunAnnotations(_reruns(extractE2eEvents([_rerun('a')])));
       expect(

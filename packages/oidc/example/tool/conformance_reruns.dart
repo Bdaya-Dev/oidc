@@ -176,10 +176,13 @@ List<String> rerunAnnotations(List<Map<String, dynamic>> reruns) =>
 
 String _annotation(Map<String, dynamic> e) {
   final start = e['login_started_at_ms'];
+  final request = e['first_request_at_ms'] == null
+      ? 'no authorization request reached the suite'
+      : 'request reached the suite at '
+            '${_offset(e['first_request_at_ms'], start)}';
   return '::warning title=conformance-rerun (${e['platform']})::'
       '${e['module']} rerun (${e['reason']}) in ${e['plan']}: instance '
-      '${e['instance']}, request reached the suite at '
-      '${_offset(e['first_request_at_ms'], start)}, client gave up at '
+      '${e['instance']}, $request, client gave up at '
       '${_offset(e['gave_up_at_ms'], start)} (${e['gave_up_source']})';
 }
 
