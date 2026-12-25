@@ -317,7 +317,7 @@ jobs:
           fi
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_host_sampler.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -2230,14 +2230,16 @@ jobs:
         # even with --verbose (the other jobs all show it), so a conformance
         # module that fails here had only its failure line to go on (#469).
         #
-        # Cheap by default, because the host is the thing under suspicion: a
-        # 3s ps/vm_stat sampler (host-load.log) and nothing else while the
-        # tests run. The app's "flutter: " lines and runningboardd's WebKit
-        # launch lines are read back from the simulator's persisted unified
-        # log AFTER the tests ("Collect iOS diagnostics"), which adds no load
-        # during them. The debug-level live stream this replaces cost "log"
-        # plus diagnosticd 40-60% CPU on a host already at load 200-500 (run
-        # 37430662455).
+        # Cheap by default, because the host is the thing under suspicion:
+        # tool/ci/host_sampler.py writes one JSON line every 3s
+        # (host-load.jsonl: load, runnable threads, total %CPU, CPU seconds
+        # per program since the last sample, memory) and nothing else runs
+        # while the tests do. The app's "flutter: " lines and runningboardd's
+        # WebKit launch lines are read back from the simulator's persisted
+        # unified log AFTER the tests ("Collect iOS diagnostics"), which adds
+        # no load during them. The debug-level live stream this replaces cost
+        # "log" plus diagnosticd 40-60% CPU on a host already at load 200-500
+        # (run 37430662455).
         #
         # IOS_HEAVY_DIAGNOSTICS (workflow_dispatch input) brings back live
         # streams of the app, SafariViewService and SpringBoard/backboardd/
@@ -2251,23 +2253,13 @@ jobs:
           touch "$D/tests-start"
           # On the self-hosted Mac the machine is the owner's laptop, so the
           # sampler records machine-wide load and memory only, never its
-          # process list (names, paths, personal apps).
+          # process list (names, paths, personal apps): --no-processes.
           if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then SAMPLE_PROCESSES=0; else SAMPLE_PROCESSES=1; fi
-          SAMPLE_PROCESSES="$SAMPLE_PROCESSES" nohup bash -c '
-            while true; do
-              echo "=== $(date -u +%H:%M:%S)"
-              sysctl -n vm.loadavg
-              if [ "$SAMPLE_PROCESSES" = 1 ]; then
-                # ps, not top: top -l costs about a CPU-second per sample on a
-                # 3-vCPU runner, enough to perturb what it measures.
-                ps -Ao pcpu,rss,comm -r | head -8
-                echo "-- top RSS"
-                ps -Ao rss,pcpu,comm -m | head -8
-              fi
-              vm_stat | grep -E "Pages (free|active|wired|compressed)|Pageouts|Swapouts"
-              sleep 3
-            done
-          ' > "$D/host-load.log" 2>&1 &
+          if [ "$SAMPLE_PROCESSES" = 1 ]; then SAMPLER_FLAGS=""; else SAMPLER_FLAGS="--no-processes"; fi
+          # SAMPLER_FLAGS is empty or one word, so it is left unquoted.
+          nohup python3 "$GITHUB_WORKSPACE/tool/ci/host_sampler.py" \
+            --out "$D/host-load.jsonl" --interval 3 $SAMPLER_FLAGS \
+            > "$D/host-sampler.log" 2>&1 &
           echo $! >> "$D/pids"
           if [ "$IOS_HEAVY_DIAGNOSTICS" = "true" ]; then
             nohup xcrun simctl spawn "$SIMULATOR_UDID" log stream --style compact --level info \
@@ -2367,12 +2359,12 @@ jobs:
             | sort | uniq -c | sort -rn | head -20 || true
           python3 "$GITHUB_WORKSPACE/.github/scripts/ios_ci_metrics.py" \
             --runner-log "$D/runner.log" --launch-log "$D/launches.log" \
-            --host-load "$D/host-load.log" | tee "$D/metrics.txt" || true
+            --host-load "$D/host-load.jsonl" | tee "$D/metrics.txt" || true
           # Conformance lines only, so the job log answers the common question
           # without downloading the artifact.
           grep -E 'flutter: .*(\[e2e\]|Suite verdict|Login flow threw)' \
             "$D/runner.log" | cut -c1-400 || true
-          gzip -9 "$D"/*.log || true
+          gzip -9 "$D"/*.log "$D"/*.jsonl || true
       # Per-shard name: this job is sharded 2 ways (see the job comment
       # above), and actions/upload-artifact requires unique artifact names
       # within one workflow run.
@@ -2385,6 +2377,7 @@ jobs:
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             ${{ runner.temp }}/simlog/*.log.gz
+            ${{ runner.temp }}/simlog/*.jsonl.gz
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
@@ -2395,6 +2388,7 @@ jobs:
           name: ios-${{ matrix.shard }}-diagnostics
           path: |
             ${{ runner.temp }}/simlog/*.log.gz
+            ${{ runner.temp }}/simlog/*.jsonl.gz
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4

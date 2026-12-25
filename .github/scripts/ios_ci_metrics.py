@@ -6,7 +6,7 @@ Inputs, all optional (a missing file just drops its section):
   --runner-log    `log show` output for the Runner process (the harness's
                   "flutter: " print lines).
   --launch-log    `log show` output for runningboardd launch lines.
-  --host-load     host-load.log from the sampler in tests.yaml.
+  --host-load     host-load.jsonl from tool/ci/host_sampler.py.
 
 Everything is read AFTER the tests, from the simulator's persisted log store,
 so measuring adds no load while the tests run.
@@ -19,14 +19,20 @@ Metrics:
                     com.apple.WebKit.WebContent job -> the first line naming
                     that job's uuid with a pid ("Now tracking process").
                     Healthy launches take ~1.5s.
-  host              load average (1m), free pages, swapouts.
+  host              load average (1m), runnable threads, total %CPU, free
+                    pages, swapouts, and the programs that used the most CPU.
 """
 
 import argparse
+import json
+import os
 import re
 import statistics
 import sys
 from datetime import datetime
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'tool', 'ci'))
+from host_sampler import summarize_samples  # noqa: E402
 
 
 def _ts(line):
@@ -78,18 +84,36 @@ def launches(path):
 
 
 def host(path):
-    load, free, swap = [], [], []
+    samples = []
     for line in open(path, encoding='utf-8', errors='replace'):
-        m = re.match(r'\{ ([\d.]+) ', line)
-        if m:
-            load.append(float(m.group(1)))
-        m = re.match(r'Pages free:\s+(\d+)', line)
-        if m:
-            free.append(int(m.group(1)))
-        m = re.match(r'Swapouts:\s+(\d+)', line)
-        if m:
-            swap.append(int(m.group(1)))
-    return load, free, swap
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            samples.append(json.loads(line))
+        except ValueError:
+            # The sampler was killed mid-line.
+            continue
+    return summarize_samples(samples)
+
+
+def host_lines(summary):
+    if summary is None:
+        return ['host: no samples']
+    s = summary
+    lines = [
+        f"host: load1 median={s['load1_median']:.0f} max={s['load1_max']:.0f} "
+        f"on {s['ncpu']} CPUs; runnable threads median="
+        f"{s['runnable_threads_median']} of {s['threads_median']}; "
+        f"CPU busy median={s['cpu_busy_pct_median']}%; "
+        f"total %CPU median={s['pcpu_total_median']}; pages free median="
+        f"{s['free_pages_median']} min={s['free_pages_min']}; swapouts end="
+        f"{s['swapouts_end']}; pressure max={s['pressure_max']}",
+        f"host CPU over {s['seconds']}s (100% = one CPU busy throughout):",
+    ]
+    for c in s['cpu']:
+        lines.append(f"  {c['pct_of_one_cpu']:6.1f}% {c['cpu_s']:8.1f}s {c['program']}")
+    return lines
 
 
 def _dist(values):
@@ -128,14 +152,7 @@ def main():
             out.append(f'WebContent launch: unreadable ({e})')
     if a.host_load:
         try:
-            load, free, swap = host(a.host_load)
-            if load:
-                out.append(
-                    f'host: load1 median={statistics.median(load):.0f} '
-                    f'max={max(load):.0f}; pages free median='
-                    f'{statistics.median(free) if free else "?"} '
-                    f'min={min(free) if free else "?"}; swapouts end='
-                    f'{swap[-1] if swap else "?"}')
+            out.extend(host_lines(host(a.host_load)))
         except OSError as e:
             out.append(f'host: unreadable ({e})')
     print('\n'.join('[ios-metrics] ' + line for line in out))
