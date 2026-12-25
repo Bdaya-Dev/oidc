@@ -4,7 +4,7 @@ import json, sys
 
 samples = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 phases = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
-WATCH = ['diagnosticd', 'log', 'logd', 'simctl']
+WATCH = ['host:diagnosticd', 'sim:diagnosticd', 'host:log', 'sim:log', 'host:simctl', 'sim:apsd', 'host:logd', 'sim:logd']
 
 def cpu_at(s, name, side):
     return (s.get('watched', {}).get(name) or {}).get(side)
@@ -28,11 +28,15 @@ for ph in phases:
         'runnable_threads_mean': round(sum(s['thread_states'].get('R', 0) for s in inside) / len(inside), 1),
         'threads_mean': round(sum(s['threads'] for s in inside) / len(inside)),
     }
+    used = {}
+    for s in inside[1:]:
+        for k, v in (s.get('cpu_delta') or {}).items():
+            used[k] = used.get(k, 0.0) + v
+    busy = [s['cpu_busy_pct'] for s in inside if 'cpu_busy_pct' in s]
+    row['cpu_busy_pct_mean'] = round(sum(busy) / len(busy), 1) if busy else None
     for name in WATCH:
-        for side in ('host', 'sim'):
-            x, y = cpu_at(a, name, side), cpu_at(b, name, side)
-            if x is not None and y is not None and (x or y):
-                row[f'{name}_{side}_pct_cpu'] = round(100 * (y - x) / secs, 1)
+        row[name + '_pct'] = round(100 * used.get(name, 0.0) / secs, 1)
+    row['top3'] = ', '.join(f'{k} {100 * v / secs:.0f}%' for k, v in sorted(used.items(), key=lambda kv: -kv[1])[:3])
     out.append(row)
 
 json.dump(out, open(sys.argv[3], 'w'), indent=2)

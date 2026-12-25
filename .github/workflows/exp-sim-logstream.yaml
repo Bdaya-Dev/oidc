@@ -31,8 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           D="$RUNNER_TEMP/exp"; mkdir -p "$D"
-          python3 tool/ci/host_sampler.py --out "$D/samples.jsonl" --interval 3 --top 10 \
-            --watch diagnosticd --watch log --watch logd --watch simctl &
+          python3 tool/ci/host_sampler.py --out "$D/samples.jsonl" --interval 3 --top 10 &
           sampler=$!
           # Browser traffic in the simulator through every phase, like the
           # conformance flows: open a page every 15 s.
