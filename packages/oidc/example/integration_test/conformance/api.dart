@@ -1154,6 +1154,25 @@ String conformanceRerunEvent({
 }) =>
     '$conformanceEventMarker ${jsonEncode({'schema': 'oidc.e2e_event/1', 'type': 'conformance_rerun', 'module': module, 'plan': plan, 'platform': platform, 'instance': instanceId, 'attempt': attempt, 'reason': reason.id, 'login_started_at_ms': loginStartedAtMs, 'first_request_at_ms': firstRequestAtMs, 'gave_up_at_ms': gaveUp?.atMs, 'gave_up_source': gaveUp?.source, 'flow_timeout_ms': flowTimeout?.inMilliseconds})}';
 
+/// The structured event line a plan prints once its modules have all run,
+/// with how many of them it reran. tool/conformance_reruns.dart checks the
+/// rerun events it finds against these counts, so a log that lost the app's
+/// output can't pass as "no reruns".
+String conformancePlanDoneEvent({
+  required String plan,
+  required String planId,
+  required String platform,
+  required int modules,
+  required int reruns,
+}) =>
+    '$conformanceEventMarker ${jsonEncode({'schema': 'oidc.e2e_event/1', 'type': 'conformance_plan_done', 'plan': plan, 'plan_id': planId, 'platform': platform, 'modules': modules, 'reruns': reruns})}';
+
+/// The structured event line the no-token smoke test prints when it passes,
+/// so a run with no conformance plan still shows the app's output reached
+/// the log.
+String conformanceSmokeDoneEvent({required String platform}) =>
+    '$conformanceEventMarker ${jsonEncode({'schema': 'oidc.e2e_event/1', 'type': 'conformance_smoke_done', 'platform': platform})}';
+
 /// The client-side outcome CONFORMANCE_FORCE_STALL_MODULE fakes: the browser
 /// was never opened.
 class ConformanceForcedStall implements Exception {
@@ -1173,14 +1192,14 @@ class ConformanceForcedStall implements Exception {
 /// without throwing), is what a stalled browser leaves behind: nothing at all,
 /// or the flow's own `flowTimeoutSeconds` expiring
 /// ([OidcFlowTimeoutException]). Anything else is a real client error that a
-/// rerun must not hide. See [shouldRerunModuleOnFreshInstance].
+/// rerun must not hide. See [conformanceRerunReason].
 bool isBrowserStallClientError(Object? error) =>
     error == null ||
     error is OidcFlowTimeoutException ||
     error is ConformanceForcedStall;
 
 /// The most times a module is run on a fresh instance after its browser never
-/// reached the suite. See [shouldRerunModuleOnFreshInstance].
+/// reached the suite. See [conformanceRerunReason].
 const maxModuleReruns = 1;
 
 /// Whether a module attempt should be discarded and the module run again on a
@@ -1273,27 +1292,6 @@ ConformanceRerunReason? conformanceRerunReason({
       arrivedAt >= clientGaveUpAtMs;
   return late ? ConformanceRerunReason.lateRequest : null;
 }
-
-/// Whether [conformanceRerunReason] discards the instance.
-bool shouldRerunModuleOnFreshInstance({
-  required bool loggedIn,
-  required int attempt,
-  required String? suiteStatus,
-  required List<Map<String, dynamic>> suiteLog,
-  required Object? clientError,
-  required int? clientGaveUpAtMs,
-  required bool clientReceivedRedirect,
-}) =>
-    conformanceRerunReason(
-      loggedIn: loggedIn,
-      attempt: attempt,
-      suiteStatus: suiteStatus,
-      suiteLog: suiteLog,
-      clientError: clientError,
-      clientGaveUpAtMs: clientGaveUpAtMs,
-      clientReceivedRedirect: clientReceivedRedirect,
-    ) !=
-    null;
 
 /// Whether suite log entry message [msg] confirms the OP's
 /// `check_session_iframe` page completed one postMessage round trip with the

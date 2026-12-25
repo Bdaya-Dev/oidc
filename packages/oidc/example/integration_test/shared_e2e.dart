@@ -48,7 +48,7 @@ const String conformanceForceStallModule = String.fromEnvironment(
 bool _forcedStallUsed = false;
 
 /// How many module attempts this process discarded and ran again
-/// ([shouldRerunModuleOnFreshInstance]). Printed per plan, so a rerun is
+/// ([conformanceRerunReason]). Printed per plan, so a rerun is
 /// never silent.
 int conformanceRerunCount = 0;
 
@@ -513,6 +513,7 @@ Future<void> runManagerSmokeTest(LaunchApp launchApp) async {
 
   expect(app_state.currentManagerRx.$.didInit, true);
   print('Verified that manager is initialized');
+  print(conformanceSmokeDoneEvent(platform: getPlatformName()));
 }
 
 /// Full OIDC conformance flow against certification.openid.net.
@@ -757,6 +758,8 @@ Future<void> runOidcConformanceTest(
   final moduleFailures = <String>[];
   // Null when the plan has no discovery-issuer-mismatch module.
   bool? issuerMismatchRejected;
+  // This plan's own reruns, for its conformance_plan_done event.
+  var planReruns = 0;
 
   moduleLoop:
   for (final testPlanModule
@@ -766,14 +769,14 @@ Future<void> runOidcConformanceTest(
         testPlanModule['variant'] as Map<String, dynamic>? ??
         <String, dynamic>{};
     // Set when an earlier instance of this module was discarded because its
-    // browser never reached the suite (shouldRerunModuleOnFreshInstance,
+    // browser never reached the suite (conformanceRerunReason,
     // api.dart). Carried into this module's verdict line so a rerun is never
     // invisible.
     String? rerunNote;
 
     // Each pass runs the module on its own fresh suite instance. Every path
     // ends the pass with `break` (or `continue moduleLoop`) except the one
-    // rerun shouldRerunModuleOnFreshInstance allows.
+    // rerun conformanceRerunReason allows.
     for (var attempt = 1; ; attempt++) {
       final testInstance = await createTestModuleInstance(
         dio: dio,
@@ -1107,7 +1110,7 @@ Future<void> runOidcConformanceTest(
       if (authResult == null && attempt <= maxModuleReruns) {
         // Did the browser reach the suite at all? Only the suite's own log can
         // say, and only a "no" from it lets this instance be discarded (see
-        // shouldRerunModuleOnFreshInstance for why that cannot hide a verdict).
+        // conformanceRerunReason for why that cannot hide a verdict).
         // The status first: a FINISHED/INTERRUPTED instance has a verdict
         // and is never discarded, so its log need not even be read.
         Map<String, dynamic> summary;
@@ -1160,6 +1163,7 @@ Future<void> runOidcConformanceTest(
           // log on every platform, annotates it, and holds the job to its
           // rerun budget.
           conformanceRerunCount++;
+          planReruns++;
           print(
             conformanceRerunEvent(
               module: moduleName,
@@ -1453,6 +1457,15 @@ Future<void> runOidcConformanceTest(
     '[e2e] successful logins: $successfulLogins / ${testPlanModules.length}',
   );
   print('[e2e] module reruns so far in this process: $conformanceRerunCount');
+  print(
+    conformancePlanDoneEvent(
+      plan: planName,
+      planId: testPlanId,
+      platform: platform,
+      modules: testPlanModules.length,
+      reruns: planReruns,
+    ),
+  );
   expect(
     successfulLogins,
     greaterThan(0),

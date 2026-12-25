@@ -1891,7 +1891,7 @@ jobs:
           dart run tool/conformance_reruns.dart \
             --policy tool/conformance_rerun_policy.json \
             --json-out conformance-reruns.json \
-            patrol-android.log
+            logcat-android.txt logcat-android-dump.txt
       - name: "[Deps] Count downloaded artifacts"
         if: always()
         run: |
@@ -1977,6 +1977,7 @@ jobs:
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
             packages/oidc/example/logcat-android-dump.txt
+            packages/oidc/example/conformance-reruns.json
             packages/oidc/example/build/app/reports/androidTests/**/*.html
       - name: Upload Android diagnostics
         if: always() && steps.scrub_1.outcome == 'success'
@@ -1987,6 +1988,7 @@ jobs:
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
             packages/oidc/example/logcat-android-dump.txt
+            packages/oidc/example/conformance-reruns.json
             packages/oidc/example/build/app/reports/androidTests/**/*.html
           if-no-files-found: warn
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
@@ -2422,6 +2424,7 @@ jobs:
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
+            packages/oidc/example/conformance-reruns.json
       - name: Upload iOS diagnostics
         if: always() && steps.scrub_3.outcome == 'success'
         uses: actions/upload-artifact@v7
@@ -2432,6 +2435,7 @@ jobs:
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
+            packages/oidc/example/conformance-reruns.json
           if-no-files-found: warn
       # Diagnostics only: this used to run unconditionally on every job, ahead
       # of the tests, costing ~148s (run 37346215172) for information that is
@@ -2716,6 +2720,7 @@ jobs:
             packages/oidc/example/patrol-web.log
             packages/oidc/example/playwright-report
             packages/oidc/example/test-results
+            packages/oidc/example/conformance-reruns.json
       - name: Upload Web Test Diagnostics
         if: always() && steps.scrub_5.outcome == 'success'
         uses: actions/upload-artifact@v7
@@ -2725,6 +2730,7 @@ jobs:
             packages/oidc/example/patrol-web.log
             packages/oidc/example/playwright-report
             packages/oidc/example/test-results
+            packages/oidc/example/conformance-reruns.json
           include-hidden-files: true
           if-no-files-found: warn
 
@@ -2901,6 +2907,24 @@ jobs:
           path: packages/oidc/example/client-logs/final.zip
           include-hidden-files: true
           if-no-files-found: warn
+      - name: "[Security] Scrub secrets before: Upload conformance reruns"
+        id: scrub_11
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/conformance-reruns.json
+      # The check's structured record, kept on success too so rerun rates can
+      # be counted across runs.
+      - name: Upload conformance reruns
+        if: ${{ !cancelled() && steps.scrub_11.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.shard }}-conformance-reruns
+          path: packages/oidc/example/conformance-reruns.json
+          if-no-files-found: warn
   windows:
     needs: changes
     if: ${{ needs.changes.outputs.e2e == 'true' }}
@@ -2985,6 +3009,24 @@ jobs:
           path: packages/oidc/example/coverage/windows-${{ matrix.shard }}-coverage.info
           include-hidden-files: true
           if-no-files-found: error
+      - name: "[Security] Scrub secrets before: Upload conformance reruns"
+        id: scrub_12
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/conformance-reruns.json
+      # The check's structured record, kept on success too so rerun rates can
+      # be counted across runs.
+      - name: Upload conformance reruns
+        if: ${{ !cancelled() && steps.scrub_12.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-${{ matrix.shard }}-conformance-reruns
+          path: packages/oidc/example/conformance-reruns.json
+          if-no-files-found: warn
 
   upload-coverage:
     runs-on: ubuntu-latest

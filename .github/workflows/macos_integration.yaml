@@ -290,3 +290,21 @@ jobs:
           path: packages/oidc/example/coverage/macos-*-coverage.info
           include-hidden-files: true
           if-no-files-found: error
+      - name: "[Security] Scrub secrets before: Upload conformance reruns"
+        id: scrub_8
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/conformance-reruns.json
+      # The check's structured record, kept on success too so rerun rates can
+      # be counted across runs.
+      - name: Upload conformance reruns
+        if: ${{ !cancelled() && steps.scrub_8.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-conformance-reruns
+          path: packages/oidc/example/conformance-reruns.json
+          if-no-files-found: warn

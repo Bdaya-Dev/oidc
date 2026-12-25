@@ -50,13 +50,11 @@ void main() {
     test('reads events whatever prefix the platform puts on the line', () {
       final log = [
         // iOS unified log (log show --style compact).
-        '2026-12-25 05:00:03.253 Df Runner[123:456] (Flutter) flutter: '
-            '${_rerun('a')}',
+        '2026-12-25 05:00:03.253 Df Runner[123:456] (Flutter) flutter: ${_rerun('a')}',
         // linux/windows patrol --verbose.
         '[app] ${_rerun('b')}',
         // Android logcat (logcat -v threadtime).
-        '12-25 05:00:03.253  4321  4350 I flutter : '
-            '${_rerun('c', reason: 'no-request')}',
+        '12-25 05:00:03.253  4321  4350 I flutter : ${_rerun('c', reason: 'no-request')}',
         '[e2e] oidcc-client-test -> authResult ok',
       ].join('\n');
       final reruns = _reruns(extractE2eEvents([log]));
@@ -79,7 +77,9 @@ void main() {
 
     test('ANSI colour around the line does not matter', () {
       expect(
-        _reruns(extractE2eEvents(['\x1B[90m${_rerun('e')}\x1B[0m'])).single['module'],
+        _reruns(
+          extractE2eEvents(['\x1B[90m${_rerun('e')}\x1B[0m']),
+        ).single['module'],
         'e',
       );
     });
@@ -121,7 +121,10 @@ void main() {
         {'schema': 'other', 'max_reruns_per_job': 2},
         {'schema': 'oidc.conformance_rerun_policy/1'},
         {'schema': 'oidc.conformance_rerun_policy/1', 'max_reruns_per_job': -1},
-        {'schema': 'oidc.conformance_rerun_policy/1', 'max_reruns_per_job': '2'},
+        {
+          'schema': 'oidc.conformance_rerun_policy/1',
+          'max_reruns_per_job': '2',
+        },
       ]) {
         expect(() => RerunPolicy.parse(json), throwsFormatException);
       }
@@ -129,7 +132,9 @@ void main() {
 
     test('tool/conformance_rerun_policy.json is well formed', () {
       final policy = RerunPolicy.parse(
-        jsonDecode(File('tool/conformance_rerun_policy.json').readAsStringSync()),
+        jsonDecode(
+          File('tool/conformance_rerun_policy.json').readAsStringSync(),
+        ),
       );
       expect(policy.maxRerunsPerJob, 2);
     });
@@ -186,7 +191,10 @@ void main() {
 
     test('annotates each rerun with its module, reason and timing', () {
       final lines = rerunAnnotations(_reruns(extractE2eEvents([_rerun('a')])));
-      expect(lines.single, startsWith('::warning title=conformance-rerun (ios)::'));
+      expect(
+        lines.single,
+        startsWith('::warning title=conformance-rerun (ios)::'),
+      );
       expect(lines.single, contains('a'));
       expect(lines.single, contains('late-request'));
       expect(lines.single, contains('+94.82s'));
@@ -245,12 +253,15 @@ void main() {
       expect(json?['reruns'], 0);
     });
 
-    test('fails a log with no harness output, and says so in the JSON', () async {
-      final plain = File('${tmp.path}/a.log')..writeAsStringSync('nothing\n');
-      final (code, out, json) = await run([plain.path]);
-      expect(code, 1, reason: out);
-      expect(json?['result'], 'no_app_output');
-    });
+    test(
+      'fails a log with no harness output, and says so in the JSON',
+      () async {
+        final plain = File('${tmp.path}/a.log')..writeAsStringSync('nothing\n');
+        final (code, out, json) = await run([plain.path]);
+        expect(code, 1, reason: out);
+        expect(json?['result'], 'no_app_output');
+      },
+    );
 
     test('a missing log fails, and says so in the JSON', () async {
       final (code, out, json) = await run(['${tmp.path}/none.log']);

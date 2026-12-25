@@ -146,13 +146,13 @@ void main() {
     }) =>
         conformanceRerunReason(
           loggedIn: loggedIn,
-      attempt: attempt,
-      suiteStatus: status,
-      suiteLog: log ?? noAuthorize,
-      clientError: clientError,
-      clientGaveUpAtMs: clientGaveUpAtMs,
-      clientReceivedRedirect: clientReceivedRedirect,
-    ) !=
+          attempt: attempt,
+          suiteStatus: status,
+          suiteLog: log ?? noAuthorize,
+          clientError: clientError,
+          clientGaveUpAtMs: clientGaveUpAtMs,
+          clientReceivedRedirect: clientReceivedRedirect,
+        ) !=
         null;
 
     // Run 51688884935, ios (heavy), oidcc-client-test-scope-userinfo-claims:
@@ -335,30 +335,24 @@ void main() {
         reruns: 1,
       );
       expect(line, startsWith('$conformanceEventMarker {'));
-      expect(
-        jsonDecode(line.substring(conformanceEventMarker.length + 1)),
-        {
-          'schema': 'oidc.e2e_event/1',
-          'type': 'conformance_plan_done',
-          'plan': 'oidcc-client-basic-certification-test-plan',
-          'plan_id': 'p1',
-          'platform': 'android',
-          'modules': 30,
-          'reruns': 1,
-        },
-      );
+      expect(jsonDecode(line.substring(conformanceEventMarker.length + 1)), {
+        'schema': 'oidc.e2e_event/1',
+        'type': 'conformance_plan_done',
+        'plan': 'oidcc-client-basic-certification-test-plan',
+        'plan_id': 'p1',
+        'platform': 'android',
+        'modules': 30,
+        'reruns': 1,
+      });
     });
 
     test('the no-token smoke test is recorded too', () {
       final line = conformanceSmokeDoneEvent(platform: 'linux');
-      expect(
-        jsonDecode(line.substring(conformanceEventMarker.length + 1)),
-        {
-          'schema': 'oidc.e2e_event/1',
-          'type': 'conformance_smoke_done',
-          'platform': 'linux',
-        },
-      );
+      expect(jsonDecode(line.substring(conformanceEventMarker.length + 1)), {
+        'schema': 'oidc.e2e_event/1',
+        'type': 'conformance_smoke_done',
+        'platform': 'linux',
+      });
     });
 
     test('a rerun is recorded as one structured event line', () {
