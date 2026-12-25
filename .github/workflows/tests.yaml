@@ -258,6 +258,7 @@ jobs:
       pull-requests: read
     outputs:
       self_hosted: ${{ steps.pick.outputs.self_hosted }}
+      macos_self_hosted: ${{ steps.pick.outputs.macos_self_hosted }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
@@ -2725,7 +2726,9 @@ jobs:
     # macos_integration.yaml picks the sign-in browser
     # from the runner: on hosted runners, ASWebAuthenticationSession with
     # Safari; on the Mac, the loopback flow with a pinned headless Chrome for
-    # Testing (never the owner's default browser).
+    # Testing (never the owner's default browser). So a merge group that
+    # changes the native sign-in path keeps this job hosted
+    # (`macos_self_hosted`).
     #
     # Deliberately NOT sharded, unlike android/ios/linux/windows -- two
     # reasons, both confirmed live rather than assumed:
@@ -2757,7 +2760,7 @@ jobs:
     #    macOS-pool demand down to 4 -- under 5.
     uses: ./.github/workflows/macos_integration.yaml
     with:
-      runs_on: ${{ needs.apple-runner.outputs.self_hosted == 'true' && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-latest"' }}
+      runs_on: ${{ needs.apple-runner.outputs.macos_self_hosted == 'true' && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-latest"' }}
     secrets: inherit
     needs: [changes, apple-runner]
     if: ${{ needs.changes.outputs.e2e == 'true' }}

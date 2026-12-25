@@ -6,12 +6,29 @@
 maintainers' self-hosted Mac. `tool/ci/apple_runner.py` decides, in the
 `apple-runner` job.
 
-| Run | Runner |
-| --- | --- |
-| Merge queue, every PR in the group from a branch of this repo | self-hosted |
-| Merge queue holding a fork or Dependabot PR | hosted |
-| PR from a branch of this repo labelled `ci:self-hosted-mac` | self-hosted |
-| Any other PR, pushes, manual runs | hosted |
+| Run | `darwin-coordinator`, `ios` | `macos` |
+| --- | --- | --- |
+| Merge queue, every PR from a branch of this repo | self-hosted | self-hosted |
+| The same, changing the native macOS sign-in path | self-hosted | hosted |
+| Merge queue holding a fork or Dependabot PR | hosted | hosted |
+| PR from a branch of this repo labelled `ci:self-hosted-mac` | self-hosted | self-hosted |
+| Any other PR, pushes, manual runs | hosted | hosted |
+
+## Which run proves native macOS sign-in
+
+Only a hosted `macos` job runs `ASWebAuthenticationSession`. On the self-hosted
+Mac the job signs in over loopback with a headless Chrome, because the Mac's
+default browser is a personal one and the native sheet times out on a locked
+screen. A green self-hosted `macos` job says nothing about the native sheet.
+
+So a merge group keeps `macos` hosted when it changes a path in
+`NATIVE_MACOS_PATHS` (`tool/ci/apple_runner.py`): `oidc_darwin`,
+`oidc_platform_interface`, the example's `macos` project, the conformance
+browser selection, or `macos_integration.yaml`. Add to that list any new code
+the native sheet depends on. A labelled PR runs loopback whatever it changes;
+the merge queue still runs the native sheet before it merges.
+
+The `ios` job uses the native sheet on the simulator on either runner.
 
 `tool/ci/apple_runner.py` is as sensitive as the workflows: an edit to it can
 send a run to the Mac. Check it before approving a fork's workflow run or adding

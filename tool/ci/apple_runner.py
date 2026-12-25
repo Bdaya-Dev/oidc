@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Decides whether a run's Apple jobs go to the self-hosted Mac.
 
-Writes `self_hosted=true|false` to $GITHUB_OUTPUT. The answer is hosted unless
-one of these holds:
+Writes `self_hosted=true|false` (darwin-coordinator, ios) and
+`macos_self_hosted=true|false` (macos) to $GITHUB_OUTPUT. The answer is hosted
+unless one of these holds:
 
 * a pull request from a branch of this repo, not Dependabot's, that carries the
   ci:self-hosted-mac label;
 * a merge group whose every PR is from a branch of this repo and not
   Dependabot's, unless the repo variable OIDC_QUEUE_APPLE_RUNNER is `hosted`.
+
+A merge group that changes NATIVE_MACOS_PATHS keeps `macos` hosted: the Mac
+signs in over loopback, so only the hosted job runs the native sheet there.
 
 Anything it can't establish is hosted. The merge queue accepts fork PRs, so the
 merge_group event alone says nothing about whose code a group holds.
@@ -20,6 +24,16 @@ import subprocess
 
 LABEL = "ci:self-hosted-mac"
 DEPENDABOT = "dependabot[bot]"
+# What the native macOS sign-in (ASWebAuthenticationSession) depends on. A
+# trailing slash matches everything below the directory.
+NATIVE_MACOS_PATHS = (
+    "packages/oidc_darwin/",
+    "packages/oidc_platform_interface/",
+    "packages/oidc/example/macos/",
+    "packages/oidc/example/integration_test/conformance/browser.dart",
+    "packages/oidc/example/integration_test/conformance/devtools_browser.dart",
+    ".github/workflows/macos_integration.yaml",
+)
 
 
 def pull_request(env):
@@ -57,18 +71,32 @@ def merge_group(env, subjects, pull):
     return True, "every PR in the group is from this repo"
 
 
-def decide(env, subjects, pull):
-    """Returns (self_hosted, reason)."""
+def touches_native_macos(files):
+    return any(
+        f.startswith(path) if path.endswith("/") else f == path
+        for f in files for path in NATIVE_MACOS_PATHS)
+
+
+def decide(env, subjects, pull, changed):
+    """Returns (self_hosted, macos_self_hosted, reason)."""
     event = env["EVENT_NAME"]
     if event == "pull_request":
-        return pull_request(env)
+        self_hosted, reason = pull_request(env)
+        return self_hosted, self_hosted, reason
     if event != "merge_group":
-        return False, f"{event} runs are hosted"
+        return False, False, f"{event} runs are hosted"
     try:
-        return merge_group(env, subjects, pull)
+        self_hosted, reason = merge_group(env, subjects, pull)
+        if not self_hosted:
+            return False, False, reason
+        files = changed()
+        if not files or touches_native_macos(files):
+            return True, False, (f"{reason}; macos stays hosted for the native "
+                                 "sign-in")
+        return True, True, reason
     except (OSError, subprocess.CalledProcessError, KeyError, ValueError) as e:
         print(f"::warning::could not check the merge group: {e!r}")
-        return False, "the merge group could not be checked"
+        return False, False, "the merge group could not be checked"
 
 
 def output(*args):
@@ -79,20 +107,32 @@ def output(*args):
 def main():
     env = os.environ
 
-    def subjects():
+    # Everything not yet on the base branch: with queue entries ahead of this
+    # one, the group's own base_sha would leave their PRs out.
+    def group():
         base = env["MG_BASE_REF"].removeprefix("refs/heads/")
-        # Everything not yet on the base branch: with queue entries ahead of
-        # this one, the group's own base_sha would leave their PRs out.
-        return output("git", "log", "--format=%s",
-                      f"origin/{base}..{env['MG_HEAD']}").splitlines()
+        return f"origin/{base}", env["MG_HEAD"]
+
+    def subjects():
+        base, head = group()
+        return output("git", "log", "--format=%s", f"{base}..{head}").splitlines()
+
+    def changed():
+        base, head = group()
+        # --no-renames: a file moved out of a listed directory still counts.
+        return output("git", "diff", "--name-only", "--no-renames",
+                      f"{base}...{head}").splitlines()
 
     def pull(number):
         return json.loads(output("gh", "api", f"repos/{env['REPO']}/pulls/{number}"))
 
-    self_hosted, reason = decide(env, subjects, pull)
-    print(f"Apple jobs: {'self-hosted' if self_hosted else 'hosted'} ({reason})")
+    self_hosted, macos, reason = decide(env, subjects, pull, changed)
+    where = {True: "self-hosted", False: "hosted"}
+    print(f"darwin-coordinator and ios: {where[self_hosted]}; "
+          f"macos: {where[macos]} ({reason})")
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
         f.write(f"self_hosted={'true' if self_hosted else 'false'}\n")
+        f.write(f"macos_self_hosted={'true' if macos else 'false'}\n")
 
 
 if __name__ == "__main__":

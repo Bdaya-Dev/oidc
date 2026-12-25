@@ -55,9 +55,18 @@ def pull(head=REPO, author="dev"):
             "user": {"login": author}}
 
 
-def decide(env, subjects=("fix: a (#1)",), pulls=None):
+OTHER = ("packages/oidc_core/lib/oidc_core.dart",)
+
+
+def picks(env, subjects=("fix: a (#1)",), pulls=None, files=OTHER):
+    """(self_hosted, macos_self_hosted) for the run."""
     pulls = {1: pull()} if pulls is None else pulls
-    return apple_runner.decide(env, lambda: list(subjects), pulls.__getitem__)[0]
+    return apple_runner.decide(env, lambda: list(subjects), pulls.__getitem__,
+                               lambda: list(files))[:2]
+
+
+def decide(env, subjects=("fix: a (#1)",), pulls=None):
+    return picks(env, subjects, pulls)[0]
 
 
 class PullRequestTest(unittest.TestCase):
@@ -109,6 +118,50 @@ class MergeGroupTest(unittest.TestCase):
         self.assertFalse(decide(queue(), pulls={}))  # lookup fails
 
 
+class NativeMacosTest(unittest.TestCase):
+    NATIVE = [
+        "packages/oidc_darwin/darwin/oidc_darwin/Sources/oidc_darwin/A.swift",
+        "packages/oidc_darwin/pubspec.yaml",
+        "packages/oidc_platform_interface/lib/src/platform.dart",
+        "packages/oidc/example/macos/Runner/AppDelegate.swift",
+        "packages/oidc/example/integration_test/conformance/browser.dart",
+        "packages/oidc/example/integration_test/conformance/devtools_browser.dart",
+        ".github/workflows/macos_integration.yaml",
+    ]
+
+    def test_darwin_diff_keeps_only_macos_hosted(self):
+        for path in self.NATIVE:
+            with self.subTest(path=path):
+                self.assertEqual(picks(queue(), files=[*OTHER, path]),
+                                 (True, False))
+
+    def test_other_diffs_put_macos_on_the_mac(self):
+        for path in ["packages/oidc_core/lib/a.dart",
+                     "packages/oidc/example/ios/Runner/AppDelegate.swift",
+                     "packages/oidc_darwin_other/a.swift",
+                     "docs/packages/oidc_darwin/a.md"]:
+            with self.subTest(path=path):
+                self.assertEqual(picks(queue(), files=[path]), (True, True))
+
+    def test_no_files_keeps_macos_hosted(self):
+        self.assertEqual(picks(queue(), files=[]), (True, False))
+
+    def test_fork_or_dependabot_is_hosted_whatever_the_diff(self):
+        for info in [pull(head="someone/oidc"), pull(author="dependabot[bot]")]:
+            for files in [OTHER, [self.NATIVE[0]]]:
+                self.assertEqual(picks(queue(), pulls={1: info}, files=files),
+                                 (False, False))
+
+    def test_a_labelled_pr_opts_every_job_in(self):
+        self.assertEqual(picks(pr(), files=[self.NATIVE[0]]), (True, True))
+
+    def test_the_listed_paths_exist(self):
+        root = os.path.join(HERE, os.pardir, os.pardir)
+        for path in apple_runner.NATIVE_MACOS_PATHS:
+            with self.subTest(path=path):
+                self.assertTrue(os.path.exists(os.path.join(root, path)))
+
+
 class OtherEventTest(unittest.TestCase):
     def test_push_and_dispatch_are_hosted(self):
         for event in ["push", "workflow_dispatch", "pull_request_target"]:
@@ -124,7 +177,8 @@ class MainTest(unittest.TestCase):
             subprocess.run([sys.executable, os.path.join(HERE, "apple_runner.py")],
                            env=env, check=True, capture_output=True)
             with open(out) as f:
-                self.assertEqual(f.read(), "self_hosted=true\n")
+                self.assertEqual(f.read(),
+                                 "self_hosted=true\nmacos_self_hosted=true\n")
 
 
 class WorkflowTest(unittest.TestCase):
@@ -144,7 +198,13 @@ class WorkflowTest(unittest.TestCase):
                 job = jobs[name]
                 self.assertIn("apple-runner", needs_of(job))
                 value = job["with"]["runs_on"] if name == "macos" else job["runs-on"]
-                self.assertIn(picked, value)
+                want = picked
+                if name == "macos":
+                    want = picked.replace(".self_hosted", ".macos_self_hosted")
+                    self.assertEqual(
+                        jobs["apple-runner"]["outputs"]["macos_self_hosted"],
+                        "${{ steps.pick.outputs.macos_self_hosted }}")
+                self.assertIn(want, value)
                 self.assertNotIn("github.event", value)
                 if name != "macos":
                     self.assertIn(f"{picked} &&", job["timeout-minutes"])
