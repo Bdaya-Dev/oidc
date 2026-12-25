@@ -324,18 +324,43 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertNotNil(r.factory.last("B"))
   }
 
-  // With flowTimeoutSeconds set, that is the bound instead: no 60 s fallback.
-  func testFlowTimeoutReplacesTheFallbackBound() {
+  // The wait is at most 60 s even with a longer flowTimeoutSeconds: the
+  // bound is whichever runs out first.
+  func testLongFlowTimeoutDoesNotStretchTheWait() {
     let r = Rig()
     r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 120)])
     r.coordinator.cancelCurrent()
-    r.clock.advance(61_000)
+    r.clock.advance(59_900)
     XCTAssertEqual(r.events.warnings("deferredCancelTimedOut"), 0)
     XCTAssertEqual(r.factory.last("A")!.cancelCount, 0)
-    r.clock.advance(59_100)
+    r.clock.advance(200)
     XCTAssertEqual(r.events.warnings("deferredCancelTimedOut"), 1)
     XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
-    // The caller asked to cancel: the reply says so, as on the 60 s path.
+    XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 0)
+    r.clock.advance(400)
+    XCTAssertNotNil(r.log.index("reply:A:cancelled"))
+    r.clock.advance(70_000)
+    XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 0, "timer was cancelled")
+    XCTAssertEqual(r.replies["A"], 1)
+  }
+
+  // A flow timeout that runs out sooner than 60 s ends the wait instead. The
+  // caller asked to cancel, so the reply is the cancel reason, as on the 60 s
+  // path, and there is no timeout event.
+  func testShorterFlowTimeoutEndsTheWait() {
+    let r = Rig()
+    r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 30)])
+    r.clock.advance(10_000)
+    r.coordinator.cancelCurrent()
+    r.clock.advance(19_900)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 0)
+    r.clock.advance(200)
+    let timedOut = r.events.events.filter {
+      $0.type == "warning" && ($0.extra["code"] as? String) == "deferredCancelTimedOut"
+    }
+    XCTAssertEqual(timedOut.count, 1)
+    XCTAssertEqual(timedOut.first?.extra["waitedMs"] as? Int, 20_000)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
     XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 0)
     r.clock.advance(400)
     XCTAssertNotNil(r.log.index("reply:A:cancelled"))
