@@ -175,10 +175,13 @@ class PatrolTallyResult {
 /// second word carries the punctuation the guess keyed on.
 String _normalizeName(String raw, {required bool hasFileToken}) {
   var name = raw.replaceAll(_ansi, '').trim();
-  // Drop the trailing `(...)` groups the closing line appends: the source path
-  // and the execution time. Only parenthesised groups at the very end are
-  // removed, so a test whose own name contains parentheses survives.
-  final trailingGroup = RegExp(r'\s*\([^()]*\)$');
+  // Drop the trailing groups patrol appends: the source path and the
+  // execution time on a closing line, and `(skipped)` / `(FAILED)` on a
+  // desktop line. Only those shapes are removed, so a test whose own name ends
+  // in parentheses, such as "B (RFC 9207)", keeps them.
+  final trailingGroup = RegExp(
+    r'\s*\((?:[^()]*\.dart|[0-9]+s|skipped|FAILED)\)$',
+  );
   while (trailingGroup.hasMatch(name)) {
     name = name.replaceFirst(trailingGroup, '').trim();
   }
@@ -232,6 +235,11 @@ int? _lastCount(List<String> lines, String label) {
 /// (desktop_test_backend.dart, `_logTestResult`).
 const _desktopSkipMarker = '○';
 
+/// The desktop backends' lines for a passed and a failed test, indented by two
+/// spaces: `  ✓ <name>` and `  ✗ <name> (FAILED)`. The indent tells them apart
+/// from the flutter tool's own `✓ Completed executing ...` line.
+final _desktopResultLine = RegExp(r'^\s+([✓✗])\s+(.+)$');
+
 /// Reconciles [log] -- the captured stdout of one `patrol_plus test` run.
 ///
 /// [minimumTests] is a ratchet: patrol reports a run that executed nothing as a
@@ -249,8 +257,21 @@ PatrolTallyResult reconcilePatrolTally(
   final started = <String>[];
   final reported = <String>[];
   final skippedNames = <String>{};
+  // Every result line per test name (without its file token), in order.
+  final outcomes = <String, List<String>>{};
+  void outcome(String name, String what) => (outcomes[name] ??= []).add(what);
   for (final rawLine in lines) {
     final line = rawLine.replaceAll(_ansi, '').trim();
+    final desktop = _desktopResultLine.firstMatch(
+      rawLine.replaceAll(_ansi, '').trimRight(),
+    );
+    if (desktop != null) {
+      outcome(
+        _normalizeName(desktop.group(2)!, hasFileToken: true),
+        desktop.group(1) == '✓' ? 'passed' : 'failed',
+      );
+      continue;
+    }
     // The summary block reuses the same emojis as prefixes for its counters
     // ("✅ Successful: 11"), so a line that carries a `<Label>: <n>` counter is
     // a summary line, not a lifecycle line.
@@ -262,32 +283,31 @@ PatrolTallyResult reconcilePatrolTally(
         _normalizeName(line.substring(_startMarker.length), hasFileToken: true),
       );
     } else if (line.startsWith(_successMarker)) {
-      reported.add(
-        _normalizeName(
-          line.substring(_successMarker.length),
-          hasFileToken: false,
-        ),
+      final name = _normalizeName(
+        line.substring(_successMarker.length),
+        hasFileToken: false,
       );
+      reported.add(name);
+      outcome(name, 'passed');
     } else if (line.startsWith(_failureMarker)) {
-      reported.add(
-        _normalizeName(
-          line.substring(_failureMarker.length),
-          hasFileToken: false,
-        ),
+      final name = _normalizeName(
+        line.substring(_failureMarker.length),
+        hasFileToken: false,
       );
+      reported.add(name);
+      outcome(name, 'failed');
     } else if (line.startsWith(_skipMarker)) {
       // `skip` is not `isFinished`, so patrol prints the unmodified name.
       final raw = line.substring(_skipMarker.length);
-      reported.add(_normalizeName(raw, hasFileToken: true));
+      final name = _normalizeName(raw, hasFileToken: true);
+      reported.add(name);
+      outcome(name, 'skipped');
       skippedNames.add(_normalizeName(raw, hasFileToken: false));
     } else if (line.startsWith(_desktopSkipMarker)) {
       // `○ app_test <name> (skipped)`: the trailing group goes with the rest.
-      skippedNames.add(
-        _normalizeName(
-          line.substring(_desktopSkipMarker.length),
-          hasFileToken: false,
-        ),
-      );
+      final raw = line.substring(_desktopSkipMarker.length);
+      outcome(_normalizeName(raw, hasFileToken: true), 'skipped');
+      skippedNames.add(_normalizeName(raw, hasFileToken: false));
     }
   }
 
@@ -342,6 +362,30 @@ PatrolTallyResult reconcilePatrolTally(
       'if patrol exited 0.',
     );
   }
+
+  // A test counted twice hides a test that never ran from every count check,
+  // so each name must start and report once, allowlisted or not.
+  final startCounts = <String, int>{};
+  for (final name in started) {
+    startCounts[name] = (startCounts[name] ?? 0) + 1;
+  }
+  startCounts.forEach((name, count) {
+    if (count > 1) {
+      result.errors.add(
+        '$name started $count times. Each test must run once; a repeat can '
+        'hide a test that never ran from the counts.',
+      );
+    }
+  });
+  outcomes.forEach((name, seen) {
+    if (seen.length < 2) return;
+    final both = seen.contains('passed') && seen.contains('skipped');
+    result.errors.add(
+      '$name ${both ? 'both passed and skipped, and ' : ''}reported '
+      '${seen.length} results (${seen.join(', ')}). Each test must report '
+      'once; a repeat can hide a test that never ran from the counts.',
+    );
+  });
 
   if (expectations != null) {
     if (total != expectations.tests) {
