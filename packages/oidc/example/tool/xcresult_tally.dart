@@ -258,7 +258,8 @@ XcresultTallyResult reconcileXcresult(
 
   final unexpectedSkips = [
     for (final c in cases)
-      if (c.result == _skipped && !expectations.allowedSkips.containsKey(c.name))
+      if (c.result == _skipped &&
+          !expectations.allowedSkips.containsKey(c.name))
         c.name,
   ];
   if (unexpectedSkips.isNotEmpty) {
@@ -357,7 +358,9 @@ List<Directory> findNewBundles(Directory dir, Set<String> preexisting) {
     for (final entity in dir.listSync(followLinks: false))
       if (entity is Directory &&
           entity.path.endsWith('.xcresult') &&
-          !preexisting.contains(entity.uri.pathSegments.lastWhere((s) => s.isNotEmpty)))
+          !preexisting.contains(
+            entity.uri.pathSegments.lastWhere((s) => s.isNotEmpty),
+          ))
         entity,
   ]..sort((a, b) => a.path.compareTo(b.path));
 }
@@ -439,8 +442,12 @@ Object? _xcresulttool(String what, String bundle, String? jsonOut) {
       '--compact',
     ]);
   } on ProcessException catch (e) {
-    _stop(jsonOut, 'xcresulttool_failed', 'could not run xcresulttool: $e',
-        bundle: bundle);
+    _stop(
+      jsonOut,
+      'xcresulttool_failed',
+      'could not run xcresulttool: $e',
+      bundle: bundle,
+    );
   }
   if (run.exitCode != 0) {
     _stop(
@@ -513,7 +520,8 @@ void main(List<String> args) {
   final Object? summary;
   final Object? tests;
   final String bundleName;
-  if (options.containsKey('summary-json') || options.containsKey('tests-json')) {
+  if (options.containsKey('summary-json') ||
+      options.containsKey('tests-json')) {
     final summaryPath = options['summary-json'];
     final testsPath = options['tests-json'];
     if (summaryPath == null || testsPath == null) {
@@ -558,11 +566,7 @@ void main(List<String> args) {
     tests = _xcresulttool('tests', bundleName, jsonOut);
   }
 
-  final result = reconcileXcresult(
-    summary,
-    tests,
-    expectations: expectations,
-  );
+  final result = reconcileXcresult(summary, tests, expectations: expectations);
   _writeJson(jsonOut, {'bundle': bundleName, 'leg': leg, ...result.toJson()});
   final stepSummary = Platform.environment['GITHUB_STEP_SUMMARY'];
   if (stepSummary != null && stepSummary.isNotEmpty) {

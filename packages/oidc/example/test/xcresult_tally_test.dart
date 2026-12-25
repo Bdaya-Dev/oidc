@@ -320,7 +320,10 @@ void main() {
         'ios_results_2.xcresult',
       ]);
       expect(
-        findNewBundles(tmp, {'ios_results_1.xcresult', 'ios_results_2.xcresult'}),
+        findNewBundles(tmp, {
+          'ios_results_1.xcresult',
+          'ios_results_2.xcresult',
+        }),
         isEmpty,
       );
       expect(findNewBundles(Directory('${tmp.path}/missing'), {}), isEmpty);
