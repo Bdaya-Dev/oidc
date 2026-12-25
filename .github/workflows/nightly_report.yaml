@@ -1,0 +1,37 @@
+# Keeps one tracking issue for the nightly full run of tests.yaml: a failed
+# nightly opens it (or comments on it), the next green nightly closes it.
+#
+# A separate workflow on workflow_run, not a job in tests.yaml: it runs the
+# default branch's copy, so a pull request cannot change what holds
+# `issues: write`, and the token with that scope exists only in this job.
+# (pydata/xarray's upstream-dev CI does the same from a job-scoped
+# `issues: write`, deduplicating by title and label.)
+name: Nightly report
+
+on:
+  workflow_run:
+    workflows: ["Test and Code Coverage"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  report:
+    if: github.event.workflow_run.event == 'schedule' && github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: tool/ci
+      - name: Open, update or close the nightly tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: python3 tool/ci/nightly_issue.py

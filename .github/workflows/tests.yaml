@@ -3231,8 +3231,11 @@ jobs:
         env:
           JOB_SELECT_CACHE: ${{ runner.temp }}/job-select-cache
         run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet 'pyyaml==6.0.2'
           mkdir -p "$JOB_SELECT_CACHE"
           python3 -m unittest tool/ci/test_job_select.py
+      - name: Test the nightly report
+        run: python3 -m unittest tool/ci/test_nightly_issue.py
       - name: Mutation check of the job selection
         env:
           JOB_SELECT_CACHE: ${{ runner.temp }}/job-select-cache
