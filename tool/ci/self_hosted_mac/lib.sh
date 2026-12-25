@@ -156,7 +156,7 @@ lock_fail() { # action, waited_s, message
 # Blocks until this runner's job holds the machine, or fails: a job never runs
 # without the lock. The wait counts against the job's timeout-minutes.
 acquire_lock() {
-  local start waited pid record rc last=-1 broken=0
+  local start waited pid record rc holder last=-1 broken=0
   start="$(date +%s)"
   if ! mkdir -p "${LOCK_FILE%/*}"; then
     lock_fail error 0 "cannot create ${LOCK_FILE%/*}"
@@ -177,7 +177,12 @@ acquire_lock() {
       return 0
     fi
     if [ "$rc" -ne 1 ]; then
-      rm -f "$LOCK_FILE"
+      # Drop what this job half-wrote. Only status 2 proves it created the
+      # file; on any other, leave a lock that names another runner.
+      holder="$(lock_field runner)"
+      if [ "$rc" -eq 2 ] || [ -z "$holder" ] || [ "$holder" = "${RUNNER_NAME:-?}" ]; then
+        rm -f "$LOCK_FILE"
+      fi
       lock_fail error "$waited" "cannot write the lock $LOCK_FILE"
       return 1
     fi

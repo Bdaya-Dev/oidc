@@ -44,6 +44,7 @@ case "$*" in
 esac
 PS
 chmod +x "$fake/ps"
+real_path="$PATH"
 export PATH="$fake:$PATH"
 
 fresh_home() {
@@ -192,6 +193,34 @@ chmod +x "$loose/mkdir"
 PATH="$loose:$PATH" in_runner a "$alive" acquire_lock >/dev/null 2>&1
 PATH="$loose:$PATH" CI_LOCK_MAX_WAIT_S=2 in_runner b "$alive" acquire_lock >"$tmp/loose.log" 2>&1
 check "a mkdir that never fails still gives one job the lock" lacks "$tmp/loose.log" '"action":"acquire"'
+
+# The race above passes a check-then-write claim most of the time. A dangling
+# symlink tells the two apart every time: an existence check follows it, O_EXCL
+# refuses it.
+fresh_home excl
+mkdir -p "${lock%/*}"
+ln -s "$tmp/excl.target" "$lock"
+refuses() { ! in_runner a "$alive" 'claim "$LOCK_FILE" x' && test ! -e "$tmp/excl.target"; }
+check "claim creates with O_EXCL, not check-then-write" refuses
+
+# A claim that neither wrote the lock nor lost to another job (its subshell was
+# killed, say) must not remove a lock that is someone else's.
+fresh_home killed
+in_runner a "$alive" acquire_lock >/dev/null 2>&1
+CI_LOCK_MAX_WAIT_S=2 in_runner b "$alive" 'claim() { return 137; }; acquire_lock' >"$tmp/killed.log" 2>&1
+check "a killed claim leaves another job's lock" has "$lock" '^runner=a$'
+
+# The fake table aside: is_worker must work with this system's real ps.
+bash -c 'exec -a Runner.Worker sleep 30' &
+real=$!
+disown
+procs+=("$real")
+for i in $(seq 1 600); do
+  case "$(PATH="$real_path" ps -ww -o command= -p "$real")" in Runner.Worker*) break ;; esac
+  /bin/sleep 0.05
+done
+check "the real ps names a worker" env PATH="$real_path" bash -c ". \"$src/lib.sh\"; is_worker $real"
+check "and not this shell" env PATH="$real_path" bash -c ". \"$src/lib.sh\"; ! is_worker $$"
 
 echo "# a waiter does not remove a stale lock another waiter is removing"
 fresh_home reaping
