@@ -105,6 +105,7 @@ def host_lines(summary):
         f"host: load1 median={s['load1_median']:.0f} max={s['load1_max']:.0f} "
         f"on {s['ncpu']} CPUs; runnable threads median="
         f"{s['runnable_threads_median']} of {s['threads_median']}; "
+        f"CPU busy median={s['cpu_busy_pct_median']}%; "
         f"total %CPU median={s['pcpu_total_median']}; pages free median="
         f"{s['free_pages_median']} min={s['free_pages_min']}; swapouts end="
         f"{s['swapouts_end']}; pressure max={s['pressure_max']}",

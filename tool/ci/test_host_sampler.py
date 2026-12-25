@@ -28,7 +28,19 @@ PS_2 = f'''\
   303  12.0  95000   0:31.25 {APP}
   505   5.0   2000   0:00.40 /usr/bin/log
 '''
-THREADS = 'S\nS\nR\nR\nR\nI\nU\n\n'
+# ps -axM: the first row of a process starts with USER; its other threads
+# start with PID. TT is "??" for daemons.
+THREADS = '''\
+USER               PID   TT   %CPU STAT PRI     STIME     UTIME COMMAND
+root                 1   ??    0.0 S    31T   0:01.10   0:02.20 /sbin/launchd
+                     1         0.0 S    37T   0:00.00   0:00.00
+runner            1557   ??   39.7 R    31T   2:01.00   0:51.79 /Library/Developer/CoreSimulator/Volumes/iOS_23E254a/x/diagnosticd
+                  1557        12.0 R    31T   0:10.00   0:05.00
+                  1557         3.1 R+   20    0:00.10   0:00.20
+_spotlight         453   ??    0.0 I    4     0:00.01   0:00.01 /System/Library/mds_stores
+                   453         0.0 U    4     0:00.00   0:00.00
+
+'''
 VM_STAT = '''\
 Mach Virtual Memory Statistics: (page size of 16384 bytes)
 Pages free:                                     4177.
@@ -48,7 +60,7 @@ class FakeHost:
     def __call__(self, cmd):
         if cmd[:2] == ['ps', '-axo']:
             return self.ps_outputs.pop(0)
-        if cmd[:2] == ['ps', '-axM']:
+        if cmd == ['ps', '-axM']:
             return THREADS
         if cmd == ['vm_stat']:
             return VM_STAT
@@ -90,7 +102,9 @@ class ParseTest(unittest.TestCase):
 
 class SamplerTest(unittest.TestCase):
     def test_deltas_between_samples(self):
-        s = hs.Sampler(args(), 3, FakeHost([PS_1, PS_2]), lambda: (213.0, 150.0, 90.0))
+        ticks = iter([[100, 50, 850, 0], [130, 70, 900, 0]])
+        s = hs.Sampler(args(), 3, FakeHost([PS_1, PS_2]), lambda: (213.0, 150.0, 90.0),
+                       lambda: next(ticks))
         first = s.sample()
         self.assertEqual(first['schema'], 'oidc.host_sample/1')
         self.assertNotIn('cpu_delta', first)
@@ -104,6 +118,8 @@ class SamplerTest(unittest.TestCase):
         self.assertTrue(first['top'][0]['sim'])
 
         second = s.sample()
+        self.assertNotIn('cpu_busy_pct', first)
+        self.assertEqual(second['cpu_busy_pct'], 50.0)
         # pid 404 exited; pid 505 is new and counts in full.
         self.assertEqual(second['cpu_delta'], {
             'host:diagnosticd': 3.0,
@@ -114,7 +130,8 @@ class SamplerTest(unittest.TestCase):
         json.dumps(second)
 
     def test_no_processes_keeps_them_out(self):
-        s = hs.Sampler(args(processes=False), 3, FakeHost([PS_1, PS_2]), lambda: (1.0, 1.0, 1.0))
+        s = hs.Sampler(args(processes=False), 3, FakeHost([PS_1, PS_2]), lambda: (1.0, 1.0, 1.0),
+                       lambda: None)
         s.sample()
         second = s.sample()
         self.assertNotIn('cpu_delta', second)
