@@ -3,6 +3,7 @@
 Run: python3 -m unittest tool/ci/test_apple_runner.py
 """
 
+import glob
 import json
 import os
 import re
@@ -35,6 +36,47 @@ def self_hosted_minutes(job):
 def needs_of(job):
     needs = job.get("needs", [])
     return [needs] if isinstance(needs, str) else needs
+
+
+ROOT = os.path.normpath(os.path.join(HERE, os.pardir, os.pardir))
+# How Dart code names something macOS-specific.
+MACOS_DART = re.compile(
+    r"""\.macos\b|OidcNativeOptionsApple|OidcAppleNavigationMode"""
+    r"""|Platform\.isMacOS|TargetPlatform\.macOS|['"]macos['"]""")
+EXAMPLE = "packages/oidc/example/"
+# Files that match MACOS_DART but can't break only the native sheet, and why.
+# Everything else that matches must be under NATIVE_MACOS_PATHS.
+NOT_NATIVE_ONLY = {
+    "packages/oidc_core/lib/src/managers/user_manager_base.dart":
+        "iOS runs its native event plumbing; dropping the macos option it "
+        "carries over breaks the Mac's loopback run",
+    "packages/oidc_cli/lib/src/cli_user_manager.dart":
+        "the CLI signs in over loopback only",
+    "packages/pointycastle_plus/lib/src/platform_check/native.dart":
+        "a crypto platform check",
+    EXAMPLE + "integration_test/app_test.dart":
+        "only passes on the options that conformance/ defines",
+    EXAMPLE + "integration_test/offline_mode_test.dart":
+        "only passes on the options that conformance/ defines",
+    EXAMPLE + "integration_test/desktop_shared_port_e2e.dart":
+        "opts in to loopbackSystemBrowser, never the native sheet",
+    EXAMPLE + "integration_test/desktop_shared_port_test.dart":
+        "opts in to loopbackSystemBrowser, never the native sheet",
+}
+
+
+def macos_dart_files():
+    """Shipped and example Dart files that match MACOS_DART."""
+    patterns = ["packages/*/lib/**/*.dart", "packages/*/bin/**/*.dart",
+                EXAMPLE + "lib/**/*.dart",
+                EXAMPLE + "integration_test/**/*.dart"]
+    found = set()
+    for pattern in patterns:
+        for path in glob.glob(os.path.join(ROOT, pattern), recursive=True):
+            with open(path, encoding="utf-8") as f:
+                if MACOS_DART.search(f.read()):
+                    found.add(os.path.relpath(path, ROOT).replace(os.sep, "/"))
+    return found
 
 
 def pr(**over):
@@ -131,6 +173,7 @@ class NativeMacosTest(unittest.TestCase):
         "packages/oidc/example/integration_test/conformance/lifecycle.dart",
         "packages/oidc/example/integration_test/helpers.dart",
         "packages/oidc/example/lib/app_state.dart",
+        "packages/oidc/example/lib/pages/auth.dart",
         "packages/oidc_core/lib/src/models/settings/platform_options.dart",
         "packages/oidc_core/lib/src/models/settings/platform_options.g.dart",
     ]
@@ -151,6 +194,22 @@ class NativeMacosTest(unittest.TestCase):
 
     def test_no_files_keeps_macos_hosted(self):
         self.assertEqual(picks(queue(), files=[]), (True, False))
+
+    def test_an_unreadable_diff_is_hosted(self):
+        def fail():
+            raise subprocess.CalledProcessError(128, ["git", "diff"])
+
+        self.assertEqual(
+            apple_runner.decide(queue(), lambda: ["a (#1)"],
+                                {1: pull()}.__getitem__, fail)[:2],
+            (False, False))
+
+    def test_every_macos_specific_dart_file_is_listed_or_explained(self):
+        found = macos_dart_files()
+        unlisted = {f for f in found
+                    if not apple_runner.touches_native_macos([f])}
+        self.assertEqual(unlisted - set(NOT_NATIVE_ONLY), set())
+        self.assertEqual(set(NOT_NATIVE_ONLY) - unlisted, set(), "stale entry")
 
     def test_fork_or_dependabot_is_hosted_whatever_the_diff(self):
         for info in [pull(head="someone/oidc"), pull(author="dependabot[bot]")]:
