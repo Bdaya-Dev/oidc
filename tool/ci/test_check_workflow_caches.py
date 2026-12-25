@@ -163,6 +163,82 @@ class Order(unittest.TestCase):
                 self.assertTrue(any("before the tests" in p for p in problems), problems)
 
 
+    RUNNER = "      - uses: reactivecircus/android-emulator-runner@v2\n"
+
+    def creating(self, script):
+        return (f"      - uses: reactivecircus/android-emulator-runner@v2\n"
+                f"        if: {MAIN}\n        with:\n          force-avd-creation: true\n"
+                f"          script: |\n            {script}\n")
+
+    def assertTooLate(self, *steps):
+        problems = self.check(*steps)
+        self.assertTrue(any("before the tests" in p for p in problems), problems)
+
+    def test_the_snapshot_step_may_only_run_no_op_commands(self):
+        for script in ["true", ":", "echo 'a; b'  # patrol test", "# patrol test\n            echo ok"]:
+            with self.subTest(script):
+                self.assertEqual(self.check(self.creating(script), self.CHECK, self.SAVE), [])
+        for script in [
+            "./android_emulator_ci.sh",
+            "flutter test integration_test",
+            "flutter drive --target=x",
+            "./gradlew :app:connectedCheck",
+            "echo ok && ./run.sh",
+            "echo $(./run.sh)",
+            "echo ok\n            ./run.sh",
+        ]:
+            with self.subTest(script):
+                self.assertTooLate(self.CHECK, self.creating(script), self.SAVE)
+
+    def test_other_forms_of_running_tests_count(self):
+        for run in [
+            "patrol --verbose test",
+            "patrol_plus --verbose --no-interactive test",
+            "./gradlew connectedCheck",
+            "patrol_plus \\\n          test",
+        ]:
+            with self.subTest(run):
+                step = f"      - run: |\n          {run}\n"
+                self.assertTooLate(self.CHECK, step, self.SAVE)
+
+    def test_a_comment_does_not_count(self):
+        step = "      - run: |\n          # patrol test runs later\n          true\n"
+        self.assertEqual(self.check(self.CHECK, step, self.SAVE), [])
+
+    def test_the_jvm_unit_tests_do_not_count(self):
+        step = "      - run: ./gradlew :oidc_android:testDebugUnitTest\n"
+        self.assertEqual(self.check(self.CHECK, step, self.SAVE), [])
+
+    def test_only_an_android_directory_is_an_android_path(self):
+        other = self.SAVE.replace("~/.android/avd/*", "~/.m2/repository/com/x.android")
+        other = other.replace("steps.avd.outputs", "steps.m2.outputs")
+        self.assertEqual(self.check(self.RUNNER, other), [])
+
+    def composite(self, name, steps, caller):
+        with tempfile.TemporaryDirectory() as root:
+            root = pathlib.Path(root)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / f".github/actions/{name}").mkdir(parents=True)
+            (root / f".github/actions/{name}/action.yaml").write_text(
+                "runs:\n  using: composite\n  steps:\n" + steps, encoding="utf-8")
+            (root / ".github/workflows/w.yaml").write_text(
+                "jobs:\n  android:\n    steps:\n" + caller, encoding="utf-8")
+            return checker.check(root)
+
+    def test_local_actions_are_followed(self):
+        call = "      - uses: ./.github/actions/a\n"
+        for steps, caller in [("      - run: patrol test\n", call + self.SAVE),
+                              (self.SAVE, self.RUNNER + call)]:
+            with self.subTest(caller):
+                problems = self.composite("a", steps, self.CHECK + caller)
+                self.assertTrue(any("w.yaml" in p and "before the tests" in p
+                                    for p in problems), problems)
+
+    def test_a_local_action_that_is_not_there_fails(self):
+        problems = self.check("      - uses: ./.github/actions/missing\n")
+        self.assertTrue(any("missing" in p for p in problems), problems)
+
+
 class Repository(unittest.TestCase):
     def test_every_workflow_and_action_obeys_the_rules(self):
         self.assertEqual(checker.check(REPO), [])
