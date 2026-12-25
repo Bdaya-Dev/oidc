@@ -11,6 +11,24 @@ import Foundation
 // flow only after its sheet has left the presentation chain ("settling") and
 // starts the next flow only once that happened ("queued").
 //
+// A cancel that lands before an ephemeral flow's sheet is on screen (#518)
+// waits for the sheet. cancel() on a session whose sheet has not appeared yet
+// does not stop the sheet from appearing later, and the sheet then stays up. A
+// second cancel() has no effect (Apple: "Calling cancel() on an already
+// canceled session has no effect"); on iOS 26.5 simulators it dismissed none
+// of 11 late sheets. On a presented session cancel() dismisses the sheet
+// (Apple: "If the session has already presented a view with the
+// authentication webpage, calling this method dismisses that view"). So the
+// cancel waits until the presence poll sees the sheet, about 100 ms after the
+// request on a simulator, and the settle gate then waits for it to leave
+// before the next flow starts. The wait is bounded by the flow's
+// flowTimeoutSeconds, or deferredCancelFallbackMs when none is set.
+//
+// A flow that still retired before its sheet was seen (that bound ran out, or
+// its flow timeout fired) is remembered as "stale-risk" for a while. The first
+// sheet that appears after it retired is its late sheet ("stale"): reported as
+// staleSheetSeen and never counted as another flow's sheet.
+//
 // One coordinator exists per Flutter engine (each engine registers its own
 // plugin instance, which owns it). Every OidcUserManager running in that engine
 // shares it and nothing is keyed by manager.
@@ -94,15 +112,14 @@ struct CoordinatorConfig {
   var minSettleNoSheetMs = 250
   var settleCapMs = 2000
   var presencePollMs = 50
-  /// Upper bound for a cancel that was deferred until the sheet appears. It
-  /// only runs after a cancel was requested, so it never ends a live login.
-  var deferredCancelMaxMs = 2000
-  // Test-only #518 measurement, off unless setTestConfig turns it on: record
-  // every completion handler call and watch a flow cancelled before its sheet
-  // showed for a late sheet; optionally cancel that session a second time.
-  var measureLateSheet = false
-  var recancelLateSheet = false
-  var lateSheetWatchMs = 30000
+  /// Bound on a cancel that waits for the sheet (#518) when the flow has no
+  /// flowTimeoutSeconds, counted from the cancel request. It only runs after a
+  /// cancel was requested, so it never ends a live login. The sheet normally
+  /// shows within about 100 ms; this only matters when it never does.
+  var deferredCancelFallbackMs = 60_000
+  /// How long after a flow retired before its sheet was seen a late sheet is
+  /// still attributed to it. After that the next new sheet is the next flow's.
+  var staleSheetWindowMs = 60_000
   static let `default` = CoordinatorConfig()
 }
 
@@ -114,10 +131,10 @@ final class OidcFlowCoordinator {
     let baseline: PresentedSnapshot
     let startedAt: TimeInterval
     var sawSheet = false
-    // A cancel was requested before the sheet appeared. cancel() on a session
-    // whose sheet is not on screen yet does not stop the sheet from appearing
-    // later, and it then stays up (measured on iOS 26.5), so the cancel is
-    // deferred until the presence poll has seen the sheet.
+    /// The sheet the presence poll attributed to this flow.
+    var ownSheet: WeakRef?
+    // A cancel was requested before the sheet appeared: it waits until the
+    // presence poll has seen the sheet (#518, see the header).
     var cancelPending = false
     var cancelRequestedAt: TimeInterval = 0
     // What the reply says once the cancel happens (the first reason wins).
@@ -142,6 +159,7 @@ final class OidcFlowCoordinator {
     let startedAt: TimeInterval
     let settleStart: TimeInterval
     var sawSheet: Bool
+    let ownSheet: WeakRef?
     var cleanCount = 0
     var tick: Cancellable?
     let req: FlowRequest
@@ -155,31 +173,27 @@ final class OidcFlowCoordinator {
       baseline = a.baseline
       startedAt = a.startedAt
       sawSheet = a.sawSheet
+      ownSheet = a.ownSheet
       req = a.req
       self.result = result
       self.settleStart = settleStart
     }
   }
 
-  /// Test-only (#518 measurement): watches a flow that was cancelled before
-  /// its sheet showed. It keeps the session handle so the experiment can
-  /// cancel it a second time.
-  private final class LateSheetWatch {
+  /// A flow that retired (cancelled or timed out) before its ephemeral sheet
+  /// was seen. Kept until its late sheet has come and gone, or until
+  /// staleSheetWindowMs passed with no late sheet.
+  private final class StaleRisk {
     let flowId: String
-    let handle: SessionHandle
-    let baseline: PresentedSnapshot
-    let startedAt: TimeInterval
+    let retiredAt: TimeInterval
+    /// What was on screen when it retired: nothing in here is its late sheet.
+    let before: PresentedSnapshot
+    /// Its late sheet, once one appeared.
     var sheet: WeakRef?
-    var sheetId = ""
-    var seenAt: TimeInterval = 0
-    var recancelledAt: TimeInterval?
-    var lastSheets = ""
-    var timer: Cancellable?
-    init(flowId: String, handle: SessionHandle, baseline: PresentedSnapshot, at: TimeInterval) {
+    init(flowId: String, retiredAt: TimeInterval, before: PresentedSnapshot) {
       self.flowId = flowId
-      self.handle = handle
-      self.baseline = baseline
-      self.startedAt = at
+      self.retiredAt = retiredAt
+      self.before = before
     }
   }
 
@@ -192,21 +206,14 @@ final class OidcFlowCoordinator {
   private let probe: PresentationProbe
   private let scheduler: Scheduler
   private let events: EventSink
-  private var config: CoordinatorConfig
-  private let initialConfig: CoordinatorConfig
+  private let config: CoordinatorConfig
 
   private var counter = 0
   private var active: Active?
   private var settling: Settling?
   private var queued: Queued?
   private var flowTimer: (id: String, timer: Cancellable)?
-  private var watches: [LateSheetWatch] = []
-  private var sheetIds: [(ref: WeakRef, id: String)] = []
-  private var sheetIdCounter = 0
-  // Sessions whose watch ended, kept until the next setTestConfig or
-  // teardown so a completion that comes after the late sheet is dismissed is
-  // still recorded.
-  private var keptSessions: [SessionHandle] = []
+  private var staleRisks: [StaleRisk] = []
 
   init(
     factory: SessionFactory, probe: PresentationProbe, scheduler: Scheduler,
@@ -217,28 +224,6 @@ final class OidcFlowCoordinator {
     self.scheduler = scheduler
     self.events = events
     self.config = config
-    self.initialConfig = config
-  }
-
-  /// Test-only, for the debug hook channel in OidcPlugin. A nil field restores
-  /// its initial value. With `deferredCancelMaxMs` 0, a cancel that lands
-  /// before the sheet expires at the first poll; with `cleanTicks` 1 and
-  /// `minSettleNoSheetMs` 0, a flow that saw no sheet settles at once. Together
-  /// they let the integration test reach the #518 ordering on a real
-  /// simulator: the next flow starts before the cancelled flow's late sheet.
-  /// `measureLateSheet`, `recancelLateSheet` and `lateSheetWatchMs` turn on
-  /// the #518 measurement events (see CoordinatorConfig).
-  func setTestConfig(
-    deferredCancelMaxMs: Int? = nil, cleanTicks: Int? = nil, minSettleNoSheetMs: Int? = nil,
-    measureLateSheet: Bool? = nil, recancelLateSheet: Bool? = nil, lateSheetWatchMs: Int? = nil
-  ) {
-    config.deferredCancelMaxMs = deferredCancelMaxMs ?? initialConfig.deferredCancelMaxMs
-    config.cleanTicks = cleanTicks ?? initialConfig.cleanTicks
-    config.minSettleNoSheetMs = minSettleNoSheetMs ?? initialConfig.minSettleNoSheetMs
-    config.measureLateSheet = measureLateSheet ?? initialConfig.measureLateSheet
-    config.recancelLateSheet = recancelLateSheet ?? initialConfig.recancelLateSheet
-    config.lateSheetWatchMs = lateSheetWatchMs ?? initialConfig.lateSheetWatchMs
-    keptSessions = []
   }
 
   // MARK: public
@@ -290,9 +275,7 @@ final class OidcFlowCoordinator {
   func teardown() {
     flowTimer?.timer.cancel()
     flowTimer = nil
-    for w in watches { w.timer?.cancel() }
-    watches = []
-    keptSessions = []
+    staleRisks.removeAll()
     if let q = queued {
       queued = nil
       q.req.reply(.failure(.cancelled))
@@ -320,9 +303,7 @@ final class OidcFlowCoordinator {
       if !a.cancelPending {
         a.cancelPending = true
         a.cancelRequestedAt = scheduler.now()
-        if config.measureLateSheet {
-          events.emit("warning", flowId: a.flowId, ["code": "cancelDeferred"])
-        }
+        events.emit("warning", flowId: a.flowId, ["code": "cancelDeferred"])
       }
       return
     }
@@ -388,24 +369,28 @@ final class OidcFlowCoordinator {
   // its sheet is slow to appear (review of #504): the sheet can legitimately
   // take longer than any fixed deadline, and a cancel before it appears leaves
   // a late sheet on screen. flowTimeoutSeconds is the only bound on a live
-  // flow. The one deadline here applies after a cancel was already requested.
+  // flow. The one deadline here, deferredCancelFallbackMs, applies only after
+  // a cancel was already requested and only when there is no flow timeout.
 
   private func pollPresence(_ a: Active) {
     a.presenceTimer = scheduler.after(ms: config.presencePollMs) { [weak self, weak a] in
       guard let self = self, let a = a, self.active === a else { return }
-      let added = self.probe.snapshot().added(relativeTo: a.baseline)
+      let snap = self.probe.snapshot()
+      self.scanStale(snap)
+      let added = snap.added(relativeTo: a.baseline).filter { !self.isStale($0) }
       if let first = added.first {
         a.sawSheet = true
+        a.ownSheet = first
         self.events.emit(
           "warning", flowId: a.flowId, ["code": "sheetSeen", "class": first.className])
         if a.cancelPending { self.cancelNow(a) }
         return
       }
-      if a.cancelPending {
-        let waitedMs = Int((self.scheduler.now() - a.cancelRequestedAt) * 1000)
-        if waitedMs >= self.config.deferredCancelMaxMs {
-          self.events.emit(
-            "warning", flowId: a.flowId, ["code": "deferredCancelExpired", "waitedMs": waitedMs])
+      // With flowTimeoutSeconds set, the flow timer is the bound (timeout()).
+      if a.cancelPending && !self.hasFlowTimeout(a.req) {
+        let waitedMs = self.waitedMs(since: a.cancelRequestedAt)
+        if waitedMs >= self.config.deferredCancelFallbackMs {
+          self.deferredCancelTimedOut(a, waitedMs: waitedMs)
           self.cancelNow(a)
           return
         }
@@ -417,7 +402,6 @@ final class OidcFlowCoordinator {
   // MARK: completion and settle gate
 
   private func completed(_ id: String, _ r: Result<URL?, NSError>) {
-    if config.measureLateSheet { recordCompletion(id, r) }
     guard let a = active, a.flowId == id else { return }
     events.emitCompletion(flowId: id, r)
     switch r {
@@ -430,10 +414,18 @@ final class OidcFlowCoordinator {
     active = nil
     a.presenceTimer?.cancel()
     cancelFlowTimer()
-    if config.measureLateSheet, probe.isActive, a.req.preferEphemeral, !a.sawSheet,
-      case .failure = result
+    if probe.isActive && a.req.preferEphemeral && !a.sawSheet,
+      case .failure(let e) = result
     {
-      watchForLateSheet(a)
+      switch e {
+      case .cancelled, .superseded, .timedOut:
+        // Ended by cancel() before its sheet was seen: the sheet may still
+        // come (#518).
+        staleRisks.append(
+          StaleRisk(flowId: a.flowId, retiredAt: scheduler.now(), before: probe.snapshot()))
+      case .startFailed, .platform:
+        break
+      }
     }
     let s = Settling(from: a, result: result, settleStart: scheduler.now())
     settling = s
@@ -452,13 +444,19 @@ final class OidcFlowCoordinator {
   }
 
   private func tick(_ s: Settling) {
-    let added = probe.snapshot().added(relativeTo: s.baseline)
-    if let first = added.first {
-      if !s.sawSheet {
-        events.emit(
-          "warning", flowId: s.flowId, ["code": "sheetSeen", "class": first.className])
+    let snap = probe.snapshot()
+    scanStale(snap)
+    // Every sheet on screen holds the gate, a stale one included (up to the
+    // cap); only a sheet that is not stale counts as this flow's.
+    let added = snap.added(relativeTo: s.baseline)
+    if !added.isEmpty {
+      if let first = added.first(where: { !isStale($0) }) {
+        if !s.sawSheet {
+          events.emit(
+            "warning", flowId: s.flowId, ["code": "sheetSeen", "class": first.className])
+        }
+        s.sawSheet = true
       }
-      s.sawSheet = true
       s.cleanCount = 0
     } else {
       s.cleanCount += 1
@@ -499,106 +497,70 @@ final class OidcFlowCoordinator {
     begin(q.flowId, q.req)
   }
 
-  // MARK: #518 measurement (test-only, see CoordinatorConfig)
+  // MARK: stale sheets (#518)
 
-  private func recordCompletion(_ id: String, _ r: Result<URL?, NSError>) {
-    let state =
-      active?.flowId == id ? "active" : settling?.flowId == id ? "settling" : "retired"
-    var extra: [String: Any?] = ["code": "sessionCompleted", "flowState": state]
-    switch r {
-    case .success(let url): extra["outcome"] = url == nil ? "noCallback" : "callback"
-    case .failure(let e):
-      extra["outcome"] = "error"
-      extra["nativeDomain"] = e.domain
-      extra["nativeCode"] = e.code
-    }
-    events.emit("warning", flowId: id, extra)
+  private func isStale(_ ref: WeakRef) -> Bool {
+    guard let o = ref.object else { return false }
+    return staleRisks.contains { $0.sheet?.object === o }
   }
 
-  /// An id per presented controller, in order of first sight, so a trace can
-  /// say which sheet is which without guessing whose it is.
-  private func sheetId(_ ref: WeakRef) -> String {
-    sheetIds.removeAll { $0.ref.object == nil }
-    if let known = sheetIds.first(where: { $0.ref.object === ref.object }) { return known.id }
-    sheetIdCounter += 1
-    let id = "s\(sheetIdCounter)"
-    sheetIds.append((ref, id))
-    return id
-  }
-
-  private func watchForLateSheet(_ a: Active) {
-    let w = LateSheetWatch(
-      flowId: a.flowId, handle: a.handle, baseline: a.baseline, at: scheduler.now())
-    watches.append(w)
-    pollWatch(w)
-  }
-
-  private func endWatch(_ w: LateSheetWatch) {
-    keptSessions.append(w.handle)
-    w.timer?.cancel()
-    watches.removeAll { $0 === w }
-  }
-
-  private func pollWatch(_ w: LateSheetWatch) {
-    w.timer = scheduler.after(ms: config.presencePollMs) { [weak self, weak w] in
-      guard let self = self, let w = w, self.watches.contains(where: { $0 === w }) else { return }
-      self.watchTick(w)
-    }
-  }
-
-  private func watchTick(_ w: LateSheetWatch) {
-    let added = probe.snapshot().added(relativeTo: w.baseline)
-    let sheets = added.map { sheetId($0) }.joined(separator: ",")
-    if sheets != w.lastSheets {
-      w.lastSheets = sheets
-      events.emit(
-        "warning", flowId: w.flowId,
-        [
-          "code": "presentedChanged", "sheets": sheets, "activeFlowId": active?.flowId,
-          "activeSawSheet": active?.sawSheet, "settlingFlowId": settling?.flowId,
-        ])
-    }
+  /// Attributes the first sheet that appeared after a stale-risk flow retired
+  /// to it, oldest flow first, and forgets a flow once its late sheet is gone
+  /// or once staleSheetWindowMs passed without one.
+  ///
+  /// The attribution is by order: a stale-risk flow asked for its sheet before
+  /// any later flow started, so the first new sheet is its. No public API ties
+  /// a presented view controller to the session that presented it. The sheet
+  /// a live or settling flow already counted as its own is never taken. The
+  /// late sheet is not cancelled again: Apple documents that as having no
+  /// effect, and on a simulator it never dismissed one.
+  private func scanStale(_ snap: PresentedSnapshot) {
+    guard !staleRisks.isEmpty else { return }
+    let live = snap.refs.compactMap { $0.object }
     let now = scheduler.now()
-    func ms(_ t: TimeInterval) -> Int { Int(((now - t) * 1000).rounded()) }
-    if let tracked = w.sheet {
-      let gone = tracked.object == nil || !added.contains { $0.object === tracked.object }
-      var timing: [String: Any?] = ["sheet": w.sheetId, "sinceSeenMs": ms(w.seenAt)]
-      if let at = w.recancelledAt { timing["sinceRecancelMs"] = ms(at) }
+    staleRisks.removeAll { risk in
+      guard let sheet = risk.sheet else {
+        return Int((now - risk.retiredAt) * 1000) >= config.staleSheetWindowMs
+      }
+      let gone = sheet.object.map { o in !live.contains { $0 === o } } ?? true
       if gone {
-        timing["code"] = "lateSheetGone"
-        events.emit("warning", flowId: w.flowId, timing)
-        endWatch(w)
-        return
+        events.emit("warning", flowId: risk.flowId, ["code": "staleSheetGone"])
       }
-      if ms(w.recancelledAt ?? w.seenAt) >= config.lateSheetWatchMs {
-        timing["code"] = "lateSheetStillPresent"
-        events.emit("warning", flowId: w.flowId, timing)
-        endWatch(w)
-        return
-      }
-    } else if let first = added.first {
-      w.sheet = first
-      w.sheetId = sheetId(first)
-      w.seenAt = now
-      events.emit(
-        "warning", flowId: w.flowId,
-        [
-          "code": "lateSheetSeen", "sheet": w.sheetId, "class": first.className,
-          "sinceRetireMs": ms(w.startedAt), "activeFlowId": active?.flowId,
-          "activeSawSheet": active?.sawSheet,
-        ])
-      if config.recancelLateSheet {
-        w.handle.cancel()
-        w.recancelledAt = now
-        events.emit("warning", flowId: w.flowId, ["code": "recancelled", "sheet": w.sheetId])
-      }
-    } else if ms(w.startedAt) >= config.lateSheetWatchMs {
-      events.emit(
-        "warning", flowId: w.flowId, ["code": "noLateSheet", "afterMs": ms(w.startedAt)])
-      endWatch(w)
-      return
+      return gone
     }
-    pollWatch(w)
+    let own = [active?.ownSheet?.object, settling?.ownSheet?.object].compactMap { $0 }
+    for risk in staleRisks where risk.sheet == nil {
+      let candidate = snap.added(relativeTo: risk.before).first { ref in
+        guard let o = ref.object else { return false }
+        return !isStale(ref) && !own.contains { $0 === o }
+      }
+      guard let sheet = candidate else { continue }
+      risk.sheet = sheet
+      events.emit(
+        "warning", flowId: risk.flowId,
+        [
+          "code": "staleSheetSeen", "class": sheet.className,
+          "activeFlowId": active?.flowId,
+        ])
+    }
+  }
+
+  // MARK: deferred cancel bound
+
+  private func hasFlowTimeout(_ req: FlowRequest) -> Bool {
+    ((req.opts["flowTimeoutSeconds"] as? NSNumber)?.intValue ?? 0) > 0
+  }
+
+  private func waitedMs(since t: TimeInterval) -> Int {
+    Int((scheduler.now() - t) * 1000)
+  }
+
+  /// The bound on a cancel that waited for the sheet ran out with no sheet
+  /// seen. The session is cancelled anyway and the next flow can start; a
+  /// sheet that still shows is stale.
+  private func deferredCancelTimedOut(_ a: Active, waitedMs: Int) {
+    events.emit(
+      "warning", flowId: a.flowId, ["code": "deferredCancelTimedOut", "waitedMs": waitedMs])
   }
 
   // MARK: timeout
@@ -606,6 +568,9 @@ final class OidcFlowCoordinator {
   private func timeout(_ id: String, _ sec: Int) {
     guard let a = active, a.flowId == id else { return }
     flowTimer = nil
+    if a.cancelPending {
+      deferredCancelTimedOut(a, waitedMs: waitedMs(since: a.cancelRequestedAt))
+    }
     events.emit("timeout", flowId: id, ["afterSeconds": sec])
     // Not deferred: this is the bound, so it must always end the flow. It
     // replies TIMEOUT, not USER_CANCELLED, so Dart can tell the two apart.
