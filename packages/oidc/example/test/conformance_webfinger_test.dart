@@ -40,7 +40,7 @@ void main() {
   test('resolves the issuer from a JRD answered through the client', () async {
     final inners = <_FakeInner>[];
     final client = ConformanceHttpClient(
-      innerFactory: () {
+      innerFactory: (_) {
         final inner = _FakeInner(
           (request) async => http.StreamedResponse(
             Stream.value(
@@ -81,7 +81,7 @@ void main() {
     final inners = <_FakeInner>[];
     final client = ConformanceHttpClient(
       timeout: const Duration(milliseconds: 100),
-      innerFactory: () {
+      innerFactory: (_) {
         // Never answers: only close() can end this request.
         final inner = _FakeInner(
           (_) => Completer<http.StreamedResponse>().future,
