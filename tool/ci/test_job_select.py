@@ -958,6 +958,11 @@ class CoverageFlagsTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("no macos-*coverage.info", r.stdout)
 
+    def test_a_group_that_ran_with_no_file_at_all_fails(self):
+        r, _ = self.run_({"unit": self.REC}, ["android"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("android ran, but there is no android-*coverage.info", r.stdout)
+
     def test_an_empty_lcov_fails(self):
         r, _ = self.run_({"unit": "", "linux-basic-coverage.info": "TN:\n"}, ["linux"])
         self.assertEqual(r.returncode, 1)
