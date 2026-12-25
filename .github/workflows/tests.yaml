@@ -26,8 +26,8 @@ on:
         description: "iOS job: stream simulator logs and record the screen (adds load)"
         type: boolean
         default: false
-      ios_force_stall_module:
-        description: "iOS job, test-only: conformance module whose first attempt is forced to stall, to prove the gated rerun (empty = off)"
+      force_stall_module:
+        description: "Android and iOS jobs, test-only: conformance module whose first attempt is forced to stall, to prove the gated rerun and its record (empty = off)"
         type: string
         default: ""
 
@@ -1754,6 +1754,7 @@ jobs:
             --dart-define=CI=true \
             --dart-define=CONFORMANCE_SHARD=${CONFORMANCE_SHARD} \
             --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN} \
+            "--dart-define=CONFORMANCE_FORCE_STALL_MODULE=${FORCE_STALL_MODULE:-}" \
             2>&1 | tee patrol-android.log
           PATROL_RC=${PIPESTATUS[0]}
           # Let the stream drain the last lines, then stop it and wait so the
@@ -1866,6 +1867,9 @@ jobs:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           CONFORMANCE_SHARD: ${{ matrix.shard }}
           API_LEVEL: ${{ matrix.api-level }}
+          # Test-only; empty (off) unless set by hand on a workflow_dispatch
+          # run (input force_stall_module, see the ios job).
+          FORCE_STALL_MODULE: ${{ github.event_name == 'workflow_dispatch' && inputs.force_stall_module || '' }}
         with:
           working-directory: packages/oidc/example
           api-level: ${{ matrix.api-level }}
@@ -2126,7 +2130,7 @@ jobs:
     # integration_test/conformance/api.dart. It applies on every platform;
     # only this simulator's stalls have been seen to meet it. The
     # CONFORMANCE_FORCE_STALL_MODULE dart-define (workflow_dispatch input
-    # ios_force_stall_module, empty by default) forces one such stall to
+    # force_stall_module, empty by default) forces one such stall to
     # prove the path end to end.
     #
     # Hosted unless the PR opts in to the self-hosted Mac (see
@@ -2139,7 +2143,7 @@ jobs:
       # See "Start iOS diagnostics".
       IOS_HEAVY_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_heavy_diagnostics }}
       # Test-only; empty (off) unless set by hand on a workflow_dispatch run.
-      IOS_FORCE_STALL_MODULE: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_force_stall_module || '' }}
+      FORCE_STALL_MODULE: ${{ github.event_name == 'workflow_dispatch' && inputs.force_stall_module || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -2343,7 +2347,7 @@ jobs:
               --verbose \
               --dart-define=CI=true \
               --dart-define=CONFORMANCE_SHARD="$CONFORMANCE_SHARD_VALUE" \
-              --dart-define=CONFORMANCE_FORCE_STALL_MODULE="${IOS_FORCE_STALL_MODULE:-}" \
+              --dart-define=CONFORMANCE_FORCE_STALL_MODULE="${FORCE_STALL_MODULE:-}" \
               --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN}
           cp coverage/patrol_lcov.info "coverage/ios-${{ matrix.shard }}-coverage.info"
         working-directory: packages/oidc/example
