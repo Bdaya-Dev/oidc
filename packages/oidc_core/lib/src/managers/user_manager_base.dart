@@ -9,6 +9,7 @@ import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
 
+import '../utils/retry_http_client.dart';
 import '../utils/timeout_http_client.dart';
 
 final _logger = Logger('OidcUserManagerBase');
@@ -276,11 +277,25 @@ abstract class OidcUserManagerBase {
   /// The client every request of this manager goes through: [httpClient] as
   /// given, or, when [OidcUserManagerSettings.httpTimeout] is set, a wrapper
   /// that bounds each request at that timeout.
+  ///
+  /// When [OidcUserManagerSettings.httpRetry] is set, that client is wrapped
+  /// once more. The outer wrapper sends every request once; only the
+  /// discovery and JWKS fetches use its retrying view. Each attempt goes
+  /// through the timeout wrapper, so each one gets its own timeout.
   @protected
-  late final http.Client? requestClient = switch (settings.httpTimeout) {
-    null => httpClient,
-    final timeout => OidcTimeoutHttpClient(timeout: timeout, inner: httpClient),
-  };
+  late final http.Client? requestClient = () {
+    final bounded = switch (settings.httpTimeout) {
+      null => httpClient,
+      final timeout => OidcTimeoutHttpClient(
+        timeout: timeout,
+        inner: httpClient,
+      ),
+    };
+    return switch (settings.httpRetry) {
+      null => bounded,
+      final retry => OidcRetryHttpClient(retry: retry, inner: bounded),
+    };
+  }();
 
   /// The store responsible for setting/getting cached values.
   final OidcStore store;
@@ -6749,6 +6764,12 @@ abstract class OidcUserManagerBase {
     // (see [isDisposed] / [_performAutoRefresh]).
     _isDisposed = true;
     _cancelOfflineRetry();
+    // End any wait between discovery or JWKS attempts, so a disposed manager
+    // sends no further request. The app's own client is left open.
+    final client = requestClient;
+    if (client is OidcRetryHttpClient) {
+      client.close();
+    }
     // Close this manager's browser flow and drop the ones it has waiting, so a
     // disposed manager neither holds the shared native browser nor makes other
     // managers wait behind it. Best effort: a platform failure must not stop
