@@ -91,11 +91,18 @@ class RelativizeLcovTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertRefused(path, root)
 
-    def test_a_missing_file_fails_unless_allowed(self):
+    def test_compiled_javascript_is_not_a_dart_source(self):
+        # What Patrol's web report named on run 51739127007: the served
+        # JavaScript, not the Dart it was compiled from.
+        for path in ["rp.oidc.test22433/packages/clock/src/stopwatch.dart.lib.js",
+                     "rp.oidc.test22433/main.dart.js",
+                     "www.certification.openid.net/test/x/check_session_iframe"]:
+            with self.subTest(path=path):
+                self.assertRefused(path, LINUX)
+
+    def test_a_missing_file_fails(self):
         r, _ = self.run_([None], LINUX)
         self.assertEqual(r.returncode, 1)
-        r, _ = self.run_([None], LINUX, "--allow-missing")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

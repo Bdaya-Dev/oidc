@@ -2720,11 +2720,6 @@ jobs:
           set -e
           echo "patrol exit status: $PATROL_RC"
 
-          # Best-effort: web V8->lcov path differs from native; don't fail the
-          # job if the file isn't produced.
-          cp coverage/patrol_lcov.info coverage/web-coverage.info || \
-            echo "No web lcov produced (V8 coverage may be unavailable)."
-
           # A test that starts and never reports is counted in patrol's `Total`
           # and in NONE of successful/failed/skipped, because an unclosed entry
           # keeps `start` status and no counter matches it
@@ -2796,18 +2791,21 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
 
+      # Patrol's web runner reports through Monocart, which writes
+      # coverage/lcov.info; patrol_lcov.info is what the native platforms
+      # write. A test run that passed has a report, so a missing one fails.
       - name: "[Coverage] Make source paths repository-relative"
         shell: bash
         working-directory: ${{ github.workspace }}
         run: |
+          cp packages/oidc/example/coverage/lcov.info packages/oidc/example/coverage/web-coverage.info
           "$(command -v python3 || command -v python)" tool/ci/relativize_lcov.py \
-            --workspace "$GITHUB_WORKSPACE" --base packages/oidc/example --allow-missing \
+            --workspace "$GITHUB_WORKSPACE" --base packages/oidc/example \
             packages/oidc/example/coverage/web-coverage.info
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_6
         uses: ./.github/actions/scrub_artifacts
         with:
-          allow-empty: "true"
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/coverage/web-coverage.info
@@ -2817,11 +2815,7 @@ jobs:
           name: web-integration-coverage
           path: packages/oidc/example/coverage/web-coverage.info
           include-hidden-files: true
-          # The artifact is absent whenever the run failed before coverage was
-          # written, which is a normal outcome of a failing conformance run --
-          # the job's verdict already carries that. Warn rather than add a
-          # second failure for the same cause.
-          if-no-files-found: warn
+          if-no-files-found: error
 
   macos:
     # The hosted image unless the PR opts in to the self-hosted Mac (see the
@@ -3138,7 +3132,6 @@ jobs:
       # and writes one lcov per Codecov flag. Each producing job has already made
       # its paths repository-relative (tool/ci/relativize_lcov.py).
       - name: "[Coverage] Check every group's coverage and split it by flag"
-        id: coverage_flags
         env:
           # Not GROUPS: bash keeps that name for the user's group ids.
           CHANGES_OUTPUTS: ${{ toJSON(needs.changes.outputs) }}
@@ -3148,9 +3141,6 @@ jobs:
           E2E_GROUPS=$groups python3 tool/ci/coverage_flags.py \
             packages/oidc/example/coverage coverage/package-coverage.info \
             "$RUNNER_TEMP/coverage-flags"
-          if [ -f "$RUNNER_TEMP/coverage-flags/web.info" ]; then
-            echo "web=true" >> "$GITHUB_OUTPUT"
-          fi
       # Not combine_coverage: it resolves a relative path against the
       # directory of the file it is in, and these are already relative to the
       # repository root.
@@ -3224,7 +3214,7 @@ jobs:
           flags: windows
           fail_ci_if_error: false
       - name: Report web coverage to Codecov
-        if: steps.coverage_flags.outputs.web == 'true'
+        if: needs.changes.outputs.web == 'true'
         uses: codecov/codecov-action@v7
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}

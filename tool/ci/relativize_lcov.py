@@ -6,18 +6,17 @@ place that knows where its checkout is, before the file is scrubbed and
 uploaded. tool/ci/coverage_flags.py refuses any path that was not rewritten.
 
 Usage:
-  relativize_lcov.py --workspace DIR --base DIR [--repo-rooted]
-                     [--allow-missing] FILE...
+  relativize_lcov.py --workspace DIR --base DIR [--repo-rooted] FILE...
 
 --workspace      the job's $GITHUB_WORKSPACE.
 --base           the directory the tests ran in, relative to the workspace;
                  relative SF: paths (flutter test writes these) start there.
 --repo-rooted    a leading "/" that is not the workspace means the repository
                  root, which is what combine_coverage writes.
---allow-missing  skip a FILE that does not exist.
 
-A path that resolves outside the workspace exits 1, and then no file is
-rewritten.
+A path that resolves outside the workspace, or does not name a .dart file
+(compiled JavaScript, say, which Codecov cannot map to a source), exits 1, and
+then no file is rewritten.
 """
 
 import argparse
@@ -62,7 +61,10 @@ def rewrite(lines, workspace, base, repo_rooted=False):
         # An lcov line is KEY:value; only SF holds a path.
         key, sep, value = line.rstrip("\r\n").partition(":")
         if key == "SF" and sep:
-            line = f"SF:{relative(value.strip(), workspace, base, repo_rooted)}\n"
+            path = relative(value.strip(), workspace, base, repo_rooted)
+            if not path.endswith(".dart"):
+                raise ValueError(f"SF:{value.strip()} is not a Dart source")
+            line = f"SF:{path}\n"
         out.append(line)
     return out
 
@@ -72,15 +74,11 @@ def main(argv):
     parser.add_argument("--workspace", required=True)
     parser.add_argument("--base", required=True)
     parser.add_argument("--repo-rooted", action="store_true")
-    parser.add_argument("--allow-missing", action="store_true")
     parser.add_argument("files", nargs="+")
     args = parser.parse_args(argv)
 
     results, failed = {}, False
     for path in args.files:
-        if args.allow_missing and not os.path.exists(path):
-            print(f"relativize_lcov: {path} does not exist, skipped")
-            continue
         try:
             with open(path, encoding="utf-8", newline="") as f:
                 results[path] = rewrite(f.readlines(), args.workspace, args.base, args.repo_rooted)

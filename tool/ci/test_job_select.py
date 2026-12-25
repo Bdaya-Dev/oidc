@@ -981,11 +981,10 @@ class CoverageFlagsTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 1)
                 self.assertIn(f"web: web-coverage.info: SF:{path} is not repository-relative", r.stdout)
 
-    def test_web_may_run_without_coverage(self):
-        # The web job's coverage is best-effort, and no web lcov is produced today.
-        r, w = self.run_({"unit": self.REC}, ["web"])
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(sorted(w), ["unit.info"])
+    def test_web_that_ran_without_coverage_fails(self):
+        r, _ = self.run_({"unit": self.REC}, ["web"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("web ran, but there is no web-*coverage.info", r.stdout)
 
     def test_bad_groups_fail(self):
         with tempfile.TemporaryDirectory() as d:
