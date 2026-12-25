@@ -15,6 +15,7 @@ In every workflow and composite action:
   * AVD caches are under ~/.android, their key holds a version and the system
     image revision, and the snapshot is checked before a save;
   * a save after a continue-on-error bootstrap requires its success;
+  * a .android path is saved before any step that runs tests on the emulator;
   * a job copies ci-repositories.init.gradle before it first runs Gradle.
 
 Exit status: 0 nothing flagged, 1 something flagged.
@@ -31,6 +32,7 @@ import yaml
 MAIN = "github.ref == 'refs/heads/main'"
 INIT_SCRIPT = "ci-repositories.init.gradle"
 SNAPSHOT = ".android/avd/test.avd/snapshots/default_boot"
+RUNS_TESTS = re.compile(r"patrol(_plus)?(\.bat)? (test|develop)|connected\w*AndroidTest")
 RUNS_GRADLE = re.compile(r"gradlew|flutter build (apk|appbundle)")
 
 
@@ -39,6 +41,7 @@ def check_steps(label: str, steps: list) -> list[str]:
     configured = False
     snapshot_checked = False
     bootstrap = None
+    used = False  # a step so far has run the app on the emulator
     for index, step in enumerate(steps):
         where = f"{label}, step {step.get('name', index)!r}"
         uses = str(step.get("uses", ""))
@@ -73,6 +76,13 @@ def check_steps(label: str, steps: list) -> list[str]:
                 problems.append(f"{where}: the emulator keeps AVDs under ~/.android")
             if uses.startswith("actions/cache/save@") and not snapshot_checked:
                 problems.append(f"{where}: check {SNAPSHOT} exists before saving")
+        if uses.startswith("actions/cache/save@") \
+                and ".android" in str(options.get("path", "")) and used:
+            problems.append(f"{where}: save the AVD before the tests use it")
+        # The step that makes the snapshot boots the emulator and nothing else.
+        used = used or bool(RUNS_TESTS.search(script + str(options.get("script", "")))) or (
+            uses.startswith("reactivecircus/android-emulator-runner@")
+            and options.get("force-avd-creation") is not True)
         snapshot_checked = snapshot_checked or SNAPSHOT in script
         if uses.startswith("reactivecircus/android-emulator-runner@") \
                 and options.get("force-avd-creation") is True \
