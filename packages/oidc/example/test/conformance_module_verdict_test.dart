@@ -139,13 +139,112 @@ void main() {
       String? status = 'WAITING',
       List<Map<String, dynamic>>? log,
       Object? clientError,
+      int? clientLoginStartedAtMs,
+      Duration? flowTimeout,
+      bool clientReceivedRedirect = false,
     }) => shouldRerunModuleOnFreshInstance(
       loggedIn: loggedIn,
       attempt: attempt,
       suiteStatus: status,
       suiteLog: log ?? noAuthorize,
       clientError: clientError,
+      clientLoginStartedAtMs: clientLoginStartedAtMs,
+      flowTimeout: flowTimeout,
+      clientReceivedRedirect: clientReceivedRedirect,
     );
+
+    // Run 51688884935, ios (heavy), oidcc-client-test-scope-userinfo-claims:
+    // the browser opened at +0.02s, the 90s flow timeout fired at +94.52s,
+    // and the suite logged the authorization request 94.82s after the
+    // client started the login. The instance stayed WAITING.
+    const loginStart = 1798000000000;
+    List<Map<String, dynamic>> authorizeAt(int ms) => [
+      ...noAuthorize,
+      {
+        'msg': 'Incoming HTTP request to /test/abc/authorize?state=x',
+        'time': loginStart + ms,
+      },
+      {
+        'msg': 'Authorization endpoint',
+        'startBlock': true,
+        'time': loginStart + ms + 2,
+      },
+      {'msg': 'Redirecting back to client', 'time': loginStart + ms + 10},
+    ];
+    bool lateRerun({
+      int arrivedAfterMs = 94820,
+      Object? clientError = const OidcFlowTimeoutException(),
+      Duration? flowTimeout = const Duration(seconds: 90),
+      int? clientLoginStartedAtMs = loginStart,
+      bool clientReceivedRedirect = false,
+      String status = 'WAITING',
+    }) => rerun(
+      log: authorizeAt(arrivedAfterMs),
+      status: status,
+      clientError: clientError,
+      clientLoginStartedAtMs: clientLoginStartedAtMs,
+      flowTimeout: flowTimeout,
+      clientReceivedRedirect: clientReceivedRedirect,
+    );
+
+    test('run 51688884935 heavy: a request that reached the suite only after '
+        "the client's whole flow timeout had passed reruns", () {
+      expect(lateRerun(), isTrue);
+      expect(lateRerun(arrivedAfterMs: 90000), isTrue);
+    });
+
+    test('a request that arrived within the flow timeout never reruns: the '
+        'client had time to get the redirect, so its loss is a real bug', () {
+      expect(lateRerun(arrivedAfterMs: 5000), isFalse);
+      expect(lateRerun(arrivedAfterMs: 89999), isFalse);
+    });
+
+    test('a late request never reruns when the client did get a redirect, '
+        'or did not time out', () {
+      expect(lateRerun(clientReceivedRedirect: true), isFalse);
+      expect(lateRerun(clientError: null), isFalse);
+      expect(
+        lateRerun(clientError: const ConformanceForcedStall('m')),
+        isFalse,
+      );
+      expect(lateRerun(clientError: StateError('boom')), isFalse);
+    });
+
+    test('a late request never reruns without the timeout or the login '
+        'start to measure it against', () {
+      expect(lateRerun(flowTimeout: null), isFalse);
+      expect(lateRerun(clientLoginStartedAtMs: null), isFalse);
+    });
+
+    test('a late request never reruns an instance that has a verdict', () {
+      expect(lateRerun(status: 'FINISHED'), isFalse);
+      expect(lateRerun(status: 'INTERRUPTED'), isFalse);
+    });
+
+    test("the flow timeout is read from the platform's own options", () {
+      const options = OidcPlatformSpecificOptions(
+        ios: OidcNativeOptionsApple(flowTimeoutSeconds: 90),
+        android: OidcNativeOptionsAndroid(flowTimeoutSeconds: 45),
+      );
+      expect(flowTimeoutFor(options, 'ios'), const Duration(seconds: 90));
+      expect(flowTimeoutFor(options, 'android'), const Duration(seconds: 45));
+      expect(flowTimeoutFor(options, 'linux'), isNull);
+      expect(flowTimeoutFor(null, 'ios'), isNull);
+      expect(flowTimeoutFor(options, 'fuchsia'), isNull);
+    });
+
+    test('the first arrival is the earliest authorization entry', () {
+      expect(firstAuthorizationRequestAtMs(authorizeAt(94820)),
+          loginStart + 94820);
+      expect(firstAuthorizationRequestAtMs(noAuthorize), isNull);
+      expect(
+        firstAuthorizationRequestAtMs([
+          {'msg': 'Authorization endpoint', 'startBlock': true, 'time': 7},
+          {'msg': 'Incoming HTTP request to /test/a/authorize', 'time': 9},
+        ]),
+        7,
+      );
+    });
 
     test('e2e-gap-audit defect 7: a client that threw a real error is never '
         'rerun, even when the suite saw no authorization request', () {
