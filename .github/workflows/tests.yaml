@@ -3294,8 +3294,9 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
-        # Only what the steps below read. tool/ci/job_select.py ignores this
-        # list when it looks for the jobs that use a helper.
+        # Only what the steps below read. Neither path is a pattern
+        # tool/ci/job_select.py matches helpers by, so this list doesn't make
+        # ci-gate a user of every helper under tool/ci.
         with:
           sparse-checkout: |
             tool/ci
