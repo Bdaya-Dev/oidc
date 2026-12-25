@@ -24,6 +24,9 @@ LOCK_DIR="$RUNNERS_ROOT/locks/job"
 LOCK_MAX_AGE_S="${CI_LOCK_MAX_AGE_S:-7200}"
 LOCK_POLL_S="${CI_LOCK_POLL_S:-5}"
 LOCK_LOG_EVERY_S="${CI_LOCK_LOG_EVERY_S:-60}"
+# A job that can't get the machine in this time fails. A hook can't read the
+# job's timeout-minutes, so set this in a runner's .env if its jobs have less.
+LOCK_MAX_WAIT_S="${CI_LOCK_MAX_WAIT_S:-3600}"
 
 log() { echo "[runner-hook] $*"; }
 
@@ -56,18 +59,24 @@ job_id() {
     "${GITHUB_RUN_ID:-?}" "${GITHUB_RUN_ATTEMPT:-?}" | tr -d '"\\'
 }
 
+is_worker() { # pid
+  case "$(ps -ww -o command= -p "$1" 2>/dev/null)" in
+    *Runner.Worker*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # The pid that lives exactly as long as the job: the Runner.Worker above this
-# hook. Falls back to the hook's parent.
+# hook. Fails if there is none, since a lock recording any other process could
+# be taken over while the job runs.
 job_pid() {
   [ -z "${CI_LOCK_PID:-}" ] || { echo "$CI_LOCK_PID"; return; }
   local p="$PPID"
   while [ "${p:-1}" -gt 1 ]; do
-    case "$(ps -o command= -p "$p")" in
-      *Runner.Worker*) echo "$p"; return ;;
-    esac
+    is_worker "$p" && { echo "$p"; return; }
     p="$(ps -o ppid= -p "$p" | tr -d ' ')"
   done
-  echo "$PPID"
+  return 1
 }
 
 # One JSON line per lock event. Extra arguments are string key/value pairs.
@@ -98,51 +107,86 @@ lock_stale_reason() {
     echo same_runner
   elif ! kill -0 "$(lock_field pid)" 2>/dev/null; then
     echo dead_pid
+  elif ! is_worker "$(lock_field pid)"; then
+    # The pid was reused, for example after a reboot.
+    echo not_worker
   elif [ $(($(date +%s) - $(lock_field acquired_at))) -gt "$LOCK_MAX_AGE_S" ]; then
     echo max_age
   fi
 }
 
-# Removes a stale lock. A second lock makes the check and the removal one step,
-# so two waiters can't both remove and then delete a lock just taken.
+# A second lock that makes "check the owner, then remove" one step, so nobody
+# removes a lock that was just taken.
+take_reap_lock() {
+  mkdir "$LOCK_DIR.reap" 2>/dev/null && return 0
+  # Left behind by a hook that was killed while holding it.
+  [ -z "$(find "$LOCK_DIR.reap" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$LOCK_DIR.reap"
+  return 1
+}
+
 reap_stale_lock() { # waited_s
-  local reap="$LOCK_DIR.reap" reason holder
-  if ! mkdir "$reap" 2>/dev/null; then
-    [ -z "$(find "$reap" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$reap"
-    sleep 1
-    return
-  fi
+  local reason holder
+  take_reap_lock || return 1
   reason="$(lock_stale_reason)"
   if [ -n "$reason" ]; then
     holder="$(lock_field runner)"
     rm -rf "$LOCK_DIR"
     lock_log steal "$1" reason "$reason" holder "$holder"
   fi
-  rmdir "$reap"
+  rmdir "$LOCK_DIR.reap"
 }
 
-# Blocks until this runner's job holds the machine. The wait counts against the
-# job's timeout-minutes.
+lock_fail() { # action, waited_s, message
+  lock_log "$1" "$2" holder "$(lock_field runner)" holder_job "$(lock_field job)"
+  echo "::error::runner hook: $3"
+  return 1
+}
+
+record_owner() { # waited_s
+  local pid
+  pid="$(job_pid)" || return 1
+  printf 'runner=%s\njob=%s\npid=%s\nacquired_at=%s\nwaited_s=%s\n' \
+    "${RUNNER_NAME:-?}" "$(job_id)" "$pid" "$(date +%s)" "$1" \
+    >"$LOCK_DIR/owner.tmp" && mv "$LOCK_DIR/owner.tmp" "$LOCK_DIR/owner"
+}
+
+# Blocks until this runner's job holds the machine, or fails: a job never runs
+# without the lock. The wait counts against the job's timeout-minutes.
 acquire_lock() {
-  local start waited last=-1
+  local start waited last=-1 broken=0
   start="$(date +%s)"
-  mkdir -p "${LOCK_DIR%/*}"
+  if ! mkdir -p "${LOCK_DIR%/*}"; then
+    lock_fail error 0 "cannot create ${LOCK_DIR%/*}"
+    return 1
+  fi
   while true; do
     waited=$(($(date +%s) - start))
     if mkdir "$LOCK_DIR" 2>/dev/null; then
-      printf 'runner=%s\njob=%s\npid=%s\nacquired_at=%s\nwaited_s=%s\n' \
-        "${RUNNER_NAME:-?}" "$(job_id)" "$(job_pid)" "$(date +%s)" "$waited" \
-        >"$LOCK_DIR/owner.tmp"
-      mv "$LOCK_DIR/owner.tmp" "$LOCK_DIR/owner"
-      lock_log acquire "$waited"
+      if ! record_owner "$waited"; then
+        rm -rf "$LOCK_DIR"
+        lock_fail error "$waited" "cannot record this job as the owner of $LOCK_DIR"
+        return 1
+      fi
+      lock_log acquire "$waited" pid "$(lock_field pid)"
       return 0
     fi
-    if [ ! -d "$LOCK_DIR" ] && [ ! -w "${LOCK_DIR%/*}" ]; then
-      echo "::error::runner hook: cannot create $LOCK_DIR"
+    if [ -d "$LOCK_DIR" ]; then
+      broken=0
+    else
+      # Released between the two checks, unless it keeps happening.
+      broken=$((broken + 1))
+      if [ -e "$LOCK_DIR" ] || [ "$broken" -ge 3 ]; then
+        lock_fail error "$waited" "cannot create the lock directory $LOCK_DIR"
+        return 1
+      fi
+      sleep 1
+      continue
+    fi
+    if [ "$waited" -ge "$LOCK_MAX_WAIT_S" ]; then
+      lock_fail timeout "$waited" "gave up after ${waited} s waiting for the job on $(lock_field runner)"
       return 1
     fi
-    if [ -n "$(lock_stale_reason)" ]; then
-      reap_stale_lock "$waited"
+    if [ -n "$(lock_stale_reason)" ] && reap_stale_lock "$waited"; then
       continue
     fi
     if [ "$last" -lt 0 ] || [ $((waited - last)) -ge "$LOCK_LOG_EVERY_S" ]; then
@@ -156,10 +200,22 @@ acquire_lock() {
 # Releases the lock only if this runner holds it.
 release_lock() {
   [ "$(lock_field runner)" = "${RUNNER_NAME:-?}" ] || return 0
-  local waited
-  waited="$(lock_field waited_s)"
-  rm -rf "$LOCK_DIR"
-  lock_log release "${waited:-0}"
+  local waited tries=0
+  until take_reap_lock; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 90 ]; then
+      # The next waiter takes it over once this job's worker is gone.
+      lock_fail error 0 "could not take $LOCK_DIR.reap to release the lock"
+      return 1
+    fi
+    sleep 1
+  done
+  if [ "$(lock_field runner)" = "${RUNNER_NAME:-?}" ]; then
+    waited="$(lock_field waited_s)"
+    rm -rf "$LOCK_DIR"
+    lock_log release "${waited:-0}"
+  fi
+  rmdir "$LOCK_DIR.reap"
 }
 
 # Simulator devices this runner instance created ("ci-<runner name>__...").
@@ -203,7 +259,7 @@ sys.exit(0 if data else 1)
 PY
 }
 delete_example_prefs() {
-  case "${GITHUB_REPOSITORY:-}" in */oidc) ;; *) return 0 ;; esac
+  [ "${GITHUB_REPOSITORY:-}" = Bdaya-Dev/oidc ] || return 0
   local rc=0
   example_prefs_state || rc=$?
   if [ "$rc" -eq 2 ]; then

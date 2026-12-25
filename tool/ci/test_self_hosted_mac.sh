@@ -8,7 +8,15 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 src="$here/self_hosted_mac"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+procs=()
+cleanup() {
+  local p
+  for p in "${procs[@]}"; do
+    if kill -0 "$p" 2>/dev/null; then kill "$p"; fi
+  done
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
 fails=0
 
 check() { # description, command...
@@ -25,11 +33,14 @@ fresh_home() {
   lock="$HOME/actions-runners/locks/job"
 }
 
+# A lock that never gives up must fail the test, not hang it.
+bounded() { perl -e 'alarm 30; exec @ARGV' "$@"; }
+
 # One hook step, run the way the runner runs a hook: its own bash process.
 in_runner() { # runner, pid to record, shell code
   RUNNER_NAME="$1" CI_LOCK_PID="$2" GITHUB_REPOSITORY="o/$1" GITHUB_JOB="j-$1" \
     GITHUB_RUN_ID=1 GITHUB_RUN_ATTEMPT=1 CI_LOCK_POLL_S=1 CI_LOCK_LOG_EVERY_S=1 \
-    bash -c ". \"$src/lib.sh\"; $3"
+    perl -e 'alarm 30; exec @ARGV' bash -c ". \"$src/lib.sh\"; $3"
 }
 
 wait_for() { # file, pattern: up to 20 s
@@ -43,9 +54,11 @@ wait_for() { # file, pattern: up to 20 s
 
 echo "# two overlapping jobs run one after the other"
 fresh_home overlap
-sleep 60 &
+# A live process that looks like a job's worker.
+bash -c 'exec -a Runner.Worker sleep 300' &
 alive=$!
 disown
+procs+=("$alive")
 in_runner a "$alive" acquire_lock >"$tmp/a.log" 2>&1
 check "first job acquires at once" has "$tmp/a.log" '"action":"acquire","runner":"a","job":"o/a/j-a#1.1","waited_s":0'
 in_runner b "$alive" acquire_lock >"$tmp/b.log" 2>&1 &
@@ -97,7 +110,76 @@ fresh_home same
 in_runner a "$alive" acquire_lock >/dev/null 2>&1
 in_runner a "$alive" acquire_lock >"$tmp/same.log" 2>&1
 check "a runner takes over its own leftover lock" has "$tmp/same.log" '"reason":"same_runner"'
-kill "$alive"
+fresh_home reused
+sleep 300 &
+other=$!
+disown
+procs+=("$other")
+in_runner a "$other" acquire_lock >/dev/null 2>&1
+CI_LOCK_MAX_WAIT_S=4 in_runner b "$alive" acquire_lock >"$tmp/reused.log" 2>&1
+check "a lock whose pid now belongs to another program is taken over" has "$tmp/reused.log" '"reason":"not_worker"'
+
+echo "# two jobs arriving together: exactly one gets the lock"
+fresh_home race
+slow="$tmp/slow"
+mkdir -p "$slow" "$HOME/actions-runners/locks"
+printf '#!/bin/sh\nsleep 0.5\nexec %s "$@"\n' "$(command -v mkdir)" >"$slow/mkdir"
+chmod +x "$slow/mkdir"
+for r in a b; do
+  PATH="$slow:$PATH" CI_LOCK_MAX_WAIT_S=6 in_runner "$r" "$alive" acquire_lock >"$tmp/race-$r.log" 2>&1 &
+  procs+=("$!")
+done
+sleep 4
+check "exactly one of them acquires" \
+  test "$(cat "$tmp/race-a.log" "$tmp/race-b.log" | grep -c '"action":"acquire"')" -eq 1
+wait "${procs[@]: -2}"
+
+echo "# a waiter does not remove a stale lock another waiter is removing"
+fresh_home reaping
+in_runner a "$dead" acquire_lock >/dev/null 2>&1
+mkdir -p "$lock"
+printf 'runner=a\njob=j\npid=%s\nacquired_at=%s\nwaited_s=0\n' "$dead" "$(date +%s)" >"$lock/owner"
+mkdir "$lock.reap"
+CI_LOCK_MAX_WAIT_S=3 in_runner b "$alive" acquire_lock >"$tmp/reaping.log" 2>&1
+check "the stale lock is left alone while the reap lock is held" has "$lock/owner" '^runner=a$'
+check "and nothing is taken over" lacks "$tmp/reaping.log" '"action":"steal"'
+
+echo "# release goes through the same reap lock"
+fresh_home release
+in_runner a "$alive" acquire_lock >/dev/null 2>&1
+mkdir "$lock.reap"
+in_runner a "$alive" release_lock >"$tmp/release.log" 2>&1 &
+releaser=$!
+procs+=("$releaser")
+sleep 2
+check "release waits for the reap lock" test -d "$lock"
+rmdir "$lock.reap"
+wait "$releaser"
+check "then removes the lock" test ! -e "$lock"
+
+echo "# waiting is bounded and never ends in an unprotected job"
+fresh_home bounded
+in_runner a "$alive" acquire_lock >/dev/null 2>&1
+gave_up() { ! CI_LOCK_MAX_WAIT_S=2 in_runner b "$alive" acquire_lock >"$tmp/bounded.log" 2>&1; }
+check "acquire fails after the wait limit" gave_up
+check "with a JSON timeout line" has "$tmp/bounded.log" '"action":"timeout","runner":"b"'
+check "and an error annotation" has "$tmp/bounded.log" '^::error::'
+check "the holder keeps the lock" has "$lock/owner" '^runner=a$'
+
+broken() { # log, shell that breaks the lock path
+  fresh_home "$1"
+  mkdir -p "$HOME/actions-runners/locks"
+  eval "$2"
+  ! CI_LOCK_MAX_WAIT_S=20 in_runner b "$alive" acquire_lock >"$tmp/$1.log" 2>&1 &&
+    grep -q '"action":"error"' "$tmp/$1.log" && grep -q '^::error::' "$tmp/$1.log" &&
+    ! grep -q '"action":"wait"' "$tmp/$1.log"
+}
+check "a lock path that is a file fails at once" broken isfile 'touch "$lock"'
+check "a locks dir that is a file fails at once" broken parentfile 'rmdir "${lock%/*}"; touch "${lock%/*}"'
+printf '#!/bin/sh\nexit 1\n' >"$tmp/slow/mv"
+chmod +x "$tmp/slow/mv"
+unrecorded() { PATH="$tmp/slow:$PATH" broken unrecorded ':' && test ! -e "$lock"; }
+check "a lock whose owner can't be recorded is dropped and fails" unrecorded
 
 echo "# the hooks take and release the lock"
 stubs="$tmp/stubs"
@@ -107,13 +189,19 @@ printf '#!/bin/sh\nexit 0\n' >"$stubs/xcrun"
 chmod +x "$stubs/df" "$stubs/xcrun"
 hook() { # hook script, free GB
   PATH="$stubs:$PATH" FAKE_FREE_GB="$2" RUNNER_NAME=a GITHUB_REPOSITORY=o/r GITHUB_WORKSPACE='' \
-    CI_LOCK_POLL_S=1 bash "$src/$1" >>"$tmp/hook.log" 2>&1
+    CI_LOCK_POLL_S=1 CI_LOCK_PID="$alive" bounded bash "$src/$1" >>"$tmp/hook.log" 2>&1
 }
 fresh_home hooks
 check "job-started succeeds" hook job-started.sh 100
 check "job-started holds the lock" has "$lock/owner" '^runner=a$'
 check "job-completed succeeds" hook job-completed.sh 100
 check "job-completed releases the lock" test ! -e "$lock"
+orphan_refused() {
+  ! PATH="$stubs:$PATH" FAKE_FREE_GB=100 RUNNER_NAME=a GITHUB_REPOSITORY=o/r \
+    bash "$src/job-started.sh" >>"$tmp/hook.log" 2>&1
+}
+fresh_home orphan
+check "job-started fails when no worker process is above it" orphan_refused
 # The recorded pid must be the Runner.Worker above the hook: it lives exactly as
 # long as the job. The dummy worker is a bash whose command line carries the name.
 fresh_home worker
@@ -136,6 +224,8 @@ prefs() { PATH="$stubs:$PATH" GITHUB_REPOSITORY="$1" bash -c ". \"$src/lib.sh\";
 if [ -x /usr/bin/python3 ]; then
   prefs Bdaya-Dev/patrol
   check "another repo's job leaves them" test ! -e "$HOME/defaults.calls"
+  prefs someone/oidc
+  check "a lookalike repo's job leaves them" test ! -e "$HOME/defaults.calls"
   prefs Bdaya-Dev/oidc
   check "an oidc job deletes them" test -e "$HOME/defaults.calls"
 fi

@@ -32,9 +32,11 @@ is idle, then run the script, `./svc.sh stop` and `./svc.sh start`.
 The lock is the directory `~/actions-runners/locks/job`; its `owner` file names
 the runner, job and worker pid. Each wait, acquire, takeover and release is one
 JSON line with `"event":"runner_lock"` in the job log. A lock is taken over when
-its worker is gone, when it is older than `CI_LOCK_MAX_AGE_S` (default 2 hours),
-or when the same runner starts a new job.
+its pid is gone or is no longer a `Runner.Worker`, when it is older than
+`CI_LOCK_MAX_AGE_S` (default 2 hours), or when the same runner starts a new job.
 
-A waiting job's time counts against its `timeout-minutes`.
+A waiting job's time counts against its `timeout-minutes`. After
+`CI_LOCK_MAX_WAIT_S` (default 1 hour) it fails instead of running without the
+lock.
 
 Test with `bash tool/ci/test_self_hosted_mac.sh`.
