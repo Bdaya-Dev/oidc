@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Fails unless each named Flutter plugin was installed through CocoaPods.
 
-Usage: check_podfile_lock.py PODFILE_LOCK PLUGIN [PLUGIN ...]
+Usage: check_podfile_lock.py PODFILE_LOCK PLUGINS_DIR PLUGIN [PLUGIN ...]
 
 Reads the Podfile.lock that `pod install` wrote for a Flutter app. A plugin
 counts as installed through CocoaPods when it is listed under PODS and its
-EXTERNAL SOURCES entry is a `:path:` into `.symlinks/plugins/<PLUGIN>/`, the
-podhelper's link to the plugin's own podspec. With Swift Package Manager on,
+EXTERNAL SOURCES entry is a `:path:` that starts with `PLUGINS_DIR/<PLUGIN>/`,
+the podhelper's link to the plugin's own podspec. PLUGINS_DIR is relative to
+the lock file and differs by platform (Flutter's podhelper.rb):
+`.symlinks/plugins` on iOS, `Flutter/ephemeral/.symlinks/plugins` on macOS. With Swift Package Manager on,
 Flutter builds SwiftPM-capable plugins through SwiftPM and they are absent from
 the lock file, so this tells a CocoaPods build from a SwiftPM one.
 
@@ -63,10 +65,13 @@ def parse(text: str) -> tuple[set[str], dict[str, str]]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 2:
-        print("usage: check_podfile_lock.py PODFILE_LOCK PLUGIN [PLUGIN ...]", file=sys.stderr)
+    if len(argv) < 3:
+        print("usage: check_podfile_lock.py PODFILE_LOCK PLUGINS_DIR PLUGIN [PLUGIN ...]", file=sys.stderr)
         return 2
-    lock, plugins = argv[0], argv[1:]
+    lock, plugins_dir, plugins = argv[0], argv[1], argv[2:]
+    if not plugins_dir or plugins_dir.startswith("/") or plugins_dir.endswith("/"):
+        print(f"check_podfile_lock: PLUGINS_DIR must be relative with no trailing slash: {plugins_dir!r}", file=sys.stderr)
+        return 2
     try:
         with open(lock, encoding="utf-8") as f:
             pods, paths = parse(f.read())
@@ -80,7 +85,7 @@ def main(argv: list[str]) -> int:
             problems.append(f"{plugin} is not under PODS (built through SwiftPM, or not at all)")
         elif path is None:
             problems.append(f"{plugin} has no EXTERNAL SOURCES :path: entry")
-        elif not path.startswith(f".symlinks/plugins/{plugin}/"):
+        elif not path.startswith(f"{plugins_dir}/{plugin}/"):
             problems.append(f"{plugin} comes from {path!r}, not its plugin podspec")
     for p in problems:
         print(f"::error::{lock}: {p}")
