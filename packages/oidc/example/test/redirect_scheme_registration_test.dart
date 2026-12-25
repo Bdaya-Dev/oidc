@@ -78,7 +78,7 @@ void main() {
     ).readAsStringSync();
     final activity = RegExp(
       r'<activity\s[^>]*android:name="com\.bdayadev\.oidc\.OidcRedirectActivity"'
-      r'.*?</activity>',
+      '.*?</activity>',
       dotAll: true,
     ).allMatches(manifest).toList();
     expect(activity, hasLength(1));

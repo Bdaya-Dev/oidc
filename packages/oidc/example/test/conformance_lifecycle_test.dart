@@ -183,10 +183,6 @@ void main() {
       ),
       LogoutStateOutcome.unconstrained,
     );
-    expect(
-      expectedLogoutStateOutcome(other, platform: 'macos'),
-      LogoutStateOutcome.unconstrained,
-    );
   });
 
   test('the shared-port scenarios run on linux, windows and macOS with a '

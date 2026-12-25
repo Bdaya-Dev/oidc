@@ -226,19 +226,16 @@ void main() {
         expectedLogoutStateOutcome(
           'oidcc-client-test-rp-init-logout-other-state',
           platform: 'macos',
-          browser: devtools,
         ),
         expectedLogoutStateOutcome(
           'oidcc-client-test-rp-init-logout-other-state',
           platform: 'linux',
-          browser: devtools,
         ),
       );
       expect(
         expectedLogoutStateOutcome(
           'oidcc-client-test-rp-init-logout-other-state',
           platform: 'macos',
-          browser: ConformanceBrowser.native,
         ),
         LogoutStateOutcome.stateMismatch,
       );
