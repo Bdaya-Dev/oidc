@@ -12,7 +12,9 @@ In every workflow and composite action:
   * the Flutter SDK is cached only on macOS: elsewhere the 1.6 to 1.8 GB entry
     restores no faster than the SDK installs;
   * an AVD snapshot is generated only on the main branch, which can save it;
-  * AVD caches are under ~/.android, and the snapshot is checked before a save;
+  * AVD caches are under ~/.android, their key holds a version and the system
+    image revision, and the snapshot is checked before a save;
+  * a save after a continue-on-error bootstrap requires its success;
   * a job copies ci-repositories.init.gradle before it first runs Gradle.
 
 Exit status: 0 nothing flagged, 1 something flagged.
@@ -36,6 +38,7 @@ def check_steps(label: str, steps: list) -> list[str]:
     problems = []
     configured = False
     snapshot_checked = False
+    bootstrap = None
     for index, step in enumerate(steps):
         where = f"{label}, step {step.get('name', index)!r}"
         uses = str(step.get("uses", ""))
@@ -52,9 +55,19 @@ def check_steps(label: str, steps: list) -> list[str]:
                 and "runner.os == 'macOS'" not in condition:
             problems.append(f"{where}: the Flutter SDK is cached only on macOS")
         if uses.startswith("gradle/actions/setup-gradle@") and \
+                options.get("cache-disabled") is not True and \
                 "default_branch" not in str(options.get("cache-read-only", "")):
             problems.append(f"{where}: set cache-read-only off the default branch")
+        if step.get("continue-on-error") and options.get("run-bootstrap"):
+            bootstrap = step.get("id", "")
+        if uses.startswith("actions/cache/save@") and bootstrap is not None \
+                and f"steps.{bootstrap}.outcome == 'success'" not in condition:
+            problems.append(f"{where}: save only when the bootstrap succeeded")
         if uses.startswith("actions/cache/") and "avd" in str(options):
+            key = str(options.get("key", ""))
+            if "cache-primary-key" not in key and not (
+                    re.match(r"avd-v\d+-image\$\{\{", key)):
+                problems.append(f"{where}: the AVD key starts avd-v<n>-image<revision>")
             paths = str(options.get("path", "")).split()
             if not all(path.startswith("~/.android/") for path in paths):
                 problems.append(f"{where}: the emulator keeps AVDs under ~/.android")

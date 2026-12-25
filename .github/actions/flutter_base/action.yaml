@@ -203,14 +203,27 @@ runs:
 
     # see https://github.com/invertase/melos/issues/796
     - uses: bluefireteam/melos-action@main
+      id: bootstrap
       continue-on-error: true
       with:
         run-bootstrap: true
 
     # Only main saves: a pull request's copy is visible to that pull request
-    # alone and pushes entries every ref can use out of the cache.
+    # alone and pushes entries every ref can use out of the cache. Only after a
+    # successful bootstrap: a partial cache would be restored under the exact
+    # key on every later run. Whichever job saves first wins the key, so the
+    # tools tests.yaml activates are activated here before the save
+    # (tool/ci/test_check_workflow_caches.py keeps the list complete).
+    - name: Activate the tools the pub cache should hold
+      if: ${{ runner.environment != 'self-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pub_cache.outputs.cache-hit != 'true' && steps.bootstrap.outcome == 'success' }}
+      shell: bash
+      run: |
+        dart pub global activate coverage
+        dart pub global activate combine_coverage
+        dart pub global activate remove_from_coverage
+        dart pub global activate patrol_cli_plus 5.5.2
     - name: Save pub dependencies
-      if: ${{ runner.environment != 'self-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pub_cache.outputs.cache-hit != 'true' }}
+      if: ${{ runner.environment != 'self-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pub_cache.outputs.cache-hit != 'true' && steps.bootstrap.outcome == 'success' }}
       uses: actions/cache/save@v6
       with:
         path: |

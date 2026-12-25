@@ -2,10 +2,10 @@
 // to every build there, including the ones `flutter` starts. It is not part of
 // any published package.
 //
-// Maven Central answers 429 to the shared runner addresses. Gradle does not
-// move on to another repository after that (tool/ci/
-// test_gradle_ci_repositories.py shows it), so this keeps Central, retries it
-// longer, and leaves as little as possible to fetch.
+// Maven Central answers 429 to the shared runner addresses. Gradle 8.14.5, the
+// app's wrapper version, does not move on to another repository after that
+// (tool/ci/test_gradle_ci_repositories.py shows it; 8.14.0 did), so this keeps
+// Central, retries it longer, and leaves as little as possible to fetch.
 
 import org.gradle.internal.operations.BuildOperationDescriptor
 import org.gradle.internal.operations.BuildOperationListener
@@ -26,6 +26,11 @@ System.setProperty('org.gradle.internal.repository.initial.backoff',
 // The version follows the SDK in the tests' @Config and the Robolectric
 // release; with offline mode on, a mismatch fails naming the jar it wants.
 def androidAll = 'org.robolectric:android-all-instrumented:13-robolectric-9030017-i7'
+// Robolectric's fetcher compares the jar with the repository's .sha512; Gradle
+// does not, so the check is made here. From, under
+// https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/:
+// 13-robolectric-9030017-i7/android-all-instrumented-13-robolectric-9030017-i7.jar.sha512
+def androidAllSha512 = '0ffcb15c867dcfd87e57b6eef601067de84d23db0e818f8ea8a6035745482a144e91eb65a7f532dd9614ce27eba67204b117b7185058c2aac074dcb26e62acc9'
 
 allprojects { project ->
     // A dynamic version makes Gradle ask every repository, Central included,
@@ -42,6 +47,19 @@ allprojects { project ->
             def fetch = project.tasks.register('ciRobolectricJars', Sync) {
                 from jars
                 into directory
+                // Checked on every run, not only when the copy is redone.
+                outputs.upToDateWhen { false }
+                doLast {
+                    directory.get().asFile.eachFile { jar ->
+                        def digest = java.security.MessageDigest.getInstance('SHA-512')
+                        jar.eachByte(1 << 20) { bytes, length -> digest.update(bytes, 0, length) }
+                        def actual = digest.digest().encodeHex().toString()
+                        if (actual != androidAllSha512) {
+                            throw new GradleException(
+                                    "SHA-512 of ${jar.name} is ${actual}, expected ${androidAllSha512}")
+                        }
+                    }
+                }
             }
             project.tasks.withType(Test).configureEach {
                 dependsOn fetch
