@@ -164,6 +164,48 @@ final class StaleSheetTests: XCTestCase {
     XCTAssertEqual(sheetSeen(r, flow: "2"), 1)
   }
 
+  // The accepted cost of matching by order (see the coordinator's
+  // scanStale): when the old flow's sheet never shows, the next flow's own
+  // sheet is taken for the stale one. That flow still runs, but a cancel of it
+  // waits for its own bound.
+  func testWhenTheOldSheetNeverShowsTheNextFlowsSheetIsTakenForIt() {
+    let r = rig()
+    cancelledBeforeSheetThenNext(r)
+    r.clock.advance(2390)  // A's bound ran out; B is running
+    XCTAssertNotNil(r.factory.last("B"))
+    r.probe.presented = [Sheet()]  // B's own sheet
+    r.clock.advance(100)
+    XCTAssertEqual(staleSeen(r, flow: "1"), 1)
+    XCTAssertEqual(sheetSeen(r, flow: "2"), 0)
+    r.coordinator.cancelCurrent()
+    r.clock.advance(1900)
+    XCTAssertEqual(r.factory.last("B")!.cancelCount, 0, "B's cancel waits")
+    r.clock.advance(200)
+    XCTAssertEqual(r.factory.last("B")!.cancelCount, 1, "until B's own bound")
+  }
+
+  // A stale sheet that never leaves holds only the settle of the flow it
+  // appeared during, up to the cap; later flows have it in their baseline.
+  func testStaleSheetThatNeverLeavesDoesNotHoldLaterFlows() {
+    let r = rig()
+    cancelledBeforeSheetThenNext(r)
+    r.clock.advance(2390)
+    r.probe.presented = [Sheet()]  // A's late sheet, while B runs
+    r.clock.advance(100)
+    XCTAssertEqual(staleSeen(r, flow: "1"), 1)
+    r.factory.last("B")!.complete(Rig.redirect)
+    r.clock.advance(2100)
+    XCTAssertNotNil(r.log.index("reply:B:ok:app://cb?code=1"))
+    XCTAssertEqual(r.events.warnings("settleCapReached"), 1)
+    r.request("C")
+    XCTAssertNotNil(r.factory.last("C"), "C starts at once")
+    r.clock.advance(300)
+    r.factory.last("C")!.complete(Rig.redirect)
+    r.clock.advance(100)
+    XCTAssertNotNil(r.log.index("reply:C:ok:app://cb?code=1"))
+    XCTAssertEqual(r.events.warnings("settleCapReached"), 1, "C is not held")
+  }
+
   // Nothing changes for a flow whose sheet was seen before it ended.
   func testFlowThatSawItsSheetLeavesNothingStale() {
     let r = rig()
