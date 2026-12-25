@@ -4,25 +4,54 @@ import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
 
+/// Schedules timers for a loaded [OidcToken] and raises [expiring] and
+/// [expired] events when they fire.
+///
+/// Call [load] each time the current token changes. Only one token is tracked
+/// at a time: loading a new token cancels the timers of the previous one.
 class OidcTokenEventsManager {
+  /// Creates a manager.
+  ///
+  /// [getExpiringNotificationTime] controls how long before expiry the
+  /// [expiring] event is raised.
   OidcTokenEventsManager({
     this.getExpiringNotificationTime,
   });
 
+  /// The logger used by this class, exposed for tests.
   @visibleForTesting
   static final logger = Logger('Oidc.TokenEventsManager');
 
   Timer? _expiringTimer;
   Timer? _expiredTimer;
 
+  /// Returns how long before a token expires the [expiring] event should be
+  /// raised.
+  ///
+  /// When this callback is null, or returns null for a token, no [expiring]
+  /// event is raised for it. The lead time is capped at half of the token's
+  /// total lifetime.
   final Duration? Function(OidcToken token)? getExpiringNotificationTime;
 
   final _expiringController = StreamController<OidcToken>.broadcast();
   final _expiredController = StreamController<OidcToken>.broadcast();
 
+  /// Emits the token when it is about to expire, as set by
+  /// [getExpiringNotificationTime].
+  ///
+  /// This is a broadcast stream.
   Stream<OidcToken> get expiring => _expiringController.stream;
+
+  /// Emits the token when it has expired.
+  ///
+  /// This is a broadcast stream.
   Stream<OidcToken> get expired => _expiredController.stream;
 
+  /// Starts tracking [token], replacing any token loaded earlier.
+  ///
+  /// No timers start when the token's remaining lifetime cannot be determined.
+  /// A token that has already expired raises [expired] right away. Otherwise
+  /// the events fire from timers, never synchronously inside this call.
   void load(OidcToken token) {
     //first, remove any previous timers.
     unload();
@@ -99,6 +128,7 @@ class OidcTokenEventsManager {
     }
   }
 
+  /// Cancels the pending timers without closing the streams.
   void unload() {
     logger.finest('Unloading timers.');
     _expiredTimer?.cancel();
@@ -107,6 +137,8 @@ class OidcTokenEventsManager {
     _expiringTimer = null;
   }
 
+  /// Cancels the pending timers and closes the [expiring] and [expired]
+  /// streams.
   Future<void> dispose() async {
     unload();
     await Future.wait([
