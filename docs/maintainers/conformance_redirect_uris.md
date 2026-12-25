@@ -15,7 +15,7 @@ The second form exists because of how the conformance suite builds `session_stat
 
 ## Why the app still receives it
 
-Everything that claims redirects for the app matches on the scheme alone:
+Each place that routes a redirect to the app matches on the scheme alone:
 
 - iOS: `ASWebAuthenticationSession` is given the scheme as its callback scheme. The app registers no URL scheme in `Info.plist`.
 - macOS: the same session API, and `CFBundleURLSchemes` in `macos/Runner/Info.plist` lists the scheme.
