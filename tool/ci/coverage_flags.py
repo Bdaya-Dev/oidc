@@ -11,8 +11,7 @@ Usage: coverage_flags.py <integration-dir> <unit-lcov> <out-dir>
 
 For each group that ran, every one of its files must exist and hold at least
 one SF: record, and for a group that did not run none may exist; any other
-state exits 1. web is the exception: its coverage is best-effort, so it may run
-without a file, and then no web.info is written. Every SF: path must already be
+state exits 1. Every SF: path must already be
 repository-relative, as tool/ci/relativize_lcov.py leaves it in the job that
 produced it; an absolute one exits 1, since Codecov could not map it to a file.
 Prints a JSON summary.
@@ -32,10 +31,6 @@ PREFIXES = {
     "windows": ["windows-"],
     "web": ["web-"],
 }
-
-
-# Groups that may run and produce no file.
-OPTIONAL = {"web"}
 
 
 def count_records(lines):
@@ -68,9 +63,6 @@ def main(argv):
     for group, prefixes in PREFIXES.items():
         files = sorted(f for p in prefixes for f in glob.glob(os.path.join(idir, p + "*coverage.info")))
         if groups[group] == "true":
-            if group in OPTIONAL and not files:
-                print(f"::notice::coverage: {group} ran and produced no coverage file")
-                continue
             for p in prefixes:
                 if not any(os.path.basename(f).startswith(p) for f in files):
                     errors.append(f"{group} ran, but there is no {p}*coverage.info")

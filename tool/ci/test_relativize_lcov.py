@@ -91,11 +91,9 @@ class RelativizeLcovTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertRefused(path, root)
 
-    def test_a_missing_file_fails_unless_allowed(self):
+    def test_a_missing_file_fails(self):
         r, _ = self.run_([None], LINUX)
         self.assertEqual(r.returncode, 1)
-        r, _ = self.run_([None], LINUX, "--allow-missing")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":
