@@ -170,17 +170,24 @@ bool planNeedsSessionState(String planName) =>
 bool isFrontChannelLogoutPlan(String planName) =>
     planName.contains('front-channel-logout');
 
-/// Whether the RP behind [redirectUri] has an http(s) origin, the only kind
-/// of place a `frontchannel_logout_uri` page can be served from.
+/// Whether package:oidc handles Front-Channel Logout on [platform] (a
+/// `getPlatformName()` value): only on the web.
 ///
 /// OpenID Connect Front-Channel Logout 1.0 section 2: the OP renders the RP's
 /// `frontchannel_logout_uri` in an iframe during logout, so the RP can clear
-/// the session state it keeps in that browser. A native app that receives
-/// redirects on a private-use scheme serves no such page, and keeps its
-/// session in the app, not in the browser that frame would load in. The
-/// authority-bearing form the logout plans use is still a private-use scheme.
-bool canHostFrontChannelLogoutPage(Uri redirectUri) =>
-    redirectUri.isScheme('http') || redirectUri.isScheme('https');
+/// the session it keeps in that browser. On the web, `redirect.html` is that
+/// page and the manager acts on the request. Every other platform's
+/// `listenToFrontChannelLogoutRequests` returns an empty stream
+/// (oidc_android, oidc_darwin, oidc_desktop): a native app keeps its session
+/// in the app, not in the browser, and serves no page the OP could load. The
+/// docs say so too (oidc-usage.md, oidc-session-management.md).
+///
+/// The suite cannot tell either: its front-channel modules end in REVIEW,
+/// because an iframe's `onload` fires even when the page failed to load
+/// (`AbstractOIDCCClientLogoutTest.handleFrontChannelLogoutCallbackHandler`).
+/// On desktop that verdict came back with nothing listening on the
+/// registered URI, so it proves nothing there.
+bool platformSupportsFrontChannelLogout(String platform) => platform == 'Web';
 
 /// Whether [planName] is an OpenID Connect Session Management RP profile
 /// (`oidcc-client-rp-session-management-rp-basic`, plus the not-yet-wired
@@ -670,17 +677,18 @@ Future<void> runOidcConformanceTest(
   );
 
   if (isFrontChannelLogoutPlan(planName) &&
-      !canHostFrontChannelLogoutPage(redirectUri)) {
-    // Not a skipped failure: the OP would load a page this platform has no
-    // way to serve, so there is no client behaviour to observe. The logout
-    // itself runs in the RP-initiated logout plan.
+      !platformSupportsFrontChannelLogout(platform)) {
+    // Not a skipped failure: package:oidc does not implement Front-Channel
+    // Logout on this platform, so there is no client behaviour to observe.
+    // The logout itself runs in the RP-initiated logout plan.
     markTestSkipped(
-      "$planName has the OP load the RP's frontchannel_logout_uri, a page "
-      'the RP serves over http(s), in an iframe during logout (OpenID Connect '
-      'Front-Channel Logout 1.0 section 2). $platform receives redirects on '
-      'the private-use scheme ${redirectUri.scheme}: and serves no page, and '
-      'keeps its session in the app rather than in that browser. The '
-      'RP-initiated logout plan covers the logout itself.',
+      "$planName has the OP load the RP's frontchannel_logout_uri in an "
+      'iframe during logout (OpenID Connect Front-Channel Logout 1.0 section '
+      '2). package:oidc handles that request on the web only; on $platform '
+      'nothing serves the page, and the session lives in the app, not in that '
+      "browser. The suite's REVIEW verdict for these modules cannot tell a "
+      'loaded page from a failed one. The RP-initiated logout plan covers the '
+      'logout itself.',
     );
     return;
   }
