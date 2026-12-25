@@ -2037,9 +2037,13 @@ jobs:
     # was installed from its podspec rather than through SwiftPM.
     #
     # Runner selection, opt-in and the Dependabot and fork guards: see
-    # darwin-coordinator.
+    # darwin-coordinator. Pushes, workflow_dispatch and the merge queue
+    # (merge_group) run it hosted. On the self-hosted Mac a job can wait up
+    # to an hour for the Mac's job lock before it starts, and that wait counts
+    # against timeout-minutes, so the Mac gets the hour plus the hosted run
+    # budget.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && fromJSON('["self-hosted","macOS","ARM64","bdaya-mac"]') || 'macos-26' }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && 105 || 45 }}
     defaults:
       run:
         # Non-login: on the self-hosted Mac a login shell would source the
@@ -2096,8 +2100,10 @@ jobs:
         run: flutter build macos --debug
       - name: "[Verify step] oidc_darwin came from its podspec"
         run: |
-          python3 "$GITHUB_WORKSPACE/tool/ci/check_podfile_lock.py" ios/Podfile.lock oidc_darwin
-          python3 "$GITHUB_WORKSPACE/tool/ci/check_podfile_lock.py" macos/Podfile.lock oidc_darwin
+          # Each platform's podhelper links the plugins from its own dir:
+          # ios/.symlinks/plugins and macos/Flutter/ephemeral/.symlinks/plugins.
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_podfile_lock.py" ios/Podfile.lock .symlinks/plugins oidc_darwin
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_podfile_lock.py" macos/Podfile.lock Flutter/ephemeral/.symlinks/plugins oidc_darwin
 
   ios:
     needs: changes
