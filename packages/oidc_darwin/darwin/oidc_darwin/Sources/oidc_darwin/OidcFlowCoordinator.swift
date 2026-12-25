@@ -203,6 +203,10 @@ final class OidcFlowCoordinator {
   private var watches: [LateSheetWatch] = []
   private var sheetIds: [(ref: WeakRef, id: String)] = []
   private var sheetIdCounter = 0
+  // Sessions whose watch ended, kept until the next setTestConfig or
+  // teardown so a completion that comes after the late sheet is dismissed is
+  // still recorded.
+  private var keptSessions: [SessionHandle] = []
 
   init(
     factory: SessionFactory, probe: PresentationProbe, scheduler: Scheduler,
@@ -234,6 +238,7 @@ final class OidcFlowCoordinator {
     config.measureLateSheet = measureLateSheet ?? initialConfig.measureLateSheet
     config.recancelLateSheet = recancelLateSheet ?? initialConfig.recancelLateSheet
     config.lateSheetWatchMs = lateSheetWatchMs ?? initialConfig.lateSheetWatchMs
+    keptSessions = []
   }
 
   // MARK: public
@@ -287,6 +292,7 @@ final class OidcFlowCoordinator {
     flowTimer = nil
     for w in watches { w.timer?.cancel() }
     watches = []
+    keptSessions = []
     if let q = queued {
       queued = nil
       q.req.reply(.failure(.cancelled))
@@ -525,6 +531,7 @@ final class OidcFlowCoordinator {
   }
 
   private func endWatch(_ w: LateSheetWatch) {
+    keptSessions.append(w.handle)
     w.timer?.cancel()
     watches.removeAll { $0 === w }
   }

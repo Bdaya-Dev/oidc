@@ -295,6 +295,45 @@ void main() {
       expect(s['b_started_after_a_settled'], isFalse);
     });
 
+    test('places the completion relative to the cleanup dismissal', () {
+      final s = lateSheetRunSummary([
+        w('3', 0, 'deferredCancelExpired'),
+        ev('3', 0, 'cancelled'),
+        w('3', 60, 'lateSheetSeen', {'sheet': 's1'}),
+        w('3', 30060, 'lateSheetStillPresent', {'sheet': 's1'}),
+        {
+          'type': 'cleanup',
+          'flowId': '3',
+          'timestampMs': 30100,
+          'before': 3,
+          'after': 0,
+          'ms': 310,
+        },
+        w('3', 30400, 'sessionCompleted', {
+          'flowState': 'retired',
+          'outcome': 'error',
+          'nativeCode': 1,
+        }),
+      ]);
+      expect(s['cleanup_ms'], 30100);
+      expect(s['a_completion_ms'], 30400);
+      expect(s['completion_after_cleanup'], isTrue);
+      expect(s['completion_before_late_sheet'], isFalse);
+      expect(
+        lateSheetTraceText([
+          {
+            'type': 'cleanup',
+            'flowId': '3',
+            'timestampMs': 0,
+            'before': 3,
+            'after': 0,
+            'ms': 310,
+          },
+        ]).single,
+        '+0ms 3:cleanup(before=3 after=0 ms=310)',
+      );
+    });
+
     test('the trace text keeps the order and the measured fields', () {
       final lines = lateSheetTraceText(aThenB);
       expect(lines, hasLength(aThenB.length));

@@ -185,8 +185,12 @@ Map<String, Object?> lateSheetRunSummary(
   final bDone = bFlow == null
       ? null
       : _warnings(trace, 'sessionCompleted', flow: bFlow).firstOrNull;
+  final cleanup = trace
+      .where((e) => e['type'] == 'cleanup' && e['flowId'] == aFlow)
+      .firstOrNull;
   final aDoneMs = rel(aDone);
   final lateMs = rel(late);
+  final cleanupMs = rel(cleanup);
   return {
     'a_flow': aFlow,
     'b_flow': bFlow,
@@ -203,6 +207,10 @@ Map<String, Object?> lateSheetRunSummary(
     'completion_before_late_sheet': aDoneMs == null || lateMs == null
         ? null
         : aDoneMs < lateMs,
+    'completion_after_cleanup': aDoneMs == null || cleanupMs == null
+        ? null
+        : aDoneMs >= cleanupMs,
+    'cleanup_ms': cleanupMs,
     'recancelled': _warnings(trace, 'recancelled', flow: aFlow).isNotEmpty,
     'sheet_result': gone != null
         ? 'gone'
@@ -250,6 +258,9 @@ String _traceDetail(Map<String, Object?> e) {
       'sinceSeenMs',
       'afterMs',
       'waitedMs',
+      'before',
+      'after',
+      'ms',
     ])
       if (e[key] != null) '$key=${e[key]}',
   ];

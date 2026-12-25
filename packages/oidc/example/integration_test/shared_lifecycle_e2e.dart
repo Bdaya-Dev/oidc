@@ -664,6 +664,19 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
             } on Object catch (e) {
               problems.add('$run: A threw $e instead of returning null');
             }
+            // A's login returns as soon as cancelInteraction() is called; the
+            // native cancel lands up to a poll later. Wait for it, so A's
+            // flow is known before anything is decided from the trace.
+            final aCancelBy = DateTime.now().add(const Duration(seconds: 5));
+            while (!trace.any((e) => e['type'] == 'cancelled') &&
+                DateTime.now().isBefore(aCancelBy)) {
+              trace.addAll(await take());
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+            }
+            final aFlow = trace
+                .where((e) => e['type'] == 'opened')
+                .map((e) => e['flowId'])
+                .firstOrNull;
             final bWatch = Stopwatch();
             OidcUser? bUser;
             Object? bError;
@@ -686,18 +699,40 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
             while (true) {
               trace.addAll(await take());
               final forced = trace.any(
-                (e) => e['code'] == 'deferredCancelExpired',
+                (e) =>
+                    e['code'] == 'deferredCancelExpired' &&
+                    e['flowId'] == aFlow,
               );
               final resolved = trace.any(
-                (e) => resolvedCodes.contains(e['code']),
+                (e) =>
+                    resolvedCodes.contains(e['code']) && e['flowId'] == aFlow,
               );
               if (!forced || resolved || DateTime.now().isAfter(deadline)) {
                 break;
               }
               await Future<void>.delayed(const Duration(seconds: 1));
             }
-            final after = await cleanup();
             trace.addAll(await take());
+            final cleanupAt = DateTime.now().millisecondsSinceEpoch;
+            final after = await cleanup();
+            trace.add({
+              'type': 'cleanup',
+              'flowId': aFlow,
+              'timestampMs': cleanupAt,
+              ...after,
+            });
+            // Does A's completion handler fire once its sheet is dismissed?
+            // The coordinator keeps A's session alive until the next run.
+            final completionBy = DateTime.now().add(const Duration(seconds: 5));
+            while (DateTime.now().isBefore(completionBy)) {
+              trace.addAll(await take());
+              if (trace.any(
+                (e) => e['code'] == 'sessionCompleted' && e['flowId'] == aFlow,
+              )) {
+                break;
+              }
+              await Future<void>.delayed(const Duration(milliseconds: 250));
+            }
             await sub.cancel();
             await disposeManager(a);
             if (b != null) await disposeManager(b);
