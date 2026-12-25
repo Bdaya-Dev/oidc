@@ -1,6 +1,9 @@
 # PROOF RUN, not a gate: the ios job of tests.yaml (with the JSONL host
 # sampler of #641), running patrol_cli_plus 5.5.2 patched to filter its
 # simulator log stream. Compared against #641's own ios legs (stock 5.5.2).
+# Second round: heavy leg only, once per host-load lever (matrix.lever).
+# The simulator's apsd writes ~1,800 of its ~2,300 log lines a second
+# (reconnecting to the push courier), which keeps diagnosticd busy.
 name: "exp: ios with a filtered patrol log stream"
 on:
   push:
@@ -97,7 +100,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [heavy, light]
+        shard: [heavy]
+        lever: [baseline, apsd_off, apsd_off_motion]
     defaults:
       run:
         shell: bash
@@ -153,7 +157,7 @@ jobs:
             : "${RUNTIME_KEY:?No available iOS simulator runtime found}"
             # Prefer the plain iPhone 17; else the first (newest) iPhone type listed.
             DEVICE_TYPE="$(echo "$RUNTIME_JSON" | jq -r '[.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | (map(select(.name == "iPhone 17")) + .[0:1]) | first | .identifier')"
-            UDID="$(xcrun simctl create "ci-${RUNNER_NAME}__${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.shard }}" "$DEVICE_TYPE" "$RUNTIME_KEY")"
+            UDID="$(xcrun simctl create "ci-${RUNNER_NAME}__${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.shard }}-${{ matrix.lever }}" "$DEVICE_TYPE" "$RUNTIME_KEY")"
           else
             SIM_JSON="$(xcrun simctl list devices available --json)"
             # first() inside jq, not `| head -n 1`: under pipefail, head
@@ -202,6 +206,31 @@ jobs:
         # immediately, and if it's still booting it waits the remainder.
         run: |
           xcrun simctl bootstatus "${SIMULATOR_UDID:?Simulator UDID was not exported}" -b
+      - name: Apply host-load lever
+        run: |
+          D="$RUNNER_TEMP/simlog"; mkdir -p "$D"
+          U="$SIMULATOR_UDID"
+          rc_bootout=null; rc_print=null; rc_motion=null; motion=null
+          case "${{ matrix.lever }}" in
+            baseline) ;;
+            apsd_off|apsd_off_motion)
+              set +e
+              xcrun simctl spawn "$U" launchctl disable system/com.apple.apsd
+              xcrun simctl spawn "$U" launchctl bootout system/com.apple.apsd; rc_bootout=$?
+              xcrun simctl spawn "$U" launchctl print system/com.apple.apsd > /dev/null 2>&1; rc_print=$?
+              set -e
+              ;;
+            *) echo "::error::unknown lever ${{ matrix.lever }}"; exit 1 ;;
+          esac
+          if [ "${{ matrix.lever }}" = apsd_off_motion ]; then
+            set +e
+            xcrun simctl spawn "$U" defaults write com.apple.Accessibility ReduceMotionEnabled -bool true; rc_motion=$?
+            xcrun simctl spawn "$U" notifyutil -p com.apple.accessibility.reduce.motion.status
+            motion="\"$(xcrun simctl spawn "$U" defaults read com.apple.Accessibility ReduceMotionEnabled 2>&1 | tr -d '\n\"')\""
+            set -e
+          fi
+          printf '{"lever":"%s","apsd_bootout_rc":%s,"apsd_print_rc_after":%s,"motion_write_rc":%s,"motion_read":%s,"t":%s}\n' \
+            "${{ matrix.lever }}" "$rc_bootout" "$rc_print" "$rc_motion" "$motion" "$(date +%s)" | tee "$D/lever.json"
           echo "Simulator is ready."
       - name: Start iOS diagnostics
         # patrol forwards none of the app's Dart print/logging output on iOS,
@@ -357,17 +386,19 @@ jobs:
             ${{ runner.temp }}/simlog/*.log.gz
             ${{ runner.temp }}/simlog/*.jsonl.gz
             ${{ runner.temp }}/simlog/metrics.txt
+            ${{ runner.temp }}/simlog/lever.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
       - name: Upload iOS diagnostics
         if: always() && steps.scrub_3.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: ios-${{ matrix.shard }}-diagnostics
+          name: ios-${{ matrix.shard }}-${{ matrix.lever }}-diagnostics
           path: |
             ${{ runner.temp }}/simlog/*.log.gz
             ${{ runner.temp }}/simlog/*.jsonl.gz
             ${{ runner.temp }}/simlog/metrics.txt
+            ${{ runner.temp }}/simlog/lever.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
           if-no-files-found: warn
@@ -389,7 +420,7 @@ jobs:
       - name: Upload Coverage Report
         uses: actions/upload-artifact@v7
         with:
-          name: ios-${{ matrix.shard }}-integration-coverage
+          name: ios-${{ matrix.shard }}-${{ matrix.lever }}-integration-coverage
           path: packages/oidc/example/coverage/ios-${{ matrix.shard }}-coverage.info
           include-hidden-files: true
           if-no-files-found: error

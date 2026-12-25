@@ -96,16 +96,31 @@ def parse_ps(output):
 _THREAD_ROW = re.compile(r'\s\d+\.\d+\s+([A-Z][A-Za-z+<>]*)\s+\d+[A-Za-z]?\s')
 
 
-def parse_thread_states(output):
-    """Thread count and count per state letter, from `ps -axM`."""
+def parse_thread_states(output, by_program=None):
+    """Thread count and count per state letter, from `ps -axM`.
+
+    With a dict for [by_program], also counts running (R) and uninterruptible
+    (U) threads per program: the command is on a process's first row only,
+    after STIME and UTIME, and its other thread rows follow it.
+    """
     states = {}
     total = 0
+    program = None
     for line in output.splitlines():
         m = _THREAD_ROW.search(line)
         if not m:
             continue
         total += 1
-        states[m.group(1)[0]] = states.get(m.group(1)[0], 0) + 1
+        state = m.group(1)[0]
+        states[state] = states.get(state, 0) + 1
+        if by_program is None:
+            continue
+        rest = line[m.end():].split()
+        if len(rest) > 2:
+            program = key_of(' '.join(rest[2:]).split(' -')[0])
+        if program and state in ('R', 'U'):
+            counts = by_program.setdefault(program, {})
+            counts[state] = counts.get(state, 0) + 1
     return total, states
 
 
@@ -246,8 +261,13 @@ class Sampler:
                 # Share of all CPUs' time since the previous sample.
                 out['cpu_busy_pct'] = round(100 * (d[0] + d[1] + d[3]) / sum(d), 1)
         self.previous_ticks = ticks
+        by_program = {} if self.args.processes else None
         out['threads'], out['thread_states'] = parse_thread_states(
-            self.run(['ps', '-axM']))
+            self.run(['ps', '-axM']), by_program)
+        if by_program:
+            out['ru_threads'] = {
+                k: v for k, v in sorted(by_program.items())
+                if sum(v.values()) >= 2}
         if self.args.processes:
             # The first sample has no baseline; its deltas would be whole
             # lifetimes, so it records none.
