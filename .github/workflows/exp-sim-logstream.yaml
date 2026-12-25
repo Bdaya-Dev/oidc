@@ -46,22 +46,24 @@ jobs:
             if [ "$#" -gt 0 ]; then
               "$@" > "$D/$name.log" 2>&1 &
               sp=$!
-              sleep 150
+              sleep 120
               kill "$sp"; wait "$sp" || true
               lines="$(wc -l < "$D/$name.log" | tr -d ' ')"
             else
-              sleep 150
+              sleep 120
             fi
             end="$(python3 -c 'import time;print(time.time())')"
             printf '{"phase":"%s","start":%s,"end":%s,"lines":%s}\n' "$name" "$start" "$end" "$lines" >> "$D/phases.jsonl"
           }
           sleep 60   # settle after boot
-          phase idle1
-          phase unfiltered1 xcrun simctl spawn "$UDID" log stream --type log --color none
-          phase filtered1 xcrun simctl spawn "$UDID" log stream --type log --color none --predicate "$PRED"
-          phase unfiltered2 xcrun simctl spawn "$UDID" log stream --type log --color none
-          phase filtered2 xcrun simctl spawn "$UDID" log stream --type log --color none --predicate "$PRED"
-          phase idle2
+          # host: what patrol_cli_plus 5.5.2 (oidc CI) runs, the host's whole
+          # unified log. sim: what 5.6.0+ runs. filtered: sim with a predicate.
+          for round in 1 2; do
+            phase "idle$round"
+            phase "host$round" log stream
+            phase "sim$round" xcrun simctl spawn "$UDID" log stream --type log --color none
+            phase "filtered$round" xcrun simctl spawn "$UDID" log stream --type log --color none --predicate "$PRED"
+          done
           kill "$load" "$sampler"; wait "$sampler" || true
           python3 tool/ci/exp_logstream_report.py "$D/samples.jsonl" "$D/phases.jsonl" "$D/report.json" | tee -a "$GITHUB_STEP_SUMMARY"
           head -c 1500 "$D/unfiltered1.log"; echo; head -3 "$D/samples.jsonl"
