@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 
@@ -336,28 +337,69 @@ void main() {
       expect(sends, 6);
     });
 
-    test('gives up with the last error when the budget is spent', () async {
-      final inners = <_FakeInner>[];
+    test('20 s attempts, delays of 1, 2, 4, 8 then 10 s, and no attempt that '
+        'would start after 5 minutes', () {
+      fakeAsync((async) {
+        final starts = <int>[];
+        final ends = <int>[];
+        final inners = <_FakeInner>[];
+        final client = ConformanceHttpClient(
+          retryableTimeout: conformanceAttemptTimeout,
+          retryBudget: conformanceRetryBudget,
+          log: (_) => ends.add(async.elapsed.inSeconds),
+          innerFactory: (_) {
+            starts.add(async.elapsed.inSeconds);
+            final inner = _FakeInner(
+              (_) => Completer<http.StreamedResponse>().future,
+            );
+            inners.add(inner);
+            return inner;
+          },
+        );
+        Object? error;
+        unawaited(
+          client.get(url).then<void>((_) {}, onError: (Object e) => error = e),
+        );
+
+        async.elapse(const Duration(minutes: 10));
+
+        expect(starts, [0, 21, 43, 67, 95, 125, 155, 185, 215, 245, 275]);
+        expect(ends, [for (final start in starts) start + 20]);
+        expect(error, isA<ConformanceHttpTimeoutException>());
+        expect(inners.every((i) => i.sends == 1 && i.closed), isTrue);
+      });
+    });
+
+    test('an event never carries a query, not even in the error', () async {
+      final secret = url.replace(query: 'secret=s');
+      final lines = <String>[];
+      var sends = 0;
       final client = ConformanceHttpClient(
         retryableTimeout: const Duration(milliseconds: 50),
-        retryBudget: const Duration(milliseconds: 250),
-        retryDelay: const Duration(milliseconds: 10),
-        log: (_) {},
-        innerFactory: (_) {
-          final inner = _FakeInner(
-            (_) => Completer<http.StreamedResponse>().future,
+        retryBudget: const Duration(minutes: 1),
+        retryDelay: Duration.zero,
+        log: lines.add,
+        innerFactory: (_) => _FakeInner((request) async {
+          if (++sends == 1) {
+            throw http.ClientException('Connection reset', secret);
+          }
+          if (sends == 2) {
+            return Completer<http.StreamedResponse>().future;
+          }
+          return http.StreamedResponse(
+            const Stream.empty(),
+            200,
+            request: request,
           );
-          inners.add(inner);
-          return inner;
-        },
+        }),
       );
 
-      await expectLater(
-        client.get(url),
-        throwsA(isA<ConformanceHttpTimeoutException>()),
-      );
-      expect(inners.length, inInclusiveRange(2, 5));
-      expect(inners.every((i) => i.sends == 1 && i.closed), isTrue);
+      await client.get(secret);
+
+      expect(lines, hasLength(3));
+      expect(lines.join(), isNot(contains('secret')));
+      expect(_event(lines[0])['error'], contains('Connection reset'));
+      expect(_event(lines[1])['error'], contains(url.path));
     });
 
     test('a request sent once has its own, longer bound', () async {

@@ -21,14 +21,14 @@ Map<String, dynamic> _check(List<String> lines, {int max = 2}) =>
     checkConformanceHttp(extractAttempts([lines.join('\n')]), max);
 
 void main() {
-  test('the budget counts requests that got through on a later attempt', () {
+  test('the budget counts requests with a transport failure', () {
     final within = _check([
       ..._recovered('a'),
       ..._recovered('b'),
       _line('c', 1, 'response'),
     ]);
     expect(within['result'], 'passed');
-    expect(within['recovered_stalls'], 2);
+    expect(within['stalled_requests'], 2);
     expect(within['requests'], 3);
     expect(within['attempts'], 5);
     expect(
@@ -44,9 +44,15 @@ void main() {
     expect(over['result'], 'stall_budget_exceeded');
   });
 
-  test('a request that never got through is not a recovered one', () {
-    final report = _check([_line('a', 1, 'timeout'), _line('a', 2, 'timeout')]);
-    expect(report['recovered_stalls'], 0);
+  test('a request that never got through counts too', () {
+    final report = _check([
+      _line('a', 1, 'timeout'),
+      _line('a', 2, 'connection_error'),
+      _line('b', 1, 'error'),
+    ], max: 0);
+    expect(report['result'], 'stall_budget_exceeded');
+    expect(report['stalled_requests'], 1);
+    expect(stallAnnotations(report).single, contains('never got through in'));
   });
 
   test('a log without the app output does not pass', () {

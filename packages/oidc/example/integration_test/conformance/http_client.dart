@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:clock/clock.dart';
 import 'package:http/http.dart' as http;
 
 import 'observed_client_stub.dart'
@@ -118,14 +119,15 @@ class ConformanceHttpClient extends http.BaseClient {
       return _sendOnce(request, timeout, _Attempt());
     }
     final id = '${DateTime.now().millisecondsSinceEpoch}-${++_requests}';
-    final sinceFirst = Stopwatch()..start();
+    // clock's, so a test can run the schedule on a fake one.
+    final sinceFirst = clock.stopwatch()..start();
     var delay = retryDelay;
     var current = request;
     for (var attempt = 1; ; attempt++) {
       // Copy before sending: sending finalizes the request.
       final next = _copy(current);
       final state = _Attempt();
-      final took = Stopwatch()..start();
+      final took = clock.stopwatch()..start();
       void report(String outcome, [Object? detail]) => _report(
         request: request,
         id: id,
@@ -185,9 +187,10 @@ class ConformanceHttpClient extends http.BaseClient {
     _log('$conformanceEventMarker ${jsonEncode(event)}');
   }
 
-  /// Keeps an event line short enough for a platform log not to cut it.
+  /// The error without any URL's query, which is where a secret would be, and
+  /// short enough for a platform log not to cut the event's line.
   static String _short(Object? error) {
-    final text = '$error';
+    final text = '$error'.replaceAll(RegExp(r'\?[^\s,]*'), '');
     return text.length <= 200 ? text : text.substring(0, 200);
   }
 

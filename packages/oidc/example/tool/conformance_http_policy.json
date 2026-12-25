@@ -1,5 +1,5 @@
 {
   "schema": "oidc.conformance_http_policy/1",
-  "comment": "Read by tool/conformance_http.dart. max_recovered_stalls_per_job: the most conformance manager requests that may fail in transport, then get through on a later attempt, in a job that still passes.",
-  "max_recovered_stalls_per_job": 2
+  "comment": "Read by tool/conformance_http.dart. max_stalled_requests_per_job: the most conformance manager requests that may fail in transport, recovered or not, in a job that still passes.",
+  "max_stalled_requests_per_job": 2
 }

@@ -220,8 +220,8 @@ jobs:
 
       # A manager's GET that stalls is sent again (ConformanceHttpClient), and
       # each attempt is one OIDC_E2E_EVENT line. This annotates every request
-      # that only got through on a later attempt and fails the job past
-      # max_recovered_stalls_per_job (tool/conformance_http_policy.json).
+      # that failed in transport and fails the job past
+      # max_stalled_requests_per_job (tool/conformance_http_policy.json).
       - name: Check conformance HTTP attempts
         if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
         env:

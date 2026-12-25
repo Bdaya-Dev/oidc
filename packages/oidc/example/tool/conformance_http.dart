@@ -1,5 +1,5 @@
 // Reads the conformance managers' HTTP attempts back from a job's logs, makes
-// each recovered stall visible, and fails the job when it had more than its
+// each stalled request visible, and fails the job when it had more than its
 // budget.
 //
 // A manager's GET that fails in transport is sent again for minutes
@@ -42,10 +42,10 @@ int parsePolicy(Object? json) {
   if (json is! Map<String, dynamic> || json['schema'] != policySchema) {
     throw const FormatException('not an $policySchema document');
   }
-  final max = json['max_recovered_stalls_per_job'];
+  final max = json['max_stalled_requests_per_job'];
   if (max is! int || max < 0) {
     throw const FormatException(
-      '"max_recovered_stalls_per_job" must be a whole number, 0 or more',
+      '"max_stalled_requests_per_job" must be a whole number, 0 or more',
     );
   }
   return max;
@@ -89,28 +89,33 @@ List<Map<String, dynamic>> extractAttempts(Iterable<String> logs) {
   return attempts;
 }
 
-/// The JSON report for the [attempts] of one job held to [maxRecovered].
+/// The JSON report for the [attempts] of one job held to [maxStalled].
 Map<String, dynamic> checkConformanceHttp(
   List<Map<String, dynamic>> attempts,
-  int maxRecovered,
+  int maxStalled,
 ) {
   final requests = <Object?, List<Map<String, dynamic>>>{};
   for (final attempt in attempts) {
     requests.putIfAbsent(attempt['request'], () => []).add(attempt);
   }
-  final recovered = [
+  const transportFailures = {'timeout', 'connection_error'};
+  // Recovered or not: a request that never got through can leave a job green
+  // too, when something swallows its error.
+  final stalled = [
     for (final tries in requests.values)
-      if (tries.length > 1 && tries.last['outcome'] == 'response')
+      if (tries.any((t) => transportFailures.contains(t['outcome'])))
         {
           'url': tries.last['url'],
           'attempts': tries.length,
+          'recovered': tries.last['outcome'] == 'response',
           'failed': [
-            for (final t in tries.take(tries.length - 1))
-              {
-                'outcome': t['outcome'],
-                'phase': t['phase'],
-                'elapsed_ms': t['elapsed_ms'],
-              },
+            for (final t in tries)
+              if (transportFailures.contains(t['outcome']))
+                {
+                  'outcome': t['outcome'],
+                  'phase': t['phase'],
+                  'elapsed_ms': t['elapsed_ms'],
+                },
           ],
         },
   ];
@@ -118,28 +123,29 @@ Map<String, dynamic> checkConformanceHttp(
     'schema': reportSchema,
     'result': attempts.isEmpty
         ? 'no_app_output'
-        : recovered.length > maxRecovered
+        : stalled.length > maxStalled
         ? 'stall_budget_exceeded'
         : 'passed',
     'requests': requests.length,
     'attempts': attempts.length,
-    'recovered_stalls': recovered.length,
-    'max_recovered_stalls_per_job': maxRecovered,
-    'recovered': recovered,
+    'stalled_requests': stalled.length,
+    'max_stalled_requests_per_job': maxStalled,
+    'stalled': stalled,
   };
 }
 
 String _stallWarning(Map<String, dynamic> stall, Iterable<String> failed) =>
-    '::warning title=conformance-http-stall::${stall['url']} got through on '
+    '::warning title=conformance-http-stall::${stall['url']} '
+    '${stall['recovered'] == true ? 'got through on' : 'never got through in'} '
     'attempt ${stall['attempts']}; failed: ${failed.join(', ')}';
 
-/// One `::warning` annotation per recovered stall.
+/// One `::warning` annotation per stalled request.
 List<String> stallAnnotations(Map<String, dynamic> report) {
   String failure(Map<dynamic, dynamic> f) =>
       '${f['outcome']} while ${f['phase']} after ${f['elapsed_ms']}ms';
   return [
     for (final stall
-        in (report['recovered'] as List).cast<Map<String, dynamic>>())
+        in (report['stalled'] as List).cast<Map<String, dynamic>>())
       _stallWarning(
         stall,
         (stall['failed'] as List).cast<Map<dynamic, dynamic>>().map(failure),
@@ -218,7 +224,7 @@ void main(List<String> args) {
 
   stallAnnotations(report).forEach(stdout.writeln);
   final line =
-      'conformance HTTP: ${report['recovered_stalls']} recovered stalls '
+      'conformance HTTP: ${report['stalled_requests']} stalled requests '
       '(budget $max per job), ${report['attempts']} attempts for '
       '${report['requests']} requests: ${report['result']}';
   stdout.writeln(line);
@@ -238,7 +244,7 @@ void main(List<String> args) {
       stop(
         1,
         report,
-        '${report['recovered_stalls']} requests stalled and were recovered; '
+        '${report['stalled_requests']} requests failed in transport; '
         'the budget is $max (tool/conformance_http_policy.json).',
       );
   }
