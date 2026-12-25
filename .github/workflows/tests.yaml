@@ -104,7 +104,8 @@ jobs:
   #   e2e:  something beyond docs changed: a path other than *.md and docs/,
   #         or a .dart file whose tokens differ with comments left out
   #         (tool/ci/e2e_changed.sh). The E2E jobs (android, darwin-
-  #         coordinator, ios, macos, linux, web, windows) also need it.
+  #         coordinator, darwin-cocoapods, ios, macos, linux, web, windows)
+  #         also need it.
   # Analyze, format and the unit tests still run on comment-only changes.
   # A new output goes in `outputs:` below and in tool/ci/ci_gate_policy.json,
   # which tells ci-gate which jobs may skip when it is 'false'; ci-gate
@@ -317,7 +318,7 @@ jobs:
           fi
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_check_podfile_lock.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -2021,6 +2022,89 @@ jobs:
           packages/oidc_darwin/darwin/coordinator_tests/tool/sync.sh
           swift test --package-path packages/oidc_darwin/darwin/coordinator_tests
 
+  darwin-cocoapods:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    # Builds the example for the iOS simulator and for macOS with Swift
+    # Package Manager turned off for this app only, so every plugin, oidc_darwin
+    # included, comes from its podspec. Every other Apple job builds with
+    # SwiftPM on, where oidc_darwin's Package.swift is used and its podspec is
+    # never read, so a broken podspec would otherwise ship unnoticed. The
+    # switch is the app's pubspec (`flutter: config:
+    # enable-swift-package-manager: false`), not `flutter config`, which would
+    # change the setting for every later job on the self-hosted Mac.
+    # check_podfile_lock.py then reads each Podfile.lock to prove oidc_darwin
+    # was installed from its podspec rather than through SwiftPM.
+    #
+    # Runner selection, opt-in and the Dependabot and fork guards: see
+    # darwin-coordinator. Pushes, workflow_dispatch and the merge queue
+    # (merge_group) run it hosted. On the self-hosted Mac a job can wait up
+    # to an hour for the Mac's job lock before it starts, and that wait counts
+    # against timeout-minutes, so the Mac gets the hour plus the hosted run
+    # budget.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && fromJSON('["self-hosted","macOS","ARM64","bdaya-mac"]') || 'macos-26' }}
+    timeout-minutes: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && 105 || 45 }}
+    defaults:
+      run:
+        # Non-login: on the self-hosted Mac a login shell would source the
+        # owner's profile.
+        shell: bash --noprofile --norc -eo pipefail {0}
+        working-directory: packages/oidc/example
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+      - name: Select Xcode 26.6
+        # Hosted image only; the self-hosted Mac uses its default Xcode and
+        # has no passwordless sudo.
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" != "self-hosted" ] && [ -d /Applications/Xcode_26.6.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.6.app
+          fi
+          xcodebuild -version
+      - name: Check CocoaPods
+        run: |
+          if ! command -v pod > /dev/null; then
+            for dir in "$(ruby -e 'print Gem.bindir')" "$(ruby -e 'print File.join(Gem.user_dir, "bin")')"; do
+              if [ -x "$dir/pod" ]; then
+                echo "$dir" >> "$GITHUB_PATH"
+                export PATH="$dir:$PATH"
+                break
+              fi
+            done
+          fi
+          if ! command -v pod > /dev/null; then
+            echo "::error::CocoaPods (pod) is not on PATH or in Ruby's gem bin dirs."
+            exit 1
+          fi
+          echo "pod $(pod --version)"
+      - name: Set up Environment
+        uses: ./.github/actions/integration_test_base
+      - name: Turn Swift Package Manager off for this app only
+        run: |
+          python3 - pubspec.yaml <<'PY'
+          import sys
+          path = sys.argv[1]
+          lines = open(path, encoding="utf-8").read().split("\n")
+          idx = [i for i, l in enumerate(lines) if l == "flutter:"]
+          if len(idx) != 1:
+              sys.exit(f"expected one top-level 'flutter:' key in {path}, found {len(idx)}")
+          if any(l.strip().startswith("config:") for l in lines):
+              sys.exit(f"{path} already has a config section; merge by hand")
+          lines[idx[0] + 1:idx[0] + 1] = ["  config:", "    enable-swift-package-manager: false"]
+          open(path, "w", encoding="utf-8").write("\n".join(lines))
+          PY
+          git diff -- pubspec.yaml
+      - name: Build for the iOS simulator (CocoaPods only)
+        run: flutter build ios --simulator --debug
+      - name: Build for macOS (CocoaPods only)
+        run: flutter build macos --debug
+      - name: "[Verify step] oidc_darwin came from its podspec"
+        run: |
+          # Each platform's podhelper links the plugins from its own dir:
+          # ios/.symlinks/plugins and macos/Flutter/ephemeral/.symlinks/plugins.
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_podfile_lock.py" ios/Podfile.lock .symlinks/plugins oidc_darwin
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_podfile_lock.py" macos/Podfile.lock Flutter/ephemeral/.symlinks/plugins oidc_darwin
+
   ios:
     needs: changes
     if: ${{ needs.changes.outputs.e2e == 'true' }}
@@ -3085,6 +3169,7 @@ jobs:
         unit_tests_coverage,
         android,
         darwin-coordinator,
+        darwin-cocoapods,
         ios,
         web,
         macos,
