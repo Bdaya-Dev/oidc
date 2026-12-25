@@ -1,0 +1,396 @@
+# PROOF RUN, not a gate: the ios job of tests.yaml (with the JSONL host
+# sampler of #641), running patrol_cli_plus 5.5.2 patched to filter its
+# simulator log stream. Compared against #641's own ios legs (stock 5.5.2).
+name: "exp: ios with a filtered patrol log stream"
+on:
+  push:
+    branches: [exp/ios-patrol-log-predicate]
+permissions:
+  contents: read
+jobs:
+  ios:
+    # Gating iOS environment: macos-26 image, Xcode 26.6 (selected explicitly
+    # in the step below), iOS 26 simulator. Previously pinned to macos-15
+    # (Xcode 16.4) because XCUITest's app relaunch between patrolTests failed
+    # on Xcode 26 ("Failed to terminate com.bdayadev:..." -> xcodebuild exit
+    # 65) even though every Dart test passed. That is now fixed in our patrol
+    # fork and shipped to pub.dev:
+    #   - patrol_plus >= 5.6.1 suppresses the benign XCUITest app
+    #     relaunch/terminate framework failures (Bdaya-Dev/patrol#15) so they
+    #     no longer fail the run; a genuine Dart-test failure is unaffected.
+    #   - patrol_cli_plus >= 5.4.1 defaults xcodebuild's -destination-timeout
+    #     to 30s (was a hardcoded 1s), fixing the exit-70 device-resolution
+    #     race on the slow macos-26 simulator.
+    # Validated green across multiple full-suite runs with the flake firing
+    # and being suppressed each time; the macos-15 pin is lifted. Xcode 26.6
+    # (not the image default 26.5) is selected because the XCUITest relaunch
+    # flake is markedly rarer on 26.6.
+    #
+    # Sharded, but only 2 ways, not 4 -- the 13 conformance plans used to run
+    # sequentially in one job (~1326s of the ~29min job on run 37346215172 --
+    # Hybrid RP alone is ~262s). CONFORMANCE_SHARD (read by
+    # patrol_test/app_test.dart) splits them into 2 parallel matrix legs,
+    # "heavy" (Hybrid RP + Implicit RP, the two slowest plans, ~445s by the
+    # same run's per-plan timing) and "light" (Basic RP + everything else,
+    # ~364s), chosen to land close to half the total each.
+    #
+    # 2 ways, not 4: GitHub caps *concurrent macOS jobs* at 5 on Free/Pro/Team
+    # (shared across standard AND larger runners -- see
+    # https://docs.github.com/en/actions/reference/limits, "Usage limits"),
+    # separately from and far below the general concurrent-job limit (20-60).
+    # This job, `macos` and `darwin-coordinator` are the macOS-pool
+    # consumers in this workflow. A first attempt sharded both 4 ways each
+    # (8 concurrent macOS-pool requests against a cap of 5): run 37398194429
+    # measured iOS shards starting at 01:15:08/01:18:23/01:29:43/01:39:46 and
+    # finishing at 01:57:49 -- 42 minutes end-to-end, WORSE than the ~29min
+    # unsharded baseline, because 3 of the 4 shards queued behind the cap
+    # instead of running in parallel. At 2 shards here + macos' now-single job
+    # (see that job's comment -- it reverted to unsharded) + darwin-coordinator,
+    # this workflow's own macOS-pool demand is 4, under 5.
+    #
+    # `needs: [... ios ...]` on upload-coverage already waits for every
+    # matrix leg and skips if any fails/cancels -- no separate aggregator job
+    # is needed for that. Branch protection requires `ci-gate` (the last job
+    # in this file), never a job's own check, so the per-shard context names
+    # ("ios (heavy)" / "ios (light)") can change without touching it.
+    #
+    # The simulator boot is kicked off in the background (`simctl boot &`,
+    # detached with `disown`) right AFTER "Set up Environment", so it overlaps
+    # only "Run flutter precache" and the Patrol CLI activation. It used to
+    # start before setup, and booting alongside the Flutter install made that
+    # install 3-4x slower (see the note on the boot step). `simctl
+    # bootstatus -b` right before the tests step is the
+    # actual gate: it boots the device if the background kick-off hasn't
+    # finished yet, and either way blocks until CoreSimulatorService reports
+    # the device as *actually* registered -- see the note on that step for
+    # why a bare `boot` is not enough on its own.
+    #
+    # #469: on this runner (macos-26: GitHub's standard arm64 runner, 3 vCPU /
+    # 7 GB RAM) the simulator's browser intermittently takes 30-150s to start,
+    # or never does: WebKit process launches stall while the host swaps. None
+    # of the following made the stalls go away, measured over 2+ iOS runs each:
+    #   * Spotlight indexing off, other simulators shut down, smallest iPhone;
+    #   * sharding (#492);
+    #   * macos-26-intel (4 vCPU / 14 GB): setup and tests ran 2-3x slower and
+    #     both shards hit the 60-minute timeout.
+    # So the harness reruns a module once, on a fresh instance, and only when
+    # the suite still reports that instance WAITING and its log shows no
+    # authorization request ever arriving (refused requests count as
+    # arrived). The gate is shouldRerunModuleOnFreshInstance in
+    # integration_test/conformance/api.dart. It applies on every platform;
+    # only this simulator's stalls have been seen to meet it. The
+    # CONFORMANCE_FORCE_STALL_MODULE dart-define (workflow_dispatch input
+    # ios_force_stall_module, empty by default) forces one such stall to
+    # prove the path end to end.
+    #
+    # Hosted unless the PR opts in to the self-hosted Mac (see
+    # darwin-coordinator). With one runner instance the two shards run one
+    # after the other there.
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      # workflow_dispatch input; push/PR runs never pay for heavy diagnostics.
+      # See "Start iOS diagnostics".
+      IOS_HEAVY_DIAGNOSTICS: ${{ false }}
+      # Test-only; empty (off) unless set by hand on a workflow_dispatch run.
+      IOS_FORCE_STALL_MODULE: ${{ '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [heavy, light]
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/oidc/example
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+      - name: Select Xcode 26.6
+        # The macos-26 image ships several Xcode versions side by side; its
+        # default is 26.5. The patrol#15 XCUITest terminate flake is markedly
+        # less frequent on 26.6, so select it explicitly when present.
+        # Hosted image only: the self-hosted Mac keeps its default Xcode.
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            echo "Self-hosted runner: using its default Xcode."
+          elif [ -d /Applications/Xcode_26.6.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.6.app
+          else
+            echo "::warning::Xcode 26.6 not found; available Xcodes:"
+            ls -d /Applications/Xcode_*.app || true
+          fi
+          xcodebuild -version
+      - name: Set up Environment
+        uses: ./.github/actions/integration_test_base
+        # with:
+        #   channel: master
+        #   flutter-version: "ca758ac49b0e93798ce3fbe49e2c8ce290d5e136"
+      - name: Start Simulator (boot in background)
+        # Kicks off the boot and returns immediately, so the next steps
+        # (flutter precache, Patrol CLI activation) run while the simulator
+        # boots, instead of waiting on it first.
+        #
+        # It deliberately starts AFTER "Set up Environment", not before.
+        # Booting alongside the Flutter install made that install 3-4x slower
+        # on the 3-vCPU runner: setup script 65s with a synchronous boot vs
+        # 178-273s concurrently, and cache-pub's hashFiles 0.5s vs 27-125s.
+        # That net-lost 80-240s per leg (main 6ada33a jobs 112244868347/381 vs
+        # c171634 job 112065979344). The steps it overlaps now are cheap.
+        # `nohup ... & disown`
+        # detaches the boot from this step's shell so it keeps running after
+        # the step exits -- the job's later "Wait for Simulator" step is the
+        # actual synchronization point (see that step for why it uses
+        # `bootstatus -b`, not a `simctl list | grep Booted` poll).
+        #
+        # On the self-hosted Mac the job never touches the owner's own
+        # simulators: it creates a throwaway iPhone on the newest installed
+        # iOS runtime, named ci-<runner name>__..., which the runner's
+        # job-completed hook deletes.
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            RUNTIME_JSON="$(xcrun simctl list runtimes available --json | jq -c '[.runtimes[] | select(.platform == "iOS" and .isAvailable)] | sort_by(.version | split(".") | map(tonumber)) | last')"
+            RUNTIME_KEY="$(echo "$RUNTIME_JSON" | jq -r '.identifier // empty')"
+            : "${RUNTIME_KEY:?No available iOS simulator runtime found}"
+            # Prefer the plain iPhone 17; else the first (newest) iPhone type listed.
+            DEVICE_TYPE="$(echo "$RUNTIME_JSON" | jq -r '[.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | (map(select(.name == "iPhone 17")) + .[0:1]) | first | .identifier')"
+            UDID="$(xcrun simctl create "ci-${RUNNER_NAME}__${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.shard }}" "$DEVICE_TYPE" "$RUNTIME_KEY")"
+          else
+            SIM_JSON="$(xcrun simctl list devices available --json)"
+            # first() inside jq, not `| head -n 1`: under pipefail, head
+            # closing the pipe early makes jq exit 141 once the list is long.
+            RUNTIME_KEY="$(echo "$SIM_JSON" | jq -r 'first(.devices | to_entries[] | select(.key|test("SimRuntime.iOS")) | select([.value[]|select(.name|startswith("iPhone"))]|length>0) | .key) // empty')"
+            UDID="$(echo "$SIM_JSON" | jq -r --arg rt "$RUNTIME_KEY" 'first(.devices[$rt][]? | select(.name|startswith("iPhone")) | .udid) // empty')"
+          fi
+          OS_VER="$(echo "$RUNTIME_KEY" | sed -E 's/.*SimRuntime\.iOS-([0-9]+)-([0-9]+).*/\1.\2/')"
+          : "${UDID:?No available iPhone simulator found}"
+          : "${OS_VER:?Could not parse simulator OS version}"
+          echo "Booting UDID=$UDID on iOS $OS_VER (runtime $RUNTIME_KEY) in the background"
+          nohup xcrun simctl boot "$UDID" > "$RUNNER_TEMP/simctl-boot.log" 2>&1 &
+          disown
+          echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
+          echo "SIMULATOR_OS=$OS_VER" >> "$GITHUB_ENV"
+      - name: Run flutter precache
+        run: flutter precache -v
+      - name: Activate Patrol CLI (patrol_cli_plus)
+        # patrol_cli_plus >= 5.4.1 defaults xcodebuild -destination-timeout to 30s,
+        # fixing the exit-70 device-resolution race on the slow macos-26 simulator.
+        # PROOF RUN: patrol_cli_plus 5.5.2 with one change, the simulator's
+        # log filtered to PATROL_LOG / VM service lines instead of the host's
+        # whole unified log (Bdaya-Dev/patrol exp/cli-5.5.2-log-predicate).
+        run: dart pub global activate --source git https://github.com/Bdaya-Dev/patrol.git --git-path packages/patrol_cli_plus --git-ref f86d1ee573dc02353eebe932a0b03246f618706e
+      - name: Wait for Simulator to be Ready
+        # `xcrun simctl boot` (kicked off above, in the background) only
+        # *initiates* the boot and returns almost immediately; `simctl list
+        # devices` can report "Booted" before CoreSimulatorService has
+        # actually finished registering the device with Xcode's destination
+        # resolver. patrol_cli_plus's `test-without-building` invocation
+        # targets the simulator by exact UDID (`-destination id=<udid>`,
+        # unambiguous, no `--ios`/OS-string matching involved for simulators
+        # as of patrol_cli_plus 5.2.0) but pairs it with a hardcoded
+        # `-destination-timeout 1` (one second) on older releases. On PR
+        # #344's first macos-26 canary run (job 85040957868), a
+        # boot-then-poll-for-"Booted" pattern lost that race: xcodebuild
+        # reported "Unable to find a device matching the provided destination
+        # specifier" for the exact same booted UDID (exit 70, before any test
+        # ran) -- a CoreSimulatorService registration race, not a
+        # destination-string mismatch. `simctl bootstatus <udid> -b` is
+        # Apple's CI-safe boot primitive: it boots the device if it isn't
+        # already booting/booted, and blocks until CoreSimulatorService
+        # reports it has *actually* finished booting, closing this race at
+        # the source. Calling it here (after the background kick-off above)
+        # is idempotent: if the device is already booted it returns
+        # immediately, and if it's still booting it waits the remainder.
+        run: |
+          xcrun simctl bootstatus "${SIMULATOR_UDID:?Simulator UDID was not exported}" -b
+          echo "Simulator is ready."
+      - name: Start iOS diagnostics
+        # patrol forwards none of the app's Dart print/logging output on iOS,
+        # even with --verbose (the other jobs all show it), so a conformance
+        # module that fails here had only its failure line to go on (#469).
+        #
+        # Cheap by default, because the host is the thing under suspicion:
+        # tool/ci/host_sampler.py writes one JSON line every 3s
+        # (host-load.jsonl: load, runnable threads, total %CPU, CPU seconds
+        # per program since the last sample, memory) and nothing else runs
+        # while the tests do. The app's "flutter: " lines and runningboardd's
+        # WebKit launch lines are read back from the simulator's persisted
+        # unified log AFTER the tests ("Collect iOS diagnostics"), which adds
+        # no load during them. The debug-level live stream this replaces cost
+        # "log" plus diagnosticd 40-60% CPU on a host already at load 200-500
+        # (run 37430662455).
+        #
+        # IOS_HEAVY_DIAGNOSTICS (workflow_dispatch input) brings back live
+        # streams of the app, SafariViewService and SpringBoard/backboardd/
+        # runningboardd, plus a continuous screen recording. That recording
+        # ruled out a dialog: during a 45s stall it showed the browser sheet
+        # with a blank page and no alert.
+        run: |
+          D="$RUNNER_TEMP/simlog"
+          mkdir -p "$D"
+          : > "$D/pids"
+          touch "$D/tests-start"
+          # On the self-hosted Mac the machine is the owner's laptop, so the
+          # sampler records machine-wide load and memory only, never its
+          # process list (names, paths, personal apps): --no-processes.
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then SAMPLE_PROCESSES=0; else SAMPLE_PROCESSES=1; fi
+          if [ "$SAMPLE_PROCESSES" = 1 ]; then SAMPLER_FLAGS=""; else SAMPLER_FLAGS="--no-processes"; fi
+          # SAMPLER_FLAGS is empty or one word, so it is left unquoted.
+          nohup python3 "$GITHUB_WORKSPACE/tool/ci/host_sampler.py" \
+            --out "$D/host-load.jsonl" --interval 3 $SAMPLER_FLAGS \
+            > "$D/host-sampler.log" 2>&1 &
+          echo $! >> "$D/pids"
+          if [ "$IOS_HEAVY_DIAGNOSTICS" = "true" ]; then
+            nohup xcrun simctl spawn "$SIMULATOR_UDID" log stream --style compact --level info \
+              --predicate 'process == "Runner" OR process == "SafariViewService" OR subsystem BEGINSWITH "com.apple.AuthenticationServices"' \
+              > "$D/simulator.log" 2>&1 &
+            echo $! >> "$D/pids"
+            nohup xcrun simctl spawn "$SIMULATOR_UDID" log stream --style compact --level info \
+              --predicate 'process == "SpringBoard" OR process == "backboardd" OR process == "runningboardd"' \
+              > "$D/system.log" 2>&1 &
+            echo $! >> "$D/pids"
+            # recordVideo needs SIGINT to finalise the mp4, so its pid is kept
+            # apart from the plain kill list.
+            nohup xcrun simctl io "$SIMULATOR_UDID" recordVideo --codec=h264 --force \
+              "$D/screen.mp4" > "$D/recordVideo.log" 2>&1 &
+            echo $! > "$D/video.pid"
+          fi
+      - name: Integration Tests (Patrol)
+        run: |
+          # PUB_CACHE: the self-hosted runner keeps its own pub cache.
+          export PATH="$PATH:${PUB_CACHE:-$HOME/.pub-cache}/bin"
+          # Maps this job's shard label to the CONFORMANCE_SHARD tag set
+          # patrol_test/app_test.dart understands (a comma-separated set of
+          # its _knownShards tags) -- see the job comment above for the
+          # 2-way, time-balanced split and why it's 2 shards, not 4.
+          case "${{ matrix.shard }}" in
+            heavy) CONFORMANCE_SHARD_VALUE="hybrid,implicit" ;;
+            light) CONFORMANCE_SHARD_VALUE="basic,rest" ;;
+            *)
+              echo "::error::unknown matrix.shard '${{ matrix.shard }}' - expected heavy or light"
+              exit 1
+              ;;
+          esac
+          # Runs every patrol_test/*_test.dart (conformance + e2e + offline) on
+          # the iOS simulator and collects Dart coverage via the VM service.
+          # CONFORMANCE_SHARD (read by patrol_test/app_test.dart) restricts
+          # which of the 13 conformance plans this matrix leg registers; the 3
+          # offline-mode tests in patrol_test/offline_mode_test.dart are not
+          # sharded and run in every leg (they're fast and run no network
+          # conformance flow).
+          # tool/run_tallied.sh tees the output to patrol-ios.log and fails the
+          # step unless patrol printed a complete, reconciling summary with at
+          # least 4 tests (app_test + 3 offline), even if patrol exits 0 after
+          # being killed.
+          bash tool/run_tallied.sh patrol 4 patrol-ios.log -- \
+            patrol_plus test \
+              --coverage \
+              --coverage-ignore="**/*.g.dart" \
+              --coverage-workspace \
+              -d "${SIMULATOR_UDID:?Simulator UDID was not exported}" \
+              --ios "${SIMULATOR_OS:?Simulator OS was not exported}" \
+              --verbose \
+              --dart-define=CI=true \
+              --dart-define=CONFORMANCE_SHARD="$CONFORMANCE_SHARD_VALUE" \
+              --dart-define=CONFORMANCE_FORCE_STALL_MODULE="${IOS_FORCE_STALL_MODULE:-}" \
+              --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN}
+          cp coverage/patrol_lcov.info "coverage/ios-${{ matrix.shard }}-coverage.info"
+        working-directory: packages/oidc/example
+        env:
+          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+      - name: Collect iOS diagnostics
+        if: always()
+        run: |
+          D="$RUNNER_TEMP/simlog"
+          if [ "${{ job.status }}" != "success" ]; then
+            xcrun simctl io "$SIMULATOR_UDID" screenshot "$D/final.png" || true
+          fi
+          # `|| true` throughout: this shell runs with -e and pipefail, and
+          # video.pid only exists with heavy diagnostics on.
+          vpid="$(cat "$D/video.pid" 2>/dev/null || true)"
+          if [ -n "$vpid" ]; then
+            kill -INT "$vpid" 2>/dev/null || true
+            for _ in $(seq 1 60); do kill -0 "$vpid" 2>/dev/null || break; sleep 1; done
+          fi
+          if [ -f "$D/pids" ]; then
+            while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$D/pids"
+          fi
+          # Read the evidence back from the simulator's persisted unified log
+          # now that the tests are done. Both kinds of line are logged at
+          # default level, which the log store persists.
+          xcrun simctl spawn "$SIMULATOR_UDID" log show --style compact --last 2h \
+            --predicate 'process == "Runner" AND eventMessage CONTAINS "flutter: "' \
+            > "$D/runner.log" 2>&1 || true
+          xcrun simctl spawn "$SIMULATOR_UDID" log show --style compact --last 2h \
+            --predicate 'process == "runningboardd" AND eventMessage CONTAINS "com.apple.WebKit.WebContent"' \
+            > "$D/launches.log" 2>&1 || true
+          echo "Crash reports written during the tests:"
+          # On the self-hosted Mac only the example app's own reports are
+          # listed; the owner's other apps' crash reports stay private.
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            CRASH_NAME_FILTER='^(Runner|RunnerUITests|RunnerUITests-Runner|example)$'
+          else
+            CRASH_NAME_FILTER='.'
+          fi
+          find "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports \
+            -newer "$D/tests-start" -type f 2>/dev/null \
+            | sed 's#.*/##' | sed -E 's/[-_][0-9].*//' | grep -E "$CRASH_NAME_FILTER" \
+            | sort | uniq -c | sort -rn | head -20 || true
+          python3 "$GITHUB_WORKSPACE/.github/scripts/ios_ci_metrics.py" \
+            --runner-log "$D/runner.log" --launch-log "$D/launches.log" \
+            --host-load "$D/host-load.jsonl" | tee "$D/metrics.txt" || true
+          # Conformance lines only, so the job log answers the common question
+          # without downloading the artifact.
+          grep -E 'flutter: .*(\[e2e\]|Suite verdict|Login flow threw)' \
+            "$D/runner.log" | cut -c1-400 || true
+          gzip -9 "$D"/*.log "$D"/*.jsonl || true
+      # Per-shard name: this job is sharded 2 ways (see the job comment
+      # above), and actions/upload-artifact requires unique artifact names
+      # within one workflow run.
+      - name: "[Security] Scrub secrets before: Upload iOS diagnostics"
+        id: scrub_3
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            ${{ runner.temp }}/simlog/*.log.gz
+            ${{ runner.temp }}/simlog/*.jsonl.gz
+            ${{ runner.temp }}/simlog/metrics.txt
+            ${{ runner.temp }}/simlog/final.png
+            ${{ runner.temp }}/simlog/screen.mp4
+      - name: Upload iOS diagnostics
+        if: always() && steps.scrub_3.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-${{ matrix.shard }}-diagnostics
+          path: |
+            ${{ runner.temp }}/simlog/*.log.gz
+            ${{ runner.temp }}/simlog/*.jsonl.gz
+            ${{ runner.temp }}/simlog/metrics.txt
+            ${{ runner.temp }}/simlog/final.png
+            ${{ runner.temp }}/simlog/screen.mp4
+          if-no-files-found: warn
+      # Diagnostics only: this used to run unconditionally on every job, ahead
+      # of the tests, costing ~148s (run 37346215172) for information that is
+      # only ever useful once something has already gone wrong. Moved after
+      # the test step and gated on failure so the normal path doesn't pay for
+      # it, now 2x per shard instead of once.
+      - name: Run flutter doctor
+        if: failure()
+        run: flutter doctor -v
+      - name: "[Security] Scrub secrets before: Upload Coverage Report"
+        id: scrub_4
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/coverage/ios-${{ matrix.shard }}-coverage.info
+      - name: Upload Coverage Report
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-${{ matrix.shard }}-integration-coverage
+          path: packages/oidc/example/coverage/ios-${{ matrix.shard }}-coverage.info
+          include-hidden-files: true
+          if-no-files-found: error
+
