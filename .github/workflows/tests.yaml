@@ -1558,7 +1558,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Prepare Android integration script
         run: |
           cat <<'EOF' > android_emulator_ci.sh
@@ -1719,15 +1719,8 @@ jobs:
           # before patrol builds the app (the emulator action's installs are
           # done by now).
           find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-before-patrol.txt"
-          # --no-uninstall: before and after the tests patrol_cli_plus 5.5.2
-          # would uninstall through adb_plus 5.1.0, which first loops on `adb
-          # shell service list` with no time limit, so one unresponsive binder
-          # service hangs the step until its timeout. Every leg boots its own
-          # emulator, and the orchestrator's clearPackageData resets the app
-          # between tests. Remove with the Patrol release that bounds the call.
           set +e
           patrol_plus test \
-            --no-uninstall \
             --coverage \
             --coverage-ignore="**/*.g.dart" \
             --coverage-workspace \
@@ -2189,7 +2182,7 @@ jobs:
       - name: Activate Patrol CLI (patrol_cli_plus)
         # patrol_cli_plus >= 5.4.1 defaults xcodebuild -destination-timeout to 30s,
         # fixing the exit-70 device-resolution race on the slow macos-26 simulator.
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Wait for Simulator to be Ready
         # `xcrun simctl boot` (kicked off above, in the background) only
         # *initiates* the boot and returns almost immediately; `simctl list
@@ -2476,7 +2469,7 @@ jobs:
         # supplied certificate in its own Dart-side readiness probe
         # (Bdaya-Dev/patrol#44). All three are needed to serve the RP at the
         # conformant origin the step below builds; 5.4.1 has none of them.
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       # ubuntu-latest is 24.04, which restricts unprivileged user namespaces via
       # AppArmor; re-allow them so Playwright's Chromium sandbox can initialize.
       # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
@@ -2763,7 +2756,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Integration Tests (Patrol)
         working-directory: packages/oidc/example
         env:
@@ -2850,7 +2843,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Integration Tests (Patrol)
         working-directory: packages/oidc/example
         run: |
