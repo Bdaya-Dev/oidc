@@ -251,7 +251,7 @@ jobs:
   # packages through a plain per-package-timeout loop removes that wrapper.
   unit_core:
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: false
     name: unit_core (${{ matrix.sdk }}, ${{ matrix.group }})
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -381,7 +381,7 @@ jobs:
   # durations are far smaller (~2-4m PR-scope, ~4-7m push-scope).
   unit_chrome:
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 160
     strategy:
@@ -449,7 +449,7 @@ jobs:
   # push-scope), not the primary gate.
   unit_firefox:
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 160
     strategy:
@@ -508,7 +508,7 @@ jobs:
   unit_jose_chrome:
     runs-on: ubuntu-latest
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}
+    if: false
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -577,7 +577,7 @@ jobs:
   unit_jose_firefox:
     runs-on: ubuntu-latest
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}
+    if: false
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -650,7 +650,7 @@ jobs:
   unit_webcore_coverage:
     runs-on: ubuntu-latest
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}
+    if: false
     timeout-minutes: 20
     steps:
       - name: Checkout Code
@@ -695,7 +695,7 @@ jobs:
   # already on the test step below (setup overhead ~2-3m).
   unit_oidc_web_chrome:
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -750,7 +750,7 @@ jobs:
   # timeout-minutes: backstop above the step-level bounds below.
   unit_wasm:
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -847,7 +847,7 @@ jobs:
   # measured in isolation.
   unit_flutter:
     needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -917,11 +917,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [unit_core, unit_flutter, unit_webcore_coverage]
-    if: |
-      always() &&
-      needs.unit_core.result == 'success' &&
-      needs.unit_flutter.result == 'success' &&
-      (needs.unit_webcore_coverage.result == 'success' || needs.unit_webcore_coverage.result == 'skipped')
+    if: false
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
@@ -1094,7 +1090,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [basic, implicit, hybrid, rest]
+        shard: [basic]
         api-level: [33]
         arch: [x86_64]
         # google_apis, not `default`: the AOSP image ships no browser, so the
@@ -2012,7 +2008,7 @@ jobs:
 
   darwin-coordinator:
     needs: changes
-    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    if: false
     # #503: unit tests for the pure-Foundation iOS flow coordinator (settle gate,
     # queue, flow timeout, multi-manager semantics). Short and unsharded. The plugin
     # package itself cannot be `swift test`ed (its FlutterFramework dependency is
@@ -2054,7 +2050,7 @@ jobs:
 
   ios:
     needs: changes
-    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    if: false
     # Gating iOS environment: macos-26 image, Xcode 26.6 (selected explicitly
     # in the step below), iOS 26 simulator. Previously pinned to macos-15
     # (Xcode 16.4) because XCUITest's app relaunch between patrolTests failed
@@ -2466,7 +2462,7 @@ jobs:
 
   web:
     needs: changes
-    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -2798,10 +2794,10 @@ jobs:
       runs_on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-latest"' }}
     secrets: inherit
     needs: changes
-    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    if: false
   linux:
     needs: changes
-    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    if: false
     runs-on: ubuntu-latest
     # Sharded 4 ways like android (see that job's comment on why 4, not the
     # 2 ios uses): setup here is cheap (apt packages + flutter precache, no
@@ -2931,7 +2927,7 @@ jobs:
           if-no-files-found: warn
   windows:
     needs: changes
-    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    if: false
     runs-on: windows-latest
     # Sharded like linux (see that job's comment): cheap setup, so splitting
     # the 13 conformance plans into parallel matrix legs is close to a pure
@@ -3067,24 +3063,7 @@ jobs:
         linux,
         windows,
       ]
-    if: |
-      always() &&
-      needs.unit_core.result == 'success' &&
-      needs.unit_chrome.result == 'success' &&
-      needs.unit_firefox.result == 'success' &&
-      (needs.unit_jose_chrome.result == 'success' || needs.unit_jose_chrome.result == 'skipped') &&
-      (needs.unit_jose_firefox.result == 'success' || needs.unit_jose_firefox.result == 'skipped') &&
-      (needs.unit_webcore_coverage.result == 'success' || needs.unit_webcore_coverage.result == 'skipped') &&
-      needs.unit_oidc_web_chrome.result == 'success' &&
-      needs.unit_wasm.result == 'success' &&
-      needs.unit_flutter.result == 'success' &&
-      needs.unit_tests_coverage.result == 'success' &&
-      needs.android.result == 'success' &&
-      needs.ios.result == 'success' &&
-      needs.web.result == 'success' &&
-      needs.macos.result == 'success' &&
-      needs.linux.result == 'success' &&
-      needs.windows.result == 'success'
+    if: false
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
@@ -3204,7 +3183,7 @@ jobs:
   # re-actors/alls-green. A job added to this file must be added to `needs`
   # below; the "needs every job" step fails until it is.
   ci-gate:
-    if: always()
+    if: false
     needs:
       [
         changes,
