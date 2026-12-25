@@ -45,8 +45,7 @@ dev_dependencies:
   # via Playwright (no flutter-drive/DWDS), which sidesteps Flutter's DWDS
   # startup race (flutter/flutter#181357).
   # Pinned to the versions of the last green CI run, together with
-  # the patrol_cli_plus that tests.yaml activates. Bump them all together on
-  # purpose.
+  # patrol_cli_plus 5.5.2 in tests.yaml. Bump them all together on purpose.
   # 5.6.4 also carries the Xcode 26 iOS CI fixes (terminate suppression) that
   # needed >=5.6.1. The CLI's own patrol_log_plus still floats, because
   # `dart pub global activate` can't pin transitive dependencies.
