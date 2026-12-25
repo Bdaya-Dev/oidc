@@ -71,8 +71,14 @@ class RelativizeLcovTest(unittest.TestCase):
         self.assertRewritten("lib/main.dart", MAC, BASE + "/lib/main.dart")
 
     def test_combine_coverage_output_is_rooted_at_the_workspace(self):
-        self.assertRewritten("/packages/oidc_cli/lib/a.dart", LINUX, "packages/oidc_cli/lib/a.dart",
-                             "--repo-rooted")
+        with tempfile.TemporaryDirectory() as ws:
+            os.makedirs(os.path.join(ws, "packages", "oidc_cli", "lib"))
+            with open(os.path.join(ws, "packages", "oidc_cli", "lib", "a.dart"), "w") as f:
+                f.write("")
+            self.assertRewritten("/packages/oidc_cli/lib/a.dart", ws, "packages/oidc_cli/lib/a.dart",
+                                 "--repo-rooted")
+            # A system path is not a repository path.
+            self.assertRefused("/usr/lib/a.dart", ws, "--repo-rooted")
 
     def test_a_path_outside_the_workspace_fails(self):
         for path, root in [("C:\\Users\\x\\Pub\\Cache\\a.dart", WIN),

@@ -417,7 +417,7 @@ jobs:
           fi
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_relativize_lcov.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -1084,6 +1084,13 @@ jobs:
           dart pub global activate remove_from_coverage
           dart pub global run combine_coverage --repo-path="$REPO_PATH"
           dart pub global run remove_from_coverage:remove_from_coverage -f coverage/lcov.info -r '\.g\.dart$' -r 'oidc_cli/lib/src/version\.dart$'
+      - name: "[Coverage] Make source paths repository-relative"
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          "$(command -v python3 || command -v python)" tool/ci/relativize_lcov.py \
+            --workspace "$GITHUB_WORKSPACE" --base . --repo-rooted \
+            coverage/lcov.info
       # Structural guard added alongside the mv/rm fix above: catches this
       # exact failure mode (and anything similar) directly, instead of
       # relying only on the package-specific guards below, which can pass
@@ -2074,6 +2081,13 @@ jobs:
             packages/oidc/example/logcat-android-dump.txt
             packages/oidc/example/build/app/reports/androidTests/**/*.html
           if-no-files-found: warn
+      - name: "[Coverage] Make source paths repository-relative"
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          "$(command -v python3 || command -v python)" tool/ci/relativize_lcov.py \
+            --workspace "$GITHUB_WORKSPACE" --base packages/oidc/example \
+            packages/oidc/example/coverage/android-${{ matrix.shard }}-api${{ matrix.api-level }}-coverage.info
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_2
         uses: ./.github/actions/scrub_artifacts
@@ -2503,6 +2517,13 @@ jobs:
       - name: Run flutter doctor
         if: failure()
         run: flutter doctor -v
+      - name: "[Coverage] Make source paths repository-relative"
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          "$(command -v python3 || command -v python)" tool/ci/relativize_lcov.py \
+            --workspace "$GITHUB_WORKSPACE" --base packages/oidc/example \
+            packages/oidc/example/coverage/ios-${{ matrix.shard }}-coverage.info
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_4
         uses: ./.github/actions/scrub_artifacts
@@ -2775,6 +2796,13 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
 
+      - name: "[Coverage] Make source paths repository-relative"
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          "$(command -v python3 || command -v python)" tool/ci/relativize_lcov.py \
+            --workspace "$GITHUB_WORKSPACE" --base packages/oidc/example --allow-missing \
+            packages/oidc/example/coverage/web-coverage.info
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_6
         uses: ./.github/actions/scrub_artifacts
@@ -2904,6 +2932,13 @@ jobs:
               --dart-define=CONFORMANCE_SHARD=${{ matrix.shard }} \
               --dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN
           cp coverage/patrol_lcov.info "coverage/linux-${{ matrix.shard }}-coverage.info"
+      - name: "[Coverage] Make source paths repository-relative"
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          "$(command -v python3 || command -v python)" tool/ci/relativize_lcov.py \
+            --workspace "$GITHUB_WORKSPACE" --base packages/oidc/example \
+            packages/oidc/example/coverage/linux-${{ matrix.shard }}-coverage.info
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_8
         uses: ./.github/actions/scrub_artifacts
@@ -2988,6 +3023,13 @@ jobs:
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
         shell: bash
+      - name: "[Coverage] Make source paths repository-relative"
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          "$(command -v python3 || command -v python)" tool/ci/relativize_lcov.py \
+            --workspace "$GITHUB_WORKSPACE" --base packages/oidc/example \
+            packages/oidc/example/coverage/windows-${{ matrix.shard }}-coverage.info
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_10
         uses: ./.github/actions/scrub_artifacts
@@ -3087,53 +3129,35 @@ jobs:
           pattern: "*-integration-coverage"
           merge-multiple: true
 
-      - name: Normalize macOS-absolute SF paths
-        if: needs.changes.outputs.android == 'true' || needs.changes.outputs.apple == 'true' || needs.changes.outputs.linux == 'true' || needs.changes.outputs.windows == 'true' || needs.changes.outputs.web == 'true'
-        env:
-          REPO_PATH: ${{ github.workspace }}
-        # The ios and macos jobs run on macOS runners, so their lcov files
-        # carry SF: paths under /Users/runner/work/oidc/oidc/... while this
-        # job's combine_coverage strips the LINUX workspace prefix
-        # ($REPO_PATH = /home/runner/work/oidc/oidc). Unrewritten, those
-        # entries (106 of them on run 28821969853) stay absolute in
-        # final-coverage and Codecov cannot map them to repo files. Rewrite
-        # the macOS prefix to this job's workspace prefix so the combine
-        # relativizes every record uniformly.
-        run: |
-          set -e
-          find packages/oidc/example/coverage -type f -name "*.info"             -exec sed -i "s|^SF:/Users/runner/work/oidc/oidc/|SF:$REPO_PATH/|" {} +
-          # `|| true` inside the substitution: in the healthy zero-remaining
-          # case grep exits 1 (no matching lines), and under this workflow's
-          # pipefail+errexit shell that would fail the step; awk's stdout
-          # ("0") is captured either way.
-          remaining=$(grep -rhc '^SF:/Users/' packages/oidc/example/coverage --include='*.info' | awk '{s+=$1} END {print s+0}' || true)
-          echo "macOS-absolute SF entries remaining after normalization: $remaining"
       # A platform that stops running tests emits an empty lcov, and nothing else
       # catches that: `if-no-files-found: error` only asserts the file exists, and
       # codecov.yml disables every status (`patch: false`, `project: false`).
       # An empty lcov is not a coverage regression, it is proof the platform ran
       # nothing, so coverage_flags.py fails and names it. It also fails when a
       # group that ran has no coverage file, or one that was skipped has one,
-      # and writes one lcov per Codecov flag with repository-relative paths.
+      # and writes one lcov per Codecov flag. Each producing job has already made
+      # its paths repository-relative (tool/ci/relativize_lcov.py).
       - name: "[Coverage] Check every group's coverage and split it by flag"
+        id: coverage_flags
         env:
           # Not GROUPS: bash keeps that name for the user's group ids.
           CHANGES_OUTPUTS: ${{ toJSON(needs.changes.outputs) }}
-          REPO_PATH: ${{ github.workspace }}
         run: |
           groups=$(jq -c '{android, apple, linux, windows, web}' <<< "$CHANGES_OUTPUTS")
           mkdir -p packages/oidc/example/coverage
-          E2E_GROUPS=$groups python3 tool/ci/coverage_flags.py "$REPO_PATH" \
+          E2E_GROUPS=$groups python3 tool/ci/coverage_flags.py \
             packages/oidc/example/coverage coverage/package-coverage.info \
             "$RUNNER_TEMP/coverage-flags"
+          if [ -f "$RUNNER_TEMP/coverage-flags/web.info" ]; then
+            echo "web=true" >> "$GITHUB_OUTPUT"
+          fi
+      # Not combine_coverage: it resolves a relative path against the
+      # directory of the file it is in, and these are already relative to the
+      # repository root.
       - name: Combine Coverage Results
-        env:
-          REPO_PATH: ${{ github.workspace }}
         run: |
-          echo "Using repo path: $REPO_PATH"
-          find . -type f -name "*-coverage.info"
-          dart pub global activate combine_coverage
-          dart pub global run combine_coverage --repo-path="$REPO_PATH"
+          mkdir -p coverage
+          cat "$RUNNER_TEMP"/coverage-flags/*.info > coverage/lcov.info
       - name: Strip generated files from combined coverage
         # Parity with the unit pipeline's coverage:combine: without this the
         # final-coverage artifact and the Codecov upload include *.g.dart and
@@ -3200,7 +3224,7 @@ jobs:
           flags: windows
           fail_ci_if_error: false
       - name: Report web coverage to Codecov
-        if: needs.changes.outputs.web == 'true'
+        if: steps.coverage_flags.outputs.web == 'true'
         uses: codecov/codecov-action@v7
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
