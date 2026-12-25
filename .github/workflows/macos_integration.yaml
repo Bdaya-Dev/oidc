@@ -232,7 +232,7 @@ jobs:
             exit 0
           fi
           dart run tool/conformance_http.dart \
-            --policy tool/conformance_http_policy.json \
+            --policy tool/conformance_http_policy.json --platform macos \
             --json-out build/test-reports/conformance-http.json \
             build/test-reports/macos-app.json
 

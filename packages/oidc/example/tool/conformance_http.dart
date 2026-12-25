@@ -10,14 +10,15 @@
 //
 //   OIDC_E2E_EVENT {"schema":"oidc.e2e_event/1","type":"conformance_http_attempt",...}
 //
-// and this tool finds those lines in the simulator's unified log (iOS) or
-// package:test's JSON reporter (macOS). A log with no attempt at all fails as
+// and this tool finds those lines in whatever log the platform gives the host:
+// logcat (Android), patrol's output (linux, windows, web), the simulator's
+// unified log (iOS) or package:test's JSON reporter (macOS). A log with no attempt at all fails as
 // no_app_output: every conformance plan fetches a discovery document, so such
 // a log does not hold the app's output.
 //
 // Usage (CI):
 //   dart run tool/conformance_http.dart \
-//     --policy tool/conformance_http_policy.json \
+//     --policy tool/conformance_http_policy.json --platform <name> \
 //     --json-out <file> <log>...
 // A log may be gzipped (*.gz). Writes the JSON report (schema
 // oidc.conformance_http/1). Exit status: 0 within budget; 1 over budget
@@ -36,19 +37,21 @@ const attemptType = 'conformance_http_attempt';
 
 final _ansi = RegExp(r'\x1B\[[0-9;]*[A-Za-z]');
 
-/// The budget in [json] (tool/conformance_http_policy.json). Throws
-/// [FormatException] when it doesn't fit.
-int parsePolicy(Object? json) {
+/// The budgets per platform in [json] (tool/conformance_http_policy.json).
+/// Throws [FormatException] when it doesn't fit.
+Map<String, int> parsePolicy(Object? json) {
   if (json is! Map<String, dynamic> || json['schema'] != policySchema) {
     throw const FormatException('not an $policySchema document');
   }
   final max = json['max_stalled_requests_per_job'];
-  if (max is! int || max < 0) {
+  if (max is! Map<String, dynamic> ||
+      max.values.any((v) => v is! int || v < 0)) {
     throw const FormatException(
-      '"max_stalled_requests_per_job" must be a whole number, 0 or more',
+      '"max_stalled_requests_per_job" must map each platform to a whole '
+      'number, 0 or more',
     );
   }
-  return max;
+  return max.cast<String, int>();
 }
 
 /// The attempt events in [logs], in order, each distinct one once. A line from
@@ -156,11 +159,14 @@ List<String> stallAnnotations(Map<String, dynamic> report) {
 void main(List<String> args) {
   String? policyPath;
   String? jsonOut;
+  String? platform;
   final logs = <String>[];
   for (var i = 0; i < args.length; i++) {
     switch (args[i]) {
       case '--policy' when i + 1 < args.length:
         policyPath = args[++i];
+      case '--platform' when i + 1 < args.length:
+        platform = args[++i];
       case '--json-out' when i + 1 < args.length:
         jsonOut = args[++i];
       default:
@@ -182,18 +188,24 @@ void main(List<String> args) {
   };
 
   if (policyPath == null ||
+      platform == null ||
       logs.isEmpty ||
       logs.any((l) => l.startsWith('--'))) {
     stop(
       64,
       failed('usage_error'),
       'usage: dart run tool/conformance_http.dart --policy <json> '
-      '[--json-out <file>] <log>...',
+      '--platform <name> [--json-out <file>] <log>...',
     );
   }
   final int max;
   try {
-    max = parsePolicy(jsonDecode(File(policyPath).readAsStringSync()));
+    final budgets = parsePolicy(
+      jsonDecode(File(policyPath).readAsStringSync()),
+    );
+    max =
+        budgets[platform] ??
+        (throw FormatException('no budget for platform "$platform"'));
   } on Object catch (e) {
     stop(64, failed('bad_policy'), 'cannot read the policy $policyPath: $e');
   }

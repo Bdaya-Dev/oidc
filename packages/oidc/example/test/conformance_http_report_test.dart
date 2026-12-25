@@ -69,6 +69,14 @@ void main() {
     expect(attempts, hasLength(1));
   });
 
+  test('reads desktop, web and logcat lines', () {
+    final attempts = extractAttempts([
+      '\x1B[37m[app] ${_line('a', 1, 'response')}\x1B[0m',
+      '12-25 18:42:07.000  1  2 I flutter : ${_line('b', 1, 'response')}',
+    ]);
+    expect(attempts, hasLength(2));
+  });
+
   test('an unreadable event is an error', () {
     expect(
       () => extractAttempts(['OIDC_E2E_EVENT {"schema":']),
@@ -78,7 +86,14 @@ void main() {
 
   test('the committed policy is readable', () {
     final policy = File('tool/conformance_http_policy.json').readAsStringSync();
-    expect(parsePolicy(jsonDecode(policy)), 2);
+    expect(parsePolicy(jsonDecode(policy)), {
+      'android': 1,
+      'ios': 2,
+      'linux': 1,
+      'macos': 1,
+      'web': 1,
+      'windows': 1,
+    });
     expect(() => parsePolicy({'schema': policySchema}), throwsFormatException);
   });
 }

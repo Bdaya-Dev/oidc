@@ -398,6 +398,10 @@ void main() {
 
       expect(lines, hasLength(3));
       expect(lines.join(), isNot(contains('secret')));
+      expect(
+        '${ConformanceHttpTimeoutException('GET', secret, Duration.zero)}',
+        isNot(contains('secret')),
+      );
       expect(_event(lines[0])['error'], contains('Connection reset'));
       expect(_event(lines[1])['error'], contains(url.path));
     });

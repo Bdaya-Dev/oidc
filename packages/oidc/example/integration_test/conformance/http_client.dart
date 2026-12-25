@@ -38,6 +38,11 @@ const _maxRetryDelay = Duration(seconds: 10);
 /// reads these back from a job's logs.
 const conformanceEventMarker = 'OIDC_E2E_EVENT';
 
+/// [text] without the query of any URL in it. A query can carry a state, a
+/// code or a token, so no logged line keeps one.
+String redactQueries(Object? text) =>
+    '$text'.replaceAll(RegExp(r'\?[^\s,]*'), '');
+
 /// Thrown when a conformance manager's request gets no complete response
 /// within [ConformanceHttpClient.timeout].
 class ConformanceHttpTimeoutException implements Exception {
@@ -49,8 +54,8 @@ class ConformanceHttpTimeoutException implements Exception {
 
   @override
   String toString() =>
-      'ConformanceHttpTimeoutException: $method $url got no complete '
-      'response within ${timeout.inSeconds}s';
+      'ConformanceHttpTimeoutException: $method ${redactQueries(url)} got no '
+      'complete response within ${timeout.inSeconds}s';
 }
 
 /// The HTTP methods [ConformanceHttpClient] may send more than once: the ones
@@ -190,7 +195,7 @@ class ConformanceHttpClient extends http.BaseClient {
   /// The error without any URL's query, which is where a secret would be, and
   /// short enough for a platform log not to cut the event's line.
   static String _short(Object? error) {
-    final text = '$error'.replaceAll(RegExp(r'\?[^\s,]*'), '');
+    final text = redactQueries(error);
     return text.length <= 200 ? text : text.substring(0, 200);
   }
 

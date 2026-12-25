@@ -9,6 +9,7 @@ import 'package:dio/dio.dart';
 import 'package:oidc/oidc.dart';
 
 import 'browser.dart';
+import 'http_client.dart';
 
 /// Variant dimensions a plan's modules require to be stated outright.
 ///
@@ -738,10 +739,10 @@ class ConformanceRetryInterceptor extends Interceptor {
     }
     final delay = conformanceRetryBackoff(attempt, initialDelay: initialDelay);
     log(
-      '[e2e] retry ${options.method} ${options.uri} after ${err.type.name}'
+      '[e2e] retry ${options.method} ${redactQueries(options.uri)} after ${err.type.name}'
       '${err.response == null ? '' : ' ${err.response?.statusCode}'} '
       '(attempt $attempt/$maxAttempts failed, next in '
-      '${delay.inMilliseconds}ms): ${err.message}',
+      '${delay.inMilliseconds}ms): ${redactQueries(err.message)}',
     );
     await Future<void>.delayed(delay);
     options.extra[_attemptKey] = attempt + 1;
