@@ -235,10 +235,11 @@ int? _lastCount(List<String> lines, String label) {
 /// (desktop_test_backend.dart, `_logTestResult`).
 const _desktopSkipMarker = '○';
 
-/// The desktop backends' lines for a passed and a failed test, indented by two
-/// spaces: `  ✓ <name>` and `  ✗ <name> (FAILED)`. The indent tells them apart
-/// from the flutter tool's own `✓ Completed executing ...` line.
-final _desktopResultLine = RegExp(r'^\s+([✓✗])\s+(.+)$');
+/// The desktop backends' lines for a passed and a failed test, indented by
+/// exactly two spaces: `  ✓ <name>` and `  ✗ <name> (FAILED)`. The indent tells
+/// them apart from the flutter tool's own lines, `✓ Completed executing ...`
+/// (no indent) and `\t✓ Built ...` (a tab).
+final _desktopResultLine = RegExp(r'^  ([✓✗]) (.+)$');
 
 /// Reconciles [log] -- the captured stdout of one `patrol_plus test` run.
 ///
