@@ -216,14 +216,14 @@ String _normalizeName(String raw, {required bool hasFileToken}) {
   return found;
 }
 
-/// The last `<emoji> <label>: <n>` summary line. Anchored to the whole line, and
-/// never a line patrol forwarded from the app (`[app] ...` under --verbose), so
-/// app output that happens to print "Total: 3" can't pose as the summary.
 /// The skip counter's label. patrol_cli_plus 6.0.0's web backend prints
 /// "Skipped or not run" instead of "Skipped" when Playwright exits non-zero
 /// with skips, because some of those tests may never have started.
 const _skippedLabel = 'Skipped(?: or not run)?';
 
+/// The last `<emoji> <label>: <n>` summary line. Anchored to the whole line, and
+/// never a line patrol forwarded from the app (`[app] ...` under --verbose), so
+/// app output that happens to print "Total: 3" can't pose as the summary.
 int? _lastCount(List<String> lines, String label) {
   final pattern = RegExp('^(?!\\[)(?:\\S+\\s+)?$label:\\s*([0-9]+)\\s*\$');
   int? found;
