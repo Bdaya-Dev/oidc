@@ -25,6 +25,6 @@ Each place that routes a redirect to the app matches on the scheme alone:
 
 ## What stays skipped
 
-Front-Channel Logout has the provider load the RP's `frontchannel_logout_uri`, a page the RP serves over http(s), in an iframe during logout. An app that receives redirects on a private-use scheme serves no such page, so that plan is reported as skipped on Android, iOS and macOS (native sheet). The logout itself is covered by the RP-initiated logout plan.
+Front-Channel Logout has the provider load the RP's `frontchannel_logout_uri` in an iframe during logout. package:oidc handles that request on the web only: on every other platform the plugin's front-channel request stream is empty, because the session lives in the app rather than in the browser. So the plan is reported as skipped everywhere except the web, linux and windows included. The suite's own verdict for these modules is REVIEW, since an iframe's load event fires even when the page failed, so a run where nothing served the page still came back as accepted. The RP-initiated logout plan covers the logout itself.
 
 Back-Channel Logout and Session Management are skipped for their own reasons, given in `integration_test/shared_e2e.dart`.

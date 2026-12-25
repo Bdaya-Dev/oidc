@@ -2705,11 +2705,11 @@ jobs:
     #    (per integration_test/shared_e2e.dart's skip logic) not runnable on
     #    macOS's native sheet at all -- e.g. the 3 form-post plans skip
     #    because a custom scheme can't receive an HTTP POST, and front-channel
-    #    logout skips because a custom scheme serves no logout page. (The
-    #    RP-initiated logout plan runs, with the scheme given an authority;
-    #    see docs/maintainers/conformance_redirect_uris.md. The self-hosted
-    #    Mac's loopback mode runs all of those plans, as linux and windows
-    #    do.) Sharding has nothing worth parallelizing here.
+    #    logout skips everywhere but the web, where package:oidc implements
+    #    it. (The RP-initiated logout plan runs, with the scheme given an
+    #    authority; see docs/maintainers/conformance_redirect_uris.md. The
+    #    self-hosted Mac's loopback mode runs the form-post plans, as linux
+    #    and windows do.) Sharding has nothing worth parallelizing here.
     # 2. It would actively hurt. This job, `ios` and `darwin-coordinator`
     #    are the consumers, in this workflow, of GitHub's *concurrent macOS
     #    jobs* pool, which is capped at 5 on Free/Pro/Team regardless of the
