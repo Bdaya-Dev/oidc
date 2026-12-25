@@ -2130,16 +2130,15 @@ jobs:
     # in this file), never a job's own check, so the per-shard context names
     # ("ios (heavy)" / "ios (light)") can change without touching it.
     #
-    # The simulator boot is kicked off in the background (`simctl boot &`,
-    # detached with `disown`) right AFTER "Set up Environment", so it overlaps
-    # only "Run flutter precache" and the Patrol CLI activation. It used to
-    # start before setup, and booting alongside the Flutter install made that
-    # install 3-4x slower (see the note on the boot step). `simctl
-    # bootstatus -b` right before the tests step is the
-    # actual gate: it boots the device if the background kick-off hasn't
-    # finished yet, and either way blocks until CoreSimulatorService reports
-    # the device as *actually* registered -- see the note on that step for
-    # why a bare `boot` is not enough on its own.
+    # The simulator boot is kicked off in the background (`simctl boot &&
+    # simctl bootstatus`, detached with `disown`) right AFTER "Set up
+    # Environment", so it overlaps only "Run flutter precache" and the Patrol
+    # CLI activation. It used to start before setup, and booting alongside the
+    # Flutter install made that install 3-4x slower (see the note on the boot
+    # step). That background command is the only one that ever asks for a
+    # boot; "Wait for Simulator to be Ready" right before the tests step waits
+    # for it to finish and checks its exit code -- see the note on that step
+    # for why a second boot request there is a race.
     #
     # #469: on this runner (macos-26: GitHub's standard arm64 runner, 3 vCPU /
     # 7 GB RAM) the simulator's browser intermittently takes 30-150s to start,
@@ -2215,8 +2214,12 @@ jobs:
         # `nohup ... & disown`
         # detaches the boot from this step's shell so it keeps running after
         # the step exits -- the job's later "Wait for Simulator" step is the
-        # actual synchronization point (see that step for why it uses
-        # `bootstatus -b`, not a `simctl list | grep Booted` poll).
+        # actual synchronization point. The background command asks for the
+        # boot (`simctl boot`) and then blocks until CoreSimulatorService
+        # reports the boot finished (`simctl bootstatus` without -b, see the
+        # wait step), and it writes its exit code to simctl-boot.rc for the
+        # wait step to check. The rc file is written to a temporary name and
+        # renamed, so the wait step never reads it half-written.
         #
         # On the self-hosted Mac the job never touches the owner's own
         # simulators: it creates a throwaway iPhone on the newest installed
@@ -2241,7 +2244,9 @@ jobs:
           : "${UDID:?No available iPhone simulator found}"
           : "${OS_VER:?Could not parse simulator OS version}"
           echo "Booting UDID=$UDID on iOS $OS_VER (runtime $RUNTIME_KEY) in the background"
-          nohup xcrun simctl boot "$UDID" > "$RUNNER_TEMP/simctl-boot.log" 2>&1 &
+          rm -f "$RUNNER_TEMP/simctl-boot.rc" "$RUNNER_TEMP/simctl-boot.rc.tmp"
+          nohup sh -c 'xcrun simctl boot "$1" && xcrun simctl bootstatus "$1"; echo "$?" > "$2.tmp" && mv "$2.tmp" "$2"' \
+            sh "$UDID" "$RUNNER_TEMP/simctl-boot.rc" > "$RUNNER_TEMP/simctl-boot.log" 2>&1 &
           disown
           echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
           echo "SIMULATOR_OS=$OS_VER" >> "$GITHUB_ENV"
@@ -2252,8 +2257,9 @@ jobs:
         # fixing the exit-70 device-resolution race on the slow macos-26 simulator.
         run: dart pub global activate patrol_cli_plus 5.5.2
       - name: Wait for Simulator to be Ready
-        # `xcrun simctl boot` (kicked off above, in the background) only
-        # *initiates* the boot and returns almost immediately; `simctl list
+        timeout-minutes: 15
+        # A bare `xcrun simctl boot` only *initiates* the boot and returns
+        # almost immediately; `simctl list
         # devices` can report "Booted" before CoreSimulatorService has
         # actually finished registering the device with Xcode's destination
         # resolver. patrol_cli_plus's `test-without-building` invocation
@@ -2266,15 +2272,44 @@ jobs:
         # reported "Unable to find a device matching the provided destination
         # specifier" for the exact same booted UDID (exit 70, before any test
         # ran) -- a CoreSimulatorService registration race, not a
-        # destination-string mismatch. `simctl bootstatus <udid> -b` is
-        # Apple's CI-safe boot primitive: it boots the device if it isn't
-        # already booting/booted, and blocks until CoreSimulatorService
-        # reports it has *actually* finished booting, closing this race at
-        # the source. Calling it here (after the background kick-off above)
-        # is idempotent: if the device is already booted it returns
-        # immediately, and if it's still booting it waits the remainder.
+        # destination-string mismatch. `simctl bootstatus <udid>` blocks
+        # until CoreSimulatorService reports the device has *actually*
+        # finished booting, which closes that race at the source.
+        #
+        # The boot request itself must happen exactly once. This step used to
+        # run `bootstatus -b`, which boots the device if it isn't booting yet,
+        # after `simctl boot &` had already asked. That is NOT idempotent: if
+        # bootstatus looks while the device still reads "Shutdown", it asks
+        # for a boot of its own, and whichever request loses fails with
+        # SimError 405 "Unable to boot device in current state: Booted". In
+        # run 51021543633 (job 157524996698) the background boot was
+        # requested about 0.7s before this step started, the device still
+        # read "Shutdown" about 1.2s after that request, and the background
+        # boot won. Now "Start Simulator" runs `simctl boot && simctl
+        # bootstatus` as one background command, and this step only waits
+        # for its exit code, fails with its log if that is not 0, and then
+        # runs bootstatus WITHOUT -b, which never boots: on a booted device it
+        # returns at once.
         run: |
-          xcrun simctl bootstatus "${SIMULATOR_UDID:?Simulator UDID was not exported}" -b
+          : "${SIMULATOR_UDID:?Simulator UDID was not exported}"
+          rc_file="$RUNNER_TEMP/simctl-boot.rc"
+          log_file="$RUNNER_TEMP/simctl-boot.log"
+          deadline=$((SECONDS + 600))
+          while [ ! -f "$rc_file" ]; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::the background 'simctl boot && simctl bootstatus' wrote no exit code within 600s"
+              if [ -f "$log_file" ]; then cat "$log_file"; else echo "::warning::no boot log at $log_file"; fi
+              exit 1
+            fi
+            sleep 1
+          done
+          rc="$(cat "$rc_file")"
+          if [ -f "$log_file" ]; then cat "$log_file"; else echo "::warning::no boot log at $log_file"; fi
+          if [ "$rc" != "0" ]; then
+            echo "::error::the background 'simctl boot && simctl bootstatus' exited with $rc (log above)"
+            exit 1
+          fi
+          xcrun simctl bootstatus "$SIMULATOR_UDID"
           echo "Simulator is ready."
       - name: Start iOS diagnostics
         # patrol forwards none of the app's Dart print/logging output on iOS,
