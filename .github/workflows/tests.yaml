@@ -121,9 +121,11 @@ jobs:
   #         selection would have run for this range).
   # Which runs select:
   #   pull_request (opened, synchronize, reopened): by changed path.
-  #   merge_group: by the paths changed between the group's base_sha and
-  #         head_sha, which is exactly what lands. Everything when that
-  #         diff cannot be computed.
+  #   merge_group: by the paths changed between the merge base of main
+  #         (fetched at run time) and the group's head_sha, which covers
+  #         every queued entry main does not have yet. Not base_sha: with
+  #         stacked entries that is the previous entry's head. Everything
+  #         when that range cannot be computed or is empty.
   #   push to main: no E2E group when a merge_group run of this workflow
   #         already passed for this exact commit with ci-gate green (the
   #         queue lands the commit it tested); everything otherwise,
@@ -161,15 +163,19 @@ jobs:
           fetch-depth: 0
           filter: blob:none
       # A pull request compares its merge base with its head (what the PR
-      # changes), a merge group its base with its head (what the group adds
-      # to main), a branch push before with after. Anything else leaves the
+      # changes), a branch push before with after. A merge group compares the
+      # merge base of main, fetched now, with the group's head: everything in
+      # the group main does not have yet. Not merge_group.base_sha: with
+      # stacked queue entries that is the previous entry's head, and under
+      # the HEADGREEN grouping only the head entry's run gates the entries
+      # under it. An entry that already landed was gated by its own run. Anything else leaves the
       # range empty, which every script answers with 'true'. That covers tags,
       # schedule, workflow_dispatch, and pull_request activity other than
       # opened, synchronize and reopened (a `labeled` event, for example):
       # those always run everything, so a label never produces a fresh green
-      # ci-gate from a narrower answer. A merge group or a push to main also
-      # runs everything (see the job comment); their range only feeds the
-      # escape log.
+      # ci-gate from a narrower answer. A merge group selects from its range
+      # like a pull request; a push to main skips the E2E jobs only when the
+      # queue already tested it (see the job comment).
       - name: Pick the commits to compare
         id: range
         env:
@@ -178,7 +184,7 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          MG_BASE_REF: ${{ github.event.merge_group.base_ref }}
           MG_HEAD: ${{ github.event.merge_group.head_sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
@@ -195,8 +201,16 @@ jobs:
               fi
               ;;
             merge_group/*)
-              base=$MG_BASE
-              head=$MG_HEAD
+              # Empty (so everything runs) when the fetch fails, there is no
+              # merge base, or main already has the head.
+              if git fetch --quiet --no-tags --filter=blob:none origin \
+                  "+$MG_BASE_REF:refs/remotes/queue-base" &&
+                base=$(python3 tool/ci/job_select.py merge-group-base refs/remotes/queue-base "$MG_HEAD"); then
+                head=$MG_HEAD
+              else
+                echo "::warning::no range for merge group $MG_HEAD on $MG_BASE_REF: everything runs"
+                base=""
+              fi
               ;;
             push/*)
               if [ "$REF_TYPE" = branch ]; then

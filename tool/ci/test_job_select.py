@@ -18,6 +18,7 @@ copies of job_select.py.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -412,6 +413,85 @@ def env(**kw):
 def sel(*groups):
     return json.dumps({"base": "b", "head": "h", "unclear": None,
                        "groups": {g: g in groups for g in job_select.GROUPS}})
+
+
+class MergeQueueRangeTest(unittest.TestCase):
+    """Which range a merge_group run diffs. With stacked queue entries,
+    merge_group.base_sha is the previous entry's head, not main, and under
+    HEADGREEN the head entry's run gates every entry under it. So the range
+    starts at the merge base of main (fetched at run time) and the group's
+    head: everything in the group that main does not have yet."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.s = s = Scratch()
+        cls.main = git("rev-parse", "HEAD").decode().strip()
+        android = first(s, cls.main, "packages/oidc_android/lib/")
+        web = first(s, cls.main, "packages/oidc_web/lib/")
+        cls.a = s.commit(cls.main, {android: edit(s, cls.main, android)})       # entry 1
+        cls.b = s.commit(cls.a, {web: edit(s, cls.main, web)})                  # entry 2, on A
+        cls.docs = s.commit(cls.a, {"README.md": edit(s, cls.main, "README.md")})  # docs on A
+        cls.repo = job_select.Repo(ROOT, env=s.env)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.cleanup()
+
+    def groups(self, base, head):
+        r = job_select.select(self.repo, base, head)
+        out, _ = job_select.decide(env(SELECT=json.dumps(r), EVENT="merge_group", ACTION="checks_requested",
+                                       CODE=self.code(base, head), E2E="true"))
+        return sorted(g for g in job_select.GROUPS if out[g] == "true")
+
+    def code(self, base, head):
+        r = subprocess.run([shutil.which("bash") or "bash", os.path.join(HERE, "code_changed.sh"), base, head], cwd=ROOT,
+                           env=self.s.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_the_event_base_sha_covers_only_the_newest_entry(self):
+        # What GitHub sends for entry 2: base_sha = A. This is the bug.
+        self.assertEqual(self.groups(self.a, self.b), ["web"])
+
+    def test_a_stacked_entry_diffs_from_main_and_selects_the_whole_group(self):
+        base = job_select.merge_group_base(self.repo, self.main, self.b)
+        self.assertEqual(base, self.main)
+        self.assertEqual(self.groups(base, self.b), ["android", "web"])
+
+    def test_a_docs_entry_on_a_code_entry_keeps_the_code_entry(self):
+        self.assertEqual(self.code(self.a, self.docs), "false")  # the event's range
+        base = job_select.merge_group_base(self.repo, self.main, self.docs)
+        self.assertEqual(self.code(base, self.docs), "true")
+        self.assertEqual(self.groups(base, self.docs), ["android"])
+
+    def test_an_entry_that_landed_alone_is_left_out(self):
+        # A merged on its own (main is now A), so B's run covers only B.
+        base = job_select.merge_group_base(self.repo, self.a, self.b)
+        self.assertEqual(base, self.a)
+        self.assertEqual(self.groups(base, self.b), ["web"])
+
+    def test_no_range_fails_closed(self):
+        for main, head in [(self.b, self.b), (self.b, self.a),
+                           ("refs/remotes/origin/no-such-branch", self.b),
+                           (self.main, "0123456789abcdef0123456789abcdef01234567")]:
+            with self.subTest(main=main, head=head):
+                with self.assertRaises(job_select.Unclear):
+                    job_select.merge_group_base(self.repo, main, head)
+
+    def test_cli_prints_the_base_or_fails(self):
+        cli = [sys.executable, os.path.join(HERE, "job_select.py"), "merge-group-base"]
+        r = subprocess.run(cli + [self.main, self.b], cwd=ROOT, env=self.s.env, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, self.main), r.stderr)
+        r = subprocess.run(cli + [self.b, self.b], cwd=ROOT, env=self.s.env, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+
+    def test_the_workflow_diffs_merge_groups_from_main(self):
+        with open(os.path.join(ROOT, job_select.WORKFLOW), encoding="utf-8") as f:
+            wf = f.read()
+        steps = {st.get("id"): st for st in job_select.parse_yaml(wf.encode())["jobs"]["changes"]["steps"]}
+        run = steps["range"]["run"]
+        self.assertIn("job_select.py merge-group-base", run)
+        self.assertNotIn("base=$MG_BASE", run)
 
 
 class DecideTest(unittest.TestCase):

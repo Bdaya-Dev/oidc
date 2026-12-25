@@ -738,6 +738,29 @@ def decide(env):
 
 
 # --------------------------------------------------------------------------
+# The merge queue's range
+
+
+def merge_group_base(repo, main, head):
+    """The base a merge_group run diffs from: the merge base of `main` (the
+    queue's base branch, fetched at run time) and the group's head.
+
+    merge_group.base_sha is the parent of the group's head commit. With
+    stacked queue entries that parent is the previous entry's head, not
+    main, and under HEADGREEN the head entry's run is the only one that
+    gates the entries under it. Diffing from main covers every entry main
+    does not have yet; an entry that already landed was gated by its own
+    run. Raises Unclear when there is no such range, which runs everything."""
+    main_c, head_c = repo.commit(main), repo.commit(head)
+    base = repo.git("merge-base", main_c, head_c).decode().strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", base):
+        raise Unclear(f"no merge base for {main} and {head}")
+    if base == head_c:
+        raise Unclear(f"{main} already contains {head}: empty range")
+    return base
+
+
+# --------------------------------------------------------------------------
 # Main pushes the merge queue already tested
 
 
@@ -897,8 +920,8 @@ def check(repo, rev, jobs, policy):
 
 
 def main(argv):
-    usage = ("usage: job_select.py select <base> <head> | decide | queue-tested <sha> | "
-             "escapes | check [--report <file>]")
+    usage = ("usage: job_select.py select <base> <head> | merge-group-base <main> <head> | decide | "
+             "queue-tested <sha> | escapes | check [--report <file>]")
     if len(argv) < 2:
         print(usage, file=sys.stderr)
         return 2
@@ -911,6 +934,13 @@ def main(argv):
         if result["unclear"]:
             print(f"unclear, selecting everything: {result['unclear']}", file=sys.stderr)
         print(json.dumps(result, sort_keys=True))
+        return 0
+    if cmd == "merge-group-base" and len(argv) == 4:
+        try:
+            print(merge_group_base(Repo("."), argv[2], argv[3]))
+        except Unclear as e:
+            print(f"merge-group-base: {e}", file=sys.stderr)
+            return 1
         return 0
     if cmd == "decide" and len(argv) == 2:
         try:
