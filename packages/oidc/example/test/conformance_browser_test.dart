@@ -145,6 +145,41 @@ void main() {
       );
     });
 
+    test('the logout plans keep the scheme and path but add an authority, '
+        'so the suite can compute session_state', () {
+      const withAuthority =
+          'com.bdayadev.oidc.example://oidc-conformance/oauth2redirect';
+      for (final p in ['ios', 'android', 'macos']) {
+        final plain = nativeConformanceRedirectUri(
+          p,
+          browser: ConformanceBrowser.native,
+        );
+        final logout = nativeConformanceRedirectUri(
+          p,
+          browser: ConformanceBrowser.native,
+          needsSessionState: true,
+        );
+        expect(logout, Uri.parse(withAuthority), reason: p);
+        // The app registers, and the native session matches, the scheme only.
+        expect(logout.scheme, plain.scheme, reason: p);
+        expect(logout.path, plain.path, reason: p);
+        expect(plain.host, isEmpty, reason: p);
+        expect(logout.host, 'oidc-conformance', reason: p);
+      }
+      // Loopback redirects already have a host; nothing changes there.
+      for (final (p, b) in [
+        ('linux', ConformanceBrowser.native),
+        ('windows', ConformanceBrowser.native),
+        ('macos', devtools),
+      ]) {
+        expect(
+          nativeConformanceRedirectUri(p, browser: b, needsSessionState: true),
+          nativeConformanceRedirectUri(p, browser: b),
+          reason: p,
+        );
+      }
+    });
+
     test('the CI-owned browser selects the loopback mode with a launchUrl, so '
         'no macOS sign-in can reach the default browser', () {
       final options = conformancePlatformOptionsFor(devtools).macos;
@@ -205,7 +240,7 @@ void main() {
           platform: 'macos',
           browser: ConformanceBrowser.native,
         ),
-        LogoutStateOutcome.unconstrained,
+        LogoutStateOutcome.stateMismatch,
       );
     });
   });

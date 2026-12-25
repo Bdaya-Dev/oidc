@@ -545,7 +545,83 @@ void main() {
     });
   });
 
+  group('the logout plans need session_state', () {
+    test('every logout-family plan does', () {
+      for (final plan in [
+        'oidcc-client-rp-initiated-logout-rp-basic',
+        'oidcc-client-front-channel-logout-rp-basic',
+        'oidcc-client-back-channel-logout-rp-basic',
+        'oidcc-client-rp-session-management-rp-basic',
+      ]) {
+        expect(planNeedsSessionState(plan), isTrue, reason: plan);
+      }
+    });
+
+    test('the login plans do not, so they keep the RFC 8252 redirect', () {
+      for (final plan in [
+        'oidcc-client-basic-certification-test-plan',
+        'oidcc-client-hybrid-certification-test-plan',
+        'oidcc-client-implicit-certification-test-plan',
+        'oidcc-client-config-certification-test-plan',
+        'oidcc-client-formpost-basic-certification-test-plan',
+        'oidcc-client-dynamic-certification-test-plan',
+      ]) {
+        expect(planNeedsSessionState(plan), isFalse, reason: plan);
+      }
+    });
+  });
+
+  group('front-channel logout needs a page the RP serves over http(s)', () {
+    test('only the front-channel plans are front-channel plans', () {
+      expect(
+        isFrontChannelLogoutPlan('oidcc-client-front-channel-logout-rp-basic'),
+        isTrue,
+      );
+      for (final plan in [
+        'oidcc-client-rp-initiated-logout-rp-basic',
+        'oidcc-client-back-channel-logout-rp-basic',
+        'oidcc-client-rp-session-management-rp-basic',
+        'oidcc-client-basic-certification-test-plan',
+      ]) {
+        expect(isFrontChannelLogoutPlan(plan), isFalse, reason: plan);
+      }
+    });
+
+    test('a private-use scheme redirect, with or without an authority, has '
+        'no page', () {
+      for (final uri in [
+        'com.bdayadev.oidc.example:/oauth2redirect',
+        'com.bdayadev.oidc.example://oidc-conformance/oauth2redirect',
+      ]) {
+        expect(canHostFrontChannelLogoutPage(Uri.parse(uri)), isFalse);
+      }
+    });
+
+    test('http(s) redirects keep running the plan', () {
+      for (final uri in [
+        'http://localhost:22434',
+        'http://localhost:22433/redirect.html',
+        'https://rp.oidc.test:22433/redirect.html',
+      ]) {
+        expect(canHostFrontChannelLogoutPage(Uri.parse(uri)), isTrue);
+      }
+    });
+  });
+
   group('session_state generation needs an authority in redirect_uri', () {
+    test('the authority-bearing custom scheme redirect can generate one', () {
+      // GenerateSessionState builds `scheme://host`; the scheme can be
+      // anything, only the host must be present.
+      expect(
+        canGenerateSessionState(
+          Uri.parse(
+            'com.bdayadev.oidc.example://oidc-conformance/oauth2redirect',
+          ),
+        ),
+        isTrue,
+      );
+    });
+
     test('a loopback redirect can generate one', () {
       expect(
         canGenerateSessionState(Uri.parse('http://localhost:22434')),
