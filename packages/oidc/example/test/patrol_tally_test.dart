@@ -1,6 +1,9 @@
 @TestOn('vm')
 library;
 
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import '../tool/patrol_tally.dart';
@@ -245,6 +248,177 @@ Results: 6 passed, 0 failed, 0 skipped (6 total)
         minimumTests: 4,
       );
       expect(result.errors.join('\n'), contains('summary'));
+    });
+  });
+
+  group('per-leg expectations', () {
+    PatrolLegExpectations leg(
+      int tests, [
+      Map<String, String> skips = const {},
+    ]) => PatrolLegExpectations(tests: tests, allowedSkips: skips);
+
+    // The desktop backends print one line per test and a skip as "○ <name>
+    // (skipped)" (desktop_test_backend.dart, _logTestResult).
+    const desktopSkip = """
+  ✓ app_test OIDC Conformance: RP-Initiated Logout
+  ○ app_test OIDC Conformance: Back-Channel Logout (skipped)
+Results: 1 passed, 0 failed, 1 skipped (2 total)
+""";
+
+    test('accepts the exact count with an allowlisted skip', () {
+      final result = reconcilePatrolTally(
+        _healthyRun,
+        expectations: leg(3, {
+          'app_test OIDC Conformance: Dynamic RP': 'needs a public host',
+        }),
+      );
+      expect(result.errors, isEmpty, reason: result.errors.join('\n'));
+      expect(result.skippedNames, ['app_test OIDC Conformance: Dynamic RP']);
+      expect(result.staleAllowedSkips, isEmpty);
+    });
+
+    test('fails a run with fewer tests than the leg expects', () {
+      final result = reconcilePatrolTally(
+        _healthyRun,
+        expectations: leg(4, {
+          'app_test OIDC Conformance: Dynamic RP': 'needs a public host',
+        }),
+      );
+      expect(result.errors.join('\n'), contains('ran 3 test(s)'));
+      expect(result.errors.join('\n'), contains('expects exactly 4'));
+    });
+
+    test('fails a run with more tests than the leg expects', () {
+      final result = reconcilePatrolTally(
+        _healthyRun,
+        expectations: leg(2, {
+          'app_test OIDC Conformance: Dynamic RP': 'needs a public host',
+        }),
+      );
+      expect(result.errors.join('\n'), contains('expects exactly 2'));
+    });
+
+    test('fails a skip the leg does not allow, naming it', () {
+      final result = reconcilePatrolTally(_healthyRun, expectations: leg(3));
+      expect(result.errors, hasLength(1));
+      expect(
+        result.errors.single,
+        contains('skipped app_test OIDC Conformance: Dynamic RP'),
+      );
+    });
+
+    test('fails a desktop skip the leg does not allow, naming it', () {
+      final result = reconcilePatrolTally(desktopSkip, expectations: leg(2));
+      expect(
+        result.errors.join('\n'),
+        contains('skipped app_test OIDC Conformance: Back-Channel Logout'),
+      );
+    });
+
+    test('accepts an allowlisted desktop skip', () {
+      final result = reconcilePatrolTally(
+        desktopSkip,
+        expectations: leg(2, {
+          'app_test OIDC Conformance: Back-Channel Logout':
+              'needs a public host',
+        }),
+      );
+      expect(result.errors, isEmpty, reason: result.errors.join('\n'));
+    });
+
+    test(
+      'fails a skip it cannot name, since it cannot check the allowlist',
+      () {
+        const unnamed = """
+Results: 1 passed, 0 failed, 1 skipped (2 total)
+""";
+        final result = reconcilePatrolTally(
+          unnamed,
+          expectations: leg(2, {'app_test anything': 'reason'}),
+        );
+        expect(result.errors.join('\n'), contains('named 0 of the 1 skipped'));
+      },
+    );
+
+    test('reports an allowlisted test that ran as stale, without failing', () {
+      final result = reconcilePatrolTally(
+        desktopSkip,
+        expectations: leg(2, {
+          'app_test OIDC Conformance: Back-Channel Logout':
+              'needs a public host',
+          'app_test OIDC Conformance: Session Management':
+              'needs a public host',
+        }),
+      );
+      expect(result.errors, isEmpty, reason: result.errors.join('\n'));
+      expect(result.staleAllowedSkips, [
+        'app_test OIDC Conformance: Session Management',
+      ]);
+      expect(formatWarnings(result), contains('::warning::'));
+      expect(
+        formatWarnings(result),
+        contains('app_test OIDC Conformance: Session Management'),
+      );
+    });
+
+    group('parse', () {
+      Object doc(Object? leg) => {
+        'schema': 'oidc.patrol_expected_tests/1',
+        'legs': {'linux-basic': leg},
+      };
+
+      test('reads a leg', () {
+        final parsed = PatrolLegExpectations.parse(
+          doc({
+            'tests': 6,
+            'allowed_skips': {'app_test X': 'why'},
+          }),
+          'linux-basic',
+        );
+        expect(parsed.tests, 6);
+        expect(parsed.allowedSkips, {'app_test X': 'why'});
+      });
+
+      test('rejects a document that does not fit', () {
+        for (final (json, leg) in [
+          (<String, Object>{'schema': 'other', 'legs': {}}, 'linux-basic'),
+          (doc({'tests': 6}), 'linux-rest'),
+          (doc({'tests': 0}), 'linux-basic'),
+          (doc({'tests': '6'}), 'linux-basic'),
+          (
+            doc({
+              'tests': 6,
+              'allowed_skips': {'app_test X': ' '},
+            }),
+            'linux-basic',
+          ),
+        ]) {
+          expect(
+            () => PatrolLegExpectations.parse(json, leg),
+            throwsFormatException,
+            reason: '$json / $leg',
+          );
+        }
+      });
+    });
+
+    // The file CI reads: every leg it names is well formed, and every job
+    // that runs patrol has its legs in it.
+    test('tool/patrol_expected_tests.json has every CI leg', () {
+      final json = jsonDecode(
+        File('tool/patrol_expected_tests.json').readAsStringSync(),
+      );
+      for (final name in [
+        'web',
+        'web-no-token',
+        for (final os in ['linux', 'windows']) ...[
+          for (final shard in ['basic', 'implicit', 'hybrid', 'rest'])
+            '$os-$shard',
+          '$os-no-token',
+        ],
+      ]) {
+        expect(() => PatrolLegExpectations.parse(json, name), returnsNormally);
+      }
     });
   });
 
