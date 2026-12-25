@@ -239,7 +239,15 @@ final class OidcFlowCoordinator {
     /// sheet is up but unseen, which is the race lookOnceMore covers.
     func hideNextFlowSheetFromPoll() { hideNextSheet = true }
 
-    func fireFlowTimeoutNow() {}
+    /// Test-only: fires the active flow's flowTimeoutSeconds now, through the
+    /// same path as its timer. Does nothing for a flow without a timeout.
+    func fireFlowTimeoutNow() {
+      guard let a = active, let t = flowTimer, t.id == a.flowId,
+        let sec = (a.req.opts["flowTimeoutSeconds"] as? NSNumber)?.intValue
+      else { return }
+      t.timer.cancel()
+      timeout(a.flowId, sec)
+    }
   #endif
 
   // MARK: public

@@ -58,7 +58,8 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
       // manager's events() stream carries only its own flows) and read how
       // many controllers are presented, to check the #518
       // cancel-before-the-sheet path on a real simulator. It can also hide
-      // the next flow's sheet from the presence poll.
+      // the next flow's sheet from the presence poll and fire the active
+      // flow's timeout now.
       let hooks = FlutterMethodChannel(
         name: "dev.bdaya.oidc_darwin/test_hooks", binaryMessenger: messenger)
       hooks.setMethodCallHandler { [weak instance] call, result in
@@ -83,6 +84,9 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
             // The next flow's presence poll sees no sheet, so its flow timeout
             // fires while the sheet is up but unseen (see the coordinator).
             instance.coordinator.hideNextFlowSheetFromPoll()
+            result(nil)
+          case "fireFlowTimeoutNow":
+            instance.coordinator.fireFlowTimeoutNow()
             result(nil)
           case "presentedControllerCount":
             // Read-only: what the coordinator's presence probe sees now.
