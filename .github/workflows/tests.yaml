@@ -317,7 +317,7 @@ jobs:
           fi
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -1618,36 +1618,11 @@ jobs:
           # line and discards element 0.
           # Ref: chromium.org/developers/how-tos/run-chromium-with-flags
           echo "--- suppressing Chrome first-run ---"
-          timeout -k 2 20 adb -s "$EMU_ID" root >/dev/null 2>&1 || true
-          # `adb root` restarts adbd, so the device goes offline for a moment.
-          # Without a wait, the next adb command runs against an offline device;
-          # the meminfo read below, which `set -e` does not forgive, failed 2 of
-          # 6 stock jobs in run 51081704049 before any test ran. Poll a shell
-          # round trip instead of `adb wait-for-device`: it proves adbd serves
-          # commands again, and it cannot return before adbd has gone down. A
-          # device that never returns stops the run here with a clear error.
-          # The 90 s limit is wall-clock ($SECONDS), not a try count: a hung
-          # `adb shell` is cut off after 10 s per try, so the poll ends by about
-          # 100 s however the tries behave.
-          adbd_back=0
-          deadline=$((SECONDS + 90))
-          while [ "$SECONDS" -lt "$deadline" ]; do
-            # Output goes to a file, not a pipe: a hung adb child that outlives
-            # `timeout` would otherwise keep a pipe open and block the read.
-            : > "$RUNNER_TEMP/boot_completed.txt"
-            if ! timeout -k 2 10 adb -s "$EMU_ID" shell getprop sys.boot_completed > "$RUNNER_TEMP/boot_completed.txt" 2>/dev/null < /dev/null; then
-              : # offline or hung: the file stays empty and the loop tries again
-            fi
-            if [ "$(tr -d '[:space:]' < "$RUNNER_TEMP/boot_completed.txt")" = "1" ]; then
-              adbd_back=1
-              break
-            fi
-            sleep 1
-          done
-          if [ "$adbd_back" -ne 1 ]; then
-            echo "::error::$EMU_ID did not answer adb shell within 90s after adb root"
-            exit 1
-          fi
+          # `adb root` restarts adbd and the device goes offline for a moment.
+          # The script runs `adb root`, then waits until adbd serves commands
+          # again, and exits non-zero with an ::error:: line if it never does
+          # (tested in tool/ci/test_adb_wait_after_root.py).
+          "$GITHUB_WORKSPACE/tool/ci/adb_wait_after_root.sh" "$EMU_ID"
           timeout -k 2 10 adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line' || true
           timeout -k 2 10 adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
           timeout -k 2 10 adb -s "$EMU_ID" shell 'cat /data/local/tmp/chrome-command-line' || true
@@ -1877,6 +1852,15 @@ jobs:
           emulator-boot-timeout: 900
           target: ${{ matrix.target }}
           script: ./android_emulator_ci.sh
+      # The script stops the logcat stream with a trap, but bash defers a trap
+      # while patrol runs in the foreground, so a step timeout or cancel that
+      # only signals the script leaves the stream running and still writing
+      # logcat-android.txt. Stop it right after the emulator step, before the
+      # dependency cache is saved and before the scrub step reads that file.
+      - name: Stop the Android logcat stream
+        if: always()
+        # The job's default working-directory is packages/oidc/example.
+        run: '"$GITHUB_WORKSPACE/tool/ci/stop_logcat_stream.sh"'
       - name: "[Deps] Count downloaded artifacts"
         if: always()
         run: |
