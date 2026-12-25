@@ -191,7 +191,8 @@ final class OidcFlowCoordinator {
   private let probe: PresentationProbe
   private let scheduler: Scheduler
   private let events: EventSink
-  private let config: CoordinatorConfig
+  private var config: CoordinatorConfig
+  private let initialConfig: CoordinatorConfig
 
   private var counter = 0
   private var active: Active?
@@ -213,6 +214,19 @@ final class OidcFlowCoordinator {
     self.scheduler = scheduler
     self.events = events
     self.config = config
+    self.initialConfig = config
+  }
+
+  /// Test-only, for the debug hook channel in OidcPlugin. A nil field restores
+  /// its initial value. With `deferredCancelMaxMs` 0, a cancel that lands
+  /// before the sheet expires at the first poll; with `cleanTicks` 1 and
+  /// `minSettleNoSheetMs` 0, a flow that saw no sheet settles at once. Together
+  /// they let the integration test reach the #518 ordering on a real
+  /// simulator: the next flow starts before the cancelled flow's late sheet.
+  func setTestConfig(deferredCancelMaxMs: Int?, cleanTicks: Int?, minSettleNoSheetMs: Int?) {
+    config.deferredCancelMaxMs = deferredCancelMaxMs ?? initialConfig.deferredCancelMaxMs
+    config.cleanTicks = cleanTicks ?? initialConfig.cleanTicks
+    config.minSettleNoSheetMs = minSettleNoSheetMs ?? initialConfig.minSettleNoSheetMs
   }
 
   // MARK: public

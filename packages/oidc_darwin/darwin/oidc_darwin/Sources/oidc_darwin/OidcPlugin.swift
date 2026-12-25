@@ -51,6 +51,27 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
     // Flutter only calls detachFromEngine(for:) on instances the plugin
     // published, and keeps the published instance alive for the engine's life.
     registrar.publish(instance)
+    #if DEBUG
+      // Test-only, never compiled into a release build: the integration tests
+      // use it to force the #518 late-sheet ordering (see
+      // OidcFlowCoordinator.setTestConfig).
+      let hooks = FlutterMethodChannel(
+        name: "dev.bdaya.oidc_darwin/test_hooks", binaryMessenger: messenger)
+      hooks.setMethodCallHandler { [weak instance] call, result in
+        guard let instance = instance, call.method == "setCoordinatorTestConfig" else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        let args = call.arguments as? [String: Any] ?? [:]
+        func int(_ key: String) -> Int? { (args[key] as? NSNumber)?.intValue }
+        onMain {
+          instance.coordinator.setTestConfig(
+            deferredCancelMaxMs: int("deferredCancelMaxMs"), cleanTicks: int("cleanTicks"),
+            minSettleNoSheetMs: int("minSettleNoSheetMs"))
+          result(nil)
+        }
+      }
+    #endif
   }
 
   public func detachFromEngine(for registrar: FlutterPluginRegistrar) {

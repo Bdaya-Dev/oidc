@@ -175,4 +175,26 @@ final class StaleSheetTests: XCTestCase {
     r.clock.advance(100)
     XCTAssertEqual(r.events.warnings("staleSheetSeen"), 0)
   }
+
+  // The debug hook's settings reach the CI ordering within one poll, which is
+  // what the forced integration scenario relies on; nil restores them.
+  func testTestConfigReachesTheOrderingAtOnceAndResets() {
+    let r = Rig()
+    r.coordinator.setTestConfig(deferredCancelMaxMs: 0, cleanTicks: 1, minSettleNoSheetMs: 0)
+    cancelledBeforeSheetThenNext(r)
+    r.clock.advance(60)
+    XCTAssertEqual(r.events.warnings("deferredCancelExpired"), 1)
+    XCTAssertNotNil(r.factory.last("B"), "B starts within one poll of the cancel")
+    r.probe.presented = [Sheet()]
+    r.clock.advance(100)
+    XCTAssertEqual(staleSeen(r, flow: "1"), 1)
+    r.coordinator.setTestConfig(deferredCancelMaxMs: nil, cleanTicks: nil, minSettleNoSheetMs: nil)
+    r.probe.presented = []
+    r.clock.advance(100)
+    r.request("C")  // supersedes B before its sheet: deferred for the full 2 s again
+    r.clock.advance(1900)
+    XCTAssertEqual(r.events.warnings("deferredCancelExpired"), 1)
+    r.clock.advance(200)
+    XCTAssertEqual(r.events.warnings("deferredCancelExpired"), 2)
+  }
 }
