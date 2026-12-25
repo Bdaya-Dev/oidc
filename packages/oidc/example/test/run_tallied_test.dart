@@ -5,6 +5,7 @@
 @Timeout(Duration(minutes: 3))
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -87,13 +88,16 @@ fi
 if [ "$mode" != nobundle ]; then
   b="$XCRESULT_DIR/ios_results_$$.xcresult"
   mkdir -p "$b"
+  skipped=0
   if [ "$mode" = failed ]; then
     result=Failed; passed=1; failed=1; second=Failed
+  elif [ "$mode" = skipped ]; then
+    result=Passed; passed=1; failed=0; skipped=1; second=Skipped
   else
     result=Passed; passed=2; failed=0; second=Passed
   fi
-  printf '{"result":"%s","totalTestCount":2,"passedTests":%s,"failedTests":%s,"skippedTests":0,"expectedFailures":0,"testFailures":[]}' \
-    "$result" "$passed" "$failed" > "$b/summary.json"
+  printf '{"result":"%s","totalTestCount":2,"passedTests":%s,"failedTests":%s,"skippedTests":%s,"expectedFailures":0,"testFailures":[]}' \
+    "$result" "$passed" "$failed" "$skipped" > "$b/summary.json"
   printf '{"testNodes":[{"nodeType":"Test Suite","name":"RunnerUITests","children":[{"nodeType":"Test Case","nodeIdentifier":"RunnerUITests/a","result":"Passed"},{"nodeType":"Test Case","nodeIdentifier":"RunnerUITests/b","result":"%s"}]}]}' \
     "$second" > "$b/tests.json"
 fi
@@ -212,6 +216,7 @@ void main() {
   group('xcresult', () {
     late String fake;
     late String bundles;
+    late String expectations;
     late Map<String, String> env;
     setUp(() async {
       fake = await _writeScript('fake_ios_patrol', _fakeIosPatrol);
@@ -220,6 +225,15 @@ void main() {
       await Process.run('chmod', ['+x', xcrun.path]);
       bundles = '${_tmp.path}/build';
       Directory(bundles).createSync();
+      expectations = '${_tmp.path}/expected.json';
+      File(expectations).writeAsStringSync(
+        jsonEncode({
+          'schema': 'oidc.ios_expected_tests/1',
+          'legs': {
+            'two': {'tests': 2},
+          },
+        }),
+      );
       env = {
         'PID_FILE': '${_tmp.path}/pid',
         'XCRESULT_DIR': bundles,
@@ -230,9 +244,14 @@ void main() {
     Future<Process> start(String kind, String mode) => Process.start('bash', [
       _wrapper,
       kind,
-      '2',
+      if (kind == 'xcresult') 'two' else '2',
       '${_tmp.path}/patrol-ios.log',
-      if (kind == 'xcresult') ...['--xcresult-dir', bundles],
+      if (kind == 'xcresult') ...[
+        '--xcresult-dir',
+        bundles,
+        '--expectations',
+        expectations,
+      ],
       '--',
       fake,
       mode,
@@ -249,8 +268,13 @@ void main() {
       final (code, out) = await _finish(await start('xcresult', 'lossy'));
       expect(code, 0, reason: out);
       expect(out, contains('xcresult tally passes'));
-      final report = File('${_tmp.path}/patrol-ios.log.xcresult-tally.json');
-      expect(report.readAsStringSync(), contains('"RunnerUITests/b"'));
+      final report = jsonDecode(
+        File('${_tmp.path}/patrol-ios.log.xcresult-tally.json')
+            .readAsStringSync(),
+      ) as Map<String, dynamic>;
+      expect(report['result'], 'passed');
+      expect(report['expected_tests'], 2);
+      expect(report['cases'], contains(containsPair('name', 'RunnerUITests/b')));
       expect(
         File('${_tmp.path}/patrol-ios.log').readAsStringSync(),
         contains('Total: 2'),
@@ -263,12 +287,26 @@ void main() {
       expect(out, contains('result is Failed'));
     });
 
-    test('fails when the run wrote no bundle', () async {
-      // A bundle from an earlier run doesn't count.
+    test('fails a skip that is not allowlisted, naming the test', () async {
+      final (code, out) = await _finish(await start('xcresult', 'skipped'));
+      expect(code, 1, reason: out);
+      expect(out, contains('skipped without an entry in allowed_skips'));
+      expect(out, contains('RunnerUITests/b'));
+    });
+
+    test('fails when the run wrote no bundle, and says so in the JSON', () async {
+      // A bundle from an earlier run doesn't count, however close in time it
+      // was written: it is told apart by name, not by timestamp.
       Directory('$bundles/ios_results_old.xcresult').createSync();
       final (code, out) = await _finish(await start('xcresult', 'nobundle'));
       expect(code, 1, reason: out);
       expect(out, contains('no .xcresult bundle was written'));
+      final report = jsonDecode(
+        File('${_tmp.path}/patrol-ios.log.xcresult-tally.json')
+            .readAsStringSync(),
+      ) as Map<String, dynamic>;
+      expect(report['schema'], 'oidc.xcresult_tally/1');
+      expect(report['result'], 'no_bundle');
     });
 
     test('fails when the test process is killed mid-run', () async {
@@ -279,16 +317,23 @@ void main() {
       expect(out, contains('did not complete'));
     });
 
-    test('requires --xcresult-dir, and only for xcresult', () async {
-      final missing = await Process.run('bash', [
-        _wrapper,
-        'xcresult',
-        '1',
-        '${_tmp.path}/p.log',
-        '--',
-        'true',
-      ]);
-      expect(missing.exitCode, 64);
+    test('requires --xcresult-dir and --expectations, only for xcresult',
+        () async {
+      for (final given in [
+        ['--xcresult-dir', bundles],
+        ['--expectations', expectations],
+      ]) {
+        final missing = await Process.run('bash', [
+          _wrapper,
+          'xcresult',
+          'two',
+          '${_tmp.path}/p.log',
+          ...given,
+          '--',
+          'true',
+        ]);
+        expect(missing.exitCode, 64, reason: given.first);
+      }
       final misplaced = await Process.run('bash', [
         _wrapper,
         'patrol',

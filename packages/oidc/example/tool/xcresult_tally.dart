@@ -1,35 +1,42 @@
 // Checks an iOS patrol run against the .xcresult bundle xcodebuild wrote, and
-// fails the job unless every test in it has a passing result.
+// fails the job unless every expected test ran and passed.
 //
 // WHY THIS EXISTS
 //
-// patrol_plus prints its iOS "Test summary" from the simulator's unified log:
-// `xcrun simctl spawn <udid> log stream` with no predicate, filtered for
-// PATROL_LOG lines on the host. The unified log drops messages when its
-// consumer falls behind, and on the 3-vCPU macos-26 runner it does. In run
-// 51688884935 (ios light), xcodebuild printed "Executed 16 tests, with 0
-// failures" while patrol printed "Total: 14, Successful: 13": two tests lost
-// their opening line and one ("Back-Channel Logout") lost its closing line.
-// tool/patrol_tally.dart, which reconciles patrol's printed summary, then
-// failed a run that had passed.
+// patrol_plus prints its iOS "Test summary" from the unified log it follows
+// during the run (the host's whole `log stream` in patrol_cli_plus 5.5.2,
+// `simctl spawn <udid> log stream` from 5.6.0), picking out PATROL_LOG lines.
+// That stream drops messages when its reader falls behind, and on the 3-vCPU
+// macos-26 runner it does. In run 51688884935 (ios light), xcodebuild printed
+// "Executed 16 tests, with 0 failures" while patrol printed "Total: 14,
+// Successful: 13": two tests lost their opening line and one ("Back-Channel
+// Logout") lost its closing line. tool/patrol_tally.dart, which reconciles
+// patrol's printed summary, then failed a run that had passed.
 //
 // xcodebuild writes the result bundle itself, from XCTest, so nothing in it
 // depends on the device log. This tool reads it with
 // `xcrun xcresulttool get test-results summary` and `... tests` (Xcode 16+)
-// and fails when:
-//   - no bundle was written during this run, or more than one was;
-//   - xcresulttool can't read it, or its JSON lacks a field;
-//   - the bundle's result isn't "Passed", or any test failed;
-//   - the summary's counts don't add up, or disagree with the test tree;
-//   - a test case in the tree has no result;
-//   - fewer than --minimum-tests tests passed.
+// and checks it against tool/ios_expected_tests.json for the leg:
+//   - exactly one bundle was written during this run (bundles that were in
+//     --bundle-dir before the run, listed in --preexisting, don't count);
+//   - the bundle holds exactly the leg's expected number of test cases, so a
+//     test that never ran fails the job;
+//   - every case passed. A skip or an expected failure passes only when the
+//     leg allowlists that test, with a reason. An allowlisted test that
+//     passed instead is reported as stale, not failed;
+//   - the bundle's result is "Passed" and its summary agrees with the tree.
+//
+// The verdict is written to --json-out on every exit path (schema
+// oidc.xcresult_tally/1). Its `result` is "passed", "failed", or what stopped
+// the check: "no_bundle", "multiple_bundles", "xcresulttool_failed",
+// "parse_error", "bad_expectations".
 //
 // Usage (CI, through tool/run_tallied.sh xcresult):
-//   dart run tool/xcresult_tally.dart --bundle-dir <dir> --newer <marker>
-//       --minimum-tests <n> [--json-out <file>]
+//   dart run tool/xcresult_tally.dart --bundle-dir <dir> --preexisting <file>
+//       --expectations <json> --leg <name> [--json-out <file>]
 // Replaying saved xcresulttool output:
 //   dart run tool/xcresult_tally.dart --summary-json <f> --tests-json <f>
-//       --minimum-tests <n>
+//       --expectations <json> --leg <name> [--json-out <file>]
 // Exits 1 with `::error::` annotations when the run doesn't pass, 64 on bad
 // arguments.
 
@@ -42,6 +49,60 @@ const _passed = 'Passed';
 const _failed = 'Failed';
 const _skipped = 'Skipped';
 const _expectedFailure = 'Expected Failure';
+
+const schema = 'oidc.xcresult_tally/1';
+const expectationsSchema = 'oidc.ios_expected_tests/1';
+
+/// What one leg of the iOS job must produce.
+class LegExpectations {
+  LegExpectations({
+    required this.tests,
+    this.allowedSkips = const {},
+    this.allowedExpectedFailures = const {},
+  });
+
+  /// Reads leg [leg] of the JSON in [json] (tool/ios_expected_tests.json).
+  /// Throws [FormatException] when it isn't there or isn't well formed.
+  factory LegExpectations.parse(Object? json, String leg) {
+    if (json is! Map<String, dynamic> || json['schema'] != expectationsSchema) {
+      throw const FormatException('not an $expectationsSchema document');
+    }
+    final legs = json['legs'];
+    final entry = legs is Map<String, dynamic> ? legs[leg] : null;
+    if (entry is! Map<String, dynamic>) {
+      throw FormatException('no leg "$leg"');
+    }
+    final tests = entry['tests'];
+    if (tests is! int || tests < 1) {
+      throw FormatException('leg "$leg" needs a positive integer "tests"');
+    }
+    Map<String, String> reasons(String key) {
+      final value = entry[key] ?? <String, dynamic>{};
+      if (value is! Map<String, dynamic> ||
+          value.values.any((r) => r is! String || r.trim().isEmpty)) {
+        throw FormatException(
+          'leg "$leg": "$key" must map test identifiers to reasons',
+        );
+      }
+      return value.cast<String, String>();
+    }
+
+    return LegExpectations(
+      tests: tests,
+      allowedSkips: reasons('allowed_skips'),
+      allowedExpectedFailures: reasons('allowed_expected_failures'),
+    );
+  }
+
+  /// How many test cases the bundle must hold.
+  final int tests;
+
+  /// Test identifier (`<class>/<method>`) -> why it may skip.
+  final Map<String, String> allowedSkips;
+
+  /// Test identifier -> why it may end as an expected failure.
+  final Map<String, String> allowedExpectedFailures;
+}
 
 /// One test case from the `tests` tree.
 class XcresultCase {
@@ -59,18 +120,21 @@ class XcresultCase {
 /// The outcome of checking one result bundle.
 class XcresultTallyResult {
   XcresultTallyResult({
-    required this.result,
+    required this.bundleResult,
     required this.total,
     required this.passed,
     required this.failed,
     required this.skipped,
     required this.expectedFailures,
     required this.cases,
+    required this.expectations,
     required this.errors,
+    required this.staleAllowedSkips,
+    required this.staleAllowedExpectedFailures,
   });
 
   /// The summary's fields; null when missing or of the wrong type.
-  final String? result;
+  final String? bundleResult;
   final int? total;
   final int? passed;
   final int? failed;
@@ -80,17 +144,29 @@ class XcresultTallyResult {
   /// Every `Test Case` node of the tree.
   final List<XcresultCase> cases;
 
+  final LegExpectations expectations;
+
   /// Reasons the run must not be treated as green. Empty means it passed.
   final List<String> errors;
 
+  /// Allowlisted tests that didn't skip (or didn't fail as expected). Not an
+  /// error: the allowlist entry is out of date.
+  final List<String> staleAllowedSkips;
+  final List<String> staleAllowedExpectedFailures;
+
   Map<String, Object?> toJson() => {
-    'schema': 'oidc.xcresult_tally/1',
-    'result': result,
+    'result': errors.isEmpty ? 'passed' : 'failed',
+    'bundle_result': bundleResult,
     'totalTestCount': total,
     'passedTests': passed,
     'failedTests': failed,
     'skippedTests': skipped,
     'expectedFailures': expectedFailures,
+    'expected_tests': expectations.tests,
+    'allowed_skips': expectations.allowedSkips.length,
+    'allowed_expected_failures': expectations.allowedExpectedFailures.length,
+    'stale_allowed_skip': staleAllowedSkips,
+    'stale_allowed_expected_failure': staleAllowedExpectedFailures,
     'cases': [for (final c in cases) c.toJson()],
     'errors': errors,
   };
@@ -119,14 +195,11 @@ void _collectCases(Object? nodes, List<XcresultCase> into) {
 String _firstLine(Object? text) => '${text ?? ''}'.split('\n').first;
 
 /// Checks the JSON of `xcresulttool get test-results summary` ([summary]) and
-/// `... tests` ([tests]).
-///
-/// [minimumTests] is how many tests must pass (an expected failure counts as
-/// a pass, a skip doesn't), so a run that registered nothing can't pass.
+/// `... tests` ([tests]) against [expectations].
 XcresultTallyResult reconcileXcresult(
   Object? summary,
   Object? tests, {
-  required int minimumTests,
+  required LegExpectations expectations,
 }) {
   final errors = <String>[];
   final s = summary is Map<String, dynamic> ? summary : <String, dynamic>{};
@@ -145,7 +218,7 @@ XcresultTallyResult reconcileXcresult(
   }
 
   final resultValue = s['result'];
-  final result = resultValue is String ? resultValue : null;
+  final bundleResult = resultValue is String ? resultValue : null;
   final total = count('totalTestCount');
   final passed = count('passedTests');
   final failed = count('failedTests');
@@ -159,8 +232,10 @@ XcresultTallyResult reconcileXcresult(
     errors.add('the xcresult test tree has no "testNodes" list.');
   }
 
-  if (result != _passed) {
-    errors.add('the xcresult result is ${result ?? 'missing'}, not Passed.');
+  if (bundleResult != _passed) {
+    errors.add(
+      'the xcresult result is ${bundleResult ?? 'missing'}, not Passed.',
+    );
   }
 
   final failures = s['testFailures'];
@@ -178,6 +253,46 @@ XcresultTallyResult reconcileXcresult(
     errors.add(
       '${failed ?? failedCases.length} test(s) failed:\n  '
       '${(lines.isNotEmpty ? lines : failedCases).join('\n  ')}',
+    );
+  }
+
+  final unexpectedSkips = [
+    for (final c in cases)
+      if (c.result == _skipped && !expectations.allowedSkips.containsKey(c.name))
+        c.name,
+  ];
+  if (unexpectedSkips.isNotEmpty) {
+    errors.add(
+      '${unexpectedSkips.length} test(s) skipped without an entry in '
+      'allowed_skips:\n  ${unexpectedSkips.join('\n  ')}',
+    );
+  }
+  final unexpectedExpectedFailures = [
+    for (final c in cases)
+      if (c.result == _expectedFailure &&
+          !expectations.allowedExpectedFailures.containsKey(c.name))
+        c.name,
+  ];
+  if (unexpectedExpectedFailures.isNotEmpty) {
+    errors.add(
+      '${unexpectedExpectedFailures.length} test(s) ended as an expected '
+      'failure without an entry in allowed_expected_failures:\n  '
+      '${unexpectedExpectedFailures.join('\n  ')}',
+    );
+  }
+
+  final noResult = [
+    for (final c in cases)
+      if (c.result != _passed &&
+          c.result != _failed &&
+          c.result != _skipped &&
+          c.result != _expectedFailure)
+        '${c.name} (${c.result ?? 'no result'})',
+  ];
+  if (noResult.isNotEmpty) {
+    errors.add(
+      '${noResult.length} test case(s) have no result:\n  '
+      '${noResult.join('\n  ')}',
     );
   }
 
@@ -202,45 +317,39 @@ XcresultTallyResult reconcileXcresult(
     }
   }
 
-  final noResult = [
-    for (final c in cases)
-      if (c.result != _passed &&
-          c.result != _failed &&
-          c.result != _skipped &&
-          c.result != _expectedFailure)
-        '${c.name} (${c.result ?? 'no result'})',
-  ];
-  if (noResult.isNotEmpty) {
+  if (cases.length != expectations.tests) {
     errors.add(
-      '${noResult.length} test case(s) have no result:\n  '
-      '${noResult.join('\n  ')}',
+      'the xcresult bundle has ${cases.length} test case(s); this leg expects '
+      '${expectations.tests} (tool/ios_expected_tests.json). A test that '
+      'never ran, or one added without updating the file, fails here.',
     );
   }
 
-  final passing = cases
-      .where((c) => c.result == _passed || c.result == _expectedFailure)
-      .length;
-  if (passing < minimumTests) {
-    errors.add(
-      'the xcresult bundle has $passing passing test(s), expected at least '
-      '$minimumTests.',
-    );
-  }
-
+  final byName = {for (final c in cases) c.name: c.result};
   return XcresultTallyResult(
-    result: result,
+    bundleResult: bundleResult,
     total: total,
     passed: passed,
     failed: failed,
     skipped: skipped,
     expectedFailures: expected,
     cases: cases,
+    expectations: expectations,
     errors: errors,
+    staleAllowedSkips: [
+      for (final name in expectations.allowedSkips.keys)
+        if (byName[name] != _skipped) name,
+    ],
+    staleAllowedExpectedFailures: [
+      for (final name in expectations.allowedExpectedFailures.keys)
+        if (byName[name] != _expectedFailure) name,
+    ],
   );
 }
 
-/// The `.xcresult` directories directly in [dir] modified after [newer].
-List<Directory> findBundles(Directory dir, DateTime newer) {
+/// The `.xcresult` directories directly in [dir] whose names aren't in
+/// [preexisting]: the bundles this run wrote.
+List<Directory> findNewBundles(Directory dir, Set<String> preexisting) {
   if (!dir.existsSync()) {
     return [];
   }
@@ -248,16 +357,14 @@ List<Directory> findBundles(Directory dir, DateTime newer) {
     for (final entity in dir.listSync(followLinks: false))
       if (entity is Directory &&
           entity.path.endsWith('.xcresult') &&
-          entity.statSync().modified.isAfter(newer))
+          !preexisting.contains(entity.uri.pathSegments.lastWhere((s) => s.isNotEmpty)))
         entity,
   ]..sort((a, b) => a.path.compareTo(b.path));
 }
 
-/// Renders [result] as GitHub Actions error annotations. Empty when it passed.
-String formatFindings(XcresultTallyResult result) {
-  return result.errors
-      .map((e) => '::error::${e.replaceAll('\n', '%0A')}')
-      .join('\n');
+/// Renders [errors] as GitHub Actions error annotations.
+String formatFindings(List<String> errors) {
+  return errors.map((e) => '::error::${e.replaceAll('\n', '%0A')}').join('\n');
 }
 
 /// A Markdown table of the test cases, for `$GITHUB_STEP_SUMMARY`.
@@ -266,10 +373,10 @@ String formatStepSummary(XcresultTallyResult result, String bundle) {
     ..writeln('### iOS tests (${bundle.split('/').last})')
     ..writeln()
     ..writeln(
-      'Result **${result.result}**: ${result.passed} passed, '
+      'Bundle result **${result.bundleResult}**: ${result.passed} passed, '
       '${result.failed} failed, ${result.skipped} skipped, '
-      '${result.expectedFailures} expected failures, '
-      '${result.total} total.',
+      '${result.expectedFailures} expected failures, ${result.total} total; '
+      '${result.expectations.tests} expected.',
     )
     ..writeln()
     ..writeln('| Test | Result |')
@@ -285,21 +392,41 @@ Never _usage(String message) {
     ..writeln(message)
     ..writeln(
       'usage: dart run tool/xcresult_tally.dart --bundle-dir <dir> '
-      '--newer <marker> --minimum-tests <n> [--json-out <file>]\n'
+      '--preexisting <file> --expectations <json> --leg <name> '
+      '[--json-out <file>]\n'
       '       dart run tool/xcresult_tally.dart --summary-json <file> '
-      '--tests-json <file> --minimum-tests <n> [--json-out <file>]',
+      '--tests-json <file> --expectations <json> --leg <name> '
+      '[--json-out <file>]',
     );
   exit(64);
 }
 
-Never _fail(String message) {
-  stdout.writeln('::error::${message.replaceAll('\n', '%0A')}');
+void _writeJson(String? path, Map<String, Object?> body) {
+  if (path == null) {
+    return;
+  }
+  File(path)
+    ..parent.createSync(recursive: true)
+    ..writeAsStringSync(
+      const JsonEncoder.withIndent('  ').convert({'schema': schema, ...body}),
+    );
+}
+
+/// Fails the run before a bundle could be checked, with [code] as the JSON's
+/// `result`.
+Never _stop(String? jsonOut, String code, String message, {String? bundle}) {
+  _writeJson(jsonOut, {
+    'result': code,
+    'bundle': ?bundle,
+    'errors': [message],
+  });
+  stdout.writeln(formatFindings([message]));
   exit(1);
 }
 
 /// Runs `xcrun xcresulttool get test-results <what>` on [bundle] and decodes
-/// its JSON. Fails the run when the tool fails or prints something else.
-Object? _xcresulttool(String what, String bundle) {
+/// its JSON.
+Object? _xcresulttool(String what, String bundle, String? jsonOut) {
   final ProcessResult run;
   try {
     run = Process.runSync('xcrun', [
@@ -312,18 +439,37 @@ Object? _xcresulttool(String what, String bundle) {
       '--compact',
     ]);
   } on ProcessException catch (e) {
-    _fail('could not run xcresulttool: $e');
+    _stop(jsonOut, 'xcresulttool_failed', 'could not run xcresulttool: $e',
+        bundle: bundle);
   }
   if (run.exitCode != 0) {
-    _fail(
+    _stop(
+      jsonOut,
+      'xcresulttool_failed',
       'xcresulttool get test-results $what exited ${run.exitCode} on '
-      '$bundle:\n${run.stderr}',
+          '$bundle:\n${run.stderr}',
+      bundle: bundle,
     );
   }
   try {
     return jsonDecode(run.stdout as String);
   } on FormatException catch (e) {
-    _fail('xcresulttool get test-results $what printed no JSON: $e');
+    _stop(
+      jsonOut,
+      'parse_error',
+      'xcresulttool get test-results $what printed no JSON: $e',
+      bundle: bundle,
+    );
+  }
+}
+
+Object? _readJson(String path, String? jsonOut) {
+  try {
+    return jsonDecode(File(path).readAsStringSync());
+  } on FileSystemException catch (e) {
+    _stop(jsonOut, 'parse_error', 'could not read $path: ${e.message}');
+  } on FormatException catch (e) {
+    _stop(jsonOut, 'parse_error', '$path is not JSON: $e');
   }
 }
 
@@ -337,73 +483,87 @@ void main(List<String> args) {
   }
   const known = {
     'bundle-dir',
-    'newer',
+    'preexisting',
     'summary-json',
     'tests-json',
-    'minimum-tests',
+    'expectations',
+    'leg',
     'json-out',
   };
   final unknown = options.keys.where((k) => !known.contains(k));
   if (unknown.isNotEmpty) {
     _usage('unknown option(s): ${unknown.join(', ')}');
   }
-  final minimumTests = int.tryParse(options['minimum-tests'] ?? '');
-  if (minimumTests == null) {
-    _usage('--minimum-tests needs a whole number');
+  final jsonOut = options['json-out'];
+  final expectationsPath = options['expectations'];
+  final leg = options['leg'];
+  if (expectationsPath == null || leg == null) {
+    _usage('--expectations and --leg are required');
+  }
+  final LegExpectations expectations;
+  try {
+    expectations = LegExpectations.parse(
+      jsonDecode(File(expectationsPath).readAsStringSync()),
+      leg,
+    );
+  } on Object catch (e) {
+    _stop(jsonOut, 'bad_expectations', '$expectationsPath: $e');
   }
 
   final Object? summary;
   final Object? tests;
   final String bundleName;
-  if (options.containsKey('summary-json') ||
-      options.containsKey('tests-json')) {
+  if (options.containsKey('summary-json') || options.containsKey('tests-json')) {
     final summaryPath = options['summary-json'];
     final testsPath = options['tests-json'];
     if (summaryPath == null || testsPath == null) {
       _usage('--summary-json and --tests-json go together');
     }
-    summary = jsonDecode(File(summaryPath).readAsStringSync());
-    tests = jsonDecode(File(testsPath).readAsStringSync());
+    summary = _readJson(summaryPath, jsonOut);
+    tests = _readJson(testsPath, jsonOut);
     bundleName = summaryPath;
   } else {
     final dir = options['bundle-dir'];
-    final marker = options['newer'];
-    if (dir == null || marker == null) {
-      _usage('--bundle-dir and --newer are required');
+    final preexistingPath = options['preexisting'];
+    if (dir == null || preexistingPath == null) {
+      _usage('--bundle-dir and --preexisting are required');
     }
-    final markerFile = File(marker);
-    if (!markerFile.existsSync()) {
-      _usage('no marker file at $marker');
+    final preexistingFile = File(preexistingPath);
+    if (!preexistingFile.existsSync()) {
+      _usage('no file at $preexistingPath');
     }
-    final bundles = findBundles(Directory(dir), markerFile.lastModifiedSync());
+    final preexisting = const LineSplitter()
+        .convert(preexistingFile.readAsStringSync())
+        .where((l) => l.isNotEmpty)
+        .toSet();
+    final bundles = findNewBundles(Directory(dir), preexisting);
     if (bundles.isEmpty) {
-      _fail(
+      _stop(
+        jsonOut,
+        'no_bundle',
         'no .xcresult bundle was written to $dir during this run, so the '
-        'run cannot be checked (did xcodebuild run at all?).',
+            'run cannot be checked (did xcodebuild run at all?).',
       );
     }
     if (bundles.length > 1) {
-      _fail(
-        '${bundles.length} .xcresult bundles were written to $dir during this '
-        'run; expected one:\n${bundles.map((b) => b.path).join('\n')}',
+      _stop(
+        jsonOut,
+        'multiple_bundles',
+        '${bundles.length} .xcresult bundles were written to $dir during '
+            'this run; expected one:\n${bundles.map((b) => b.path).join('\n')}',
       );
     }
     bundleName = bundles.single.path;
-    summary = _xcresulttool('summary', bundleName);
-    tests = _xcresulttool('tests', bundleName);
+    summary = _xcresulttool('summary', bundleName, jsonOut);
+    tests = _xcresulttool('tests', bundleName, jsonOut);
   }
 
-  final result = reconcileXcresult(summary, tests, minimumTests: minimumTests);
-  final jsonOut = options['json-out'];
-  if (jsonOut != null) {
-    File(jsonOut)
-      ..parent.createSync(recursive: true)
-      ..writeAsStringSync(
-        const JsonEncoder.withIndent(
-          '  ',
-        ).convert({'bundle': bundleName, ...result.toJson()}),
-      );
-  }
+  final result = reconcileXcresult(
+    summary,
+    tests,
+    expectations: expectations,
+  );
+  _writeJson(jsonOut, {'bundle': bundleName, 'leg': leg, ...result.toJson()});
   final stepSummary = Platform.environment['GITHUB_STEP_SUMMARY'];
   if (stepSummary != null && stepSummary.isNotEmpty) {
     File(stepSummary).writeAsStringSync(
@@ -412,15 +572,30 @@ void main(List<String> args) {
     );
   }
   stdout.writeln(
-    'xcresult tally ($bundleName): result=${result.result} '
-    'total=${result.total} passed=${result.passed} failed=${result.failed} '
-    'skipped=${result.skipped} expectedFailures=${result.expectedFailures} '
-    'cases=${result.cases.length}',
+    'xcresult tally ($bundleName, leg $leg): '
+    'bundle_result=${result.bundleResult} total=${result.total} '
+    'expected=${expectations.tests} passed=${result.passed} '
+    'failed=${result.failed} skipped=${result.skipped} '
+    'expectedFailures=${result.expectedFailures} cases=${result.cases.length}',
   );
-  final findings = formatFindings(result);
-  if (findings.isNotEmpty) {
-    stdout.writeln(findings);
+  for (final name in result.staleAllowedSkips) {
+    stdout.writeln(
+      '::warning::$name is in allowed_skips for leg $leg but did not skip; '
+      'remove the entry if it no longer needs to.',
+    );
+  }
+  for (final name in result.staleAllowedExpectedFailures) {
+    stdout.writeln(
+      '::warning::$name is in allowed_expected_failures for leg $leg but did '
+      'not end as an expected failure.',
+    );
+  }
+  if (result.errors.isNotEmpty) {
+    stdout.writeln(formatFindings(result.errors));
     exit(1);
   }
-  stdout.writeln('xcresult tally passes: every test in the bundle passed.');
+  stdout.writeln(
+    'xcresult tally passes: all ${expectations.tests} expected tests ran and '
+    'passed.',
+  );
 }

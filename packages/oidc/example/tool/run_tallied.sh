@@ -3,8 +3,8 @@
 #
 #   tool/run_tallied.sh json   <min-tests> <report.json> [options] -- flutter test <args>
 #   tool/run_tallied.sh patrol <min-tests> <output.log>  -- patrol_plus test <args>
-#   tool/run_tallied.sh xcresult <min-tests> <output.log> --xcresult-dir <dir> \
-#     -- patrol_plus test <args>
+#   tool/run_tallied.sh xcresult <leg> <output.log> --xcresult-dir <dir> \
+#     --expectations <json> -- patrol_plus test <args>
 #
 # json: appends `--file-reporter json:<report.json>` and checks it with
 #   tool/test_json_tally.dart (a "done" event, every started test finished).
@@ -12,17 +12,21 @@
 # patrol: tees the output to <output.log> and checks it with
 #   tool/patrol_tally.dart (a complete summary whose buckets add up).
 # xcresult: tees the output to <output.log> and checks the one .xcresult
-#   bundle the run wrote to <dir> with tool/xcresult_tally.dart (every test
-#   passed, the counts agree), writing <output.log>.xcresult-tally.json. For
-#   iOS patrol runs: patrol's own summary comes from the simulator's log
-#   stream, which drops lines (see tool/xcresult_tally.dart).
+#   bundle the run wrote to <dir> against leg <leg> of <json> with
+#   tool/xcresult_tally.dart (the expected number of tests ran, every one
+#   passed or is an allowlisted skip), writing <output.log>.xcresult-tally.json
+#   on every outcome. <leg> takes the place of <min-tests>. Bundles already in
+#   <dir> before the run are listed first and never count. For iOS patrol
+#   runs: patrol's own summary comes from a log stream that drops lines (see
+#   tool/xcresult_tally.dart).
 #
 # Exit status: the command's own status if non-zero, else 1 when the tally
 # fails, else 0. A TERM/INT/HUP delivered to this script exits 143 once the
 # running command returns, so a cancelled step can't fall through to a pass.
 # `flutter test` itself exits 0 when killed, which is why the tally exists.
 #
-# --xcresult-dir <dir> is required for xcresult and only allowed there.
+# --xcresult-dir <dir> and --expectations <json> are required for xcresult and
+# only allowed there.
 #
 # Options, json only, all off by default:
 #   --first-suite-timeout <seconds>  fail with status 124 when no suite has
@@ -55,6 +59,7 @@ output_log=""
 stall_snapshot=""
 stall_pattern=""
 xcresult_dir=""
+expectations=""
 while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
   if [ "$#" -lt 2 ]; then
     usage
@@ -65,6 +70,7 @@ while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
     --stall-snapshot) stall_snapshot="$2" ;;
     --stall-pattern) stall_pattern="$2" ;;
     --xcresult-dir) xcresult_dir="$2" ;;
+    --expectations) expectations="$2" ;;
     *) usage ;;
   esac
   shift 2
@@ -77,12 +83,12 @@ if [ "$kind" != json ] && { [ -n "$first_suite_timeout" ] || [ -n "$output_log" 
   echo "the options are only supported for json" >&2
   exit 64
 fi
-if [ "$kind" = xcresult ] && [ -z "$xcresult_dir" ]; then
-  echo "xcresult needs --xcresult-dir" >&2
+if [ "$kind" = xcresult ] && { [ -z "$xcresult_dir" ] || [ -z "$expectations" ]; }; then
+  echo "xcresult needs --xcresult-dir and --expectations" >&2
   exit 64
 fi
-if [ "$kind" != xcresult ] && [ -n "$xcresult_dir" ]; then
-  echo "--xcresult-dir is only supported for xcresult" >&2
+if [ "$kind" != xcresult ] && { [ -n "$xcresult_dir" ] || [ -n "$expectations" ]; }; then
+  echo "--xcresult-dir and --expectations are only supported for xcresult" >&2
   exit 64
 fi
 case "$first_suite_timeout" in
@@ -203,11 +209,15 @@ case "$kind" in
     tally="$here/patrol_tally.dart"
     ;;
   xcresult)
-    # A bundle counts only if it was written after this marker, so a bundle
-    # left by an earlier run in the same directory can't stand in for this one.
-    # The sleep keeps the two apart on a filesystem with 1 s timestamps.
-    marker="$(mktemp)"
-    sleep 1
+    # The bundles already in the directory, by name, so one left by an earlier
+    # run can't stand in for this one. Names, not mtimes: a bundle written in
+    # the same timestamp tick as a marker file can't be told apart from it.
+    preexisting="$(mktemp)"
+    if [ -d "$xcresult_dir" ]; then
+      (cd "$xcresult_dir" && for b in *.xcresult; do
+        if [ -e "$b" ]; then echo "$b"; fi
+      done) > "$preexisting"
+    fi
     "$@" 2>&1 | tee "$report"
     rc=${PIPESTATUS[0]}
     tally="$here/xcresult_tally.dart"
@@ -228,10 +238,11 @@ if [ -n "$stalled" ]; then
 fi
 
 if [ "$kind" = xcresult ]; then
-  dart run "$tally" --bundle-dir "$xcresult_dir" --newer "$marker" \
-    --minimum-tests "$min" --json-out "$report.xcresult-tally.json"
+  dart run "$tally" --bundle-dir "$xcresult_dir" --preexisting "$preexisting" \
+    --expectations "$expectations" --leg "$min" \
+    --json-out "$report.xcresult-tally.json"
   tally_rc=$?
-  rm -f "$marker"
+  rm -f "$preexisting"
 else
   dart run "$tally" "$report" --minimum-tests "$min"
   tally_rc=$?

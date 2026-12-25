@@ -2309,13 +2309,20 @@ jobs:
           # conformance flow).
           # tool/run_tallied.sh tees the output to patrol-ios.log and fails the
           # step unless the .xcresult bundle xcodebuild wrote under build/
-          # during this step shows every test passed, with at least 4 (app_test
-          # + 3 offline), even if patrol exits 0 after being killed. It reads
-          # the bundle, not patrol's printed summary: patrol counts that from
-          # the simulator's log stream, which drops lines under load (run
-          # 51688884935: 16 tests passed, patrol printed Total 14 /
-          # Successful 13). The verdict is in patrol-ios.log.xcresult-tally.json.
-          bash tool/run_tallied.sh xcresult 4 patrol-ios.log --xcresult-dir build -- \
+          # during this step holds exactly the leg's expected number of tests
+          # and each passed or is an allowlisted skip, even if patrol exits 0
+          # after being killed. Counts and allowlists per leg are in
+          # tool/ios_expected_tests.json; without OIDC_CONFORMANCE_TOKEN
+          # (Dependabot) app_test registers its smoke test instead of the plans,
+          # which is the no-token leg. It reads the bundle, not patrol's printed
+          # summary: patrol counts that from a log stream that drops lines
+          # under load (run 51688884935: 16 tests passed, patrol printed
+          # Total 14 / Successful 13). The verdict is in
+          # patrol-ios.log.xcresult-tally.json.
+          EXPECTED_LEG="${{ matrix.shard }}"
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG=no-token; fi
+          bash tool/run_tallied.sh xcresult "$EXPECTED_LEG" patrol-ios.log \
+            --xcresult-dir build --expectations tool/ios_expected_tests.json -- \
             patrol_plus test \
               --coverage \
               --coverage-ignore="**/*.g.dart" \
