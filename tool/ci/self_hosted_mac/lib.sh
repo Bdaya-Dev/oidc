@@ -17,6 +17,13 @@ KEEP_FREE_GB="${CI_KEEP_FREE_GB:-15}"
 # Caps for caches that persist between jobs on purpose.
 PUB_CACHE_CAP_GB=6
 TOOL_FLUTTER_KEEP=2
+# One job at a time across every runner on this Mac: two simulator jobs starve
+# each other on 16 GB. A lock older than this is stale even if its pid is alive;
+# keep it above the longest job timeout of any workflow that runs here.
+LOCK_DIR="$RUNNERS_ROOT/locks/job"
+LOCK_MAX_AGE_S="${CI_LOCK_MAX_AGE_S:-7200}"
+LOCK_POLL_S="${CI_LOCK_POLL_S:-5}"
+LOCK_LOG_EVERY_S="${CI_LOCK_LOG_EVERY_S:-60}"
 
 log() { echo "[runner-hook] $*"; }
 
@@ -44,6 +51,117 @@ runner_dir() {
   esac
 }
 
+job_id() {
+  printf '%s/%s#%s.%s' "${GITHUB_REPOSITORY:-?}" "${GITHUB_JOB:-?}" \
+    "${GITHUB_RUN_ID:-?}" "${GITHUB_RUN_ATTEMPT:-?}" | tr -d '"\\'
+}
+
+# The pid that lives exactly as long as the job: the Runner.Worker above this
+# hook. Falls back to the hook's parent.
+job_pid() {
+  [ -z "${CI_LOCK_PID:-}" ] || { echo "$CI_LOCK_PID"; return; }
+  local p="$PPID"
+  while [ "${p:-1}" -gt 1 ]; do
+    case "$(ps -o command= -p "$p")" in
+      *Runner.Worker*) echo "$p"; return ;;
+    esac
+    p="$(ps -o ppid= -p "$p" | tr -d ' ')"
+  done
+  echo "$PPID"
+}
+
+# One JSON line per lock event. Extra arguments are string key/value pairs.
+lock_log() { # action, waited_s, [key value]...
+  local action="$1" waited="$2" extra=""
+  shift 2
+  while [ "$#" -ge 2 ]; do
+    extra="$extra,\"$1\":\"$2\""
+    shift 2
+  done
+  printf '{"event":"runner_lock","action":"%s","runner":"%s","job":"%s","waited_s":%d%s}\n' \
+    "$action" "${RUNNER_NAME:-?}" "$(job_id)" "$waited" "$extra"
+}
+
+lock_field() { # name
+  [ -f "$LOCK_DIR/owner" ] || return 0
+  sed -n "s/^$1=//p" "$LOCK_DIR/owner"
+}
+
+# Prints why the current lock can be taken over, or nothing if it is held.
+lock_stale_reason() {
+  [ -d "$LOCK_DIR" ] || return 0
+  if [ ! -f "$LOCK_DIR/owner" ]; then
+    # Another job may be between creating the lock and recording itself.
+    [ -z "$(find "$LOCK_DIR" -maxdepth 0 -mmin +1 2>/dev/null)" ] || echo no_owner
+  elif [ "$(lock_field runner)" = "${RUNNER_NAME:-?}" ]; then
+    # A runner runs one job at a time, so its own lock is a leftover.
+    echo same_runner
+  elif ! kill -0 "$(lock_field pid)" 2>/dev/null; then
+    echo dead_pid
+  elif [ $(($(date +%s) - $(lock_field acquired_at))) -gt "$LOCK_MAX_AGE_S" ]; then
+    echo max_age
+  fi
+}
+
+# Removes a stale lock. A second lock makes the check and the removal one step,
+# so two waiters can't both remove and then delete a lock just taken.
+reap_stale_lock() { # waited_s
+  local reap="$LOCK_DIR.reap" reason holder
+  if ! mkdir "$reap" 2>/dev/null; then
+    [ -z "$(find "$reap" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$reap"
+    sleep 1
+    return
+  fi
+  reason="$(lock_stale_reason)"
+  if [ -n "$reason" ]; then
+    holder="$(lock_field runner)"
+    rm -rf "$LOCK_DIR"
+    lock_log steal "$1" reason "$reason" holder "$holder"
+  fi
+  rmdir "$reap"
+}
+
+# Blocks until this runner's job holds the machine. The wait counts against the
+# job's timeout-minutes.
+acquire_lock() {
+  local start waited last=-1
+  start="$(date +%s)"
+  mkdir -p "${LOCK_DIR%/*}"
+  while true; do
+    waited=$(($(date +%s) - start))
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+      printf 'runner=%s\njob=%s\npid=%s\nacquired_at=%s\nwaited_s=%s\n' \
+        "${RUNNER_NAME:-?}" "$(job_id)" "$(job_pid)" "$(date +%s)" "$waited" \
+        >"$LOCK_DIR/owner.tmp"
+      mv "$LOCK_DIR/owner.tmp" "$LOCK_DIR/owner"
+      lock_log acquire "$waited"
+      return 0
+    fi
+    if [ ! -d "$LOCK_DIR" ] && [ ! -w "${LOCK_DIR%/*}" ]; then
+      echo "::error::runner hook: cannot create $LOCK_DIR"
+      return 1
+    fi
+    if [ -n "$(lock_stale_reason)" ]; then
+      reap_stale_lock "$waited"
+      continue
+    fi
+    if [ "$last" -lt 0 ] || [ $((waited - last)) -ge "$LOCK_LOG_EVERY_S" ]; then
+      last="$waited"
+      lock_log wait "$waited" holder "$(lock_field runner)" holder_job "$(lock_field job)"
+    fi
+    sleep "$LOCK_POLL_S"
+  done
+}
+
+# Releases the lock only if this runner holds it.
+release_lock() {
+  [ "$(lock_field runner)" = "${RUNNER_NAME:-?}" ] || return 0
+  local waited
+  waited="$(lock_field waited_s)"
+  rm -rf "$LOCK_DIR"
+  lock_log release "${waited:-0}"
+}
+
 # Simulator devices this runner instance created ("ci-<runner name>__...").
 # The "__" delimiter keeps runner "x-1" from matching runner "x-10"'s devices.
 delete_ci_simulators() {
@@ -65,6 +183,7 @@ delete_ci_simulators() {
 
 # The example app's sandbox preferences, which hold a macOS test run's tokens.
 # The macOS job deletes them itself; this covers a job that died before that.
+# Only oidc's jobs touch them: they are not another repository's to delete.
 EXAMPLE_PREFS_DOMAIN="$HOME/Library/Containers/com.example.myplugin.example/Data/Library/Preferences/com.example.myplugin.example"
 # 0 when the domain's plist holds keys, 1 when it is empty or absent, 2 when it
 # can't be read (never treated as empty). `defaults read` can't tell: after a
@@ -84,6 +203,7 @@ sys.exit(0 if data else 1)
 PY
 }
 delete_example_prefs() {
+  case "${GITHUB_REPOSITORY:-}" in */oidc) ;; *) return 0 ;; esac
   local rc=0
   example_prefs_state || rc=$?
   if [ "$rc" -eq 2 ]; then

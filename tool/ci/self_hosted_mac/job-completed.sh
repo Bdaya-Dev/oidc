@@ -3,9 +3,11 @@
 # wired through the runner's .env (ACTIONS_RUNNER_HOOK_JOB_STARTED/COMPLETED).
 # tool/ci/self_hosted_mac/ in the repo is the reviewed copy; keep them in sync.
 # ACTIONS_RUNNER_HOOK_JOB_COMPLETED: runs after every job on this Mac, whatever
-# its result. Removes the job's build output so CI never accumulates on disk.
+# its result. Removes the job's build output so CI never accumulates on disk,
+# then lets the next runner's job start.
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
+trap release_lock EXIT
 
 rd="$(runner_dir)"
 before="$(free_gb)"
