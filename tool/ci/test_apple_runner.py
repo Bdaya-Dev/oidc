@@ -41,7 +41,8 @@ def needs_of(job):
 ROOT = os.path.normpath(os.path.join(HERE, os.pardir, os.pardir))
 # How Dart code names something macOS-specific.
 MACOS_DART = re.compile(
-    r"""\.macos\b|OidcNativeOptionsApple|OidcAppleNavigationMode"""
+    r"""\.macos\b|\bmacos\s*:|OidcNativeOptionsApple|OidcAppleNavigationMode"""
+    r"""|OidcAppleCallbackMode"""
     r"""|Platform\.isMacOS|TargetPlatform\.macOS|['"]macos['"]""")
 EXAMPLE = "packages/oidc/example/"
 # Files that match MACOS_DART but can't break only the native sheet, and why.
