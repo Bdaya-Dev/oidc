@@ -1,6 +1,8 @@
 @TestOn('vm')
 library;
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
 
@@ -175,5 +177,181 @@ void main() {
       expect(canRunDesktopSharedPort(platformName: p, token: 't'), isFalse);
     }
     expect(desktopSharedPortRedirectUri().port, isNot(0));
+  });
+
+  group('native browser event lines', () {
+    final at = DateTime.fromMillisecondsSinceEpoch(1766651505000);
+    Map<String, dynamic> decode(String line) {
+      expect(line, startsWith('$lifecycleEventMarker '));
+      return jsonDecode(line.substring(lifecycleEventMarker.length + 1))
+          as Map<String, dynamic>;
+    }
+
+    test('a warning keeps its code, flow, owner and native time', () {
+      final line = lifecycleNativeEventLine(
+        OidcBrowserNativeWarningEvent(
+          code: 'deferredCancelExpired',
+          at: at,
+          flowId: '7',
+          ownerId: 'lifecycle-dispose',
+        ),
+        scenario: 'dispose() mid-flow, then another manager signs in',
+      );
+      expect(decode(line), {
+        'schema': 'oidc.e2e_event/1',
+        'type': 'native_browser_event',
+        'scenario': 'dispose() mid-flow, then another manager signs in',
+        'event': 'warning',
+        'flow_id': '7',
+        'owner_id': 'lifecycle-dispose',
+        'at_ms': 1766651505000,
+        'code': 'deferredCancelExpired',
+      });
+    });
+
+    test('opened records the session type', () {
+      final json = decode(
+        lifecycleNativeEventLine(
+          OidcBrowserOpenedEvent(
+            at: at,
+            flowId: '1',
+            sessionType: OidcNativeSessionType.ephemeral,
+            captureMode: OidcRedirectCaptureMode.asWebAuthenticationSession,
+          ),
+          scenario: 's',
+        ),
+      );
+      expect(json['event'], 'opened');
+      expect(json['session_type'], 'ephemeral');
+      expect(json.containsKey('owner_id'), isTrue);
+      expect(json['owner_id'], isNull);
+    });
+
+    test('a timeout records the native error code', () {
+      final json = decode(
+        lifecycleNativeEventLine(
+          OidcBrowserFlowFailedEvent(
+            at: at,
+            flowId: '2',
+            error: const OidcNativeError(
+              kind: OidcNativeErrorKind.platformError,
+              raw: {'code': 'TIMEOUT', 'afterSeconds': 90},
+            ),
+          ),
+          scenario: 's',
+        ),
+      );
+      expect(json['event'], 'failed');
+      expect(json['error'], 'TIMEOUT');
+    });
+
+    test('a failure without a code records the error kind', () {
+      final json = decode(
+        lifecycleNativeEventLine(
+          OidcBrowserFlowFailedEvent(
+            at: at,
+            error: const OidcNativeError(
+              kind: OidcNativeErrorKind.presentationContextNotProvided,
+            ),
+          ),
+          scenario: 's',
+        ),
+      );
+      expect(json['error'], 'presentationContextNotProvided');
+    });
+
+    test('opening, redirect and cancelled have their own names', () {
+      String nameOf(OidcNativeBrowserEvent e) =>
+          decode(lifecycleNativeEventLine(e, scenario: 's'))['event'] as String;
+      expect(nameOf(OidcBrowserOpeningEvent(at: at)), 'opening');
+      expect(
+        nameOf(OidcBrowserRedirectReceivedEvent(at: at)),
+        'redirectReceived',
+      );
+      expect(nameOf(OidcBrowserFlowCancelledEvent(at: at)), 'cancelled');
+    });
+
+    test('the line stays on one line and under the iOS log limit', () {
+      final line = lifecycleNativeEventLine(
+        OidcBrowserNativeWarningEvent(
+          code: 'settleCapReached',
+          at: at,
+          flowId: '12',
+          ownerId: 'lifecycle-after-dispose',
+        ),
+        scenario: 'cancelInteraction() hands over to a queued flow (popup)',
+      );
+      expect(line, isNot(contains('\n')));
+      expect(utf8.encode(line).length, lessThan(1000));
+    });
+
+    test('the failure trace lists events in order with times relative to '
+        'the first', () {
+      final trace = lifecycleNativeEventTrace([
+        OidcBrowserOpeningEvent(at: at, flowId: '3'),
+        OidcBrowserOpenedEvent(
+          at: at.add(const Duration(milliseconds: 40)),
+          flowId: '3',
+        ),
+        OidcBrowserNativeWarningEvent(
+          code: 'deferredCancelExpired',
+          at: at.add(const Duration(milliseconds: 2100)),
+          flowId: '3',
+        ),
+        OidcBrowserFlowFailedEvent(
+          at: at.add(const Duration(seconds: 92)),
+          flowId: '4',
+          error: const OidcNativeError(
+            kind: OidcNativeErrorKind.platformError,
+            raw: {'code': 'TIMEOUT'},
+          ),
+        ),
+      ]);
+      expect(
+        trace,
+        '+0ms opening#3, +40ms opened#3, '
+        '+2100ms warning:deferredCancelExpired#3, +92000ms failed:TIMEOUT#4',
+      );
+    });
+
+    test('a long trace keeps the last events and says how many it dropped', () {
+      final events = [
+        for (var i = 0; i < 60; i++)
+          OidcBrowserOpeningEvent(
+            at: at.add(Duration(milliseconds: i)),
+            flowId: '$i',
+          ),
+      ];
+      final trace = lifecycleNativeEventTrace(events, keep: 20);
+      expect(
+        trace,
+        startsWith('(40 earlier events dropped) +40ms opening#40, '),
+      );
+      expect(trace, endsWith('+59ms opening#59'));
+      expect(
+        lifecycleNativeEventTrace(events),
+        startsWith('(10 earlier events dropped) +10ms opening#10, '),
+      );
+    });
+
+    test('the failure detail puts the trace first, so a long stack trace '
+        'cannot push it out of a truncated log', () {
+      final detail = lifecycleFailureDetail(
+        'threw OidcFlowTimeoutException\n#0 frame\n#1 frame',
+        [OidcBrowserOpeningEvent(at: at, flowId: '1')],
+      );
+      expect(
+        detail,
+        'native events: +0ms opening#1\n'
+        'threw OidcFlowTimeoutException\n#0 frame\n#1 frame',
+      );
+    });
+
+    test('an empty trace says so', () {
+      expect(
+        lifecycleNativeEventTrace(<OidcNativeBrowserEvent>[]),
+        'no native browser events',
+      );
+    });
   });
 }
