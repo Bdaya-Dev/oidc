@@ -48,7 +48,7 @@ const String conformanceForceStallModule = String.fromEnvironment(
 bool _forcedStallUsed = false;
 
 /// How many module attempts this process discarded and ran again
-/// ([shouldRerunModuleOnFreshInstance]). Printed per plan, so a rerun is
+/// ([conformanceRerunReason]). Printed per plan, so a rerun is
 /// never silent.
 int conformanceRerunCount = 0;
 
@@ -513,6 +513,7 @@ Future<void> runManagerSmokeTest(LaunchApp launchApp) async {
 
   expect(app_state.currentManagerRx.$.didInit, true);
   print('Verified that manager is initialized');
+  print(conformanceSmokeDoneEvent(platform: getPlatformName()));
 }
 
 /// Full OIDC conformance flow against certification.openid.net.
@@ -757,6 +758,8 @@ Future<void> runOidcConformanceTest(
   final moduleFailures = <String>[];
   // Null when the plan has no discovery-issuer-mismatch module.
   bool? issuerMismatchRejected;
+  // This plan's own reruns, for its conformance_plan_done event.
+  var planReruns = 0;
 
   moduleLoop:
   for (final testPlanModule
@@ -766,14 +769,14 @@ Future<void> runOidcConformanceTest(
         testPlanModule['variant'] as Map<String, dynamic>? ??
         <String, dynamic>{};
     // Set when an earlier instance of this module was discarded because its
-    // browser never reached the suite (shouldRerunModuleOnFreshInstance,
+    // browser never reached the suite (conformanceRerunReason,
     // api.dart). Carried into this module's verdict line so a rerun is never
     // invisible.
     String? rerunNote;
 
     // Each pass runs the module on its own fresh suite instance. Every path
     // ends the pass with `break` (or `continue moduleLoop`) except the one
-    // rerun shouldRerunModuleOnFreshInstance allows.
+    // rerun conformanceRerunReason allows.
     for (var attempt = 1; ; attempt++) {
       final testInstance = await createTestModuleInstance(
         dio: dio,
@@ -1034,11 +1037,14 @@ Future<void> runOidcConformanceTest(
       // separate channels, so the final event can land just after the login's
       // Future does. It is cancelled once the verdict is recorded.
       final browserTimeline = <String>[];
+      // The same events, kept whole for the rerun gate (summarizeNativeBrowserEvents).
+      final nativeEvents = <OidcNativeBrowserEvent>[];
       var loginStartedAt = DateTime.now();
       final browserEvents = manager.events().listen((event) {
         if (event is! OidcNativeBrowserEvent) {
           return;
         }
+        nativeEvents.add(event);
         final offset =
             event.at.difference(loginStartedAt).inMilliseconds / 1000;
         browserTimeline.add(
@@ -1048,6 +1054,7 @@ Future<void> runOidcConformanceTest(
       });
       Future<OidcUser?> attemptLogin() async {
         browserTimeline.clear();
+        nativeEvents.clear();
         loginError = null;
         loginException = null;
         loginStartedAt = DateTime.now();
@@ -1103,7 +1110,7 @@ Future<void> runOidcConformanceTest(
       if (authResult == null && attempt <= maxModuleReruns) {
         // Did the browser reach the suite at all? Only the suite's own log can
         // say, and only a "no" from it lets this instance be discarded (see
-        // shouldRerunModuleOnFreshInstance for why that cannot hide a verdict).
+        // conformanceRerunReason for why that cannot hide a verdict).
         // The status first: a FINISHED/INTERRUPTED instance has a verdict
         // and is never discarded, so its log need not even be read.
         Map<String, dynamic> summary;
@@ -1116,17 +1123,33 @@ Future<void> runOidcConformanceTest(
         final suiteLog = suiteStatus == 'WAITING'
             ? await fetchTestLogs(dio: dio, instanceId: testInstanceId)
             : const <Map<String, dynamic>>[];
-        if (shouldRerunModuleOnFreshInstance(
+        final nativeFlow = summarizeNativeBrowserEvents(nativeEvents);
+        final gaveUp = clientGaveUp(
+          timeoutEventAtMs: nativeFlow.timeoutAtMs,
+          loginStartedAtMs: loginStartedAtMs,
+          loginElapsed: loginStopwatch.elapsed,
+        );
+        final rerunReason = conformanceRerunReason(
           loggedIn: false,
           attempt: attempt,
           suiteStatus: suiteStatus,
           suiteLog: suiteLog,
           clientError: loginException,
-        )) {
+          clientGaveUpAtMs: gaveUp?.atMs,
+          clientReceivedRedirect: nativeFlow.receivedRedirect,
+        );
+        if (rerunReason != null) {
+          final arrival = switch (rerunReason) {
+            ConformanceRerunReason.lateRequest =>
+              'the authorization request arriving only after the client '
+                  'gave up (${gaveUp?.source})',
+            ConformanceRerunReason.noRequest =>
+              'NO authorization request arriving',
+          };
           rerunNote =
               'RERUN: instance $testInstanceId (suite status=$suiteStatus, '
               'result=${summary['result']}) was discarded because its suite '
-              'log shows NO authorization request arriving (client: no user '
+              'log shows $arrival (client: no user '
               'after ${loginStopwatch.elapsed.inMilliseconds}ms'
               '${loginError == null ? '' : ', login threw: $loginError'}'
               '; browser events [${browserTimeline.join(', ')}])';
@@ -1135,13 +1158,24 @@ Future<void> runOidcConformanceTest(
             '[e2e] $moduleName -> $rerunNote; running it once more on a '
             'fresh instance',
           );
-          // A rerun must be visible on the run itself, not only in its log.
+          // A rerun must be visible on the run itself, not only in its log:
+          // tool/conformance_reruns.dart reads this event back from the job's
+          // log on every platform, annotates it, and holds the job to its
+          // rerun budget.
           conformanceRerunCount++;
+          planReruns++;
           print(
-            conformanceRerunAnnotation(
-              moduleName: moduleName,
+            conformanceRerunEvent(
+              module: moduleName,
+              plan: planName,
               platform: platform,
-              note: rerunNote,
+              instanceId: testInstanceId,
+              attempt: attempt,
+              reason: rerunReason,
+              loginStartedAtMs: loginStartedAtMs,
+              firstRequestAtMs: firstAuthorizationRequestAtMs(suiteLog),
+              gaveUp: gaveUp,
+              flowTimeout: flowTimeoutFor(manager.settings.options, platform),
             ),
           );
           logger.warning(rerunNote);
@@ -1423,6 +1457,15 @@ Future<void> runOidcConformanceTest(
     '[e2e] successful logins: $successfulLogins / ${testPlanModules.length}',
   );
   print('[e2e] module reruns so far in this process: $conformanceRerunCount');
+  print(
+    conformancePlanDoneEvent(
+      plan: planName,
+      planId: testPlanId,
+      platform: platform,
+      modules: testPlanModules.length,
+      reruns: planReruns,
+    ),
+  );
   expect(
     successfulLogins,
     greaterThan(0),

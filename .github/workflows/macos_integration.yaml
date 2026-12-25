@@ -157,6 +157,7 @@ jobs:
           echo "CONFORMANCE_BROWSER=devtools:$endpoint" >> "$GITHUB_ENV"
 
       - name: Integration Tests
+        id: integration
         run: |
           # tool/run_tallied.sh fails the step unless each file's run provably
           # completed. `flutter test` exits 0 when it is killed, so its status
@@ -207,6 +208,18 @@ jobs:
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
 
+      # See the ios job in tests.yaml: reads the harness's OIDC_E2E_EVENT rerun
+      # lines back (here from the JSON reporter's print events), annotates them,
+      # and fails the job past max_reruns_per_job.
+      - name: Check conformance reruns
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        shell: bash
+        run: |
+          dart run tool/conformance_reruns.dart \
+            --policy tool/conformance_rerun_policy.json \
+            --json-out conformance-reruns.json \
+            build/test-reports/macos-app.json
       - name: Stop the CI-owned browser and drop its profile
         if: always() && runner.environment == 'self-hosted'
         run: |
@@ -277,3 +290,21 @@ jobs:
           path: packages/oidc/example/coverage/macos-*-coverage.info
           include-hidden-files: true
           if-no-files-found: error
+      - name: "[Security] Scrub secrets before: Upload conformance reruns"
+        id: scrub_8
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/conformance-reruns.json
+      # The check's structured record, kept on success too so rerun rates can
+      # be counted across runs.
+      - name: Upload conformance reruns
+        if: ${{ !cancelled() && steps.scrub_8.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-conformance-reruns
+          path: packages/oidc/example/conformance-reruns.json
+          if-no-files-found: warn

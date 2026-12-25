@@ -1,6 +1,8 @@
 @TestOn('vm')
 library;
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
 
@@ -110,7 +112,7 @@ void main() {
   // A module is run again on a fresh instance only when the suite itself
   // proves it never saw the browser: anything else could replace a real
   // verdict with a luckier one.
-  group('shouldRerunModuleOnFreshInstance', () {
+  group('conformanceRerunReason', () {
     final noAuthorize = <Map<String, dynamic>>[
       {'msg': 'Setup Done', 'time': 1},
       {'msg': 'Discovery endpoint', 'startBlock': true, 'time': 2},
@@ -139,13 +141,301 @@ void main() {
       String? status = 'WAITING',
       List<Map<String, dynamic>>? log,
       Object? clientError,
-    }) => shouldRerunModuleOnFreshInstance(
-      loggedIn: loggedIn,
-      attempt: attempt,
-      suiteStatus: status,
-      suiteLog: log ?? noAuthorize,
+      int? clientGaveUpAtMs,
+      bool clientReceivedRedirect = false,
+    }) =>
+        conformanceRerunReason(
+          loggedIn: loggedIn,
+          attempt: attempt,
+          suiteStatus: status,
+          suiteLog: log ?? noAuthorize,
+          clientError: clientError,
+          clientGaveUpAtMs: clientGaveUpAtMs,
+          clientReceivedRedirect: clientReceivedRedirect,
+        ) !=
+        null;
+
+    // Run 51688884935, ios (heavy), oidcc-client-test-scope-userinfo-claims:
+    // the browser opened at +0.02s, the 90s flow timeout fired at +94.52s,
+    // and the suite logged the authorization request 94.82s after the
+    // client started the login. The instance stayed WAITING.
+    const loginStart = 1798000000000;
+    const gaveUp = loginStart + 94520;
+    List<Map<String, dynamic>> authorizeAt(int ms) => [
+      ...noAuthorize,
+      {
+        'msg': 'Incoming HTTP request to /test/abc/authorize?state=x',
+        'time': loginStart + ms,
+      },
+      {
+        'msg': 'Authorization endpoint',
+        'startBlock': true,
+        'time': loginStart + ms + 2,
+      },
+      {'msg': 'Redirecting back to client', 'time': loginStart + ms + 10},
+    ];
+    bool lateRerun({
+      int arrivedAfterMs = 94820,
+      Object? clientError = const OidcFlowTimeoutException(),
+      int? clientGaveUpAtMs = gaveUp,
+      bool clientReceivedRedirect = false,
+      String status = 'WAITING',
+    }) => rerun(
+      log: authorizeAt(arrivedAfterMs),
+      status: status,
       clientError: clientError,
+      clientGaveUpAtMs: clientGaveUpAtMs,
+      clientReceivedRedirect: clientReceivedRedirect,
     );
+
+    test('run 51688884935 heavy: a request that reached the suite after the '
+        'client gave up reruns', () {
+      expect(lateRerun(), isTrue);
+      expect(lateRerun(arrivedAfterMs: 94600), isTrue);
+    });
+
+    test('a request that arrived while the client was still listening never '
+        'reruns, even after the flow timeout: the native timer starts after '
+        'the login does, so the timeout alone is too early a cutoff', () {
+      expect(lateRerun(arrivedAfterMs: 5000), isFalse);
+      expect(lateRerun(arrivedAfterMs: 90000), isFalse);
+      expect(lateRerun(arrivedAfterMs: 91000), isFalse);
+    });
+
+    test('the cutoff is the moment the client gave up: at it reruns, a '
+        'millisecond before it does not', () {
+      expect(lateRerun(arrivedAfterMs: 94520), isTrue);
+      expect(lateRerun(arrivedAfterMs: 94519), isFalse);
+    });
+
+    test('a late request never reruns when the client did get a redirect, '
+        'or did not time out', () {
+      expect(lateRerun(clientReceivedRedirect: true), isFalse);
+      expect(lateRerun(clientError: null), isFalse);
+      expect(
+        lateRerun(clientError: const ConformanceForcedStall('m')),
+        isFalse,
+      );
+      expect(lateRerun(clientError: StateError('boom')), isFalse);
+    });
+
+    test('a late request never reruns without the moment the client gave '
+        'up to measure it against', () {
+      expect(lateRerun(clientGaveUpAtMs: null), isFalse);
+    });
+
+    test('the reason says which case applied', () {
+      ConformanceRerunReason? reason(List<Map<String, dynamic>> log) =>
+          conformanceRerunReason(
+            loggedIn: false,
+            attempt: 1,
+            suiteStatus: 'WAITING',
+            suiteLog: log,
+            clientError: const OidcFlowTimeoutException(),
+            clientGaveUpAtMs: gaveUp,
+            clientReceivedRedirect: false,
+          );
+      expect(reason(noAuthorize), ConformanceRerunReason.noRequest);
+      expect(reason(authorizeAt(94820)), ConformanceRerunReason.lateRequest);
+      expect(reason(authorizeAt(91000)), isNull);
+      expect(ConformanceRerunReason.noRequest.id, 'no-request');
+      expect(ConformanceRerunReason.lateRequest.id, 'late-request');
+    });
+
+    group('clientGaveUp', () {
+      test("is the native timeout event's own time when there is one", () {
+        final g = clientGaveUp(
+          timeoutEventAtMs: gaveUp,
+          loginStartedAtMs: loginStart,
+          loginElapsed: const Duration(milliseconds: 95614),
+        );
+        expect(g?.atMs, gaveUp);
+        expect(g?.source, 'native-timeout-event');
+      });
+
+      // The fallback, never the elapsed time on its own: on iOS it includes
+      // the sheet settling (95614 ms in that run, past the 94520 ms event).
+      test('falls back to the login start plus the stopwatch', () {
+        final g = clientGaveUp(
+          timeoutEventAtMs: null,
+          loginStartedAtMs: loginStart,
+          loginElapsed: const Duration(milliseconds: 10200),
+        );
+        expect(g?.atMs, loginStart + 10200);
+        expect(g?.source, 'login-start-plus-elapsed');
+      });
+
+      test('is unknown without either', () {
+        expect(
+          clientGaveUp(
+            timeoutEventAtMs: null,
+            loginStartedAtMs: null,
+            loginElapsed: Duration.zero,
+          ),
+          isNull,
+        );
+      });
+    });
+
+    group('summarizeNativeBrowserEvents', () {
+      final at = DateTime.fromMillisecondsSinceEpoch(gaveUp);
+      final timeout = OidcBrowserFlowFailedEvent(
+        at: at,
+        error: const OidcNativeError(
+          kind: OidcNativeErrorKind.platformError,
+          raw: {'code': OidcNativeErrorCodes.timeout, 'afterSeconds': 90},
+        ),
+      );
+
+      test('finds the timeout event and its time', () {
+        final summary = summarizeNativeBrowserEvents([
+          OidcBrowserOpenedEvent(
+            at: DateTime.fromMillisecondsSinceEpoch(loginStart + 20),
+          ),
+          timeout,
+        ]);
+        expect(summary.timeoutAtMs, gaveUp);
+        expect(summary.receivedRedirect, isFalse);
+      });
+
+      test('another failure is not the timeout', () {
+        final summary = summarizeNativeBrowserEvents([
+          OidcBrowserFlowFailedEvent(
+            at: at,
+            error: const OidcNativeError(
+              kind: OidcNativeErrorKind.platformError,
+              raw: {'code': 'START_FAILED'},
+            ),
+          ),
+        ]);
+        expect(summary.timeoutAtMs, isNull);
+      });
+
+      test('sees a redirect', () {
+        final summary = summarizeNativeBrowserEvents([
+          OidcBrowserRedirectReceivedEvent(at: at),
+          timeout,
+        ]);
+        expect(summary.receivedRedirect, isTrue);
+      });
+
+      test('web and desktop send no events: nothing is known', () {
+        final summary = summarizeNativeBrowserEvents(const []);
+        expect(summary.receivedRedirect, isFalse);
+        expect(summary.timeoutAtMs, isNull);
+      });
+    });
+
+    test("a plan's end is recorded with its rerun count", () {
+      final line = conformancePlanDoneEvent(
+        plan: 'oidcc-client-basic-certification-test-plan',
+        planId: 'p1',
+        platform: 'android',
+        modules: 30,
+        reruns: 1,
+      );
+      expect(line, startsWith('$conformanceEventMarker {'));
+      expect(jsonDecode(line.substring(conformanceEventMarker.length + 1)), {
+        'schema': 'oidc.e2e_event/1',
+        'type': 'conformance_plan_done',
+        'plan': 'oidcc-client-basic-certification-test-plan',
+        'plan_id': 'p1',
+        'platform': 'android',
+        'modules': 30,
+        'reruns': 1,
+      });
+    });
+
+    test('the no-token smoke test is recorded too', () {
+      final line = conformanceSmokeDoneEvent(platform: 'linux');
+      expect(jsonDecode(line.substring(conformanceEventMarker.length + 1)), {
+        'schema': 'oidc.e2e_event/1',
+        'type': 'conformance_smoke_done',
+        'platform': 'linux',
+      });
+    });
+
+    test('a rerun is recorded as one structured event line', () {
+      final line = conformanceRerunEvent(
+        module: 'oidcc-client-test-scope-userinfo-claims',
+        plan: 'oidcc-client-basic-certification-test-plan',
+        platform: 'ios',
+        instanceId: 'abc123',
+        attempt: 1,
+        reason: ConformanceRerunReason.lateRequest,
+        loginStartedAtMs: loginStart,
+        firstRequestAtMs: loginStart + 94820,
+        gaveUp: (atMs: gaveUp, source: 'native-timeout-event'),
+        flowTimeout: const Duration(seconds: 90),
+      );
+      expect(line, isNot(contains('\n')));
+      expect(line, startsWith('$conformanceEventMarker {'));
+      final json =
+          jsonDecode(line.substring(conformanceEventMarker.length + 1))
+              as Map<String, dynamic>;
+      expect(json, {
+        'schema': 'oidc.e2e_event/1',
+        'type': 'conformance_rerun',
+        'module': 'oidcc-client-test-scope-userinfo-claims',
+        'plan': 'oidcc-client-basic-certification-test-plan',
+        'platform': 'ios',
+        'instance': 'abc123',
+        'attempt': 1,
+        'reason': 'late-request',
+        'login_started_at_ms': loginStart,
+        'first_request_at_ms': loginStart + 94820,
+        'gave_up_at_ms': gaveUp,
+        'gave_up_source': 'native-timeout-event',
+        'flow_timeout_ms': 90000,
+      });
+      // The iOS unified log keeps a message only up to about 1 KB.
+      expect(utf8.encode(line).length, lessThan(800));
+    });
+
+    test('a late request never reruns an instance that has a verdict', () {
+      expect(lateRerun(status: 'FINISHED'), isFalse);
+      expect(lateRerun(status: 'INTERRUPTED'), isFalse);
+    });
+
+    test("the flow timeout is read from the platform's own options", () {
+      const options = OidcPlatformSpecificOptions(
+        ios: OidcNativeOptionsApple(flowTimeoutSeconds: 90),
+        android: OidcNativeOptionsAndroid(flowTimeoutSeconds: 45),
+      );
+      expect(flowTimeoutFor(options, 'ios'), const Duration(seconds: 90));
+      expect(flowTimeoutFor(options, 'android'), const Duration(seconds: 45));
+      expect(flowTimeoutFor(options, 'linux'), isNull);
+      expect(flowTimeoutFor(null, 'ios'), isNull);
+      expect(flowTimeoutFor(options, 'fuchsia'), isNull);
+    });
+
+    // One untimed entry could be the earliest, so a later timed one must not
+    // stand in for it.
+    test('the first arrival is unknown when an authorization entry has no '
+        'time', () {
+      expect(
+        firstAuthorizationRequestAtMs([
+          {'msg': 'Incoming HTTP request to /test/a/authorize'},
+          {'msg': 'Authorization endpoint', 'startBlock': true, 'time': 9},
+        ]),
+        isNull,
+      );
+    });
+
+    test('the first arrival is the earliest authorization entry', () {
+      expect(
+        firstAuthorizationRequestAtMs(authorizeAt(94820)),
+        loginStart + 94820,
+      );
+      expect(firstAuthorizationRequestAtMs(noAuthorize), isNull);
+      expect(
+        firstAuthorizationRequestAtMs([
+          {'msg': 'Authorization endpoint', 'startBlock': true, 'time': 7},
+          {'msg': 'Incoming HTTP request to /test/a/authorize', 'time': 9},
+        ]),
+        7,
+      );
+    });
 
     test('e2e-gap-audit defect 7: a client that threw a real error is never '
         'rerun, even when the suite saw no authorization request', () {
@@ -166,17 +456,6 @@ void main() {
       expect(rerun(), isTrue);
       expect(rerun(clientError: const OidcFlowTimeoutException()), isTrue);
       expect(rerun(clientError: const ConformanceForcedStall('m')), isTrue);
-    });
-
-    test('a rerun is announced as a GitHub warning annotation, one line', () {
-      final line = conformanceRerunAnnotation(
-        moduleName: 'oidcc-client-test',
-        platform: 'ios',
-        note: 'no request\nreached 50% of the suite',
-      );
-      expect(line, startsWith('::warning title=conformance-rerun (ios)::'));
-      expect(line, contains('oidcc-client-test: no request%0Areached 50%25'));
-      expect(line, isNot(contains('\n')));
     });
 
     test('reruns once when the instance is still WAITING and no '
