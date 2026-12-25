@@ -228,6 +228,10 @@ final class OidcFlowCoordinator {
     self.config = config
   }
 
+  #if DEBUG
+    func hideNextFlowSheetFromPoll() {}
+  #endif
+
   // MARK: public
 
   func request(_ rawReq: FlowRequest) {
