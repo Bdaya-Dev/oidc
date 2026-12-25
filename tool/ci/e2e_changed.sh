@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Decides whether a change can affect the end-to-end jobs in tests.yaml
-# (android, ios, macos, linux, windows, web, darwin-coordinator). The
-# `changes` job runs it and publishes the answer as its `e2e` output.
+# (android, ios, macos, linux, windows, web, darwin-coordinator,
+# darwin-cocoapods). The `changes` job runs it and publishes the answer as
+# its `e2e` output.
 #
 # Usage: e2e_changed.sh paths  <base> <head>   prints true, false or dart
 #        e2e_changed.sh tokens <base> <head>   prints true or false

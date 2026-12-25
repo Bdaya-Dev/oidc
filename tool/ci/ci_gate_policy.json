@@ -4,6 +4,7 @@
     "*": ["code"],
     "android": ["e2e"],
     "darwin-coordinator": ["e2e"],
+    "darwin-cocoapods": ["e2e"],
     "ios": ["e2e"],
     "macos": ["e2e"],
     "linux": ["e2e"],
