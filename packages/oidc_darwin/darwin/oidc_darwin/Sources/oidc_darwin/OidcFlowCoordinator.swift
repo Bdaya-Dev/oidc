@@ -21,8 +21,9 @@ import Foundation
 // authentication webpage, calling this method dismisses that view"). So the
 // cancel waits until the presence poll sees the sheet, about 100 ms after the
 // request on a simulator, and the settle gate then waits for it to leave
-// before the next flow starts. The wait is bounded by the flow's
-// flowTimeoutSeconds, or deferredCancelFallbackMs when none is set.
+// before the next flow starts. The wait ends at deferredCancelMaxWaitMs (60 s)
+// after the cancel request, or at the flow's flowTimeoutSeconds if that comes
+// first.
 //
 // A flow that still retired before its sheet was seen (that bound ran out, or
 // its flow timeout fired) is remembered as "stale-risk" for a while. The first
@@ -112,11 +113,12 @@ struct CoordinatorConfig {
   var minSettleNoSheetMs = 250
   var settleCapMs = 2000
   var presencePollMs = 50
-  /// Bound on a cancel that waits for the sheet (#518) when the flow has no
-  /// flowTimeoutSeconds, counted from the cancel request. It only runs after a
-  /// cancel was requested, so it never ends a live login. The sheet normally
-  /// shows within about 100 ms; this only matters when it never does.
-  var deferredCancelFallbackMs = 60_000
+  /// Longest a cancel waits for the sheet (#518), counted from the cancel
+  /// request; the flow's flowTimeoutSeconds ends it sooner if it comes first.
+  /// It only runs after a cancel was requested, so it never ends a live login.
+  /// The sheet normally shows within about 100 ms; this only matters when it
+  /// never does.
+  var deferredCancelMaxWaitMs = 60_000
   /// How long after a flow retired before its sheet was seen a late sheet is
   /// still attributed to it. After that the next new sheet is the next flow's.
   var staleSheetWindowMs = 60_000
@@ -369,8 +371,8 @@ final class OidcFlowCoordinator {
   // its sheet is slow to appear (review of #504): the sheet can legitimately
   // take longer than any fixed deadline, and a cancel before it appears leaves
   // a late sheet on screen. flowTimeoutSeconds is the only bound on a live
-  // flow. The one deadline here, deferredCancelFallbackMs, applies only after
-  // a cancel was already requested and only when there is no flow timeout.
+  // flow. The one deadline here, deferredCancelMaxWaitMs, applies only after
+  // a cancel was already requested.
 
   private func pollPresence(_ a: Active) {
     a.presenceTimer = scheduler.after(ms: config.presencePollMs) { [weak self, weak a] in
@@ -386,10 +388,10 @@ final class OidcFlowCoordinator {
         if a.cancelPending { self.cancelNow(a) }
         return
       }
-      // With flowTimeoutSeconds set, the flow timer is the bound (timeout()).
-      if a.cancelPending && !self.hasFlowTimeout(a.req) {
+      // A flow timer that comes first ends the wait in timeout() instead.
+      if a.cancelPending {
         let waitedMs = self.waitedMs(since: a.cancelRequestedAt)
-        if waitedMs >= self.config.deferredCancelFallbackMs {
+        if waitedMs >= self.config.deferredCancelMaxWaitMs {
           self.deferredCancelTimedOut(a, waitedMs: waitedMs)
           self.cancelNow(a)
           return
@@ -562,10 +564,6 @@ final class OidcFlowCoordinator {
 
   // MARK: deferred cancel bound
 
-  private func hasFlowTimeout(_ req: FlowRequest) -> Bool {
-    ((req.opts["flowTimeoutSeconds"] as? NSNumber)?.intValue ?? 0) > 0
-  }
-
   private func waitedMs(since t: TimeInterval) -> Int {
     Int((scheduler.now() - t) * 1000)
   }
@@ -585,7 +583,7 @@ final class OidcFlowCoordinator {
     flowTimer = nil
     if a.cancelPending {
       // The caller already asked to cancel; the timer only ends the wait for
-      // the sheet. The reply is the cancel reason, as on the fallback path.
+      // the sheet. The reply is the cancel reason, as when the 60 s run out.
       deferredCancelTimedOut(a, waitedMs: waitedMs(since: a.cancelRequestedAt))
       cancelNow(a)
       return

@@ -300,7 +300,7 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertEqual(r.events.warnings("cancelDeferred"), 1)
   }
 
-  // The wait is bounded: without flowTimeoutSeconds, 60 s from the cancel
+  // The wait is bounded: at most 60 s from the cancel
   // request. Then the session is cancelled anyway and the next flow starts.
   func testDeferredCancelNeverHangsWhenSheetNeverShows() {
     let r = Rig()

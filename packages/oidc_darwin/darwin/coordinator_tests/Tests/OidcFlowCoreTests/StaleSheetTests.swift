@@ -15,7 +15,7 @@ final class StaleSheetTests: XCTestCase {
   /// seconds of virtual time instead of 60.
   private func rig() -> Rig {
     var c = CoordinatorConfig.default
-    c.deferredCancelFallbackMs = 2000
+    c.deferredCancelMaxWaitMs = 2000
     return Rig(config: c)
   }
 
