@@ -182,6 +182,48 @@ Test summary:
     });
   });
 
+  group("patrol_cli_plus 6.0.0's web summary", () {
+    // web_test_backend.dart (patrol_cli_plus-v6.0.0) relabels the skip
+    // counter "Skipped or not run" when Playwright exits non-zero with skips:
+    // some of those tests may never have started.
+    const failingWebRun = '''
+🧪 app_test OIDC Conformance: Basic RP
+✅ OIDC Conformance: Basic RP [90m(patrol_test/app_test.dart)[0m [90m(26s)[0m
+🧪 app_test OIDC Conformance: Hybrid RP
+❌ OIDC Conformance: Hybrid RP [90m(patrol_test/app_test.dart)[0m [90m(31s)[0m
+
+Test summary:
+📝 Total: 4
+✅ Successful: 1
+❌ Failed: 1
+⏩ Skipped or not run: 2
+📊 Report: /home/runner/work/oidc/oidc/packages/oidc/example/report.xml
+⏱️  Duration: 3m 10s
+''';
+
+    test('reads "Skipped or not run" as the skip count', () {
+      final result = reconcilePatrolTally(failingWebRun, minimumTests: 4);
+      expect(result.total, 4);
+      expect(result.failed, 1);
+      expect(result.skipped, 2);
+      expect(
+        result.errors.where((e) => e.contains('summary')),
+        isEmpty,
+        reason: result.errors.join('\n'),
+      );
+    });
+
+    test('does not read the relabelled counter as a lifecycle line', () {
+      final result = reconcilePatrolTally(failingWebRun, minimumTests: 4);
+      expect(result.unreported, isEmpty);
+      expect(
+        result.errors.where((e) => e.contains('Skipped or not run')),
+        isEmpty,
+        reason: result.errors.join('\n'),
+      );
+    });
+  });
+
   group('failures and look-alike lines', () {
     test('fails a run that reports a failed test, even when it adds up', () {
       const failedRun = '''
