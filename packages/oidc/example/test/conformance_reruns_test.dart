@@ -8,23 +8,58 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../tool/conformance_reruns.dart';
 
+String _line(Map<String, Object?> event) =>
+    'OIDC_E2E_EVENT ${jsonEncode({'schema': 'oidc.e2e_event/1', ...event})}';
+
 /// One rerun event as the harness prints it (conformanceRerunEvent, api.dart).
-String _event(String module, {String reason = 'late-request'}) =>
-    'OIDC_E2E_EVENT ${jsonEncode({'schema': 'oidc.e2e_event/1', 'type': 'conformance_rerun', 'module': module, 'plan': 'oidcc-client-basic-certification-test-plan', 'platform': 'ios', 'instance': 'id-$module', 'attempt': 1, 'reason': reason, 'login_started_at_ms': 1000, 'first_request_at_ms': 95820, 'gave_up_at_ms': 95520, 'gave_up_source': 'native-timeout-event', 'flow_timeout_ms': 90000})}';
+String _rerun(String module, {String reason = 'late-request'}) => _line({
+  'type': 'conformance_rerun',
+  'module': module,
+  'plan': 'oidcc-client-basic-certification-test-plan',
+  'platform': 'ios',
+  'instance': 'id-$module',
+  'attempt': 1,
+  'reason': reason,
+  'login_started_at_ms': 1000,
+  'first_request_at_ms': 95820,
+  'gave_up_at_ms': 95520,
+  'gave_up_source': 'native-timeout-event',
+  'flow_timeout_ms': 90000,
+});
+
+/// The event the harness prints once a plan's modules have all run
+/// (conformancePlanDoneEvent, api.dart).
+String _planDone(int reruns, {String planId = 'plan-1'}) => _line({
+  'type': 'conformance_plan_done',
+  'plan': 'oidcc-client-basic-certification-test-plan',
+  'plan_id': planId,
+  'platform': 'ios',
+  'modules': 30,
+  'reruns': reruns,
+});
+
+/// The event the no-token smoke test prints (conformanceSmokeDoneEvent).
+String _smokeDone() =>
+    _line({'type': 'conformance_smoke_done', 'platform': 'linux'});
+
+List<Map<String, dynamic>> _reruns(List<Map<String, dynamic>> events) =>
+    events.where((e) => e['type'] == 'conformance_rerun').toList();
 
 void main() {
-  group('extractConformanceReruns', () {
+  group('extractE2eEvents', () {
     test('reads events whatever prefix the platform puts on the line', () {
       final log = [
         // iOS unified log (log show --style compact).
-        '2026-12-25 05:00:03.253 Df Runner[123:456] flutter: ${_event('a')}',
+        '2026-12-25 05:00:03.253 Df Runner[123:456] (Flutter) flutter: '
+            '${_rerun('a')}',
         // linux/windows patrol --verbose.
-        '[app] ${_event('b')}',
-        // Android logcat through patrol.
-        'I flutter : ${_event('c', reason: 'no-request')}',
+        '[app] ${_rerun('b')}',
+        // Android logcat (logcat -v threadtime).
+        '12-25 05:00:03.253  4321  4350 I flutter : '
+            '${_rerun('c', reason: 'no-request')}',
         '[e2e] oidcc-client-test -> authResult ok',
       ].join('\n');
-      final reruns = extractConformanceReruns(log);
+      final reruns = _reruns(extractE2eEvents([log]));
       expect(reruns.map((e) => e['module']), ['a', 'b', 'c']);
       expect(reruns.last['reason'], 'no-request');
     });
@@ -36,38 +71,39 @@ void main() {
           'type': 'print',
           'testID': 3,
           'messageType': 'print',
-          'message': _event('d'),
+          'message': _rerun('d'),
         }),
       ].join('\n');
-      expect(extractConformanceReruns(log).single['module'], 'd');
+      expect(_reruns(extractE2eEvents([log])).single['module'], 'd');
     });
 
     test('ANSI colour around the line does not matter', () {
       expect(
-        extractConformanceReruns(
-          '\x1B[90m${_event('e')}\x1B[0m',
-        ).single['module'],
+        _reruns(extractE2eEvents(['\x1B[90m${_rerun('e')}\x1B[0m'])).single['module'],
         'e',
       );
     });
 
-    test('a marker line that does not parse is an error, not a skip', () {
-      expect(
-        () => extractConformanceReruns('flutter: OIDC_E2E_EVENT {"schema":'),
-        throwsFormatException,
-      );
-      expect(
-        () => extractConformanceReruns(
-          'OIDC_E2E_EVENT ${jsonEncode({'schema': 'other/1'})}',
-        ),
-        throwsFormatException,
-      );
+    // Android: the streamed logcat and the end-of-run dump overlap.
+    test('the same event in two logs counts once', () {
+      final events = extractE2eEvents([
+        '${_rerun('a')}\n${_planDone(1)}',
+        'I flutter : ${_rerun('a')}\nI flutter : ${_planDone(1)}',
+      ]);
+      expect(events, hasLength(2));
     });
 
-    test('other event types are not reruns', () {
-      final other =
-          'OIDC_E2E_EVENT ${jsonEncode({'schema': 'oidc.e2e_event/1', 'type': 'something_else'})}';
-      expect(extractConformanceReruns(other), isEmpty);
+    test('a marker line that does not parse is an error, not a skip', () {
+      expect(
+        () => extractE2eEvents(['flutter: OIDC_E2E_EVENT {"schema":']),
+        throwsFormatException,
+      );
+      expect(
+        () => extractE2eEvents([
+          'OIDC_E2E_EVENT ${jsonEncode({'schema': 'other/1'})}',
+        ]),
+        throwsFormatException,
+      );
     });
   });
 
@@ -85,10 +121,7 @@ void main() {
         {'schema': 'other', 'max_reruns_per_job': 2},
         {'schema': 'oidc.conformance_rerun_policy/1'},
         {'schema': 'oidc.conformance_rerun_policy/1', 'max_reruns_per_job': -1},
-        {
-          'schema': 'oidc.conformance_rerun_policy/1',
-          'max_reruns_per_job': '2',
-        },
+        {'schema': 'oidc.conformance_rerun_policy/1', 'max_reruns_per_job': '2'},
       ]) {
         expect(() => RerunPolicy.parse(json), throwsFormatException);
       }
@@ -96,9 +129,7 @@ void main() {
 
     test('tool/conformance_rerun_policy.json is well formed', () {
       final policy = RerunPolicy.parse(
-        jsonDecode(
-          File('tool/conformance_rerun_policy.json').readAsStringSync(),
-        ),
+        jsonDecode(File('tool/conformance_rerun_policy.json').readAsStringSync()),
       );
       expect(policy.maxRerunsPerJob, 2);
     });
@@ -106,37 +137,56 @@ void main() {
 
   group('checkConformanceReruns', () {
     final policy = RerunPolicy(maxRerunsPerJob: 2);
+    Map<String, dynamic> check(List<String> lines) =>
+        checkConformanceReruns(extractE2eEvents([lines.join('\n')]), policy);
 
     test('passes a job within its budget and reports the count', () {
-      final report = checkConformanceReruns(
-        [
-          extractConformanceReruns('${_event('a')}\n${_event('b')}'),
-        ].expand((e) => e).toList(),
-        policy,
-      );
+      final report = check([_rerun('a'), _rerun('b'), _planDone(2)]);
       expect(report['result'], 'passed');
       expect(report['reruns'], 2);
+      expect(report['plans'], 1);
       expect(report['max_reruns_per_job'], 2);
       expect((report['events'] as List).length, 2);
     });
 
+    test('passes a no-token job that only ran the smoke test', () {
+      final report = check([_smokeDone()]);
+      expect(report['result'], 'passed');
+      expect(report['reruns'], 0);
+    });
+
     test('fails a job over its budget with rerun_budget_exceeded', () {
-      final report = checkConformanceReruns(
-        extractConformanceReruns(
-          [_event('a'), _event('b'), _event('c')].join('\n'),
-        ),
-        policy,
-      );
+      final report = check([
+        _rerun('a'),
+        _rerun('b'),
+        _planDone(2),
+        _rerun('c'),
+        _planDone(1, planId: 'plan-2'),
+      ]);
       expect(report['result'], 'rerun_budget_exceeded');
       expect(report['reruns'], 3);
     });
 
+    // A log without the app's output (the wrong file, a lost logcat stream,
+    // a truncated log show) used to pass as "0 reruns".
+    test('fails a log with no harness output at all', () {
+      final report = check(['[e2e] nothing structured here']);
+      expect(report['result'], 'no_app_output');
+    });
+
+    test('fails when the plans counted more reruns than the log holds', () {
+      final report = check([_rerun('a'), _planDone(2)]);
+      expect(report['result'], 'count_mismatch');
+    });
+
+    test('fails when the log holds reruns no plan counted', () {
+      final report = check([_rerun('a'), _rerun('b'), _planDone(1)]);
+      expect(report['result'], 'count_mismatch');
+    });
+
     test('annotates each rerun with its module, reason and timing', () {
-      final lines = rerunAnnotations(extractConformanceReruns(_event('a')));
-      expect(
-        lines.single,
-        startsWith('::warning title=conformance-rerun (ios)::'),
-      );
+      final lines = rerunAnnotations(_reruns(extractE2eEvents([_rerun('a')])));
+      expect(lines.single, startsWith('::warning title=conformance-rerun (ios)::'));
       expect(lines.single, contains('a'));
       expect(lines.single, contains('late-request'));
       expect(lines.single, contains('+94.82s'));
@@ -167,7 +217,7 @@ void main() {
         '--json-out',
         out,
         ...logs,
-      ]);
+      ], runInShell: true);
       final json = File(out).existsSync()
           ? jsonDecode(File(out).readAsStringSync()) as Map<String, dynamic>
           : null;
@@ -175,9 +225,10 @@ void main() {
     }
 
     test('reads plain and gzipped logs and fails over budget', () async {
-      final plain = File('${tmp.path}/a.log')..writeAsStringSync(_event('a'));
+      final plain = File('${tmp.path}/a.log')
+        ..writeAsStringSync('${_rerun('a')}\n${_planDone(2)}');
       final gz = File('${tmp.path}/b.log.gz')
-        ..writeAsBytesSync(gzip.encode(utf8.encode(_event('b'))));
+        ..writeAsBytesSync(gzip.encode(utf8.encode(_rerun('b'))));
       final (code, out, json) = await run([plain.path, gz.path]);
       expect(code, 1, reason: out);
       expect(json?['result'], 'rerun_budget_exceeded');
@@ -186,12 +237,19 @@ void main() {
       expect(out, contains('::error::'));
     });
 
-    test('passes a log with no reruns', () async {
-      final plain = File('${tmp.path}/a.log')..writeAsStringSync('nothing\n');
+    test('passes a log with a plan and no reruns', () async {
+      final plain = File('${tmp.path}/a.log')..writeAsStringSync(_planDone(0));
       final (code, out, json) = await run([plain.path]);
       expect(code, 0, reason: out);
       expect(json?['result'], 'passed');
       expect(json?['reruns'], 0);
+    });
+
+    test('fails a log with no harness output, and says so in the JSON', () async {
+      final plain = File('${tmp.path}/a.log')..writeAsStringSync('nothing\n');
+      final (code, out, json) = await run([plain.path]);
+      expect(code, 1, reason: out);
+      expect(json?['result'], 'no_app_output');
     });
 
     test('a missing log fails, and says so in the JSON', () async {

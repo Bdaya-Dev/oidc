@@ -112,7 +112,7 @@ void main() {
   // A module is run again on a fresh instance only when the suite itself
   // proves it never saw the browser: anything else could replace a real
   // verdict with a luckier one.
-  group('shouldRerunModuleOnFreshInstance', () {
+  group('conformanceRerunReason', () {
     final noAuthorize = <Map<String, dynamic>>[
       {'msg': 'Setup Done', 'time': 1},
       {'msg': 'Discovery endpoint', 'startBlock': true, 'time': 2},
@@ -143,15 +143,17 @@ void main() {
       Object? clientError,
       int? clientGaveUpAtMs,
       bool clientReceivedRedirect = false,
-    }) => shouldRerunModuleOnFreshInstance(
-      loggedIn: loggedIn,
+    }) =>
+        conformanceRerunReason(
+          loggedIn: loggedIn,
       attempt: attempt,
       suiteStatus: status,
       suiteLog: log ?? noAuthorize,
       clientError: clientError,
       clientGaveUpAtMs: clientGaveUpAtMs,
       clientReceivedRedirect: clientReceivedRedirect,
-    );
+    ) !=
+        null;
 
     // Run 51688884935, ios (heavy), oidcc-client-test-scope-userinfo-claims:
     // the browser opened at +0.02s, the 90s flow timeout fired at +94.52s,
@@ -322,6 +324,41 @@ void main() {
         expect(summary.receivedRedirect, isFalse);
         expect(summary.timeoutAtMs, isNull);
       });
+    });
+
+    test("a plan's end is recorded with its rerun count", () {
+      final line = conformancePlanDoneEvent(
+        plan: 'oidcc-client-basic-certification-test-plan',
+        planId: 'p1',
+        platform: 'android',
+        modules: 30,
+        reruns: 1,
+      );
+      expect(line, startsWith('$conformanceEventMarker {'));
+      expect(
+        jsonDecode(line.substring(conformanceEventMarker.length + 1)),
+        {
+          'schema': 'oidc.e2e_event/1',
+          'type': 'conformance_plan_done',
+          'plan': 'oidcc-client-basic-certification-test-plan',
+          'plan_id': 'p1',
+          'platform': 'android',
+          'modules': 30,
+          'reruns': 1,
+        },
+      );
+    });
+
+    test('the no-token smoke test is recorded too', () {
+      final line = conformanceSmokeDoneEvent(platform: 'linux');
+      expect(
+        jsonDecode(line.substring(conformanceEventMarker.length + 1)),
+        {
+          'schema': 'oidc.e2e_event/1',
+          'type': 'conformance_smoke_done',
+          'platform': 'linux',
+        },
+      );
     });
 
     test('a rerun is recorded as one structured event line', () {
