@@ -30,8 +30,13 @@ NATIVE_MACOS_PATHS = (
     "packages/oidc_darwin/",
     "packages/oidc_platform_interface/",
     "packages/oidc/example/macos/",
-    "packages/oidc/example/integration_test/conformance/browser.dart",
-    "packages/oidc/example/integration_test/conformance/devtools_browser.dart",
+    # The options, redirect URI and queue expectations the native run uses.
+    "packages/oidc/example/integration_test/conformance/",
+    "packages/oidc/example/integration_test/helpers.dart",
+    "packages/oidc/example/lib/app_state.dart",
+    # The default navigation mode and the JSON keys the Swift side decodes.
+    "packages/oidc_core/lib/src/models/settings/platform_options.dart",
+    "packages/oidc_core/lib/src/models/settings/platform_options.g.dart",
     ".github/workflows/macos_integration.yaml",
 )
 

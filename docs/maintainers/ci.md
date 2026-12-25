@@ -23,9 +23,10 @@ screen. A green self-hosted `macos` job says nothing about the native sheet.
 
 So a merge group keeps `macos` hosted when it changes a path in
 `NATIVE_MACOS_PATHS` (`tool/ci/apple_runner.py`): `oidc_darwin`,
-`oidc_platform_interface`, the example's `macos` project, the conformance
-browser selection, or `macos_integration.yaml`. Add to that list any new code
-the native sheet depends on. A labelled PR runs loopback whatever it changes;
+`oidc_platform_interface`, the platform options in `oidc_core`, the example's
+`macos` project, `app_state.dart`, the conformance harness and test helpers, or
+`macos_integration.yaml`. Add to that list any new code the native sheet
+depends on. A labelled PR runs loopback whatever it changes;
 the merge queue still runs the native sheet before it merges.
 
 The `ios` job uses the native sheet on the simulator on either runner.

@@ -127,6 +127,12 @@ class NativeMacosTest(unittest.TestCase):
         "packages/oidc/example/integration_test/conformance/browser.dart",
         "packages/oidc/example/integration_test/conformance/devtools_browser.dart",
         ".github/workflows/macos_integration.yaml",
+        "packages/oidc/example/integration_test/conformance/manager.dart",
+        "packages/oidc/example/integration_test/conformance/lifecycle.dart",
+        "packages/oidc/example/integration_test/helpers.dart",
+        "packages/oidc/example/lib/app_state.dart",
+        "packages/oidc_core/lib/src/models/settings/platform_options.dart",
+        "packages/oidc_core/lib/src/models/settings/platform_options.g.dart",
     ]
 
     def test_darwin_diff_keeps_only_macos_hosted(self):
