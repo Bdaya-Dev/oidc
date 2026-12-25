@@ -829,6 +829,29 @@ def queue_tested(sha, repo_slug, token, api="https://api.github.com", get=api_ge
         return {"tested": False, "reason": f"{type(e).__name__}: {e}"}
 
 
+def last_green_nightly(repo_slug, token, api="https://api.github.com", get=api_get, branch="main"):
+    """{"sha": ..., "run_id": ...} of the newest scheduled tests.yaml run on
+    `branch` that concluded success, or {"sha": None, "reason": ...}. The
+    nightly diffs from it, so its escape log can name each failure that no
+    change since the last green nightly would have selected. Unknown on any
+    error or doubt, which leaves the nightly without a range."""
+    try:
+        if not token:
+            return {"sha": None, "reason": "no token"}
+        runs = get(f"{api}/repos/{repo_slug}/actions/workflows/tests.yaml/runs"
+                   f"?event=schedule&branch={branch}&status=success&per_page=5", token)
+        for run in runs.get("workflow_runs", []):
+            if run.get("event") != "schedule" or run.get("conclusion") != "success" or \
+                    run.get("head_branch") != branch or \
+                    not str(run.get("path", "")).startswith(".github/workflows/tests.yaml") or \
+                    not re.fullmatch(r"[0-9a-f]{40}", str(run.get("head_sha", ""))):
+                continue
+            return {"sha": run["head_sha"], "run_id": run["id"]}
+        return {"sha": None, "reason": f"no green scheduled run on {branch}"}
+    except Exception as e:  # noqa: BLE001 - unknown, never a wrong range
+        return {"sha": None, "reason": f"{type(e).__name__}: {e}"}
+
+
 # --------------------------------------------------------------------------
 # The escape log
 
@@ -935,7 +958,7 @@ def check(repo, rev, jobs, policy):
 
 def main(argv):
     usage = ("usage: job_select.py select <base> <head> | merge-group-base <main> <head> | decide | "
-             "queue-tested <sha> | escapes | check [--report <file>]")
+             "queue-tested <sha> | last-green-nightly | escapes | check [--report <file>]")
     if len(argv) < 2:
         print(usage, file=sys.stderr)
         return 2
@@ -974,6 +997,11 @@ def main(argv):
         result = queue_tested(argv[2], os.environ.get("GITHUB_REPOSITORY", ""),
                               os.environ.get("GH_TOKEN", ""),
                               os.environ.get("GITHUB_API_URL", "https://api.github.com"))
+        print(json.dumps(result, sort_keys=True))
+        return 0
+    if cmd == "last-green-nightly" and len(argv) == 2:
+        result = last_green_nightly(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GH_TOKEN", ""),
+                                    os.environ.get("GITHUB_API_URL", "https://api.github.com"))
         print(json.dumps(result, sort_keys=True))
         return 0
     if cmd == "escapes" and len(argv) == 2:

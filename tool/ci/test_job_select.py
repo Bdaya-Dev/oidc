@@ -766,6 +766,58 @@ class QueueTestedTest(unittest.TestCase):
         self.assertEqual(job_select.queue_tested(SHA, "o/r", "t", get=garbage)["tested"], False)
 
 
+class LastGreenNightlyTest(unittest.TestCase):
+    """The nightly's range starts at the last green nightly, so the escape
+    log can say which failures no change since then would have selected."""
+
+    def ask(self, runs, sha_ok=True):
+        calls = []
+
+        def get(url, token):
+            calls.append(url)
+            return {"workflow_runs": runs}
+        return job_select.last_green_nightly("o/r", "t", get=get), calls
+
+    def run_(self, **kw):
+        run = dict(id=9, head_sha=SHA, event="schedule", conclusion="success", head_branch="main",
+                   path=".github/workflows/tests.yaml")
+        run.update(kw)
+        return run
+
+    def test_the_newest_green_nightly_on_main(self):
+        out, calls = self.ask([self.run_(), self.run_(id=8, head_sha="b" * 40)])
+        self.assertEqual(out, {"sha": SHA, "run_id": 9})
+        for part in ["event=schedule", "status=success", "branch=main", "/workflows/tests.yaml/runs"]:
+            self.assertIn(part, calls[0])
+
+    def test_anything_else_is_unknown(self):
+        for runs in [[], [self.run_(event="push")], [self.run_(conclusion="failure")],
+                     [self.run_(head_branch="other")], [self.run_(head_sha="HEAD")],
+                     [self.run_(path=".github/workflows/x.yaml")], [None]]:
+            with self.subTest(runs=runs):
+                out, _ = self.ask(runs)
+                self.assertIsNone(out["sha"])
+                self.assertTrue(out["reason"])
+
+    def test_errors_and_no_token_are_unknown(self):
+        def boom(url, token):
+            raise OSError("down")
+        self.assertIsNone(job_select.last_green_nightly("o/r", "t", get=boom)["sha"])
+        self.assertIsNone(job_select.last_green_nightly("o/r", "", get=boom)["sha"])
+
+    def test_the_workflow_gives_the_nightly_that_range(self):
+        with open(os.path.join(ROOT, job_select.WORKFLOW), encoding="utf-8") as f:
+            steps = job_select.parse_yaml(f.read().encode())["jobs"]["changes"]["steps"]
+        ids = [st.get("id") for st in steps]
+        self.assertLess(ids.index("nightly"), ids.index("range"))
+        nightly = steps[ids.index("nightly")]
+        self.assertEqual(nightly["if"], "github.event_name == 'schedule'")
+        self.assertIn("job_select.py last-green-nightly", nightly["run"])
+        run = steps[ids.index("range")]["run"]
+        self.assertIn("schedule/*)", run)
+        self.assertIn("merge-base --is-ancestor", run)
+
+
 class EscapesTest(unittest.TestCase):
     def needs(self, **results):
         jobs = ["changes", "unit_core", "android", "ios", "macos", "darwin-coordinator", "linux",
@@ -792,6 +844,13 @@ class EscapesTest(unittest.TestCase):
         log = self.log(self.needs(android="cancelled"), would_run={g: False for g in job_select.GROUPS})
         self.assertEqual(log["escapes"], [])
         self.assertEqual(log["failed_heavy_jobs"][0]["result"], "cancelled")
+
+    def test_a_nightly_with_a_range_reports_escapes(self):
+        log = job_select.escapes(self.needs(windows="failure"),
+                                 {"mode": "full", "base": "b", "head": "h",
+                                  "would_run": {g: False for g in job_select.GROUPS}},
+                                 job_select.load_policy(), "schedule", SHA)
+        self.assertEqual([e["job"] for e in log["escapes"]], ["windows"])
 
     def test_no_answer_without_a_full_run_or_a_range(self):
         self.assertIsNone(self.log(self.needs(ios="failure"), mode="pr",

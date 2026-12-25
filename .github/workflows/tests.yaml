@@ -168,14 +168,27 @@ jobs:
       # the group main does not have yet. Not merge_group.base_sha: with
       # stacked queue entries that is the previous entry's head, and under
       # the HEADGREEN grouping only the head entry's run gates the entries
-      # under it. An entry that already landed was gated by its own run. Anything else leaves the
-      # range empty, which every script answers with 'true'. That covers tags,
-      # schedule, workflow_dispatch, and pull_request activity other than
-      # opened, synchronize and reopened (a `labeled` event, for example):
-      # those always run everything, so a label never produces a fresh green
-      # ci-gate from a narrower answer. A merge group selects from its range
-      # like a pull request; a push to main skips the E2E jobs only when the
-      # queue already tested it (see the job comment).
+      # under it. An entry that already landed was gated by its own run. The
+      # nightly compares the last green nightly with its head, for the escape
+      # log only: it still runs everything. Anything else leaves the range
+      # empty, which every script answers with 'true'. That covers tags,
+      # workflow_dispatch, and pull_request activity other than opened,
+      # synchronize and reopened (a `labeled` event, for example): those
+      # always run everything, so a label never produces a fresh green
+      # ci-gate from a narrower answer. A push to main skips the E2E jobs only
+      # when the queue already tested it (see the job comment).
+      # The nightly runs everything; its range only feeds the escape log.
+      # It starts at the last green nightly, so the log can name each failure
+      # no change since then would have selected (a wrong rule, or drift in
+      # the floating toolchain). Unknown, so no range, on any doubt.
+      - name: Find the last green nightly
+        id: nightly
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tool/ci/job_select.py last-green-nightly > "$RUNNER_TEMP/nightly.json"
+          echo "sha=$(jq -r '.sha // ""' "$RUNNER_TEMP/nightly.json")" >> "$GITHUB_OUTPUT"
       - name: Pick the commits to compare
         id: range
         env:
@@ -186,6 +199,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           MG_BASE_REF: ${{ github.event.merge_group.base_ref }}
           MG_HEAD: ${{ github.event.merge_group.head_sha }}
+          NIGHTLY_BASE: ${{ steps.nightly.outputs.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
         run: |
@@ -210,6 +224,13 @@ jobs:
               else
                 echo "::warning::no range for merge group $MG_HEAD on $MG_BASE_REF: everything runs"
                 base=""
+              fi
+              ;;
+            schedule/*)
+              if [ -n "$NIGHTLY_BASE" ] && [ "$NIGHTLY_BASE" != "$PUSH_AFTER" ] &&
+                git merge-base --is-ancestor "$NIGHTLY_BASE" "$PUSH_AFTER"; then
+                base=$NIGHTLY_BASE
+                head=$PUSH_AFTER
               fi
               ;;
             push/*)
@@ -3291,10 +3312,13 @@ jobs:
         run: python3 -m unittest tool/ci/test_ci_gate.py
       - name: Check that ci-gate needs every job and the policy matches
         run: yq -o=json '.jobs' .github/workflows/tests.yaml | tool/ci/ci_gate.sh coverage tool/ci/ci_gate_policy.json ci-gate
-      # On a full run (nightly, manual, an untested push to main), every
-      # failed E2E job whose group PR selection would have skipped for this
-      # run's range is an escape: a rule in tool/ci/job_select.py is wrong and
-      # needs fixing. Written before the verdict so a red run still records it.
+      # On a full run with a range, every failed E2E job whose group
+      # selection would have skipped for that range is an escape. On an
+      # untested push to main that means a rule in tool/ci/job_select.py is
+      # wrong. On the nightly, whose range starts at the last green nightly,
+      # it means a wrong rule or drift in the floating toolchain; the
+      # nightly report links the log. A manual run has no range, so its log
+      # says nothing. Written before the verdict so a red run still records it.
       - name: Write the job selection escape log
         if: always()
         env:
