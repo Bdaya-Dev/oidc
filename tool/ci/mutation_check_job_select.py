@@ -130,6 +130,10 @@ MUTANTS = [
      "            g = NONE"),
     ("a helper used by the selection jobs selects only their group",
      '        return ALL, f"used by the `{job_id}` job"', '        return NONE, f"used by the `{job_id}` job"'),
+    ("helpers are not found by their directory", "        pats.append(dir_pattern(d))\n", "        pass\n"),
+    ("the top level of tests.yaml is not special",
+     '        groups |= ALL\n        why.append("used at the top level of tests.yaml")',
+     '        why.append("used at the top level of tests.yaml")'),
     ("a helper used by a unit job selects everything",
      '        return NONE, f"used by `{job_id}` only"', '        return ALL, f"used by `{job_id}` only"'),
     # git and the fail-safe answers.

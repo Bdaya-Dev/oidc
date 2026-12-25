@@ -276,6 +276,26 @@ def adversarial_cases(scratch):
         case(cid, {path: edit(s, head, path, "\n# changed\n")}, expected)
     # Built from parts so this file, which the lookup also reads, never names it.
     case("an unreferenced new helper", {"tool/ci/" + "zz_" + "unref" + ".py": "print(1)\n"}, ALL)
+
+    # Names built from parts, as above, so only tests.yaml references them.
+    def in_android_steps(text, step):
+        start = text.index("\n  android:\n")
+        at = text.index("\n    steps:\n", start) + len("\n    steps:\n")
+        return text[:at] + step + text[at:]
+    folder = "tool/ci/" + "zz_" + "dirref"
+    impl = folder + "/lib/" + "impl_" + "x.py"
+    by_dir = s.commit(head, {
+        folder + "/go": "#!/bin/sh\n", impl: "print(1)\n",
+        job_select.WORKFLOW: in_android_steps(wf, f"      - working-directory: {folder}\n        run: ./go\n")})
+    case("a helper under a directory only an android step names", {impl: "print(2)\n"}, ["android"],
+         base=by_dir)
+    top = "tool/ci/" + "zz_" + "topref" + ".py"
+    with_top = s.commit(head, {
+        top: "print(1)\n",
+        job_select.WORKFLOW: in_android_steps(wf, f"      - run: python3 {top}\n").replace(
+            "env:\n  TEST_PRESET: all\n", f"env:\n  TEST_PRESET: all\n  ZZ_HELPER: {top}\n", 1)})
+    case("a helper the top level of tests.yaml names, and an android step", {top: "print(2)\n"}, ALL,
+         base=with_top)
     # Root files.
     case("new root file", {"zz.txt": "x\n"}, ALL)
     case("root README", {"README.md": edit(s, head, "README.md")}, [])
@@ -569,6 +589,15 @@ class DecideTest(unittest.TestCase):
             self.assertTrue(json.loads(out["selection"])["unclear"])
         finally:
             scratch.cleanup()
+
+    def test_an_untested_main_push_runs_everything_even_for_docs(self):
+        # code=false alone would skip every job; an untested main push must not.
+        push = dict(EVENT="push", ACTION="", REF="refs/heads/main", CODE="false", E2E="false", SELECT=sel())
+        for queue in ["", json.dumps({"tested": False, "reason": "no run"})]:
+            with self.subTest(queue=queue):
+                out, s = self.answers(QUEUE=queue, **push)
+                self.assertEqual(out, {k: "true" for k in out})
+                self.assertEqual(s["mode"], "full")
 
     def test_main_push_skips_heavy_jobs_only_when_the_queue_tested_it(self):
         push = dict(EVENT="push", ACTION="", REF="refs/heads/main", SELECT=sel("web"))
