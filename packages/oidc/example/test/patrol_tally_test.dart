@@ -361,6 +361,141 @@ Results: 1 passed, 0 failed, 1 skipped (2 total)
       );
     });
 
+    // With an exact count, one test reported twice plus one test that never
+    // ran still adds up. So a name may report once, and only once.
+    group('each test reports once', () {
+      const twice = '''
+🧪 app_test OIDC Conformance: Basic RP
+✅ OIDC Conformance: Basic RP [90m(patrol_test/app_test.dart)[0m [90m(26s)[0m
+🧪 app_test OIDC Conformance: Basic RP
+✅ OIDC Conformance: Basic RP [90m(patrol_test/app_test.dart)[0m [90m(25s)[0m
+
+Test summary:
+📝 Total: 2
+✅ Successful: 2
+❌ Failed: 0
+⏩ Skipped: 0
+''';
+
+      test('fails a test that started and passed twice, with or without a '
+          'leg', () {
+        for (final result in [
+          reconcilePatrolTally(twice, expectations: leg(2)),
+          reconcilePatrolTally(twice),
+        ]) {
+          expect(
+            result.errors.join('\n'),
+            contains('OIDC Conformance: Basic RP reported 2 results'),
+          );
+          expect(
+            result.errors.join('\n'),
+            contains('OIDC Conformance: Basic RP started 2 times'),
+          );
+        }
+      });
+
+      test('fails a test that both passed and skipped, even when the skip '
+          'is allowlisted', () {
+        const both = '''
+🧪 app_test OIDC Conformance: Dynamic RP
+✅ OIDC Conformance: Dynamic RP [90m(patrol_test/app_test.dart)[0m [90m(3s)[0m
+⏩ app_test OIDC Conformance: Dynamic RP
+
+Test summary:
+📝 Total: 2
+✅ Successful: 1
+❌ Failed: 0
+⏩ Skipped: 1
+''';
+        final result = reconcilePatrolTally(
+          both,
+          expectations: leg(2, {
+            'app_test OIDC Conformance: Dynamic RP': 'needs a public host',
+          }),
+        );
+        expect(
+          result.errors.join('\n'),
+          contains('OIDC Conformance: Dynamic RP both passed and skipped'),
+        );
+      });
+
+      test('fails a desktop test reported twice', () {
+        const desktopTwice = '''
+  ✓ app_test OIDC Conformance: RP-Initiated Logout
+  ✓ app_test OIDC Conformance: RP-Initiated Logout
+Results: 2 passed, 0 failed, 0 skipped (2 total)
+✓ Completed executing app with entrypoint test_bundle.dart for linux
+''';
+        final result = reconcilePatrolTally(desktopTwice, expectations: leg(2));
+        expect(
+          result.errors.join('\n'),
+          contains('OIDC Conformance: RP-Initiated Logout reported 2 results'),
+        );
+      });
+
+      test('fails a desktop test that both passed and skipped, even when the '
+          'skip is allowlisted', () {
+        const desktopBoth = '''
+  ✓ app_test OIDC Conformance: Back-Channel Logout
+  ○ app_test OIDC Conformance: Back-Channel Logout (skipped)
+Results: 1 passed, 0 failed, 1 skipped (2 total)
+''';
+        final result = reconcilePatrolTally(
+          desktopBoth,
+          expectations: leg(2, {
+            'app_test OIDC Conformance: Back-Channel Logout':
+                'needs a public host',
+          }),
+        );
+        expect(
+          result.errors.join('\n'),
+          contains(
+            'OIDC Conformance: Back-Channel Logout both passed and skipped',
+          ),
+        );
+      });
+
+      test("does not count the flutter tool's own completion line as a "
+          'test', () {
+        const done = '''
+  ✓ app_test OIDC Conformance: RP-Initiated Logout
+Results: 1 passed, 0 failed, 0 skipped (1 total)
+✓ Completed executing app with entrypoint test_bundle.dart for linux
+✓ Completed executing app with entrypoint test_bundle.dart for linux
+''';
+        final result = reconcilePatrolTally(done, expectations: leg(1));
+        expect(result.errors, isEmpty, reason: result.errors.join('\n'));
+      });
+
+      test("keeps a test name's own trailing parentheses, so it does not "
+          'match a shorter allowlist entry', () {
+        const own = '''
+⏩ app_test OIDC Conformance: Back-Channel Logout (RFC 9207)
+
+Test summary:
+📝 Total: 1
+✅ Successful: 0
+❌ Failed: 0
+⏩ Skipped: 1
+''';
+        final result = reconcilePatrolTally(
+          own,
+          expectations: leg(1, {
+            'app_test OIDC Conformance: Back-Channel Logout': 'reason',
+          }),
+        );
+        expect(result.skippedNames, [
+          'app_test OIDC Conformance: Back-Channel Logout (RFC 9207)',
+        ]);
+        expect(
+          result.errors.join('\n'),
+          contains(
+            'skipped app_test OIDC Conformance: Back-Channel Logout (RFC 9207)',
+          ),
+        );
+      });
+    });
+
     group('parse', () {
       Object doc(Object? leg) => {
         'schema': 'oidc.patrol_expected_tests/1',
