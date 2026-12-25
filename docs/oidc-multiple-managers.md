@@ -77,7 +77,7 @@ On the same platforms, a visible `prompt=none` request never waits and never tak
 
 What gets closed depends on the platform:
 
-- Android, iOS and macOS: the running flow's browser session and any flow waiting in the queue. On Android the Custom Tab or Auth Tab is closed by bringing your app back to the front, so the next queued flow starts without the user closing a stale tab. On iOS a flow cancelled before its sign-in sheet is on screen is closed once the sheet appears, so the next flow starts a little over a second later.
+- Android, iOS and macOS: the running flow's browser session and any flow waiting in the queue. On Android the Custom Tab or Auth Tab is closed by bringing your app back to the front, so the next queued flow starts without the user closing a stale tab. On iOS a flow cancelled before its sign-in sheet is on screen is closed once the sheet appears, and the next flow starts after that (a little over a second later on the iOS simulator). The wait is bounded by `flowTimeoutSeconds`, or 60 seconds if it isn't set.
 - Linux and Windows (and macOS in `loopbackSystemBrowser` mode): the flow's loopback listener, on a fixed port and on port `0`. The browser tab itself stays open, because the app didn't open it.
 - Web: the flow's popup, tab or hidden iframe.
 

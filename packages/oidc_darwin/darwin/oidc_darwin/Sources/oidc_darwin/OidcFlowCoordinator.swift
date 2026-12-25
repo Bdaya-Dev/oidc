@@ -414,6 +414,7 @@ final class OidcFlowCoordinator {
     active = nil
     a.presenceTimer?.cancel()
     cancelFlowTimer()
+    if probe.isActive && a.req.preferEphemeral && !a.sawSheet { lookOnceMore(a) }
     if probe.isActive && a.req.preferEphemeral && !a.sawSheet,
       case .failure(let e) = result
     {
@@ -497,6 +498,20 @@ final class OidcFlowCoordinator {
     begin(q.flowId, q.req)
   }
 
+  /// The poll samples every presencePollMs, so a flow timeout can land after
+  /// the sheet appeared but before a poll saw it. One more look before the
+  /// flow retires keeps that sheet from being left for scanStale to give to
+  /// the next flow. Older stale-risk flows still claim a new sheet first.
+  private func lookOnceMore(_ a: Active) {
+    let snap = probe.snapshot()
+    scanStale(snap)
+    guard let first = snap.added(relativeTo: a.baseline).first(where: { !isStale($0) })
+    else { return }
+    a.sawSheet = true
+    a.ownSheet = first
+    events.emit("warning", flowId: a.flowId, ["code": "sheetSeen", "class": first.className])
+  }
+
   // MARK: stale sheets (#518)
 
   private func isStale(_ ref: WeakRef) -> Bool {
@@ -569,7 +584,11 @@ final class OidcFlowCoordinator {
     guard let a = active, a.flowId == id else { return }
     flowTimer = nil
     if a.cancelPending {
+      // The caller already asked to cancel; the timer only ends the wait for
+      // the sheet. The reply is the cancel reason, as on the fallback path.
       deferredCancelTimedOut(a, waitedMs: waitedMs(since: a.cancelRequestedAt))
+      cancelNow(a)
+      return
     }
     events.emit("timeout", flowId: id, ["afterSeconds": sec])
     // Not deferred: this is the bound, so it must always end the flow. It
