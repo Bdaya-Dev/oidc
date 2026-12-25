@@ -572,15 +572,29 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       }
       const hooks = MethodChannel('dev.bdaya.oidc_darwin/test_hooks');
       const watchMs = 30000;
-      Future<void> configure({required bool recancel}) =>
-          hooks.invokeMethod<void>('setCoordinatorTestConfig', {
-            'deferredCancelMaxMs': 0,
-            'cleanTicks': 1,
-            'minSettleNoSheetMs': 0,
-            'measureLateSheet': true,
-            'recancelLateSheet': recancel,
-            'lateSheetWatchMs': watchMs,
-          });
+      // `deferred`: option (c) as it would ship, the cancel waits for the
+      // sheet with no cap and the settle gate keeps its defaults. Otherwise
+      // the forced #518 ordering.
+      Future<void> configure({
+        required bool recancel,
+        required bool deferred,
+      }) => hooks.invokeMethod<void>(
+        'setCoordinatorTestConfig',
+        deferred
+            ? {
+                'deferredCancelMaxMs': 600000,
+                'measureLateSheet': true,
+                'lateSheetWatchMs': watchMs,
+              }
+            : {
+                'deferredCancelMaxMs': 0,
+                'cleanTicks': 1,
+                'minSettleNoSheetMs': 0,
+                'measureLateSheet': true,
+                'recancelLateSheet': recancel,
+                'lateSheetWatchMs': watchMs,
+              },
+      );
       Future<List<Map<String, Object?>>> take() async {
         final raw =
             await hooks.invokeListMethod<String>('takeCoordinatorTrace') ??
@@ -597,7 +611,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           const <String, Object?>{};
 
       try {
-        await configure(recancel: true);
+        await configure(recancel: true, deferred: false);
       } on MissingPluginException {
         return const LifecycleOutcome.failed(
           name,
@@ -605,9 +619,30 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
         );
       }
       const variants = [
-        (label: 'A alone, second cancel', withB: false, recancel: true),
-        (label: 'A then B, second cancel', withB: true, recancel: true),
-        (label: 'A then B, no second cancel', withB: true, recancel: false),
+        (
+          label: 'A alone, second cancel',
+          withB: false,
+          recancel: true,
+          deferred: false,
+        ),
+        (
+          label: 'A then B, second cancel',
+          withB: true,
+          recancel: true,
+          deferred: false,
+        ),
+        (
+          label: 'A then B, no second cancel',
+          withB: true,
+          recancel: false,
+          deferred: false,
+        ),
+        (
+          label: 'option (c): cancel waits for the sheet',
+          withB: true,
+          recancel: false,
+          deferred: true,
+        ),
       ];
       const runsPerVariant = 3;
       const resolvedCodes = {
@@ -625,7 +660,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
             n++;
             final run = '${v.label} #$i';
             final before = await cleanup();
-            await configure(recancel: v.recancel);
+            await configure(recancel: v.recancel, deferred: v.deferred);
             final trace = <Map<String, Object?>>[];
             final (a, override) = await holdOpenManager(
               'lifecycle-late-sheet-a$n',
@@ -667,7 +702,12 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
             // A's login returns as soon as cancelInteraction() is called; the
             // native cancel lands up to a poll later. Wait for it, so A's
             // flow is known before anything is decided from the trace.
-            final aCancelBy = DateTime.now().add(const Duration(seconds: 5));
+            // With option (c) the native cancel waits for the sheet, and B
+            // must be requested at once to measure how long it waits.
+            final aCancelBy = DateTime.now().add(
+              v.deferred ? Duration.zero : const Duration(seconds: 5),
+            );
+            trace.addAll(await take());
             while (!trace.any((e) => e['type'] == 'cancelled') &&
                 DateTime.now().isBefore(aCancelBy)) {
               trace.addAll(await take());
@@ -692,11 +732,20 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
               bWatch.stop();
             }
             // Wait for the watch on A to report: its late sheet went, stayed
-            // for the whole window, or never showed.
+            // for the whole window, or never showed. With option (c) there is
+            // no watch (A saw its sheet); wait for A to settle instead.
             final deadline = DateTime.now().add(
               const Duration(milliseconds: watchMs * 2 + 15000),
             );
-            while (true) {
+            while (v.deferred) {
+              trace.addAll(await take());
+              final settled = trace.any(
+                (e) => e['code'] == 'settled' && e['flowId'] == aFlow,
+              );
+              if (settled || DateTime.now().isAfter(deadline)) break;
+              await Future<void>.delayed(const Duration(seconds: 1));
+            }
+            while (!v.deferred) {
               trace.addAll(await take());
               final forced = trace.any(
                 (e) =>
@@ -739,9 +788,9 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
 
             final summary = {
               'schema': 'oidc.e2e_event/1',
-              'type': 'late_sheet_run',
+              'type': v.deferred ? 'deferred_cancel_run' : 'late_sheet_run',
               'run': run,
-              ...lateSheetRunSummary(
+              ...(v.deferred ? deferredCancelRunSummary : lateSheetRunSummary)(
                 trace,
                 bSignedIn: b == null ? null : bUser != null,
                 bMs: b == null ? null : bWatch.elapsedMilliseconds,
@@ -768,14 +817,29 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
               print('[lifecycle] L9 $run trace: $part');
             }
             summaries.add(
-              '$run: A completion ${summary['a_completion_ms']}ms '
-              '(${summary['a_completion_state']}), late sheet '
-              '${summary['late_sheet_ms']}ms, ${summary['sheet_result']}'
-              '${summary['recancelled'] == true ? ' after second cancel' : ''}'
-              '${b == null ? '' : ', B signed in ${bUser != null} '
-                        '(${bWatch.elapsedMilliseconds}ms)'}',
+              v.deferred
+                  ? '$run: sheet seen ${summary['a_sheet_seen_ms']}ms after '
+                        'the cancel request, settled after '
+                        '${summary['a_settle_ms']}ms (capped '
+                        '${summary['a_settle_capped']}), B waited '
+                        '${summary['b_wait_ms']}ms to open, B signed in '
+                        '${bUser != null} (${bWatch.elapsedMilliseconds}ms)'
+                  : '$run: A completion ${summary['a_completion_ms']}ms '
+                        '(${summary['a_completion_state']}), late sheet '
+                        '${summary['late_sheet_ms']}ms, ${summary['sheet_result']}'
+                        '${summary['recancelled'] == true ? ' after second cancel' : ''}'
+                        '${b == null ? '' : ', B signed in ${bUser != null} '
+                                  '(${bWatch.elapsedMilliseconds}ms)'}',
             );
-            if (summary['a_flow'] == null) {
+            if (v.deferred) {
+              if (summary['a_flow'] == null) {
+                problems.add(
+                  "$run: DEFERRED PATH: A's sheet was up before the cancel",
+                );
+              } else if (summary['a_settle_ms'] == null) {
+                problems.add('$run: A never settled');
+              }
+            } else if (summary['a_flow'] == null) {
               problems.add(
                 "$run: LATE PATH: A's cancel did not land before its sheet",
               );

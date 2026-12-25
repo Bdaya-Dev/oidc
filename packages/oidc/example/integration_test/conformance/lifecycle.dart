@@ -232,6 +232,64 @@ Map<String, Object?> lateSheetRunSummary(
   };
 }
 
+/// Option (c) of #518, as it would ship, for one run: A's cancel waits with
+/// no cap until A's sheet is seen, then cancel() runs on the presented sheet.
+/// Times are milliseconds after the cancel was requested (`cancelDeferred`),
+/// except `b_wait_ms`, which runs from B's request to B's `opened`.
+Map<String, Object?> deferredCancelRunSummary(
+  List<Map<String, Object?>> trace, {
+  bool? bSignedIn,
+  int? bMs,
+  String? bError,
+}) {
+  final requested = _warnings(trace, 'cancelDeferred').firstOrNull;
+  final aFlow = requested?['flowId'] as String?;
+  final t0 = _ms(requested);
+  int? rel(Map<String, Object?>? e) {
+    final t = _ms(e);
+    return t == null || t0 == null ? null : t - t0;
+  }
+
+  Map<String, Object?>? first(String type, String? flow) =>
+      trace.where((e) => e['type'] == type && e['flowId'] == flow).firstOrNull;
+  final settled = _warnings(trace, 'settled', flow: aFlow).firstOrNull;
+  final bOpened = trace
+      .where((e) => e['type'] == 'opened' && e['flowId'] != aFlow)
+      .firstOrNull;
+  final bFlow = bOpened?['flowId'] as String?;
+  final bOpening = first('opening', bFlow);
+  final bOpenedMs = _ms(bOpened);
+  final bOpeningMs = _ms(bOpening);
+  final cleanup = first('cleanup', aFlow);
+  return {
+    'a_flow': aFlow,
+    'b_flow': bFlow,
+    'a_sheet_seen_ms': rel(
+      _warnings(trace, 'sheetSeen', flow: aFlow).firstOrNull,
+    ),
+    'a_cancelled_ms': rel(first('cancelled', aFlow)),
+    'a_timed_out': first('timeout', aFlow) != null,
+    'a_settle_ms': settled?['waitedMs'],
+    'a_settle_capped': settled?['capped'],
+    'a_settled_ms': rel(settled),
+    'a_completion_ms': rel(
+      _warnings(trace, 'sessionCompleted', flow: aFlow).firstOrNull,
+    ),
+    'b_wait_ms': bOpenedMs == null || bOpeningMs == null
+        ? null
+        : bOpenedMs - bOpeningMs,
+    'b_sheet_seen_ms': rel(
+      bFlow == null
+          ? null
+          : _warnings(trace, 'sheetSeen', flow: bFlow).firstOrNull,
+    ),
+    'presented_at_cleanup': cleanup?['before'],
+    'b_signed_in': bSignedIn,
+    'b_ms': bMs,
+    'b_error': bError,
+  };
+}
+
 /// One ordered, human-readable line per native event record, with times
 /// relative to the first record.
 List<String> lateSheetTraceText(List<Map<String, Object?>> trace) {

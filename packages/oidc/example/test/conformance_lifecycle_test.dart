@@ -334,6 +334,56 @@ void main() {
       );
     });
 
+    test('option (c): times the deferred cancel, the dismissal and B', () {
+      final s = deferredCancelRunSummary(
+        [
+          ev('7', 0, 'opening'),
+          ev('7', 5, 'opened'),
+          w('7', 60, 'cancelDeferred'),
+          ev('8', 70, 'opening'),
+          w('8', 70, 'waitingForDismissal'),
+          w('7', 1260, 'sheetSeen'),
+          ev('7', 1260, 'cancelled'),
+          w('7', 1700, 'sessionCompleted', {'outcome': 'error'}),
+          w('7', 1800, 'settled', {'waitedMs': 540, 'capped': false}),
+          ev('8', 1801, 'opened'),
+          w('8', 2400, 'sheetSeen'),
+          {
+            'type': 'cleanup',
+            'flowId': '7',
+            'timestampMs': 9000,
+            'before': 0,
+            'after': 0,
+            'ms': 0,
+          },
+        ],
+        bSignedIn: true,
+        bMs: 6000,
+      );
+      expect(s['a_flow'], '7');
+      expect(s['b_flow'], '8');
+      expect(s['a_sheet_seen_ms'], 1200);
+      expect(s['a_cancelled_ms'], 1200);
+      expect(s['a_timed_out'], isFalse);
+      expect(s['a_settle_ms'], 540);
+      expect(s['a_settle_capped'], isFalse);
+      expect(s['a_completion_ms'], 1640);
+      expect(s['b_wait_ms'], 1731);
+      expect(s['b_sheet_seen_ms'], 2340);
+      expect(s['presented_at_cleanup'], 0);
+      expect(s['b_signed_in'], isTrue);
+    });
+
+    test('option (c): a cancel that came after the sheet has no a_flow', () {
+      final s = deferredCancelRunSummary([
+        ev('1', 0, 'opened'),
+        w('1', 40, 'sheetSeen'),
+        ev('1', 60, 'cancelled'),
+      ]);
+      expect(s['a_flow'], isNull);
+      expect(s['a_settle_ms'], isNull);
+    });
+
     test('the trace text keeps the order and the measured fields', () {
       final lines = lateSheetTraceText(aThenB);
       expect(lines, hasLength(aThenB.length));

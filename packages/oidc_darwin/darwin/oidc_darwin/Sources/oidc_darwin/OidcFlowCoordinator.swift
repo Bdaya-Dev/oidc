@@ -320,6 +320,9 @@ final class OidcFlowCoordinator {
       if !a.cancelPending {
         a.cancelPending = true
         a.cancelRequestedAt = scheduler.now()
+        if config.measureLateSheet {
+          events.emit("warning", flowId: a.flowId, ["code": "cancelDeferred"])
+        }
       }
       return
     }
