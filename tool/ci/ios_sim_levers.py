@@ -41,8 +41,10 @@ MOTION = ("com.apple.Accessibility", "ReduceMotionEnabled")
 MOTION_NOTIFY = "com.apple.accessibility.reduce.motion.status"
 # `defaults read` of a key that was never written.
 MOTION_UNSET = "does not exist"
-# Per simctl call. A booted simulator answers these in well under a second.
-TIMEOUT_S = 60
+# Per simctl call. On the loaded CI hosts one call has taken about 10 s
+# (run 51768970236: the light leg's apply step took 59 s for its five calls),
+# so this leaves room for a slow call while still ending a hung one.
+TIMEOUT_S = 180
 
 
 def run_command(args, timeout=TIMEOUT_S):
