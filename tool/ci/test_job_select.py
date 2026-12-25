@@ -284,11 +284,13 @@ def adversarial_cases(scratch):
         return text[:at] + step + text[at:]
     folder = "tool/ci/" + "zz_" + "dirref"
     impl = folder + "/lib/" + "impl_" + "x.py"
+    # The step names folder/lib, not folder: a first-level directory is also
+    # matched by its short name, so only the nested one tests the full path.
     by_dir = s.commit(head, {
-        folder + "/go": "#!/bin/sh\n", impl: "print(1)\n",
-        job_select.WORKFLOW: in_android_steps(wf, f"      - working-directory: {folder}\n        run: ./go\n")})
-    case("a helper under a directory only an android step names", {impl: "print(2)\n"}, ["android"],
-         base=by_dir)
+        impl: "print(1)\n",
+        job_select.WORKFLOW: in_android_steps(wf, f"      - working-directory: {folder}/lib\n        run: ls\n")})
+    case("a helper under a nested directory only an android step names", {impl: "print(2)\n"},
+         ["android"], base=by_dir)
     top = "tool/ci/" + "zz_" + "topref" + ".py"
     with_top = s.commit(head, {
         top: "print(1)\n",
