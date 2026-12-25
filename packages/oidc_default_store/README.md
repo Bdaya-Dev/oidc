@@ -37,7 +37,7 @@ On web, the browser has no secure place for secrets, so tokens end up in `localS
 
 ## Learn more
 
-See the [docs page](https://bdaya-dev.github.io/oidc/oidc_default_store/) for the constructor options.
+See the [docs page](https://bdaya-dev.github.io/oidc/oidc_default_store/) for the constructor options. To upgrade from an earlier major version, follow the [migration guides](https://bdaya-dev.github.io/oidc/migration/).
 
 [pub_badge]: https://img.shields.io/pub/v/oidc_default_store
 [pub_link]: https://pub.dev/packages/oidc_default_store

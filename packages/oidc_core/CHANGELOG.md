@@ -1,5 +1,7 @@
 ## 4.0.0
 
+> Upgrading? See [Upgrading to oidc 5.0](https://bdaya-dev.github.io/oidc/migration/oidc-5/).
+
 > Note: This release has breaking changes.
 
  - **FIX**(oidc_core): probe check_session_iframe once more after RP-initiated logout. ([c3540c22](https://github.com/Bdaya-Dev/oidc/commit/c3540c2242b6aa19589e7ac2996e3b27141e78a1))
@@ -26,6 +28,8 @@
 
 ## 3.0.0
 
+> Upgrading? See [Upgrading to oidc 4.0](https://bdaya-dev.github.io/oidc/migration/oidc-4/).
+
 > Note: This release has breaking changes.
 
  - **FIX**(oidc_core): allow valid multi-audience ID tokens by default ([#441](https://github.com/Bdaya-Dev/oidc/issues/441)). ([f50cd755](https://github.com/Bdaya-Dev/oidc/commit/f50cd7551c5827f84368ed59f159d30c217948ec))
@@ -46,6 +50,8 @@
 
 ## 2.0.0
 
+> Upgrading? See [Upgrading to oidc 2.0](https://bdaya-dev.github.io/oidc/migration/oidc-2/).
+
 > Note: This release has breaking changes.
 
  - **FIX**(oidc_core): protect the PKCE code_verifier at rest ([#324](https://github.com/Bdaya-Dev/oidc/issues/324) item 20) ([#402](https://github.com/Bdaya-Dev/oidc/issues/402)). ([32f4cbb3](https://github.com/Bdaya-Dev/oidc/commit/32f4cbb341e154d12ae687c6b2a8b23565779a20))
@@ -60,6 +66,8 @@
  - **BREAKING** **FEAT**(oidc_core): cache-first init as the new default, discovery TTL cache, loaded-token validity controls ([#399](https://github.com/Bdaya-Dev/oidc/issues/399)). ([de3e2287](https://github.com/Bdaya-Dev/oidc/commit/de3e2287ec0649562e3df426f42a628168417378))
 
 ## 1.0.0
+
+> Upgrading? See [Upgrading to oidc 1.0](https://bdaya-dev.github.io/oidc/migration/oidc-1/).
 
 > Note: This release has breaking changes.
 

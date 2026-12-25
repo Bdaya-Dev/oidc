@@ -8,6 +8,8 @@
 
 ## 5.0.0
 
+> Upgrading? See [Upgrading to oidc 5.0](https://bdaya-dev.github.io/oidc/migration/oidc-5/).
+
 > Note: This release has breaking changes.
 
  - **FIX**(example): stop corrupting the web conformance POST through cors-proxy. ([4eea7cd8](https://github.com/Bdaya-Dev/oidc/commit/4eea7cd840c208582eaf873a0d34ce54e7e2a95e))
@@ -20,6 +22,8 @@
  - **BREAKING** **FEAT**(oidc_default_store): bump flutter_secure_storage to ^11 ([#451](https://github.com/Bdaya-Dev/oidc/issues/451)). ([166f394e](https://github.com/Bdaya-Dev/oidc/commit/166f394ed7d937f1098a558b92f325fc52043700))
 
 ## 4.0.0
+
+> Upgrading? See [Upgrading to oidc 4.0](https://bdaya-dev.github.io/oidc/migration/oidc-4/).
 
 > Note: This release has breaking changes.
 
@@ -44,11 +48,15 @@
 
 ## 3.0.0
 
+> Upgrading? See [Upgrading to oidc 3.0](https://bdaya-dev.github.io/oidc/migration/oidc-3/).
+
 > Note: This release has breaking changes.
 
  - **BREAKING** **FIX**(oidc_android): restore the redirect receiver as a fallback capture path ([#418](https://github.com/Bdaya-Dev/oidc/issues/418)) ([#419](https://github.com/Bdaya-Dev/oidc/issues/419)). ([8df8bc61](https://github.com/Bdaya-Dev/oidc/commit/8df8bc617fb91347eac9f32fcffb7ec88f95328a))
 
 ## 2.0.0
+
+> Upgrading? See [Upgrading to oidc 2.0](https://bdaya-dev.github.io/oidc/migration/oidc-2/).
 
 > Note: This release has breaking changes.
 
@@ -57,6 +65,8 @@
  - **BREAKING** **FEAT**(oidc_core): cache-first init as the new default, discovery TTL cache, loaded-token validity controls ([#399](https://github.com/Bdaya-Dev/oidc/issues/399)). ([de3e2287](https://github.com/Bdaya-Dev/oidc/commit/de3e2287ec0649562e3df426f42a628168417378))
 
 ## 1.0.0
+
+> Upgrading? See [Upgrading to oidc 1.0](https://bdaya-dev.github.io/oidc/migration/oidc-1/).
 
 > Note: This release has breaking changes.
 
