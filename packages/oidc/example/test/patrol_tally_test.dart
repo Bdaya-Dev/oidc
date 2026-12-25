@@ -467,6 +467,18 @@ Results: 1 passed, 0 failed, 0 skipped (1 total)
         expect(result.errors, isEmpty, reason: result.errors.join('\n'));
       });
 
+      test("does not count the flutter tool's tab-indented build line as a "
+          'test', () {
+        const built = '''
+\t✓ Built build/linux/x64/release/bundle/oidc_example
+\t✓ Built build/linux/x64/release/bundle/oidc_example
+  ✓ app_test OIDC Conformance: RP-Initiated Logout
+Results: 1 passed, 0 failed, 0 skipped (1 total)
+''';
+        final result = reconcilePatrolTally(built, expectations: leg(1));
+        expect(result.errors, isEmpty, reason: result.errors.join('\n'));
+      });
+
       test("keeps a test name's own trailing parentheses, so it does not "
           'match a shorter allowlist entry', () {
         const own = '''
