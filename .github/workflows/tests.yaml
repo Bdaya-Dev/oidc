@@ -317,7 +317,7 @@ jobs:
           fi
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_ios_sim_levers.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -2022,6 +2022,8 @@ jobs:
           swift test --package-path packages/oidc_darwin/darwin/coordinator_tests
 
   ios:
+    # Explicit, so matrix.reduce_motion stays out of the check names.
+    name: ios (${{ matrix.shard }})
     needs: changes
     if: ${{ needs.changes.outputs.e2e == 'true' }}
     # Gating iOS environment: macos-26 image, Xcode 26.6 (selected explicitly
@@ -2113,6 +2115,15 @@ jobs:
       fail-fast: false
       matrix:
         shard: [heavy, light]
+        # Reduce Motion in the simulator, heavy leg only: the conformance
+        # plans don't test sheet animation, while the light leg's lifecycle
+        # scenarios exist to exercise the real sheet present and dismiss
+        # timing (#503's settle gate, #518's late sheet). See "Turn off apsd".
+        include:
+          - shard: heavy
+            reduce_motion: true
+          - shard: light
+            reduce_motion: false
     defaults:
       run:
         shell: bash
@@ -2215,6 +2226,30 @@ jobs:
         run: |
           xcrun simctl bootstatus "${SIMULATOR_UDID:?Simulator UDID was not exported}" -b
           echo "Simulator is ready."
+      - name: Turn off apsd (and, on the heavy leg, turn on Reduce Motion) in the simulator
+        id: sim_levers
+        # Host load on the 3-vCPU macOS runners, measured per lever in run
+        # 51738112729 (heavy shard, one run each): the simulator's apsd logs
+        # its push-courier reconnect loop at ~1,800 lines a second and keeps
+        # diagnosticd busy; UIKit's animations cost rendering. With both off,
+        # the median login took 2.4 s instead of 4.9 s and the slowest
+        # WebContent launch 1.7 s instead of 36.2 s. apsd goes off in every
+        # leg; Reduce Motion only where matrix.reduce_motion is true (see the
+        # matrix). Both settings live in the simulator only (on the
+        # self-hosted Mac that is the job's throwaway device). The script
+        # fails the job unless the observed levers match the leg's expected
+        # set, and records that set in lever.json.
+        env:
+          REDUCE_MOTION: ${{ matrix.reduce_motion }}
+        run: |
+          case "$REDUCE_MOTION" in
+            true) motion=(--reduce-motion) ;;
+            false) motion=() ;;
+            *) echo "::error::matrix.reduce_motion is '$REDUCE_MOTION', expected true or false"; exit 1 ;;
+          esac
+          python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_levers.py" apply "${motion[@]}" \
+            --udid "${SIMULATOR_UDID:?Simulator UDID was not exported}" \
+            --out "$RUNNER_TEMP/simlog/lever.json"
       - name: Start iOS diagnostics
         # patrol forwards none of the app's Dart print/logging output on iOS,
         # even with --verbose (the other jobs all show it), so a conformance
@@ -2317,6 +2352,15 @@ jobs:
         working-directory: packages/oidc/example
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+      - name: Check the simulator load levers held
+        # A lever that came undone during the tests (apsd started again, or
+        # Reduce Motion reset or turned on where the leg expects it off) fails
+        # the job, so a green run is a run with exactly the leg's levers on.
+        if: always() && steps.sim_levers.outcome == 'success'
+        run: |
+          python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_levers.py" verify \
+            --udid "${SIMULATOR_UDID:?Simulator UDID was not exported}" \
+            --out "$RUNNER_TEMP/simlog/lever.json"
       - name: Collect iOS diagnostics
         if: always()
         run: |
@@ -2376,6 +2420,7 @@ jobs:
           paths: |
             ${{ runner.temp }}/simlog/*.log.gz
             ${{ runner.temp }}/simlog/metrics.txt
+            ${{ runner.temp }}/simlog/lever.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
       - name: Upload iOS diagnostics
@@ -2386,6 +2431,7 @@ jobs:
           path: |
             ${{ runner.temp }}/simlog/*.log.gz
             ${{ runner.temp }}/simlog/metrics.txt
+            ${{ runner.temp }}/simlog/lever.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
           if-no-files-found: warn
