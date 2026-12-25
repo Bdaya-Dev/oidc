@@ -2100,8 +2100,10 @@ jobs:
     #     both shards hit the 60-minute timeout.
     # So the harness reruns a module once, on a fresh instance, and only when
     # the suite still reports that instance WAITING and its log shows no
-    # authorization request ever arriving (refused requests count as
-    # arrived). The gate is shouldRerunModuleOnFreshInstance in
+    # authorization request arriving in time (refused requests count as
+    # arrived; one that arrived only after the client's flow timeout had
+    # passed, with no redirect received, does not). The gate is
+    # shouldRerunModuleOnFreshInstance in
     # integration_test/conformance/api.dart. It applies on every platform;
     # only this simulator's stalls have been seen to meet it. The
     # CONFORMANCE_FORCE_STALL_MODULE dart-define (workflow_dispatch input
