@@ -10,7 +10,7 @@ permissions:
 jobs:
   measure:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 55
     defaults:
       run:
         shell: bash
@@ -63,6 +63,12 @@ jobs:
             phase "sim$round" xcrun simctl spawn "$UDID" log stream --type log --color none
             phase "filtered$round" xcrun simctl spawn "$UDID" log stream --type log --color none --predicate "$PRED"
           done
+          # The simulator's apsd (push service) used 12-13% of a CPU through
+          # the oidc iOS runs. Does stopping it change anything?
+          phase idle3
+          xcrun simctl spawn "$UDID" launchctl print system/com.apple.apsd 2>&1 | head -5 || true
+          xcrun simctl spawn "$UDID" launchctl bootout system/com.apple.apsd 2>&1 || echo "bootout failed: $?"
+          phase apsd_off
           kill "$load" "$sampler"; wait "$sampler" || true
           python3 tool/ci/exp_logstream_report.py "$D/samples.jsonl" "$D/phases.jsonl" "$D/report.json" | tee -a "$GITHUB_STEP_SUMMARY"
           head -c 1500 "$D/unfiltered1.log"; echo; head -3 "$D/samples.jsonl"
