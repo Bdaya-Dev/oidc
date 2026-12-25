@@ -219,6 +219,11 @@ String _normalizeName(String raw, {required bool hasFileToken}) {
 /// The last `<emoji> <label>: <n>` summary line. Anchored to the whole line, and
 /// never a line patrol forwarded from the app (`[app] ...` under --verbose), so
 /// app output that happens to print "Total: 3" can't pose as the summary.
+/// The skip counter's label. patrol_cli_plus 6.0.0's web backend prints
+/// "Skipped or not run" instead of "Skipped" when Playwright exits non-zero
+/// with skips, because some of those tests may never have started.
+const _skippedLabel = 'Skipped(?: or not run)?';
+
 int? _lastCount(List<String> lines, String label) {
   final pattern = RegExp('^(?!\\[)(?:\\S+\\s+)?$label:\\s*([0-9]+)\\s*\$');
   int? found;
@@ -276,7 +281,9 @@ PatrolTallyResult reconcilePatrolTally(
     // The summary block reuses the same emojis as prefixes for its counters
     // ("✅ Successful: 11"), so a line that carries a `<Label>: <n>` counter is
     // a summary line, not a lifecycle line.
-    if (RegExp(r'^\S+\s+(Total|Successful|Failed|Skipped):').hasMatch(line)) {
+    if (RegExp(
+      '^\\S+\\s+(Total|Successful|Failed|$_skippedLabel):',
+    ).hasMatch(line)) {
       continue;
     }
     if (line.startsWith(_startMarker)) {
@@ -315,7 +322,7 @@ PatrolTallyResult reconcilePatrolTally(
   var total = _lastCount(lines, 'Total');
   var successful = _lastCount(lines, 'Successful');
   var failed = _lastCount(lines, 'Failed');
-  var skipped = _lastCount(lines, 'Skipped');
+  var skipped = _lastCount(lines, _skippedLabel);
 
   // The desktop backends (linux, windows) print one line instead of the
   // block: "Results: 6 passed, 0 failed, 0 skipped (6 total)".
