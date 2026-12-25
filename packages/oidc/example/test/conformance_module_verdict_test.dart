@@ -234,8 +234,10 @@ void main() {
     });
 
     test('the first arrival is the earliest authorization entry', () {
-      expect(firstAuthorizationRequestAtMs(authorizeAt(94820)),
-          loginStart + 94820);
+      expect(
+        firstAuthorizationRequestAtMs(authorizeAt(94820)),
+        loginStart + 94820,
+      );
       expect(firstAuthorizationRequestAtMs(noAuthorize), isNull);
       expect(
         firstAuthorizationRequestAtMs([

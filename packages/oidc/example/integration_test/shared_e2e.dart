@@ -1122,11 +1122,20 @@ Future<void> runOidcConformanceTest(
           suiteStatus: suiteStatus,
           suiteLog: suiteLog,
           clientError: loginException,
+          clientLoginStartedAtMs: loginStartedAtMs,
+          flowTimeout: flowTimeoutFor(manager.settings.options, platform),
+          clientReceivedRedirect: browserTimeline.any(
+            (e) => e.startsWith('redirectReceived@'),
+          ),
         )) {
+          final arrival = suiteLogShowsAuthorizationRequest(suiteLog)
+              ? 'the authorization request arriving only after the flow '
+                    'timeout had passed'
+              : 'NO authorization request arriving';
           rerunNote =
               'RERUN: instance $testInstanceId (suite status=$suiteStatus, '
               'result=${summary['result']}) was discarded because its suite '
-              'log shows NO authorization request arriving (client: no user '
+              'log shows $arrival (client: no user '
               'after ${loginStopwatch.elapsed.inMilliseconds}ms'
               '${loginError == null ? '' : ', login threw: $loginError'}'
               '; browser events [${browserTimeline.join(', ')}])';

@@ -1021,12 +1021,45 @@ final _incomingAuthorizeRequest = RegExp(
 ///   * the module's own "Authorization endpoint" start block
 ///     (AbstractOIDCCClientTest.getAuthorizationEndpointBlockText).
 bool suiteLogShowsAuthorizationRequest(List<Map<String, dynamic>> suiteLog) =>
-    suiteLog.any((e) {
-      final msg = '${e['msg']}';
-      return _incomingAuthorizeRequest.hasMatch(msg) ||
-          (e['startBlock'] == true &&
-              msg.startsWith(_authorizationEndpointBlock));
-    });
+    suiteLog.any(_isAuthorizationRequestEntry);
+
+bool _isAuthorizationRequestEntry(Map<String, dynamic> e) {
+  final msg = '${e['msg']}';
+  return _incomingAuthorizeRequest.hasMatch(msg) ||
+      (e['startBlock'] == true && msg.startsWith(_authorizationEndpointBlock));
+}
+
+/// The flow timeout [options] set for [platform] (a getPlatformName value),
+/// or null when it sets none.
+Duration? flowTimeoutFor(
+  OidcPlatformSpecificOptions? options,
+  String platform,
+) {
+  final seconds = switch (platform) {
+    'android' => options?.android.flowTimeoutSeconds,
+    'ios' => options?.ios.flowTimeoutSeconds,
+    'macos' => options?.macos.flowTimeoutSeconds,
+    'windows' => options?.windows.flowTimeoutSeconds,
+    'linux' => options?.linux.flowTimeoutSeconds,
+    'Web' => options?.web.flowTimeoutSeconds,
+    _ => null,
+  };
+  return seconds == null ? null : Duration(seconds: seconds);
+}
+
+/// The suite-clock epoch ms of the earliest entry in [suiteLog] that
+/// [suiteLogShowsAuthorizationRequest] counts as an authorization request
+/// arriving, or null when there is none (or none has a time).
+int? firstAuthorizationRequestAtMs(List<Map<String, dynamic>> suiteLog) {
+  int? first;
+  for (final e in suiteLog.where(_isAuthorizationRequestEntry)) {
+    final time = (e['time'] as num?)?.toInt();
+    if (time != null && (first == null || time < first)) {
+      first = time;
+    }
+  }
+  return first;
+}
 
 /// The client-side outcome CONFORMANCE_FORCE_STALL_MODULE fakes: the browser
 /// was never opened.
@@ -1090,10 +1123,12 @@ const maxModuleReruns = 1;
 ///     INTERRUPTED instance has a verdict, and a verdict is never discarded,
 ///     whatever the log says;
 ///   * the suite's own log for the instance is readable and shows NO
-///     authorization request arriving ([suiteLogShowsAuthorizationRequest]).
+///     authorization request arriving ([suiteLogShowsAuthorizationRequest]),
+///     or shows one that arrived too late for the client to use (below).
 ///     Arriving counts, not just being handled, so a request the suite
 ///     refused is not mistaken for one that never came. Every negative
-///     module's request arrives, so negative modules are never rerun;
+///     module's request arrives in time, so negative modules are never
+///     rerun;
 ///   * this is not already a rerun ([attempt] counts from 1;
 ///     [maxModuleReruns] caps it);
 ///   * the client raised no error other than the stall's own signature
@@ -1103,19 +1138,51 @@ const maxModuleReruns = 1;
 ///     watchdog passed CI (e2e-gap-audit defect 7).
 /// An empty log means it could not be read, which proves nothing, so it does
 /// not qualify either.
+///
+/// Too late: the browser can also stall for the whole budget and then send
+/// the request anyway. In run 51688884935 (ios heavy) the 90s flow timeout
+/// fired at +94.52s and the suite logged the request 94.82s after the
+/// client started the login; the suite redirected back to a client that had
+/// already given up, and the instance stayed WAITING. That counts as never
+/// arriving only when all of these hold:
+///   * the login threw [OidcFlowTimeoutException];
+///   * the client received no redirect ([clientReceivedRedirect] false);
+///   * the first request ([firstAuthorizationRequestAtMs]) reached the suite
+///     at least [flowTimeout] after [clientLoginStartedAtMs].
+/// The last condition compares the suite's clock with the client's. Both
+/// are NTP-synced, and the flow timer starts after the login does (4.5s
+/// later in that run), so a request that arrived while the client was
+/// still listening falls short of it. A request that arrived inside the
+/// budget and still produced no login points at the client's redirect
+/// handling, which a rerun must not hide.
 bool shouldRerunModuleOnFreshInstance({
   required bool loggedIn,
   required int attempt,
   required String? suiteStatus,
   required List<Map<String, dynamic>> suiteLog,
   required Object? clientError,
-}) =>
-    !loggedIn &&
-    isBrowserStallClientError(clientError) &&
-    attempt <= maxModuleReruns &&
-    suiteStatus == 'WAITING' &&
-    suiteLog.isNotEmpty &&
-    !suiteLogShowsAuthorizationRequest(suiteLog);
+  required int? clientLoginStartedAtMs,
+  required Duration? flowTimeout,
+  required bool clientReceivedRedirect,
+}) {
+  if (loggedIn ||
+      !isBrowserStallClientError(clientError) ||
+      attempt > maxModuleReruns ||
+      suiteStatus != 'WAITING' ||
+      suiteLog.isEmpty) {
+    return false;
+  }
+  final arrivedAt = firstAuthorizationRequestAtMs(suiteLog);
+  if (!suiteLogShowsAuthorizationRequest(suiteLog)) {
+    return true;
+  }
+  return clientError is OidcFlowTimeoutException &&
+      !clientReceivedRedirect &&
+      arrivedAt != null &&
+      clientLoginStartedAtMs != null &&
+      flowTimeout != null &&
+      arrivedAt - clientLoginStartedAtMs >= flowTimeout.inMilliseconds;
+}
 
 /// Whether suite log entry message [msg] confirms the OP's
 /// `check_session_iframe` page completed one postMessage round trip with the
