@@ -164,3 +164,44 @@ final class LateSheetMeasurementTests: XCTestCase {
     XCTAssertEqual(r.clock.pendingTimers, 0)
   }
 }
+
+// The watch's session stays alive after its window ends, until the next
+// setTestConfig or teardown, so a completion that only comes once the late
+// sheet is dismissed (the integration test's cleanup) is still recorded.
+final class LateSheetSessionLifetimeTests: XCTestCase {
+  private final class WeakHandle: SessionHandle {
+    func start() -> Bool { true }
+    func cancel() {}
+  }
+
+  private final class WeakFactory: SessionFactory {
+    weak var last: WeakHandle?
+    func make(_ req: FlowRequest, onComplete: @escaping (Result<URL?, NSError>) -> Void)
+      -> SessionHandle
+    {
+      let h = WeakHandle()
+      last = h
+      return h
+    }
+  }
+
+  func testWatchedSessionOutlivesItsWindowUntilTheNextConfig() {
+    let clock = VClock()
+    let probe = FakeProbe()
+    let factory = WeakFactory()
+    let c = OidcFlowCoordinator(
+      factory: factory, probe: probe, scheduler: clock, events: FakeEvents())
+    c.setTestConfig(measureLateSheet: true, recancelLateSheet: true, lateSheetWatchMs: 1000)
+    c.request(
+      FlowRequest(
+        url: URL(string: "https://A/auth")!, redirectUri: nil, callbackScheme: "app",
+        preferEphemeral: true, opts: [:], reply: { _ in }))
+    c.cancelCurrent()
+    clock.advance(2100)
+    probe.presented = [Sheet()]
+    clock.advance(1200)  // the window ends with the sheet still up
+    XCTAssertNotNil(factory.last, "kept after the watch ended")
+    c.setTestConfig(measureLateSheet: true, recancelLateSheet: true, lateSheetWatchMs: 1000)
+    XCTAssertNil(factory.last, "released by the next config")
+  }
+}
