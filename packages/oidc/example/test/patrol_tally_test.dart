@@ -193,7 +193,7 @@ Test summary:
 ❌ Failed: 1
 ⏩ Skipped: 0
 ''';
-      final result = reconcilePatrolTally(failedRun, minimumTests: 1);
+      final result = reconcilePatrolTally(failedRun);
       expect(result.errors.join('\n'), contains('1 failed test(s)'));
     });
 
@@ -214,7 +214,7 @@ Test summary:
 [app] ⏩ Skipped: 0
 [app] Results: 3 passed, 0 failed, 0 skipped (3 total)
 ''';
-      final result = reconcilePatrolTally(appEcho, minimumTests: 1);
+      final result = reconcilePatrolTally(appEcho);
       expect(result.total, isNull);
       expect(result.errors.join('\n'), contains('summary'));
     });
@@ -259,11 +259,11 @@ Results: 6 passed, 0 failed, 0 skipped (6 total)
 
     // The desktop backends print one line per test and a skip as "○ <name>
     // (skipped)" (desktop_test_backend.dart, _logTestResult).
-    const desktopSkip = """
+    const desktopSkip = '''
   ✓ app_test OIDC Conformance: RP-Initiated Logout
   ○ app_test OIDC Conformance: Back-Channel Logout (skipped)
 Results: 1 passed, 0 failed, 1 skipped (2 total)
-""";
+''';
 
     test('accepts the exact count with an allowlisted skip', () {
       final result = reconcilePatrolTally(
@@ -329,9 +329,9 @@ Results: 1 passed, 0 failed, 1 skipped (2 total)
     test(
       'fails a skip it cannot name, since it cannot check the allowlist',
       () {
-        const unnamed = """
+        const unnamed = '''
 Results: 1 passed, 0 failed, 1 skipped (2 total)
-""";
+''';
         final result = reconcilePatrolTally(
           unnamed,
           expectations: leg(2, {'app_test anything': 'reason'}),

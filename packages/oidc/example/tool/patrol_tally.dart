@@ -27,11 +27,62 @@
 // This does, over patrol's own stdout, so a test that starts and never reports
 // counts as a FAILURE and says which one it was.
 //
+// It also holds each CI leg to its expected test count and skip allowlist
+// (tool/patrol_expected_tests.json): exactly that many tests ran, and every
+// skipped test is one the leg allows, with a reason. An allowlisted test that
+// ran is reported as stale with a warning, so the list can't rot.
+//
 // Usage (CI):
+//   dart run tool/patrol_tally.dart <log-file> \
+//     --expectations tool/patrol_expected_tests.json --leg <leg>
 //   dart run tool/patrol_tally.dart <log-file> --minimum-tests <n>
-// Exits 1 and prints `::error::` annotations when the run does not reconcile.
+// Exits 1 and prints `::error::` annotations when the run does not reconcile,
+// 64 on a usage error or an expectations file that doesn't fit.
 
+import 'dart:convert';
 import 'dart:io';
+
+const expectationsSchema = 'oidc.patrol_expected_tests/1';
+
+/// What one CI leg must produce.
+class PatrolLegExpectations {
+  PatrolLegExpectations({required this.tests, this.allowedSkips = const {}});
+
+  /// Reads leg [leg] of [json] (tool/patrol_expected_tests.json). Throws
+  /// [FormatException] when it isn't there or isn't well formed.
+  factory PatrolLegExpectations.parse(Object? json, String leg) {
+    if (json is! Map<String, dynamic> || json['schema'] != expectationsSchema) {
+      throw const FormatException('not an $expectationsSchema document');
+    }
+    final legs = json['legs'];
+    final entry = legs is Map<String, dynamic> ? legs[leg] : null;
+    if (entry is! Map<String, dynamic>) {
+      throw FormatException('no leg "$leg"');
+    }
+    final tests = entry['tests'];
+    if (tests is! int || tests < 1) {
+      throw FormatException('leg "$leg" needs a positive integer "tests"');
+    }
+    final skips = entry['allowed_skips'] ?? <String, dynamic>{};
+    if (skips is! Map<String, dynamic> ||
+        skips.values.any((r) => r is! String || r.trim().isEmpty)) {
+      throw FormatException(
+        'leg "$leg": "allowed_skips" must map test names to reasons',
+      );
+    }
+    return PatrolLegExpectations(
+      tests: tests,
+      allowedSkips: skips.cast<String, String>(),
+    );
+  }
+
+  /// How many tests the run must report in total.
+  final int tests;
+
+  /// Test name, as patrol prints it with its file (`app_test <name>`) -> why
+  /// it may skip.
+  final Map<String, String> allowedSkips;
+}
 
 /// Strips SGR escape sequences. patrol colours the file path and the duration
 /// on every closing line (`AnsiCodes.gray`), and writes cursor-clearing codes
@@ -54,6 +105,8 @@ class PatrolTallyResult {
     required this.started,
     required this.reported,
     required this.errors,
+    this.skippedNames = const [],
+    this.staleAllowedSkips = const [],
   });
 
   /// The four numbers patrol printed, or null when it printed no summary.
@@ -71,6 +124,13 @@ class PatrolTallyResult {
   /// Human-readable reasons this run must not be treated as green. Empty means
   /// the run reconciles.
   final List<String> errors;
+
+  /// The names of the tests patrol reported as skipped, with their file
+  /// (`app_test <name>`), in order and without repeats.
+  final List<String> skippedNames;
+
+  /// Allowlisted skips that ran instead. Not an error; the entry is stale.
+  final List<String> staleAllowedSkips;
 
   /// `successful + failed + skipped` -- the tests patrol actually placed in a
   /// bucket.
@@ -168,19 +228,27 @@ int? _lastCount(List<String> lines, String label) {
   return found;
 }
 
+/// The desktop backends' line for a skipped test: `○ <name> (skipped)`
+/// (desktop_test_backend.dart, `_logTestResult`).
+const _desktopSkipMarker = '○';
+
 /// Reconciles [log] -- the captured stdout of one `patrol_plus test` run.
 ///
 /// [minimumTests] is a ratchet: patrol reports a run that executed nothing as a
 /// clean pass, so a floor is the only way a green result can mean "the tests
-/// ran". It mirrors the Android job's existing `Total:` gate.
+/// ran". It mirrors the Android job's existing `Total:` gate. [expectations],
+/// when given, replaces it with the leg's exact count and checks every skip
+/// against the leg's allowlist.
 PatrolTallyResult reconcilePatrolTally(
   String log, {
-  required int minimumTests,
+  int minimumTests = 1,
+  PatrolLegExpectations? expectations,
 }) {
   final lines = log.split('\n');
 
   final started = <String>[];
   final reported = <String>[];
+  final skippedNames = <String>{};
   for (final rawLine in lines) {
     final line = rawLine.replaceAll(_ansi, '').trim();
     // The summary block reuses the same emojis as prefixes for its counters
@@ -209,8 +277,16 @@ PatrolTallyResult reconcilePatrolTally(
       );
     } else if (line.startsWith(_skipMarker)) {
       // `skip` is not `isFinished`, so patrol prints the unmodified name.
-      reported.add(
-        _normalizeName(line.substring(_skipMarker.length), hasFileToken: true),
+      final raw = line.substring(_skipMarker.length);
+      reported.add(_normalizeName(raw, hasFileToken: true));
+      skippedNames.add(_normalizeName(raw, hasFileToken: false));
+    } else if (line.startsWith(_desktopSkipMarker)) {
+      // `○ app_test <name> (skipped)`: the trailing group goes with the rest.
+      skippedNames.add(
+        _normalizeName(
+          line.substring(_desktopSkipMarker.length),
+          hasFileToken: false,
+        ),
       );
     }
   }
@@ -240,6 +316,12 @@ PatrolTallyResult reconcilePatrolTally(
     started: started,
     reported: reported,
     errors: [],
+    skippedNames: skippedNames.toList(),
+    staleAllowedSkips: [
+      ...?expectations?.allowedSkips.keys.where(
+        (name) => !skippedNames.contains(name),
+      ),
+    ],
   );
 
   if (total == null ||
@@ -261,7 +343,32 @@ PatrolTallyResult reconcilePatrolTally(
     );
   }
 
-  if (total < minimumTests) {
+  if (expectations != null) {
+    if (total != expectations.tests) {
+      result.errors.add(
+        'patrol ran $total test(s), and this leg expects exactly '
+        '${expectations.tests}. A test that was added, removed or never '
+        'registered changes the count; update tool/patrol_expected_tests.json '
+        'in the same change when that is intended.',
+      );
+    }
+    if (skippedNames.length != skipped) {
+      result.errors.add(
+        'patrol counted $skipped skipped test(s) but named '
+        '${skippedNames.length} of the $skipped skipped, so they cannot be '
+        'checked against the allowlist. Treated as a FAILURE here.',
+      );
+    }
+    for (final name in skippedNames) {
+      if (!expectations.allowedSkips.containsKey(name)) {
+        result.errors.add(
+          'patrol skipped $name, which this leg does not allow. Make it run, '
+          'or add it to allowed_skips in tool/patrol_expected_tests.json with '
+          'the reason it cannot run here.',
+        );
+      }
+    }
+  } else if (total < minimumTests) {
     result.errors.add(
       'patrol executed $total test(s), expected at least $minimumTests. '
       'patrol reports a run that executed nothing as a clean pass, so a '
@@ -306,19 +413,65 @@ String formatFindings(PatrolTallyResult result) {
       .join('\n');
 }
 
+/// Renders [result]'s stale allowlist entries as GitHub Actions warning
+/// annotations. Empty when there are none.
+String formatWarnings(PatrolTallyResult result) => result.staleAllowedSkips
+    .map(
+      (name) =>
+          '::warning::$name is allowlisted as a skip for this leg but ran; '
+          'remove it from tool/patrol_expected_tests.json.',
+    )
+    .join('\n');
+
+Never _usage(String message) {
+  stderr
+    ..writeln(message)
+    ..writeln(
+      'usage: dart run tool/patrol_tally.dart <log-file> '
+      '(--expectations <json> --leg <leg> | --minimum-tests <n>)',
+    );
+  exit(64);
+}
+
 void main(List<String> args) {
   if (args.isEmpty) {
-    stderr.writeln(
-      'usage: dart run tool/patrol_tally.dart <log-file> '
-      '[--minimum-tests <n>]',
-    );
-    exit(64);
+    _usage('no log file given');
   }
   final logPath = args.first;
-  var minimumTests = 1;
-  final minIndex = args.indexOf('--minimum-tests');
-  if (minIndex != -1 && minIndex + 1 < args.length) {
-    minimumTests = int.parse(args[minIndex + 1]);
+  String? option(String name) {
+    final index = args.indexOf(name);
+    if (index == -1) {
+      return null;
+    }
+    if (index + 1 >= args.length) {
+      _usage('$name needs a value');
+    }
+    return args[index + 1];
+  }
+
+  final minimumArg = option('--minimum-tests');
+  final expectationsPath = option('--expectations');
+  final leg = option('--leg');
+  if ((expectationsPath == null) != (leg == null)) {
+    _usage('--expectations and --leg go together');
+  }
+  if (expectationsPath != null && minimumArg != null) {
+    _usage('--minimum-tests does not apply with --expectations');
+  }
+  final minimumTests = minimumArg == null ? 1 : int.tryParse(minimumArg);
+  if (minimumTests == null) {
+    _usage('--minimum-tests needs a whole number');
+  }
+  PatrolLegExpectations? expectations;
+  if (expectationsPath != null) {
+    try {
+      expectations = PatrolLegExpectations.parse(
+        jsonDecode(File(expectationsPath).readAsStringSync()),
+        leg!,
+      );
+    } on Object catch (e) {
+      _usage('cannot read leg "$leg" of $expectationsPath: $e');
+    }
   }
 
   final file = File(logPath);
@@ -333,6 +486,7 @@ void main(List<String> args) {
   final result = reconcilePatrolTally(
     file.readAsStringSync(),
     minimumTests: minimumTests,
+    expectations: expectations,
   );
 
   stdout.writeln(
@@ -341,6 +495,13 @@ void main(List<String> args) {
     '(accounted for: ${result.accountedFor})',
   );
 
+  if (result.skippedNames.isNotEmpty) {
+    stdout.writeln('skipped: ${result.skippedNames.join(', ')}');
+  }
+  final warnings = formatWarnings(result);
+  if (warnings.isNotEmpty) {
+    stdout.writeln(warnings);
+  }
   if (result.errors.isEmpty) {
     stdout.writeln('patrol tally reconciles: every started test reported.');
     return;

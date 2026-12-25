@@ -2638,25 +2638,25 @@ jobs:
           #
           # Nothing in patrol asserts successful + failed + skipped == total.
           # Do it here, over patrol's own output, so a vanished test is a NAMED
-          # failure. The floor depends on which path the harness took:
-          #   * token present  -> 13: patrol_test/app_test.dart declares 13
-          #     conformance tests, and patrol reports a run that executed
-          #     nothing as a clean pass.
-          #   * token absent   -> 1: the harness runs its smoke path ("Running
-          #     smoke test path (no OIDC token supplied)"). This is the only
-          #     path a dependabot-triggered run can take: dependabot PRs get a
-          #     separate secret store ("Secret source: Dependabot") that does
-          #     not contain OIDC_CONFORMANCE_TOKEN, so demanding 13 made every
-          #     dependabot PR structurally red here. The floor stays POSITIVE
-          #     (never 0): a smoke run that executed nothing still fails.
+          # failure. It also holds the run to its leg in
+          # tool/patrol_expected_tests.json: the exact test count, and no skip
+          # the leg doesn't allow. Which leg depends on which path the harness
+          # took:
+          #   * token present  -> web: every conformance plan.
+          #   * token absent   -> web-no-token: the harness runs its smoke path
+          #     ("Running smoke test path (no OIDC token supplied)"). This is
+          #     the only path a dependabot-triggered run can take: dependabot
+          #     PRs get a separate secret store ("Secret source: Dependabot")
+          #     that does not contain OIDC_CONFORMANCE_TOKEN.
           if [ -n "$OIDC_CONFORMANCE_TOKEN" ]; then
-            MIN_TESTS=13
+            EXPECTED_LEG=web
           else
-            MIN_TESTS=1
-            echo "::notice::OIDC_CONFORMANCE_TOKEN is not available in this trigger context (e.g. a dependabot PR). Live conformance did not run; the harness ran its smoke path and the tally floor is $MIN_TESTS."
+            EXPECTED_LEG=web-no-token
+            echo "::notice::OIDC_CONFORMANCE_TOKEN is not available in this trigger context (e.g. a dependabot PR). Live conformance did not run; the harness ran its smoke path and the tally checks leg $EXPECTED_LEG."
           fi
           set +e
-          dart run tool/patrol_tally.dart patrol-web.log --minimum-tests "$MIN_TESTS"
+          dart run tool/patrol_tally.dart patrol-web.log \
+            --expectations tool/patrol_expected_tests.json --leg "$EXPECTED_LEG"
           TALLY_RC=$?
           set -e
 
@@ -2814,8 +2814,13 @@ jobs:
           # default: a failing test reports only "1 test(s) failed", with the
           # reason, the module name, and even plain print() output all dropped.
           # The ios job already runs verbose for the same reason.
-          # run_tallied.sh: see the ios job. At least app_test + 3 offline.
-          bash tool/run_tallied.sh patrol 4 patrol-linux.log -- \
+          # run_tallied.sh: see the ios job. The leg in
+          # tool/patrol_expected_tests.json is <os>-<shard>, or <os>-no-token
+          # when the token is absent (the harness then ignores the shard).
+          EXPECTED_LEG="linux-${{ matrix.shard }}"
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG=linux-no-token; fi
+          bash tool/run_tallied.sh patrol "$EXPECTED_LEG" patrol-linux.log \
+            --expectations tool/patrol_expected_tests.json -- \
             xvfb-run --auto-servernum patrol_plus test \
               --coverage \
               --coverage-ignore="**/*.g.dart" \
@@ -2895,8 +2900,13 @@ jobs:
           # --verbose to match ios/web/linux: without it patrol drops all test
           # stdout, so windows reports "Results: 4 passed" with no "[e2e]" line
           # and its conformance login count is unobservable.
-          # run_tallied.sh: see the ios job. At least app_test + 3 offline.
-          bash tool/run_tallied.sh patrol 4 patrol-windows.log -- \
+          # run_tallied.sh: see the ios job. The leg in
+          # tool/patrol_expected_tests.json is <os>-<shard>, or <os>-no-token
+          # when the token is absent (the harness then ignores the shard).
+          EXPECTED_LEG="windows-${{ matrix.shard }}"
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG=windows-no-token; fi
+          bash tool/run_tallied.sh patrol "$EXPECTED_LEG" patrol-windows.log \
+            --expectations tool/patrol_expected_tests.json -- \
             patrol_plus.bat test \
               --coverage \
               --coverage-ignore="**/*.g.dart" \

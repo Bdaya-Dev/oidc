@@ -1,0 +1,66 @@
+{
+  "schema": "oidc.patrol_expected_tests/1",
+  "comment": "What each patrol leg of the web, linux and windows jobs in .github/workflows/tests.yaml must report, checked by tool/patrol_tally.dart. Leg names: web, or <os>-<shard>, or <job>-no-token when OIDC_CONFORMANCE_TOKEN is empty. tests: the exact number of tests in patrol's summary. allowed_skips maps a test name, as patrol prints it with its file (app_test <test name>), to the reason it may skip; any other skip fails the job, and an entry for a test that ran is reported as stale. Update the count in the same change that adds or removes a test.",
+  "legs": {
+    "web": {
+      "comment": "The web job with OIDC_CONFORMANCE_TOKEN: app_test's 13 conformance plans and the lifecycle test.",
+      "tests": 14,
+      "allowed_skips": {}
+    },
+    "web-no-token": {
+      "comment": "The web job without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test only.",
+      "tests": 1,
+      "allowed_skips": {}
+    },
+    "linux-basic": {
+      "comment": "CONFORMANCE_SHARD=basic: Basic RP and the lifecycle test, the desktop shared-port test, 3 offline-mode tests.",
+      "tests": 6,
+      "allowed_skips": {}
+    },
+    "linux-implicit": {
+      "comment": "CONFORMANCE_SHARD=implicit: Implicit RP, the desktop shared-port test, 3 offline-mode tests.",
+      "tests": 5,
+      "allowed_skips": {}
+    },
+    "linux-hybrid": {
+      "comment": "CONFORMANCE_SHARD=hybrid: Hybrid RP, the desktop shared-port test, 3 offline-mode tests.",
+      "tests": 5,
+      "allowed_skips": {}
+    },
+    "linux-rest": {
+      "comment": "CONFORMANCE_SHARD=rest: the remaining conformance plans, the desktop shared-port test, 3 offline-mode tests.",
+      "tests": 17,
+      "allowed_skips": {}
+    },
+    "linux-no-token": {
+      "comment": "Any shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the desktop shared-port test, 3 offline-mode tests.",
+      "tests": 5,
+      "allowed_skips": {}
+    },
+    "windows-basic": {
+      "comment": "CONFORMANCE_SHARD=basic: Basic RP and the lifecycle test, the desktop shared-port test, 3 offline-mode tests.",
+      "tests": 6,
+      "allowed_skips": {}
+    },
+    "windows-implicit": {
+      "comment": "CONFORMANCE_SHARD=implicit: Implicit RP, the desktop shared-port test, 3 offline-mode tests.",
+      "tests": 5,
+      "allowed_skips": {}
+    },
+    "windows-hybrid": {
+      "comment": "CONFORMANCE_SHARD=hybrid: Hybrid RP, the desktop shared-port test, 3 offline-mode tests.",
+      "tests": 5,
+      "allowed_skips": {}
+    },
+    "windows-rest": {
+      "comment": "CONFORMANCE_SHARD=rest: the remaining conformance plans, the desktop shared-port test, 3 offline-mode tests.",
+      "tests": 17,
+      "allowed_skips": {}
+    },
+    "windows-no-token": {
+      "comment": "Any shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the desktop shared-port test, 3 offline-mode tests.",
+      "tests": 5,
+      "allowed_skips": {}
+    }
+  }
+}
