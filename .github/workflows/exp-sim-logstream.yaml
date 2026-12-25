@@ -1,0 +1,73 @@
+# Experiment, not a gate: what does patrol_cli_plus's unfiltered
+# `simctl spawn log stream` cost the 3-vCPU macos-26 host, and does a
+# predicate remove that cost? Runs only on pushes to its own branch.
+name: "exp: simulator log stream load"
+on:
+  push:
+    branches: [exp/sim-logstream-load]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Select Xcode 26.6
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app && xcodebuild -version
+      - name: Boot the iPhone the ios job uses
+        run: |
+          SIM_JSON="$(xcrun simctl list devices available --json)"
+          RUNTIME_KEY="$(echo "$SIM_JSON" | jq -r 'first(.devices | to_entries[] | select(.key|test("SimRuntime.iOS")) | select([.value[]|select(.name|startswith("iPhone"))]|length>0) | .key) // empty')"
+          UDID="$(echo "$SIM_JSON" | jq -r --arg rt "$RUNTIME_KEY" 'first(.devices[$rt][]? | select(.name|startswith("iPhone")) | .udid) // empty')"
+          : "${UDID:?no iPhone}"
+          echo "UDID=$UDID ($RUNTIME_KEY)"
+          xcrun simctl bootstatus "$UDID" -b
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+      - name: Measure
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/exp"; mkdir -p "$D"
+          python3 tool/ci/host_sampler.py --out "$D/samples.jsonl" --interval 3 --top 10 \
+            --watch diagnosticd --watch log --watch logd --watch simctl &
+          sampler=$!
+          # Browser traffic in the simulator through every phase, like the
+          # conformance flows: open a page every 15 s.
+          ( while true; do xcrun simctl openurl "$UDID" "https://example.com/?t=$(date +%s)" || true; sleep 15; done ) &
+          load=$!
+          PRED='eventMessage CONTAINS "PATROL_LOG" OR eventMessage CONTAINS "listening on http"'
+          phase() {
+            name="$1"; shift
+            start="$(python3 -c 'import time;print(time.time())')"
+            lines=null
+            if [ "$#" -gt 0 ]; then
+              "$@" > "$D/$name.log" 2>&1 &
+              sp=$!
+              sleep 150
+              kill "$sp"; wait "$sp" || true
+              lines="$(wc -l < "$D/$name.log" | tr -d ' ')"
+            else
+              sleep 150
+            fi
+            end="$(python3 -c 'import time;print(time.time())')"
+            printf '{"phase":"%s","start":%s,"end":%s,"lines":%s}\n' "$name" "$start" "$end" "$lines" >> "$D/phases.jsonl"
+          }
+          sleep 60   # settle after boot
+          phase idle1
+          phase unfiltered1 xcrun simctl spawn "$UDID" log stream --type log --color none
+          phase filtered1 xcrun simctl spawn "$UDID" log stream --type log --color none --predicate "$PRED"
+          phase unfiltered2 xcrun simctl spawn "$UDID" log stream --type log --color none
+          phase filtered2 xcrun simctl spawn "$UDID" log stream --type log --color none --predicate "$PRED"
+          phase idle2
+          kill "$load" "$sampler"; wait "$sampler" || true
+          python3 tool/ci/exp_logstream_report.py "$D/samples.jsonl" "$D/phases.jsonl" "$D/report.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          head -c 1500 "$D/unfiltered1.log"; echo; head -3 "$D/samples.jsonl"
+          gzip -9 "$D"/*.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: exp-logstream
+          path: ${{ runner.temp }}/exp/
