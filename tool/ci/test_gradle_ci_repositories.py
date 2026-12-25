@@ -4,10 +4,12 @@ The fixtures resolve from a local directory or a local HTTP server, so nothing
 is downloaded from the internet.
 """
 
+import hashlib
 import http.server
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -18,6 +20,8 @@ import unittest
 REPO = pathlib.Path(__file__).resolve().parents[2]
 INIT = REPO / "tool/ci/gradle/ci-repositories.init.gradle"
 PIN = REPO / "packages/oidc/example/android/pin-dynamic-versions.gradle"
+WRAPPER = REPO / "packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties"
+PIN_LINE = re.compile(r"def androidAllSha512 = '([0-9a-f]{128})'")
 JAR = "android-all-instrumented-13-robolectric-9030017-i7.jar"
 
 
@@ -85,7 +89,7 @@ class InitScript(unittest.TestCase):
         self.addCleanup(server.close)
         return server
 
-    def gradle(self, build, task, name="fixture", offline=False):
+    def gradle(self, build, task, name="fixture", offline=False, init=INIT):
         project = self.root / "project"
         project.mkdir()
         (project / "settings.gradle").write_text(f"rootProject.name = '{name}'\n")
@@ -93,7 +97,7 @@ class InitScript(unittest.TestCase):
         # A home of its own, so no run resolves from another run's cache.
         command = [GRADLE, "--no-daemon", "--quiet",
                    "--gradle-user-home", str(self.root / "home"),
-                   "--init-script", str(INIT), task]
+                   "--init-script", str(init), task]
         if offline:
             command.append("--offline")
         # Short backoff: the six tries the script asks for wait 31x this long.
@@ -145,9 +149,20 @@ class InitScript(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("runner-1.2.0.jar", done.stdout)
 
-    def test_robolectric_gets_its_jar_from_gradle_and_stays_offline(self):
+    # Whether a 429 falls through differs between releases (8.14.0 does, the
+    # app's 8.14.5 does not), so CI runs these tests on the app's version.
+    @unittest.skipUnless(os.environ.get("CI"), "any Gradle will do off CI")
+    def test_ci_runs_the_app_s_gradle(self):
+        wanted = re.search(r"gradle-([0-9.]+)-", WRAPPER.read_text()).group(1)
+        done = subprocess.run([GRADLE, "--version"], capture_output=True,
+                              text=True, timeout=600)
+        self.assertIn(f"\nGradle {wanted}\n", done.stdout)
+
+    def robolectric(self, contents, init):
         publish(self.repository, "org.robolectric", "android-all-instrumented",
                 "13-robolectric-9030017-i7")
+        (self.repository / "org/robolectric/android-all-instrumented"
+         / "13-robolectric-9030017-i7" / JAR).write_bytes(contents)
         build = f"""\
             plugins {{ id 'java' }}
             repositories {{ maven {{ url = '{self.repository.as_uri()}' }} }}
@@ -162,9 +177,24 @@ class InitScript(unittest.TestCase):
                 }}
             }}
             """
-        done = self.gradle(build, "report", name="oidc_android")
+        return self.gradle(build, "report", name="oidc_android", init=init)
+
+    def test_robolectric_gets_its_jar_from_gradle_and_stays_offline(self):
+        # The same script, expecting the stand-in jar's checksum.
+        script = INIT.read_text(encoding="utf-8")
+        self.assertRegex(script, PIN_LINE)
+        pinned = hashlib.sha512(b"stand-in").hexdigest()
+        init = self.root / "pinned.init.gradle"
+        init.write_text(PIN_LINE.sub(f"def androidAllSha512 = '{pinned}'", script),
+                        encoding="utf-8")
+        done = self.robolectric(b"stand-in", init)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout.split()[-2:], ["true", JAR])
+
+    def test_a_robolectric_jar_with_another_checksum_fails_the_build(self):
+        done = self.robolectric(b"tampered", INIT)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("SHA-512", done.stderr)
 
     def test_every_download_is_recorded(self):
         server = self.serve()

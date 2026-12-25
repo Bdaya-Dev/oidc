@@ -1,6 +1,7 @@
 """Tests for check_workflow_caches.py."""
 
 import pathlib
+import re
 import sys
 import unittest
 
@@ -60,14 +61,14 @@ class Rules(unittest.TestCase):
     # whatever the job set before.
     def test_an_avd_cache_outside_the_home_directory_fails(self):
         step = {"uses": "actions/cache/restore@v6",
-                "with": {"key": "avd-33", "path": "/mnt/.android/avd/*\n/mnt/.android/adb*"}}
+                "with": {"key": "avd-v1-image${{ x }}", "path": "/mnt/.android/avd/*\n/mnt/.android/adb*"}}
         self.assertTrue(problems(step))
         step["with"]["path"] = "~/.android/avd/*\n~/.android/adb*"
         self.assertEqual(problems(step), [])
 
     def test_an_avd_save_without_a_check_of_the_snapshot_fails(self):
         save = {"uses": "actions/cache/save@v6", "if": MAIN,
-                "with": {"key": "avd-33", "path": "~/.android/avd/*"}}
+                "with": {"key": "avd-v1-image${{ x }}", "path": "~/.android/avd/*"}}
         check = {"run": 'test -d "$HOME/.android/avd/test.avd/snapshots/default_boot"'}
         self.assertTrue(problems(save))
         self.assertTrue(problems(save, check))
@@ -94,9 +95,40 @@ class Rules(unittest.TestCase):
         self.assertEqual(problems(create), [])
 
 
+    # melos-action is continue-on-error, so a failed bootstrap reaches the
+    # save, and the partial cache would be restored under the exact key.
+    def test_a_save_after_a_tolerated_bootstrap_needs_its_outcome(self):
+        boot = {"uses": "bluefireteam/melos-action@main", "id": "bootstrap",
+                "continue-on-error": True, "with": {"run-bootstrap": True}}
+        save = {"uses": "actions/cache/save@v6", "if": MAIN}
+        self.assertTrue(problems(boot, save))
+        save["if"] = MAIN + " && steps.bootstrap.outcome == 'success'"
+        self.assertEqual(problems(boot, save), [])
+
+    def test_setup_gradle_without_a_cache_is_accepted(self):
+        self.assertEqual(problems({"uses": "gradle/actions/setup-gradle@v6",
+                                   "with": {"cache-disabled": True}}), [])
+
+    def test_an_avd_key_needs_a_version_and_the_image_revision(self):
+        step = {"uses": "actions/cache/restore@v6", "with": {
+            "key": "avd-33-x86_64", "path": "~/.android/avd/*"}}
+        self.assertTrue(problems(step))
+        step["with"]["key"] = "avd-v1-image${{ steps.image.outputs.revision }}-33"
+        self.assertEqual(problems(step), [])
+
+
 class Repository(unittest.TestCase):
     def test_every_workflow_and_action_obeys_the_rules(self):
         self.assertEqual(checker.check(REPO), [])
+
+    # Whichever job saves the pub cache, it holds every tool a job activates.
+    def test_the_saved_pub_cache_holds_the_tools_tests_yaml_activates(self):
+        activation = re.compile(r"pub global activate ([a-z_]+(?: [0-9][0-9.]*)?)")
+        used = activation.findall((REPO / ".github/workflows/tests.yaml").read_text(encoding="utf-8"))
+        action = (REPO / ".github/actions/flutter_base/action.yaml").read_text(encoding="utf-8")
+        before_save = action.split("name: Save pub dependencies")[0]
+        self.assertTrue(used)
+        self.assertEqual(set(used) - set(activation.findall(before_save)), set())
 
     def test_no_files_is_a_failure(self):
         self.assertTrue(checker.check(REPO / "docs"))
