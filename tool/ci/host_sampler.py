@@ -10,6 +10,9 @@ Every --interval seconds it appends one object to --out:
   nproc        processes
   pcpu_total   sum of every process's %CPU (ps's decaying average; 100 = one
                CPU)
+  cpu_busy_pct share of all CPUs' time that was busy (user + system + nice)
+               since the previous sample, from host_statistics; 100 = every
+               CPU busy throughout
   threads      threads (one `ps -M` row each), and thread_states: how many
                are in each state (R runnable, S sleeping, I idle,
                U uninterruptible wait, ...)
@@ -87,17 +90,39 @@ def parse_ps(output):
     return rows
 
 
+# A `ps -axM` row: ... %CPU STAT PRI ... (macOS prints its own thread format
+# with -M, whatever -o asks for). The first row of a process starts with USER,
+# its other threads with PID, so the columns are found by shape, not position.
+_THREAD_ROW = re.compile(r'\s\d+\.\d+\s+([A-Z][A-Za-z+<>]*)\s+\d+[A-Za-z]?\s')
+
+
 def parse_thread_states(output):
-    """Thread count and count per state letter, from `ps -axM -o state=`."""
+    """Thread count and count per state letter, from `ps -axM`."""
     states = {}
     total = 0
     for line in output.splitlines():
-        line = line.strip()
-        if not line:
+        m = _THREAD_ROW.search(line)
+        if not m:
             continue
         total += 1
-        states[line[0]] = states.get(line[0], 0) + 1
+        states[m.group(1)[0]] = states.get(m.group(1)[0], 0) + 1
     return total, states
+
+
+def _host_cpu_ticks():
+    """[user, system, idle, nice] ticks summed over all CPUs since boot
+    (host_statistics HOST_CPU_LOAD_INFO), or None off macOS."""
+    try:
+        import ctypes
+        import ctypes.util
+        libc = ctypes.CDLL(ctypes.util.find_library('c'))
+        ticks = (ctypes.c_uint * 4)()
+        count = ctypes.c_uint(4)
+        if libc.host_statistics(libc.mach_host_self(), 3, ticks, ctypes.byref(count)) != 0:
+            return None
+        return list(ticks)
+    except (OSError, AttributeError, TypeError):
+        return None
 
 
 def parse_vm_stat(output):
@@ -180,6 +205,7 @@ def summarize_samples(samples, top=10):
         'runnable_threads_median': med(lambda s: s.get('thread_states', {}).get('R')),
         'threads_median': med(lambda s: s.get('threads')),
         'pcpu_total_median': med(lambda s: s.get('pcpu_total')),
+        'cpu_busy_pct_median': med(lambda s: s.get('cpu_busy_pct')),
         'free_pages_median': med(lambda s: s.get('vm', {}).get('free')),
         'free_pages_min': min((s.get('vm', {}).get('free') for s in samples
                                if s.get('vm', {}).get('free') is not None), default=None),
@@ -196,8 +222,10 @@ def run(cmd):
 
 
 class Sampler:
-    def __init__(self, args, ncpu, runner=run, loadavg=None):
+    def __init__(self, args, ncpu, runner=run, loadavg=None, cpu_ticks=None):
         self.loadavg = loadavg or os.getloadavg
+        self.cpu_ticks = cpu_ticks or _host_cpu_ticks
+        self.previous_ticks = None
         self.args = args
         self.ncpu = ncpu
         self.run = runner
@@ -211,8 +239,15 @@ class Sampler:
         rows = parse_ps(self.run(['ps', '-axo', 'pid=,pcpu=,rss=,time=,comm=']))
         out['nproc'] = len(rows)
         out['pcpu_total'] = round(sum(r['pcpu'] for r in rows), 1)
+        ticks = self.cpu_ticks()
+        if ticks and self.previous_ticks:
+            d = [b - a for a, b in zip(self.previous_ticks, ticks)]
+            if sum(d) > 0:
+                # Share of all CPUs' time since the previous sample.
+                out['cpu_busy_pct'] = round(100 * (d[0] + d[1] + d[3]) / sum(d), 1)
+        self.previous_ticks = ticks
         out['threads'], out['thread_states'] = parse_thread_states(
-            self.run(['ps', '-axM', '-o', 'state=']))
+            self.run(['ps', '-axM']))
         if self.args.processes:
             # The first sample has no baseline; its deltas would be whole
             # lifetimes, so it records none.
