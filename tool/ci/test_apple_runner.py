@@ -208,6 +208,16 @@ class NativeMacosTest(unittest.TestCase):
                                         {1: pull()}.__getitem__, fail)[:2],
                     (False, False))
 
+    def test_ios_runs_the_shared_native_dart(self):
+        # The premise for leaving that code off NATIVE_MACOS_PATHS.
+        path = os.path.join(ROOT, EXAMPLE,
+                            "integration_test/conformance/lifecycle.dart")
+        with open(path, encoding="utf-8") as f:
+            found = re.search(r"const nativeQueuePlatforms = \{([^}]*)\};",
+                              f.read())
+        self.assertIsNotNone(found)
+        self.assertIn("'ios'", found.group(1))
+
     def test_every_macos_specific_dart_file_is_listed_or_explained(self):
         found = macos_dart_files()
         unlisted = {f for f in found

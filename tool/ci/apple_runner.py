@@ -26,6 +26,10 @@ LABEL = "ci:self-hosted-mac"
 DEPENDABOT = "dependabot[bot]"
 # What the native macOS sign-in (ASWebAuthenticationSession) depends on. A
 # trailing slash matches everything below the directory.
+# The shared native Dart stays off this list: oidc's nativeBrowserEvents and
+# listenToNativeBrowserEvents and user_manager_base.dart's event subscription
+# run natively on iOS, which the Mac still runs, and dropping the `macos:`
+# option user_manager_base carries over breaks the Mac's loopback run.
 NATIVE_MACOS_PATHS = (
     "packages/oidc_darwin/",
     "packages/oidc_platform_interface/",
