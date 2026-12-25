@@ -271,15 +271,71 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertNotNil(r.factory.last("B"))
   }
 
+  // #518: a cancel that lands before the sheet waits for the sheet, then
+  // cancels the presented session (Apple documents cancel() as dismissing a
+  // presented session). It is reported as cancelDeferred.
+  func testCancelWaitsForASheetThatShowsLate() {
+    let r = Rig()
+    r.request("A")
+    r.coordinator.cancelCurrent()
+    XCTAssertEqual(r.events.warnings("cancelDeferred"), 1)
+    r.clock.advance(5000)  // well past the old 2 s cap
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 0, "still waiting for the sheet")
+    XCTAssertEqual(r.replies["A"] ?? 0, 0)
+    r.probe.presented = [Sheet()]
+    r.clock.advance(60)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1, "cancelled once the sheet is up")
+    r.probe.presented = []
+    r.clock.advance(200)
+    XCTAssertNotNil(r.log.index("reply:A:cancelled"))
+    XCTAssertEqual(r.events.warnings("deferredCancelTimedOut"), 0)
+  }
+
+  func testCancelDeferredIsReportedOncePerFlow() {
+    let r = Rig()
+    r.request("A")
+    r.coordinator.cancelCurrent()
+    r.coordinator.cancelCurrent()
+    r.request("B")
+    XCTAssertEqual(r.events.warnings("cancelDeferred"), 1)
+  }
+
+  // The wait is bounded: without flowTimeoutSeconds, 60 s from the cancel
+  // request. Then the session is cancelled anyway and the next flow starts.
   func testDeferredCancelNeverHangsWhenSheetNeverShows() {
     let r = Rig()
     r.request("A")
     r.request("B")
-    r.clock.advance(2100)
-    XCTAssertNotNil(r.log.index("reply:A:superseded"))
-    XCTAssertEqual(r.events.warnings("deferredCancelExpired"), 1)
+    r.clock.advance(59_900)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 0, "still waiting for A's sheet")
+    XCTAssertNil(r.log.index("reply:A:superseded"))
+    XCTAssertNil(r.factory.last("B"))
+    XCTAssertEqual(r.events.warnings("deferredCancelTimedOut"), 0)
+    r.clock.advance(200)
+    let timedOut = r.events.events.filter {
+      $0.type == "warning" && ($0.extra["code"] as? String) == "deferredCancelTimedOut"
+    }
+    XCTAssertEqual(timedOut.count, 1)
+    XCTAssertEqual(timedOut.first?.flowId, "1")
+    XCTAssertGreaterThanOrEqual(timedOut.first?.extra["waitedMs"] as? Int ?? 0, 60_000)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
     r.clock.advance(400)
+    XCTAssertNotNil(r.log.index("reply:A:superseded"))
     XCTAssertNotNil(r.factory.last("B"))
+  }
+
+  // With flowTimeoutSeconds set, that is the bound instead: no 60 s fallback.
+  func testFlowTimeoutReplacesTheFallbackBound() {
+    let r = Rig()
+    r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 120)])
+    r.coordinator.cancelCurrent()
+    r.clock.advance(61_000)
+    XCTAssertEqual(r.events.warnings("deferredCancelTimedOut"), 0)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 0)
+    r.clock.advance(59_100)
+    XCTAssertEqual(r.events.warnings("deferredCancelTimedOut"), 1)
+    XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 1)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
   }
 
   func testS8ThirdRequestCancelsQueuedImmediately() {
@@ -399,6 +455,7 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertEqual(r.factory.last("A")!.cancelCount, 0)
     r.clock.advance(1100)
     XCTAssertEqual(r.events.events.filter { $0.type == "timeout" }.count, 1)
+    XCTAssertEqual(r.events.warnings("deferredCancelTimedOut"), 1)
     XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
   }
 
@@ -597,7 +654,8 @@ final class OidcFlowCoordinatorTests: XCTestCase {
       sheet = nil
       r.probe.presented = []
       r.coordinator.cancelCurrent()
-      r.clock.advance(15_000)
+      // Past the 60 s bound of a cancel still waiting for a sheet.
+      r.clock.advance(75_000)
       for n in names {
         XCTAssertEqual(r.replies[n, default: 0], 1, "\(n) replies, seed \(seed)")
       }
