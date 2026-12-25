@@ -14,8 +14,9 @@ Usage:
 --repo-rooted    a leading "/" that is not the workspace means the repository
                  root, which is what combine_coverage writes.
 
-A path that resolves outside the workspace exits 1, and then no file is
-rewritten.
+A path that resolves outside the workspace, or does not name a .dart file
+(compiled JavaScript, say, which Codecov cannot map to a source), exits 1, and
+then no file is rewritten.
 """
 
 import argparse
@@ -60,7 +61,10 @@ def rewrite(lines, workspace, base, repo_rooted=False):
         # An lcov line is KEY:value; only SF holds a path.
         key, sep, value = line.rstrip("\r\n").partition(":")
         if key == "SF" and sep:
-            line = f"SF:{relative(value.strip(), workspace, base, repo_rooted)}\n"
+            path = relative(value.strip(), workspace, base, repo_rooted)
+            if not path.endswith(".dart"):
+                raise ValueError(f"SF:{value.strip()} is not a Dart source")
+            line = f"SF:{path}\n"
         out.append(line)
     return out
 
