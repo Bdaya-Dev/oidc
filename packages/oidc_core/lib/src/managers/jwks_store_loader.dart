@@ -22,7 +22,25 @@ Uri cacheBustJwksUri(Uri uri) => uri.replace(
 
 final _logger = Logger('Oidc.JwksStoreLoader');
 
+/// A [JsonWebKeySetLoader] that persists each fetched key set in an
+/// [OidcStore] and falls back to that copy when the live `jwks_uri` fetch
+/// fails.
+///
+/// The fetch fails when the request throws (for example without a network),
+/// when the response status is not 2xx, or when a 2xx body is not a JWK Set (a
+/// JSON object with a `keys` array). None of these replaces the stored copy.
+/// The copy is served only while it is younger than [staleCacheMaxAge].
+/// Without a usable copy, the error reaches the caller.
+///
+/// Every successful read replaces the stored copy and restarts its age, even
+/// when the in-memory cache answered it. A failed store write is handled like
+/// a failed fetch: a usable older copy is returned in place of the key set
+/// just read, and otherwise the store's error is thrown.
 class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
+  /// Creates a loader that persists key sets in [store].
+  ///
+  /// [cacheExpiry] and [httpClient] are passed to the underlying
+  /// [DefaultJsonWebKeySetLoader].
   OidcJwksStoreLoader({
     required this.store,
     this.staleCacheMaxAge = const Duration(days: 1),
@@ -137,6 +155,8 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
 /// generous `Cache-Control`/`Expires`) can otherwise mask a just-rotated
 /// signing key for its full cache lifetime.
 class OidcForceFreshJwksLoader extends DefaultJsonWebKeySetLoader {
+  /// Creates a loader that sends requests through [httpClient], or through a
+  /// default client when it is omitted.
   OidcForceFreshJwksLoader({super.httpClient});
 
   @override

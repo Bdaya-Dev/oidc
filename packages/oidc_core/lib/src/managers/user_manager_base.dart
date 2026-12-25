@@ -9,6 +9,7 @@ import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
 
+import '../utils/retry_http_client.dart';
 import '../utils/timeout_http_client.dart';
 
 final _logger = Logger('OidcUserManagerBase');
@@ -140,6 +141,26 @@ class _OidcClientSecretKeyStore extends JsonWebKeyStore {
 /// This class manages a single user's authentication status.
 ///
 /// It's preferred to maintain only a single instance of this class.
+///
+/// ## Life cycle
+///
+/// The class is abstract: a subclass supplies the platform parts (opening the
+/// browser, monitoring the session, front channel logout). Flutter apps use
+/// `OidcUserManager` from `package:oidc`, which has a sample you can copy.
+///
+/// 1. Create the manager, then call [init] once. It restores a cached user,
+///    and loads the discovery document when you used
+///    [OidcUserManagerBase.lazy].
+/// 2. Read the user with [currentUser], or listen to [userChanges] and
+///    [events].
+/// 3. Sign in with [loginAuthorizationCodeFlow], [loginPassword],
+///    [loginDeviceCodeFlow], [loginHybridFlow] or [loginImplicitFlow].
+/// 4. Tokens are refreshed automatically before they expire (see
+///    [OidcUserManagerSettings.refreshBefore]). Call [refreshToken] to refresh
+///    on demand, or [getAccessToken] to get a token that is valid now.
+/// 5. Sign out with [logout], which ends the session at the provider. Use
+///    [forgetUser] to only clear the local session.
+/// 6. Call [dispose] when the manager is no longer needed.
 abstract class OidcUserManagerBase {
   /// Create a new UserManager from [OidcProviderMetadata].
   ///
@@ -171,8 +192,19 @@ abstract class OidcUserManagerBase {
   }) : _clientCredentials = clientCredentials,
        _keyStore = keyStore;
 
+  /// Whether this manager runs in a browser.
+  ///
+  /// Used to pick between web and native behavior, for example when
+  /// serializing the platform options of a redirect flow.
   bool get isWeb;
 
+  /// An optional identifier that tells this manager apart from others that
+  /// share the same [store].
+  ///
+  /// It is passed as the `managerId` when reading and writing the store, and
+  /// it is kept in the flow state so a response is only handled by the manager
+  /// that started the flow. Set a stable value when an app runs more than one
+  /// manager.
   final String? id;
 
   static int _anonymousOwnerCounter = 0;
@@ -245,11 +277,25 @@ abstract class OidcUserManagerBase {
   /// The client every request of this manager goes through: [httpClient] as
   /// given, or, when [OidcUserManagerSettings.httpTimeout] is set, a wrapper
   /// that bounds each request at that timeout.
+  ///
+  /// When [OidcUserManagerSettings.httpRetry] is set, that client is wrapped
+  /// once more. The outer wrapper sends every request once; only the
+  /// discovery and JWKS fetches use its retrying view. Each attempt goes
+  /// through the timeout wrapper, so each one gets its own timeout.
   @protected
-  late final http.Client? requestClient = switch (settings.httpTimeout) {
-    null => httpClient,
-    final timeout => OidcTimeoutHttpClient(timeout: timeout, inner: httpClient),
-  };
+  late final http.Client? requestClient = () {
+    final bounded = switch (settings.httpTimeout) {
+      null => httpClient,
+      final timeout => OidcTimeoutHttpClient(
+        timeout: timeout,
+        inner: httpClient,
+      ),
+    };
+    return switch (settings.httpRetry) {
+      null => bounded,
+      final retry => OidcRetryHttpClient(retry: retry, inner: bounded),
+    };
+  }();
 
   /// The store responsible for setting/getting cached values.
   final OidcStore store;
@@ -355,9 +401,11 @@ abstract class OidcUserManagerBase {
   /// The settings used in this manager.
   final OidcUserManagerSettings settings;
 
+  /// Holds the current user and replays it to new [userChanges] listeners.
   @protected
   final userSubject = OidcValueStream<OidcUser?>(null);
 
+  /// The controller behind [events]. Subclasses add events with [emitEvent].
   @protected
   final eventsController = StreamController<OidcEvent>.broadcast();
 
@@ -543,6 +591,7 @@ abstract class OidcUserManagerBase {
   /// Returns true if the manager is currently in offline mode.
   bool get isInOfflineMode => offlineModeStartedAt != null;
 
+  /// The logger of this manager.
   @protected
   Logger get logger => _logger;
 
@@ -731,6 +780,9 @@ abstract class OidcUserManagerBase {
   /// The current authenticated user.
   OidcUser? get currentUser => userSubject.value;
 
+  /// Logs [message] at severe level and throws it as an [OidcException].
+  ///
+  /// [extra], [error] and [stackTrace] are attached to the exception.
   @protected
   Never logAndThrow(
     String message, {
@@ -748,6 +800,8 @@ abstract class OidcUserManagerBase {
     throw ex;
   }
 
+  /// Throws an [OidcException] unless [init] has been called and a usable
+  /// discovery document is loaded.
   @protected
   void ensureInit() {
     if (!didInit) {
@@ -770,6 +824,10 @@ abstract class OidcUserManagerBase {
     }
   }
 
+  /// Returns the part of [options] that is stored with a redirect flow, so the
+  /// flow can be finished after the page reloads.
+  ///
+  /// On the web this holds the `webLaunchMode`, otherwise it is empty.
   @protected
   Map<String, dynamic> getSerializableOptions(
     OidcPlatformSpecificOptions options,
@@ -881,6 +939,11 @@ abstract class OidcUserManagerBase {
     Map<String, dynamic> preparationResult,
   );
 
+  /// Prepares the platform for a redirect based flow.
+  ///
+  /// The manager adds its interactive flow context to the returned data. The
+  /// result is later passed back as `preparationResult` to
+  /// [getAuthorizationResponse] and [getEndSessionResponse].
   @protected
   Map<String, dynamic> prepareForRedirectFlow(
     OidcPlatformSpecificOptions options,
@@ -902,6 +965,8 @@ abstract class OidcUserManagerBase {
     required OidcMonitorSessionStatusRequest request,
   });
 
+  /// Returns [optionsOverride] if given, otherwise
+  /// [OidcUserManagerSettings.options], otherwise default options.
   @protected
   OidcPlatformSpecificOptions getPlatformOptions([
     OidcPlatformSpecificOptions? optionsOverride,
@@ -1254,6 +1319,13 @@ abstract class OidcUserManagerBase {
     return null;
   }
 
+  /// Sends [request] to the authorization endpoint and, if a response comes
+  /// back, hands it to [handleSuccessfulAuthResponse] for [grantType].
+  ///
+  /// Returns null when the platform returns no response, for example when the
+  /// user closes the browser. Throws an [OidcException] when the provider
+  /// returns an error, or when the `iss` parameter of the response does not
+  /// match the provider's issuer.
   @protected
   Future<OidcUser?> tryGetAuthResponse({
     required OidcAuthorizeRequest request,
@@ -1884,6 +1956,11 @@ abstract class OidcUserManagerBase {
     await handleEndSessionResponse(result: result);
   }
 
+  /// Finishes a logout from the end session [result].
+  ///
+  /// It checks the returned state, ignores states that belong to another
+  /// manager, and then calls [forgetUser]. It throws when the state is not
+  /// found in the store, or when it is not an end session state.
   @protected
   Future<void> handleEndSessionResponse({
     required OidcEndSessionResponse result,
@@ -2451,6 +2528,8 @@ abstract class OidcUserManagerBase {
     }
   }
 
+  /// Persists the token, user info and attributes of [user] in the secure
+  /// tokens namespace of the [store].
   @protected
   Future<void> saveUser(OidcUser user) async {
     await store.setMany(
@@ -2464,9 +2543,22 @@ abstract class OidcUserManagerBase {
     );
   }
 
+  /// The subscription to the session status monitor that
+  /// [listenToUserSessionIfSupported] started, or null when it started none.
+  ///
+  /// The field keeps a cancelled subscription after the monitor stops itself
+  /// (a changed session, or an error with `stopIfErrorReceived`), so a
+  /// non-null value does not mean the monitor is still running.
   @protected
   StreamSubscription<OidcMonitorSessionResult>? sessionSub;
 
+  /// Starts or stops monitoring the session status of [user].
+  ///
+  /// Any running monitor is cancelled first. A new one starts only when [user]
+  /// is not null, session management is enabled in
+  /// [OidcUserManagerSettings.sessionManagementSettings], and both the
+  /// provider's `check_session_iframe` and the token's session state are
+  /// available.
   @protected
   void listenToUserSessionIfSupported(OidcUser? user) {
     unawaited(sessionSub?.cancel());
@@ -2524,6 +2616,8 @@ abstract class OidcUserManagerBase {
         });
   }
 
+  /// Raises the expiring and expired events for the current token, using
+  /// [OidcUserManagerSettings.refreshBefore] as the lead time.
   @protected
   late final tokenEvents = OidcTokenEventsManager(
     getExpiringNotificationTime: settings.refreshBefore,
@@ -2957,6 +3051,10 @@ abstract class OidcUserManagerBase {
     }
   }
 
+  /// Loads the token of [user] into [tokenEventsManager], or unloads it when
+  /// [user] is null.
+  ///
+  /// Does nothing for a user whose token has no expiry information.
   @protected
   Future<void> listenToTokenRefreshIfSupported(
     OidcTokenEventsManager tokenEventsManager,
@@ -2977,6 +3075,8 @@ abstract class OidcUserManagerBase {
     }
   }
 
+  /// Handles the expiring event of [event]: emits an [OidcTokenExpiringEvent],
+  /// then refreshes the token when it has a refresh token.
   @protected
   Future<void> handleTokenExpiring(OidcToken event) async {
     emitEvent(
@@ -3355,6 +3455,10 @@ abstract class OidcUserManagerBase {
     return offlineDuration > maxOfflineDuration;
   }
 
+  /// Handles the expired event of [event]: emits an [OidcTokenExpiredEvent],
+  /// then decides whether to keep or forget the user, depending on
+  /// [OidcUserManagerSettings.supportOfflineAuth] and whether the token can
+  /// still be refreshed.
   @protected
   void handleTokenExpired(OidcToken event) {
     emitEvent(
@@ -4213,6 +4317,15 @@ abstract class OidcUserManagerBase {
     currentDiscoveryDocument = value;
   }
 
+  /// The loaded discovery document, or null when none is loaded.
+  ///
+  /// The default constructor sets it at construction. A lazy manager
+  /// has none until [init] loads it. If [init] rejects the document (for
+  /// example on an issuer mismatch), it is cleared and this is null. A
+  /// rejected background refresh keeps the previously validated document.
+  ///
+  /// Prefer [discoveryDocument], which throws a descriptive error when this is
+  /// null.
   @protected
   OidcProviderMetadata? currentDiscoveryDocument;
 
@@ -4471,6 +4584,7 @@ abstract class OidcUserManagerBase {
   /// `client_id` and swap in the OP's rotated credentials.
   OidcClientRegistrationResponse? get clientRegistration => _clientRegistration;
 
+  /// The store key under which the client registration of [issuer] is kept.
   @protected
   String clientRegistrationStoreKey(Uri issuer) =>
       '$clientRegistrationKeyPrefix$issuer';
@@ -6199,6 +6313,7 @@ abstract class OidcUserManagerBase {
   /// A future that completes when [init] completes.
   Future<void> get initFuture => initMemoizer.future;
 
+  /// Makes sure the body of [init] runs only once, however often it is called.
   @protected
   AsyncMemoizer<void> initMemoizer = AsyncMemoizer();
 
@@ -6207,6 +6322,7 @@ abstract class OidcUserManagerBase {
   /// running" from "failed".
   bool _initSettled = false;
 
+  /// Subscriptions that [dispose] cancels.
   @protected
   final toDispose = <StreamSubscription<dynamic>>[];
 
@@ -6648,6 +6764,12 @@ abstract class OidcUserManagerBase {
     // (see [isDisposed] / [_performAutoRefresh]).
     _isDisposed = true;
     _cancelOfflineRetry();
+    // End any wait between discovery or JWKS attempts, so a disposed manager
+    // sends no further request. The app's own client is left open.
+    final client = requestClient;
+    if (client is OidcRetryHttpClient) {
+      client.close();
+    }
     // Close this manager's browser flow and drop the ones it has waiting, so a
     // disposed manager neither holds the shared native browser nor makes other
     // managers wait behind it. Best effort: a platform failure must not stop
@@ -6699,6 +6821,11 @@ abstract class OidcUserManagerBase {
     await Future.wait(toDispose.map((e) => e.cancel()));
   }
 
+  /// Handles a front channel logout [request] from the provider.
+  ///
+  /// Does nothing when no user is signed in. A request whose `iss` or `sid`
+  /// is present and does not match the current user is ignored. Otherwise the
+  /// user is forgotten.
   @protected
   Future<void> handleFrontChannelLogoutRequest(
     OidcFrontChannelLogoutIncomingRequest request,
