@@ -48,12 +48,6 @@ void main() {
   });
 
   group('encryption algorithm registry', () {
-    test('deprecated aes cbc getter aliases encryption.aes.cbc', () {
-      // ignore: deprecated_member_use
-      expect(
-          algorithms.encrypting_aes_cbc, same(algorithms.encryption.aes.cbc));
-    });
-
     test('AES EAX factory is unimplemented', () {
       expect(algorithms.encryption.aes.eax.createAlgorithm,
           throwsUnimplementedError);

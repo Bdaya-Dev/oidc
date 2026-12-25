@@ -15,9 +15,9 @@ import 'package:shared_preferences_platform_interface/shared_preferences_async_p
 /// Tests for the SharedPreferencesAsync support added for #301:
 /// - the default backend is now [SharedPreferencesAsync],
 /// - an injected [SharedPreferencesAsync] is honored,
-/// - the deprecated synchronous [SharedPreferences] constructor path still
-///   works end-to-end,
-/// - and existing legacy data is migrated once into the async store.
+/// - and existing legacy data, including data written through the
+///   `sharedPreferences` parameter removed in 3.0.0, is migrated once into the
+///   async store.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -73,31 +73,39 @@ void main() {
     });
 
     testWidgets(
-      'the deprecated synchronous SharedPreferences constructor path still '
-      'works end-to-end',
+      'an app that passed the removed `sharedPreferences` parameter keeps its '
+      'signed-in user after upgrading to the default constructor',
       (tester) async {
+        // What the removed parameter wrote: everything, tokens included when no
+        // secure storage was passed, went straight into the legacy instance.
         final legacy = await SharedPreferences.getInstance();
-        // ignore: deprecated_member_use_from_same_package
-        final store = OidcDefaultStore(sharedPreferences: legacy);
+        await legacy.setStringList('oidc.keys.secureTokens', ['token']);
+        await legacy.setString('oidc.secureTokens.token', 'saved-token');
+        await legacy.setStringList('oidc.app-1.keys.request', ['a']);
+        await legacy.setString('oidc.app-1.request.a', '1');
+
+        final store = OidcDefaultStore();
         await store.init();
 
-        const ns = OidcStoreNamespace.request;
-        await store.setMany(ns, values: {'a': '1', 'b': '2'});
-
-        // full round-trip through the store.
-        expect(await store.getMany(ns, keys: {'a', 'b'}), {'a': '1', 'b': '2'});
-        expect(await store.getAllKeys(ns), {'a', 'b'});
-
-        // data lands in the SAME legacy instance we passed.
-        expect(legacy.getString('oidc.request.a'), '1');
-
-        // and it must NOT have leaked into the async store.
-        final async = SharedPreferencesAsync();
-        expect(await async.getString('oidc.request.a'), isNull);
-
-        await store.removeMany(ns, keys: {'a'});
-        expect(legacy.getString('oidc.request.a'), isNull);
-        expect(await store.getAllKeys(ns), {'b'});
+        expect(
+          await store.get(OidcStoreNamespace.secureTokens, key: 'token'),
+          'saved-token',
+        );
+        expect(
+          await store.getAllKeys(
+            OidcStoreNamespace.request,
+            managerId: 'app-1',
+          ),
+          {'a'},
+        );
+        expect(
+          await store.get(
+            OidcStoreNamespace.request,
+            key: 'a',
+            managerId: 'app-1',
+          ),
+          '1',
+        );
       },
     );
 

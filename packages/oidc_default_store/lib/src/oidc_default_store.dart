@@ -41,39 +41,30 @@ enum OidcDefaultStoreWebSessionManagementLocation {
 /// The non-secure `shared_preferences` persistence uses the modern
 /// [SharedPreferencesAsync] API by default (see #301). You can inject your own
 /// instance via the `sharedPreferencesAsync` constructor parameter to share it
-/// with the rest of your app. The legacy synchronous [SharedPreferences] path
-/// is still supported through the deprecated `sharedPreferences` parameter for
-/// backward compatibility. On the default path, this store performs a one-time,
-/// best-effort migration of its own keys from the legacy store into
-/// [SharedPreferencesAsync] (see [OidcDefaultStore.new]).
+/// with the rest of your app. On the default path, this store performs a
+/// one-time, best-effort migration of its own keys from the legacy synchronous
+/// [SharedPreferences] store into [SharedPreferencesAsync] (see
+/// [OidcDefaultStore.new]).
 /// {@endtemplate}
 class OidcDefaultStore implements OidcStore {
   /// {@macro oidc_default_store}
   ///
   /// [sharedPreferencesAsync] lets you inject a [SharedPreferencesAsync]
   /// instance so this store shares the same async preferences as the rest of
-  /// your app. When omitted (and no legacy [sharedPreferences] is provided),
-  /// [init] creates a default [SharedPreferencesAsync] and runs a one-time,
-  /// best-effort migration of this store's own keys from the legacy store (see
-  /// `_migrateLegacyPrefsToAsyncIfNeeded`).
-  ///
-  /// [sharedPreferences] is the deprecated synchronous backend; passing it keeps
-  /// the legacy behavior end-to-end (no migration, same data location).
+  /// your app. When omitted, [init] creates a default [SharedPreferencesAsync]
+  /// and runs a one-time, best-effort migration of this store's own keys from
+  /// the legacy synchronous [SharedPreferences] store (see
+  /// `_migrateLegacyPrefsToAsyncIfNeeded`). That migration is also the upgrade
+  /// path for apps that passed the `sharedPreferences` parameter removed in
+  /// 3.0.0: their keys live in the legacy store and are copied over on the
+  /// first [init].
   OidcDefaultStore({
     FlutterSecureStorage? secureStorageInstance,
-    @Deprecated(
-      'The synchronous SharedPreferences API is now legacy. Pass '
-      '`sharedPreferencesAsync` (a SharedPreferencesAsync instance) instead. '
-      'See https://pub.dev/packages/shared_preferences and issue #301.',
-    )
-    SharedPreferences? sharedPreferences,
     SharedPreferencesAsync? sharedPreferencesAsync,
     this.storagePrefix = 'oidc',
     this.webSessionManagementLocation =
         OidcDefaultStoreWebSessionManagementLocation.sessionStorage,
   }) : secureStorage = secureStorageInstance,
-       // ignore: deprecated_member_use_from_same_package
-       _legacySharedPreferences = sharedPreferences,
        _injectedSharedPreferencesAsync = sharedPreferencesAsync;
 
   /// Recommended hardened [AndroidOptions] for storing OIDC tokens at rest.
@@ -168,10 +159,6 @@ class OidcDefaultStore implements OidcStore {
     );
   }
 
-  /// Legacy (synchronous) `shared_preferences` instance, if one was injected
-  /// through the deprecated `sharedPreferences` constructor parameter.
-  final SharedPreferences? _legacySharedPreferences;
-
   /// A caller-supplied [SharedPreferencesAsync] instance, if one was injected
   /// through the `sharedPreferencesAsync` constructor parameter.
   final SharedPreferencesAsync? _injectedSharedPreferencesAsync;
@@ -226,16 +213,11 @@ class OidcDefaultStore implements OidcStore {
   /// Precedence:
   /// 1. An explicitly injected [SharedPreferencesAsync] (the caller owns its
   ///    lifecycle and any data migration).
-  /// 2. The deprecated synchronous [SharedPreferences] (kept end-to-end so its
-  ///    data location never moves — full backward compatibility).
-  /// 3. The default: a fresh [SharedPreferencesAsync], after a one-time
+  /// 2. The default: a fresh [SharedPreferencesAsync], after a one-time
   ///    best-effort migration of this store's keys from the legacy store.
   Future<_OidcPrefsBackend> _resolveBackend() async {
     if (_injectedSharedPreferencesAsync case final injected?) {
       return _OidcAsyncPrefsBackend(injected);
-    }
-    if (_legacySharedPreferences case final legacy?) {
-      return _OidcLegacyPrefsBackend(legacy);
     }
     final async = SharedPreferencesAsync();
     // On web the `shared_preferences` backend is never exercised (session/state
@@ -669,42 +651,14 @@ extension on Iterable<MapEntry<String, String?>> {
   }
 }
 
-/// Minimal async persistence surface shared by the legacy [SharedPreferences]
-/// and the modern [SharedPreferencesAsync] backends, so the rest of
-/// [OidcDefaultStore] can stay backend-agnostic (see issue #301).
+/// Minimal async persistence surface over [SharedPreferencesAsync], so the rest
+/// of [OidcDefaultStore] can stay backend-agnostic (see issue #301).
 abstract class _OidcPrefsBackend {
   Future<List<String>?> getStringList(String key);
   Future<void> setStringList(String key, List<String> value);
   Future<String?> getString(String key);
   Future<void> setString(String key, String value);
   Future<void> remove(String key);
-}
-
-/// Adapts the deprecated synchronous [SharedPreferences] to
-/// [_OidcPrefsBackend]. Kept for backward compatibility with the deprecated
-/// `sharedPreferences` constructor parameter.
-class _OidcLegacyPrefsBackend implements _OidcPrefsBackend {
-  _OidcLegacyPrefsBackend(this._prefs);
-
-  final SharedPreferences _prefs;
-
-  @override
-  Future<List<String>?> getStringList(String key) async =>
-      _prefs.getStringList(key);
-
-  @override
-  Future<void> setStringList(String key, List<String> value) =>
-      _prefs.setStringList(key, value);
-
-  @override
-  Future<String?> getString(String key) async => _prefs.getString(key);
-
-  @override
-  Future<void> setString(String key, String value) =>
-      _prefs.setString(key, value);
-
-  @override
-  Future<void> remove(String key) => _prefs.remove(key);
 }
 
 /// Adapts [SharedPreferencesAsync] (the default, non-legacy backend) to

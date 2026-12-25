@@ -33,9 +33,46 @@ final store = OidcDefaultStore(
 Constructor options:
 
 - `secureStorageInstance`: the `FlutterSecureStorage` used for tokens.
-- `sharedPreferencesAsync`: share a `SharedPreferencesAsync` with the rest of your app. By default the store creates one and migrates its own keys once from the legacy `SharedPreferences`. The `sharedPreferences` parameter is deprecated.
+- `sharedPreferencesAsync`: share a `SharedPreferencesAsync` with the rest of your app. By default the store creates one and migrates its own keys once from the legacy `SharedPreferences`.
 - `storagePrefix`: prefix for every key, `oidc` by default.
 - `webSessionManagementLocation`: where the `session` namespace lives on web, `sessionStorage` by default.
+
+### Migrating from 2.x
+
+The `sharedPreferences` parameter, which took the legacy synchronous `SharedPreferences`, is gone. Remove the argument, or
+pass a `SharedPreferencesAsync` as `sharedPreferencesAsync` if the rest of your app shares one:
+
+```dart
+// before
+OidcDefaultStore(sharedPreferences: await SharedPreferences.getInstance());
+// after
+OidcDefaultStore();
+// or
+OidcDefaultStore(sharedPreferencesAsync: SharedPreferencesAsync());
+```
+
+Without `sharedPreferencesAsync`, signed-in users stay signed in: the first `init()` copies this store's keys (the ones under
+`storagePrefix`) from the legacy `SharedPreferences` into `SharedPreferencesAsync`, which is where the removed parameter had
+written them. Two setups skip that copy, so copy the keys yourself before the first `init()` or users have to sign in again:
+
+- You pass your own `SharedPreferencesAsync`. The store leaves its contents to you.
+- You set `storagePrefix` to `null` or `''`. Without a prefix the store can't tell its keys from the rest of your app's,
+  so it doesn't copy anything. With `null` its keys look like `<namespace>.<key>` and `keys.<namespace>`, with the manager
+  id in front when you give the manager one. With `''` they also start with a dot.
+
+The copy is a few lines. `isOidcStoreKey` stands for your own check of the key format above:
+
+```dart
+final legacy = await SharedPreferences.getInstance();
+final prefs = SharedPreferencesAsync();
+for (final key in legacy.getKeys().where(isOidcStoreKey)) {
+  final value = legacy.get(key);
+  if (value is String) await prefs.setString(key, value);
+  if (value is List) await prefs.setStringList(key, value.cast<String>());
+}
+```
+
+Values in platform secure storage (tokens, when you pass a `FlutterSecureStorage`) aren't affected. On web nothing moves, because both APIs use the same `localStorage`.
 
 Platform setup for `flutter_secure_storage` is in the [getting started guide](oidc-getting-started.md). For a store that doesn't need Flutter, see [OidcWebStore](oidc_web_store.md) (web) and [OidcMemoryStore](oidc_memory_store.md) (tests and CLIs).
 

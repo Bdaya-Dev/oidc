@@ -53,6 +53,43 @@ Example implementations:
 - Flutter: `OidcUserManager` in [package:oidc](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc/lib/src/managers/user_manager.dart)
 - Dart Web: `OidcUserManagerWeb` in [package:oidc_web_core](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_web_core/lib/src/user_manager_web.dart)
 
+### Migrating from 4.x
+
+`reAuthorizeUser()` is gone. It was a protected method of `OidcUserManagerBase`, meant for subclasses, and had been
+deprecated in favor of `signInSilent()`. Call `signInSilent()` instead:
+
+```dart
+// before
+final user = await reAuthorizeUser();
+// after
+try {
+  final user = await signInSilent();
+} on OidcInteractionRequiredException {
+  // The OP needs the user to sign in again, for example with loginAuthorizationCodeFlow().
+}
+```
+
+The two differ in three ways:
+
+- `signInSilent()` tries the refresh-token grant first. `reAuthorizeUser()` always sent a `prompt=none` request.
+- On Android, iOS, macOS and desktop, `signInSilent()` sends `prompt=none` only if you set
+  `OidcUserManagerSettings.allowVisiblePromptNoneOnNative`, because there the request opens a browser. Without a refresh
+  token and without that setting it throws `OidcSilentSignInUnavailableException`. `reAuthorizeUser()` opened the browser.
+- When the OP answers `prompt=none` with an error such as `login_required`, `signInSilent()` throws
+  `OidcInteractionRequiredException` and doesn't forget the user. `reAuthorizeUser()` returned `null` and forgot the user
+  on any error the authorization endpoint sent back (`login_required`, `consent_required`, `access_denied` and so on),
+  unless `supportOfflineAuth` was on or a different session had signed in meanwhile. Errors from the token endpoint never
+  forgot the user. If you relied on the forgetting, call `forgetUser()` in the `catch`.
+
+Reacting to a changed session from [session management](oidc-session-management.md) is unchanged: the manager still runs
+its own `prompt=none` check and forgets the user in the same cases as before.
+
+If your subclass overrode `reAuthorizeUser()`, for example to change what happens when the session changes, that override
+is no longer called. With `@override` on it, the analyzer reports `override_on_non_overriding_member`. Without `@override`
+nothing warns you, so search your code for the name. To change the reaction to a session change, override
+`listenToUserSessionIfSupported(OidcUser? user)` instead. It starts the session monitor for the signed-in user, and its
+`monitorSessionStatus` subscription is where the manager handles `OidcValidMonitorSessionResult(changed: true)`.
+
 
 ## OidcEvent
 
