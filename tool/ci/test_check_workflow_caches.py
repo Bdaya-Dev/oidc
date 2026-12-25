@@ -3,6 +3,7 @@
 import pathlib
 import re
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -115,6 +116,51 @@ class Rules(unittest.TestCase):
         self.assertTrue(problems(step))
         step["with"]["key"] = "avd-v1-image${{ steps.image.outputs.revision }}-33"
         self.assertEqual(problems(step), [])
+
+
+class Order(unittest.TestCase):
+    # A snapshot saved after the tests would carry the app and its data into
+    # every later run.
+    SAVE = f"""\
+      - uses: actions/cache/save@v6
+        if: {MAIN}
+        with:
+          key: ${{{{ steps.avd.outputs.cache-primary-key }}}}
+          path: ~/.android/avd/*
+"""
+    CHECK = """\
+      - run: test -d "$HOME/.android/avd/test.avd/snapshots/default_boot"
+"""
+    CREATE = f"""\
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: {MAIN}
+        with:
+          force-avd-creation: true
+          script: echo created
+"""
+
+    def check(self, *steps):
+        with tempfile.TemporaryDirectory() as root:
+            workflows = pathlib.Path(root) / ".github/workflows"
+            workflows.mkdir(parents=True)
+            (workflows / "w.yaml").write_text(
+                "jobs:\n  android:\n    steps:\n" + "".join(steps), encoding="utf-8")
+            return checker.check(root)
+
+    def test_a_save_before_the_tests_is_accepted(self):
+        tests = "      - uses: reactivecircus/android-emulator-runner@v2\n"
+        self.assertEqual(self.check(self.CREATE, self.CHECK, self.SAVE, tests), [])
+
+    def test_a_save_after_a_step_that_uses_the_emulator_fails(self):
+        for tests in [
+            "      - uses: reactivecircus/android-emulator-runner@v2\n",
+            "      - run: patrol_plus test --no-uninstall\n",
+            "      - run: patrol test\n",
+            "      - run: ./gradlew :app:connectedDebugAndroidTest\n",
+        ]:
+            with self.subTest(tests):
+                problems = self.check(self.CHECK, tests, self.SAVE)
+                self.assertTrue(any("before the tests" in p for p in problems), problems)
 
 
 class Repository(unittest.TestCase):
