@@ -199,8 +199,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     if (!outcome.passed) {
       outcome = LifecycleOutcome.failed(
         name,
-        '${outcome.detail}\nnative events: '
-        '${lifecycleNativeEventTrace(scenarioEvents)}',
+        lifecycleFailureDetail(outcome.detail, scenarioEvents),
       );
     }
     print('[lifecycle] $outcome');

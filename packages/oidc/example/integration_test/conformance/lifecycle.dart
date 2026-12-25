@@ -161,11 +161,18 @@ String lifecycleNativeEventLine(
 }
 
 /// The native events of one scenario in order, for its failure message:
-/// `+<ms since the first> <event>[:<code>]#<flow>`.
-String lifecycleNativeEventTrace(List<OidcNativeBrowserEvent> events) {
+/// `+<ms since the scenario's first event> <event>[:<code>]#<flow>`. Only the
+/// last [keep] events are listed, after a note of how many earlier ones were
+/// dropped.
+String lifecycleNativeEventTrace(
+  List<OidcNativeBrowserEvent> events, {
+  int keep = 50,
+}) {
   if (events.isEmpty) return 'no native browser events';
+  final dropped = events.length > keep ? events.length - keep : 0;
+  final kept = events.sublist(dropped);
   final start = events.first.at;
-  return events
+  final trace = kept
       .map((e) {
         final ms = e.at.difference(start).inMilliseconds;
         final detail = _nativeEventDetail(e);
@@ -173,4 +180,13 @@ String lifecycleNativeEventTrace(List<OidcNativeBrowserEvent> events) {
             '${detail == null ? '' : ':$detail'}#${e.flowId ?? '?'}';
       })
       .join(', ');
+  return dropped == 0 ? trace : '($dropped earlier events dropped) $trace';
 }
+
+/// A failed scenario's message: its native event trace first, then [detail].
+/// The detail can end in a long stack trace, and a truncated log or xcresult
+/// message must not lose the trace behind it.
+String lifecycleFailureDetail(
+  String detail,
+  List<OidcNativeBrowserEvent> events,
+) => 'native events: ${lifecycleNativeEventTrace(events)}\n$detail';

@@ -314,8 +314,7 @@ void main() {
       );
     });
 
-    test('a long trace keeps the last events and says how many it dropped',
-        () {
+    test('a long trace keeps the last events and says how many it dropped', () {
       final events = [
         for (var i = 0; i < 60; i++)
           OidcBrowserOpeningEvent(
@@ -323,9 +322,16 @@ void main() {
             flowId: '$i',
           ),
       ];
-      final trace = lifecycleNativeEventTrace(events, keep: 50);
-      expect(trace, startsWith('(10 earlier events dropped) +10ms opening#10, '));
+      final trace = lifecycleNativeEventTrace(events, keep: 20);
+      expect(
+        trace,
+        startsWith('(40 earlier events dropped) +40ms opening#40, '),
+      );
       expect(trace, endsWith('+59ms opening#59'));
+      expect(
+        lifecycleNativeEventTrace(events),
+        startsWith('(10 earlier events dropped) +10ms opening#10, '),
+      );
     });
 
     test('the failure detail puts the trace first, so a long stack trace '
