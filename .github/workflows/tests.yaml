@@ -315,9 +315,24 @@ jobs:
             echo "::error::unit_core groups are out of date: add the new/removed package to the matrix and ALL_VM_GROUPS"
             exit 1
           fi
+      # The Gradle init script's tests run on the version the app builds with.
+      - name: Read the app's Gradle version
+        id: gradle-version
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: |
+          set -eo pipefail
+          version="$(sed -n 's/^distributionUrl=.*gradle-\([0-9.]*\)-.*/\1/p' packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties)"
+          [ -n "$version" ]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Set up the app's Gradle
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ steps.gradle-version.outputs.version }}
+          cache-disabled: true
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -1156,11 +1171,14 @@ jobs:
 
       - name: Configure Android AVD home
         run: |
-          # GitHub hosted runners have more free space under /mnt than $HOME.
-          # This prevents "Not enough space to create userdata partition" errors.
+          # android-emulator-runner exports ANDROID_AVD_HOME=$HOME/.android/avd
+          # when it first runs, so the AVD lives there whatever is set here.
+          # The same value from the start keeps the cache paths and the steps
+          # before the action in agreement.
           echo "ANDROID_SDK_HOME=/mnt/.android" >> $GITHUB_ENV
-          echo "ANDROID_AVD_HOME=/mnt/.android/avd" >> $GITHUB_ENV
-          sudo mkdir -p /mnt/.android/avd
+          echo "ANDROID_AVD_HOME=$HOME/.android/avd" >> $GITHUB_ENV
+          mkdir -p "$HOME/.android/avd"
+          sudo mkdir -p /mnt/.android
           sudo chown -R "$USER":"$USER" /mnt/.android
 
       # gradle/actions/setup-gradle's own `cache-read-only` default is
@@ -1191,6 +1209,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      # Applies to every Gradle build below, the ones `flutter` starts too.
+      - name: Install the CI Gradle init script
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp "$GITHUB_WORKSPACE/tool/ci/gradle/ci-repositories.init.gradle" ~/.gradle/init.d/
       - name: Gradle cache
         uses: gradle/actions/setup-gradle@v6
         with:
@@ -1463,9 +1486,9 @@ jobs:
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
             ~/.m2/repository
-          key: android-deps-v5-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml') }}
+          key: android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml', 'tool/ci/gradle/*.gradle') }}
           restore-keys: |
-            android-deps-v5-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-
+            android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-
       - name: "[Deps] Count restored artifacts"
         run: |
           count=0
@@ -1527,18 +1550,37 @@ jobs:
             echo "::error::AGP installed SDK packages on its own (listed above). Install them in the 'Install the NDK and CMake' step."
             exit 1
           fi
+      # A new system image needs a new snapshot, so its revision is in the key.
+      - name: Resolve the system image revision
+        id: image
+        env:
+          IMAGE: system-images;android-${{ matrix.api-level }};${{ matrix.target }};${{ matrix.arch }}
+        run: |
+          set -eo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list --channel=0 > "$RUNNER_TEMP/sdk-list.txt"
+          revision="$(python3 "$GITHUB_WORKSPACE/tool/ci/system_image_revision.py" "$IMAGE" < "$RUNNER_TEMP/sdk-list.txt")"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "$IMAGE revision $revision"
+      # If a restored snapshot boots an unhealthy emulator: delete the entry
+      # (`gh cache delete <key>`) or raise v1 below, and the next main push
+      # makes a new one.
       - name: AVD cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         id: avd-cache
         with:
           path: |
-            /mnt/.android/avd/*
-            /mnt/.android/adb*
+            ~/.android/avd/*
+            ~/.android/adb*
           # include arch + target to avoid reusing old 32-bit / browserless images
-          key: avd-${{ matrix.api-level }}-${{ matrix.arch }}-${{ matrix.target }}-r${{ matrix.ram }}-d${{ matrix.disk }}-novulkan
+          key: avd-v1-image${{ steps.image.outputs.revision }}-emulator${{ env.EMULATOR_REVISION }}-${{ matrix.api-level }}-${{ matrix.arch }}-${{ matrix.target }}-r${{ matrix.ram }}-d${{ matrix.disk }}-novulkan
 
+      # Only where the result is saved: the API 33 basic leg on main. Elsewhere
+      # a snapshot would be thrown away, and stopping the emulator to write one
+      # can hang. The tests' emulator step creates the AVD itself when there is
+      # none. API 35 is not cached: its AVD is twice the size and does not fit.
       - name: create AVD and generate snapshot for caching
-        if: steps.avd-cache.outputs.cache-hit != 'true'
+        id: avd-create
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'basic' && matrix.api-level == 33 && steps.avd-cache.outputs.cache-hit != 'true' }}
         # Boot has its own 15-minute timeout (emulator-boot-timeout); this
         # bounds the step around it.
         timeout-minutes: 20
@@ -1555,6 +1597,25 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           script: echo "Generated AVD snapshot for caching."
+      # A snapshot that was not written would be saved as a cache hit that
+      # boots cold on every later run.
+      - name: Check the AVD snapshot
+        if: steps.avd-create.outcome == 'success'
+        run: |
+          snapshot="$HOME/.android/avd/test.avd/snapshots/default_boot"
+          if [ ! -d "$snapshot" ]; then
+            echo "::error::no snapshot at $snapshot"
+            exit 1
+          fi
+          du -sh "$HOME/.android/avd"
+      - name: Save AVD cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.avd-create.outcome == 'success' && steps.emulator-check.outputs.pinned == 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: ${{ steps.avd-cache.outputs.cache-primary-key }}
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
