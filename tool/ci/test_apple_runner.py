@@ -196,13 +196,17 @@ class NativeMacosTest(unittest.TestCase):
         self.assertEqual(picks(queue(), files=[]), (True, False))
 
     def test_an_unreadable_diff_is_hosted(self):
-        def fail():
-            raise subprocess.CalledProcessError(128, ["git", "diff"])
+        for error in [subprocess.CalledProcessError(128, ["git", "diff"]),
+                      OSError("no git"),
+                      UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte")]:
+            def fail():
+                raise error
 
-        self.assertEqual(
-            apple_runner.decide(queue(), lambda: ["a (#1)"],
-                                {1: pull()}.__getitem__, fail)[:2],
-            (False, False))
+            with self.subTest(error=type(error).__name__):
+                self.assertEqual(
+                    apple_runner.decide(queue(), lambda: ["a (#1)"],
+                                        {1: pull()}.__getitem__, fail)[:2],
+                    (False, False))
 
     def test_every_macos_specific_dart_file_is_listed_or_explained(self):
         found = macos_dart_files()
