@@ -207,6 +207,23 @@ class Order(unittest.TestCase):
 
     def test_the_jvm_unit_tests_do_not_count(self):
         step = "      - run: ./gradlew :oidc_android:testDebugUnitTest\n"
+        # Other rules flag this fixture's missing init script; only order counts.
+        problems = self.check(self.CHECK, step, self.SAVE)
+        self.assertFalse(any("before the tests" in p for p in problems), problems)
+
+    def test_installing_or_testing_the_app_counts_in_any_step(self):
+        for run in [
+            "adb install app-debug.apk",
+            'adb -s "$EMU_ID" install -r app-debug.apk',
+            "flutter test integration_test",
+            "flutter test --coverage integration_test/app_test.dart",
+            "flutter drive --target=test_driver/app.dart",
+        ]:
+            with self.subTest(run):
+                self.assertTooLate(self.CHECK, f"      - run: |\n          {run}\n", self.SAVE)
+
+    def test_flutter_unit_tests_do_not_count(self):
+        step = "      - run: flutter test --coverage\n"
         self.assertEqual(self.check(self.CHECK, step, self.SAVE), [])
 
     def test_only_an_android_directory_is_an_android_path(self):
