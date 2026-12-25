@@ -254,7 +254,7 @@ printf '#!/bin/sh\nexit 0\n' >"$stubs/xcrun"
 chmod +x "$stubs/df" "$stubs/xcrun"
 hook() { # hook script, free GB
   PATH="$stubs:$PATH" FAKE_FREE_GB="$2" RUNNER_NAME=a GITHUB_REPOSITORY=o/r GITHUB_WORKSPACE='' \
-    CI_LOCK_POLL_S=1 CI_LOCK_PID="$alive" bounded bash "$src/$1" >>"$tmp/hook.log" 2>&1
+    CI_LOCK_POLL_S=1 CI_LOCK_PID="$alive" bounded bash -e -o pipefail "$src/$1" >>"$tmp/hook.log" 2>&1
 }
 fresh_home hooks
 check "job-started succeeds" hook job-started.sh 100
@@ -263,7 +263,7 @@ check "job-completed succeeds" hook job-completed.sh 100
 check "job-completed releases the lock" test ! -e "$lock"
 orphan_refused() {
   ! FAKE_WORKERS='' PATH="$stubs:$PATH" FAKE_FREE_GB=100 RUNNER_NAME=a GITHUB_REPOSITORY=o/r \
-    bounded bash "$src/job-started.sh" >>"$tmp/hook.log" 2>&1
+    bounded bash -e -o pipefail "$src/job-started.sh" >>"$tmp/hook.log" 2>&1
 }
 fresh_home orphan
 check "job-started fails when no worker process is above it" orphan_refused
@@ -271,11 +271,45 @@ check "job-started fails when no worker process is above it" orphan_refused
 # long as the job. The fake table puts the worker one level up.
 fresh_home worker
 FAKE_PARENT="$alive" PATH="$stubs:$PATH" FAKE_FREE_GB=100 RUNNER_NAME=a GITHUB_REPOSITORY=o/r \
-  bounded bash "$src/job-started.sh" >>"$tmp/hook.log" 2>&1
+  bounded bash -e -o pipefail "$src/job-started.sh" >>"$tmp/hook.log" 2>&1
 check "the lock records the job's worker pid" has "$lock" "^pid=$alive\$"
 refused() { ! hook job-started.sh 1; }
 check "job-started refuses a full disk" refused
 check "a refused job does not keep the lock" test ! -e "$lock"
+
+# The runner starts hooks with `bash -e -o pipefail`, and simctl exits 149 when
+# asked to shut down a device that is already shut down.
+echo "# a CI simulator that is already shut down is still deleted"
+sims="$tmp/sims"
+mkdir -p "$sims"
+cat >"$sims/xcrun" <<'XCRUN'
+#!/bin/sh
+case "$2" in
+  list) echo '{"devices":{"r":[{"name":"ci-a__1","udid":"U1"}]}}' ;;
+  shutdown) exit 149 ;;
+  delete) echo "$3" >>"$HOME/deleted" ;;
+esac
+XCRUN
+chmod +x "$sims/xcrun"
+if [ -x /usr/bin/jq ]; then
+  for h in job-started.sh job-completed.sh; do
+    fresh_home "sim-$h"
+    ws="$HOME/actions-runners/r/_work/repo/repo"
+    mkdir -p "$ws"
+    rc=0
+    PATH="$sims:$stubs:$PATH" FAKE_FREE_GB=100 RUNNER_NAME=a GITHUB_REPOSITORY=o/r \
+      GITHUB_WORKSPACE="$ws" CI_LOCK_PID="$alive" \
+      bounded bash -e -o pipefail "$src/$h" >>"$tmp/hook.log" 2>&1 || rc=$?
+    check "$h succeeds" test "$rc" -eq 0
+    check "$h deletes the simulator" has "$HOME/deleted" U1
+    if [ "$h" = job-completed.sh ]; then
+      check "$h goes on to remove the workspace" test ! -e "$ws"
+    fi
+  done
+else
+  echo "FAIL /usr/bin/jq is needed"
+  fails=$((fails + 1))
+fi
 
 echo "# only oidc jobs delete the oidc example app's preferences"
 fresh_home prefs

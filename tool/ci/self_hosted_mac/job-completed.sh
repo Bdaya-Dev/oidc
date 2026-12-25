@@ -5,6 +5,10 @@
 # ACTIONS_RUNNER_HOOK_JOB_COMPLETED: runs after every job on this Mac, whatever
 # its result. Removes the job's build output so CI never accumulates on disk,
 # then lets the next runner's job start.
+# The runner starts hooks with `bash -e`. They check the statuses that matter
+# themselves; with -e on, one expected failure (simctl shutting down a device
+# that is already shut down) ends the hook with its cleanup half done.
+set +e
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 trap release_lock EXIT

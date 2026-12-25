@@ -6,6 +6,10 @@
 # Waits until no other runner on this Mac is running a job, clears anything a
 # previous, interrupted job left behind and refuses to start the job if the data
 # volume would drop under the free-space floor.
+# The runner starts hooks with `bash -e`. They check the statuses that matter
+# themselves; with -e on, one expected failure (simctl shutting down a device
+# that is already shut down) ends the hook with its cleanup half done.
+set +e
 set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 
