@@ -55,7 +55,17 @@ VM_KEYS = {
     'Pages occupied by compressor': 'compressed',
     'Pageouts': 'pageouts',
     'Swapouts': 'swapouts',
+    'Pageins': 'pageins',
+    'Swapins': 'swapins',
+    'Compressions': 'compressions',
+    'Decompressions': 'decompressions',
 }
+
+
+def parse_swapusage(output):
+    """MB of swap in use, from `sysctl -n vm.swapusage`."""
+    m = re.search(r'used\s*=\s*([0-9.]+)M', output)
+    return float(m.group(1)) if m else None
 
 
 def parse_cputime(text):
@@ -276,6 +286,8 @@ class Sampler:
             out['top'] = top_processes(rows, self.args.top)
             self.previous = {r['pid']: (r['comm'], r['cpu_s']) for r in rows}
         out['vm'] = parse_vm_stat(self.run(['vm_stat']))
+        out['swap_used_mb'] = parse_swapusage(
+            self.run(['sysctl', '-n', 'vm.swapusage']))
         try:
             out['pressure'] = int(self.run(
                 ['sysctl', '-n', 'kern.memorystatus_vm_pressure_level']).strip())
