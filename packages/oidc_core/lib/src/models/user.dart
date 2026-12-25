@@ -4,6 +4,8 @@ import 'package:jose_plus/jose.dart';
 import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
 
+import '../utils/retry_http_client.dart';
+
 /// Minimum time between forced cache-busting JWKS refetches triggered by an
 /// id_token verification failure, per issuer. Prevents a forged/garbage `kid`
 /// from being used to flood the JWKS endpoint (DoS) while still self-healing
@@ -40,6 +42,17 @@ String? _tryGetUnverifiedIssuer(String idToken) {
 }
 
 /// A user is a verified JWT id_token, with an optional access_token.
+///
+/// You get one from `OidcUserManager.currentUser` or `userChanges()`.
+///
+/// ```dart
+/// final user = manager.currentUser;
+/// if (user != null) {
+///   print('subject: ${user.uid}');
+///   print('email: ${user.aggregatedClaims['email']}');
+///   print('access token: ${user.token.accessToken}');
+/// }
+/// ```
 class OidcUser {
   ///
   OidcUser._({
@@ -114,6 +127,9 @@ class OidcUser {
     http.Client? httpClient,
   ) async {
     JsonWebToken webToken;
+    // JWKS GETs are safe to send again; with the manager's retry client this
+    // is its retrying view.
+    final jwksClient = OidcRetryHttpClient.safeGetsOf(httpClient);
 
     if (keystore == null) {
       webToken = JsonWebToken.unverified(idToken);
@@ -143,18 +159,18 @@ class OidcUser {
                     // bypasses BOTH this call's own cache AND the long-lived
                     // process-wide default loader's TTL cache (which can
                     // otherwise mask a just-rotated key for its full TTL).
-                    ? OidcForceFreshJwksLoader(httpClient: httpClient)
+                    ? OidcForceFreshJwksLoader(httpClient: jwksClient)
                     // First attempt: preserve existing behavior (the
                     // process-wide default loader) unless a caller supplied
                     // an explicit httpClient (e.g. for testing).
-                    : (httpClient == null
+                    : (jwksClient == null
                           ? null
-                          : DefaultJsonWebKeySetLoader(httpClient: httpClient)))
+                          : DefaultJsonWebKeySetLoader(httpClient: jwksClient)))
               : OidcJwksStoreLoader(
                   store: cacheStore,
                   staleCacheMaxAge: jwksCacheMaxAge,
                   forceFresh: forceFreshJwks,
-                  httpClient: httpClient,
+                  httpClient: jwksClient,
                 ),
         );
       }
@@ -216,6 +232,7 @@ class OidcUser {
   /// Combines claims from id_token and userinfo response.
   final Map<String, dynamic> aggregatedClaims;
 
+  /// Returns a copy of this user with [userInfo] as the userinfo response.
   OidcUser withUserInfo(Map<String, dynamic> userInfo) {
     return OidcUser._(
       idToken: idToken,
@@ -275,6 +292,8 @@ class OidcUser {
     );
   }
 
+  /// Returns a copy of this user whose [attributes] are merged with the given
+  /// [attributes]. Keys that exist in both take the new value.
   OidcUser setAttributes(Map<String, dynamic> attributes) {
     return OidcUser._(
       idToken: idToken,
@@ -290,6 +309,7 @@ class OidcUser {
     );
   }
 
+  /// Returns a copy of this user with no [attributes].
   OidcUser clearAttributes() {
     return OidcUser._(
       idToken: idToken,
