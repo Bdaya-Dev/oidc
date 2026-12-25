@@ -4,10 +4,53 @@ on:
   pull_request:
     branches:
       - main
+    # `edited` re-runs the title checks (the semantic title in `build` and
+    # the changelog title gate below) when only the PR title changes.
+    types: [opened, synchronize, reopened, edited]
+  # `build / build` is a required check, so the merge queue waits for it on
+  # this event. The reusable workflow lints the title only on pull_request
+  # and passes here; the title was already checked on the PR.
+  merge_group:
 
 jobs:
   build:
     uses: VeryGoodOpenSource/very_good_workflows/.github/workflows/semantic_pull_request.yml@v1
+
+  # melos writes package CHANGELOGs from commit subjects and lists every
+  # feat/fix/perf/refactor/revert/docs subject that touches a package
+  # folder. The merge queue squashes a PR into its title with a blank body, so
+  # this fails a title that would put CI, test or example-only work into a
+  # CHANGELOG, or that lacks a `!` the PR's breaking commits call for. See
+  # CONTRIBUTING.md, "Commits and changelogs".
+  changelog-commits:
+    name: Commit types match what ships
+    # The merge queue (merge_group) carries no PR SHAs or title; the title was already checked on the PR.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Self-test the checker
+        if: github.event.action != 'edited'
+        run: python3 -m unittest tool/ci/test_check_changelog_commits.py
+      # `edited` runs the whole check too: removing `!` from the title must be
+      # caught against the commits, and the latest run replaces the earlier
+      # result for the same head.
+      - name: Check the PR title against the diff and commits
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        # Compare with the base branch as it is now: the event's base SHA can
+        # lag behind a main that the PR branch has already merged.
+        run: |
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          python3 tool/ci/check_changelog_commits.py "origin/$BASE_REF" "$HEAD_SHA" --title "$PR_TITLE"
   # spellcheck:
   #   runs-on: 'ubuntu-latest'
   #   steps:
