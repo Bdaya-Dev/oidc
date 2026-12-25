@@ -87,6 +87,13 @@ jobs:
             echo "CONFORMANCE_BROWSER=native" >> "$GITHUB_ENV"
             exit 0
           fi
+          # The runner hooks live on the Mac, outside the repo; warn when they
+          # differ from the reviewed copy in tool/ci/self_hosted_mac/.
+          for hook in lib.sh job-started.sh job-completed.sh; do
+            if ! cmp -s "$HOME/actions-runners/hooks/$hook" "$GITHUB_WORKSPACE/tool/ci/self_hosted_mac/$hook"; then
+              echo "::warning::runner hook $hook on this Mac differs from the reviewed copy in the repo"
+            fi
+          done
           # The app under test is a GUI app: it needs the runner in the
           # logged-in user's GUI (Aqua) session.
           session="$(launchctl managername)"
@@ -105,7 +112,10 @@ jobs:
             mv "$zip.part" "$zip"
           fi
           if ! echo "$CFT_SHA256  $zip" | shasum -a 256 -c --status; then
-            echo "::error::Chrome for Testing zip at $zip does not match the pinned SHA-256; refusing to run it."
+            # Removed so the next job downloads it again instead of failing on
+            # the same bad copy forever.
+            rm -f "$zip"
+            echo "::error::Chrome for Testing zip did not match the pinned SHA-256; removed it and refusing to run it."
             exit 1
           fi
           cft_dir="$RUNNER_TEMP/cft"
@@ -267,7 +277,7 @@ jobs:
         shell: bash
         working-directory: ${{ github.workspace }}
         run: |
-          "$(command -v python3 || command -v python)" tool/ci/relativize_lcov.py \
+          "$(command -v python3 || command -v python)" "$GITHUB_WORKSPACE/tool/ci/relativize_lcov.py" \
             --workspace "$GITHUB_WORKSPACE" --base packages/oidc/example \
             packages/oidc/example/coverage/macos-*-coverage.info
       - name: "[Security] Scrub secrets before: Upload Coverage Report"

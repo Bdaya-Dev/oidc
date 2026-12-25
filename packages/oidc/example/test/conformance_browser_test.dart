@@ -280,6 +280,13 @@ void main() {
           UrlLauncherPlatform.instance.canLaunch('https://op.example'),
           throwsStateError,
         );
+        await expectLater(
+          UrlLauncherPlatform.instance.launchUrl(
+            'https://op.example',
+            const LaunchOptions(),
+          ),
+          throwsStateError,
+        );
         // The installed platform refuses the native sheet: an end-session that
         // would open ASWebAuthenticationSession fails instead.
         await expectLater(
