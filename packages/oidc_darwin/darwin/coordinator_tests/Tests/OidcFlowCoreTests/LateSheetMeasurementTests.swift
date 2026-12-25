@@ -45,7 +45,7 @@ final class LateSheetMeasurementTests: XCTestCase {
     r.clock.advance(31000)
     for code in [
       "sessionCompleted", "lateSheetSeen", "recancelled", "lateSheetGone",
-      "lateSheetStillPresent", "noLateSheet", "presentedChanged",
+      "lateSheetStillPresent", "noLateSheet", "presentedChanged", "cancelDeferred",
     ] {
       XCTAssertEqual(r.events.warnings(code), 0, code)
     }
@@ -155,6 +155,24 @@ final class LateSheetMeasurementTests: XCTestCase {
     XCTAssertEqual(changes.map { $0["sheets"] as? String }, ["s1", "s1,s2"])
     XCTAssertEqual(changes.last?["activeFlowId"] as? String, "2")
     XCTAssertEqual(warnings(r, "lateSheetSeen", flow: "1").first?["sheet"] as? String, "s1")
+  }
+
+  // Option (c) as it would ship: the cancel waits, uncapped, for the sheet.
+  // The trace needs the moment the cancel was requested and deferred.
+  func testDeferredCancelIsRecordedWhenRequested() {
+    let r = Rig()
+    r.coordinator.setTestConfig(deferredCancelMaxMs: 600_000, measureLateSheet: true)
+    r.request("A")
+    r.clock.advance(10)
+    r.coordinator.cancelCurrent()
+    XCTAssertEqual(warnings(r, "cancelDeferred", flow: "1").count, 1)
+    r.coordinator.cancelCurrent()
+    XCTAssertEqual(warnings(r, "cancelDeferred", flow: "1").count, 1, "once per flow")
+    r.clock.advance(5000)
+    XCTAssertEqual(r.events.warnings("deferredCancelExpired"), 0, "no cap")
+    r.probe.presented = [Sheet()]
+    r.clock.advance(60)
+    XCTAssertEqual(r.factory.last("A")!.cancelCount, 1, "cancelled once the sheet is seen")
   }
 
   func testTeardownStopsTheWatch() {
