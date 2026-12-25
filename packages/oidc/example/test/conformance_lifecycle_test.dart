@@ -314,6 +314,33 @@ void main() {
       );
     });
 
+    test('a long trace keeps the last events and says how many it dropped',
+        () {
+      final events = [
+        for (var i = 0; i < 60; i++)
+          OidcBrowserOpeningEvent(
+            at: at.add(Duration(milliseconds: i)),
+            flowId: '$i',
+          ),
+      ];
+      final trace = lifecycleNativeEventTrace(events, keep: 50);
+      expect(trace, startsWith('(10 earlier events dropped) +10ms opening#10, '));
+      expect(trace, endsWith('+59ms opening#59'));
+    });
+
+    test('the failure detail puts the trace first, so a long stack trace '
+        'cannot push it out of a truncated log', () {
+      final detail = lifecycleFailureDetail(
+        'threw OidcFlowTimeoutException\n#0 frame\n#1 frame',
+        [OidcBrowserOpeningEvent(at: at, flowId: '1')],
+      );
+      expect(
+        detail,
+        'native events: +0ms opening#1\n'
+        'threw OidcFlowTimeoutException\n#0 frame\n#1 frame',
+      );
+    });
+
     test('an empty trace says so', () {
       expect(
         lifecycleNativeEventTrace(<OidcNativeBrowserEvent>[]),
