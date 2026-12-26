@@ -96,7 +96,9 @@ class CheckSwiftTestsRanTest(unittest.TestCase):
         self.assertIn("::error::Swift test declared but never run: testHidden", r.stdout)
         self.assertNotIn("testA", r.stdout.split("not run", 1)[1])
 
-    def test_skipped_case_does_not_count_as_run(self):
+    def test_case_marked_skipped_does_not_count_as_run(self):
+        # SwiftPM 6.0's xUnit writer never emits <skipped> (an XCTSkip test is
+        # a plain <testcase>), so this only matters for other writers.
         self.write_swift("A.swift", "func testA() {}\nfunc testB() {}\n")
         r = self.run_script(self.write_xunit(xunit("testA", "testB", skipped=("testB",))))
         self.assertEqual(r.returncode, 1)
@@ -146,28 +148,76 @@ class CheckSwiftTestsRanTest(unittest.TestCase):
         )
         self.assertEqual(checker.declared_tests([self.src]), {"testReal": 1})
 
+    def test_string_interpolation_is_code_not_string_end(self):
+        # A quote inside \( ... \) belongs to the interpolated expression, not
+        # to the enclosing string. Ending the string there let the "/*" inside
+        # open a block comment that swallowed every later declaration.
+        self.write_swift(
+            "A.swift",
+            textwrap.dedent(
+                '''\
+                let a = "x \\(f("/*")) y"
+                let b = "\\(g(")", "(") + h("\\("nested")")) z"
+                let c = #"raw \\#(f("/*")) "q" "#
+                let d = """
+                  \\(f("*/ /*"))
+                  """
+                func testAfterInterpolation() {}
+                '''
+            ),
+        )
+        self.assertEqual(
+            checker.declared_tests([self.src]), {"testAfterInterpolation": 1}
+        )
+
+    def test_executed_but_not_declared_exit_1_and_named(self):
+        # Any parser blind spot that hides a declaration shows up here: a test
+        # ran that the sources don't seem to declare.
+        self.write_swift("A.swift", "func testA() {}\n")
+        r = self.run_script(self.write_xunit(xunit("testA", "testUnseen")))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("::error::Swift test ran but no declaration was found: testUnseen", r.stdout)
+
     def test_missing_xunit_exit_2(self):
         self.write_swift("A.swift", "func testA() {}\n")
         r = self.run_script(os.path.join(self.dir.name, "nope.xml"))
         self.assertEqual(r.returncode, 2)
+        self.assertIn("FileNotFoundError", r.stderr)
 
     def test_unparsable_xunit_exit_2(self):
         self.write_swift("A.swift", "func testA() {}\n")
         r = self.run_script(self.write_xunit("<testsuites><testcase"))
         self.assertEqual(r.returncode, 2)
+        self.assertIn("ParseError", r.stderr)
+
+    def test_report_without_test_cases_exit_2(self):
+        self.write_swift("A.swift", "func testA() {}\n")
+        r = self.run_script(self.write_xunit("<testsuites></testsuites>"))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("no <testcase> entries", r.stderr)
+
+    def test_non_utf8_source_exit_2(self):
+        with open(os.path.join(self.src, "A.swift"), "wb") as f:
+            f.write(b"func testA() {}\n// \xff\xfe\n")
+        r = self.run_script(self.write_xunit(xunit("testA")))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("UnicodeDecodeError", r.stderr)
 
     def test_no_declared_tests_exit_2(self):
         self.write_swift("A.swift", "struct X {}\n")
-        r = self.run_script(self.write_xunit(xunit()))
+        r = self.run_script(self.write_xunit(xunit("testA")))
         self.assertEqual(r.returncode, 2)
+        self.assertIn("no `func test...()` declarations", r.stderr)
 
     def test_missing_source_dir_exit_2(self):
         r = self.run_script(self.write_xunit(xunit("testA")), os.path.join(self.dir.name, "nope"))
         self.assertEqual(r.returncode, 2)
+        self.assertIn("not a directory", r.stderr)
 
     def test_usage_exit_2(self):
-        r = subprocess.run([sys.executable, SCRIPT], capture_output=True)
+        r = subprocess.run([sys.executable, SCRIPT], capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)
+        self.assertIn("usage:", r.stderr)
 
     def test_coordinator_sources_declare_tests(self):
         # The CI step points at this directory; an empty match would make the
