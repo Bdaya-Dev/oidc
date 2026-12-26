@@ -308,6 +308,165 @@ void main() {
       expect(lines[7], '+1330ms 7:settled(waitedMs=1166 capped=false)');
     });
   });
+  group('lifecycle scenarios per platform', () {
+    LifecycleOutcome pass(String name) => LifecycleOutcome.passed(name);
+    LifecycleOutcome skip(String name) =>
+        LifecycleOutcome.skipped(name, 'not here');
+    List<LifecycleOutcome> run(String platform) {
+      final expected = lifecycleExpectedFor(platform)!;
+      return [
+        for (final name in expected.scenarios)
+          expected.allowedSkips.containsKey(name) ? skip(name) : pass(name),
+      ];
+    }
+
+    test('names every scenario once, and every allowed skip is one', () {
+      for (final platform in lifecyclePlatforms) {
+        final expected = lifecycleExpectedFor(platform)!;
+        expect(expected.scenarios.toSet(), hasLength(expected.scenarios.length));
+        expect(expected.scenarios, containsAll(expected.allowedSkips.keys));
+        expect(
+          expected.allowedSkips.values.every((r) => r.trim().isNotEmpty),
+          isTrue,
+        );
+      }
+    });
+
+    test('iOS may skip only the logout scenario', () {
+      expect(lifecycleExpectedFor('ios')!.allowedSkips.keys, [
+        LifecycleScenario.logoutThree,
+      ]);
+      expect(
+        lifecycleExpectedFor('ios')!.scenarios,
+        containsAll([
+          LifecycleScenario.cancelBeforeSheet,
+          LifecycleScenario.unseenSheet,
+        ]),
+      );
+    });
+
+    test('matches what each CI platform ran (main run 52018479338)', () {
+      // The summaries printed on main, plus L10, which skips off iOS.
+      expect(lifecycleExpectedFor('android')!.allowedSkips.keys.toSet(), {
+        LifecycleScenario.logoutThree,
+        LifecycleScenario.cancelBeforeSheet,
+        LifecycleScenario.unseenSheet,
+      });
+      expect(
+        lifecycleExpectedFor('macos')!.allowedSkips.keys.toSet(),
+        lifecycleExpectedFor('android')!.allowedSkips.keys.toSet(),
+      );
+      for (final desktop in ['linux', 'windows']) {
+        expect(lifecycleExpectedFor(desktop)!.allowedSkips.keys.toSet(), {
+          LifecycleScenario.handOver,
+          LifecycleScenario.cancelBeforeSheet,
+          LifecycleScenario.unseenSheet,
+        });
+      }
+      final web = lifecycleExpectedFor('Web')!;
+      expect(web.allowedSkips.keys.toSet(), {
+        LifecycleScenario.silentNoRefresh,
+        LifecycleScenario.handOver,
+        LifecycleScenario.cancelBeforeSheet,
+        LifecycleScenario.unseenSheet,
+      });
+      expect(
+        web.scenarios,
+        containsAll([
+          '${LifecycleScenario.cancelMidFlow} (popup)',
+          '${LifecycleScenario.disposeMidFlow} (popup)',
+        ]),
+      );
+      expect(lifecycleExpectedFor('ios')!.scenarios, hasLength(10));
+      expect(web.scenarios, hasLength(12));
+    });
+
+    test('passes a run of exactly the expected scenarios', () {
+      for (final platform in lifecyclePlatforms) {
+        expect(
+          lifecycleOutcomeProblems(platform, run(platform)),
+          isEmpty,
+          reason: platform,
+        );
+      }
+    });
+
+    test('fails a scenario that skipped where it must run', () {
+      final outcomes = [
+        for (final o in run('ios'))
+          o.name == LifecycleScenario.unseenSheet
+              ? LifecycleOutcome.skipped(o.name, 'only iOS observes sheets')
+              : o,
+      ];
+      expect(lifecycleOutcomeProblems('ios', outcomes), [
+        '"${LifecycleScenario.unseenSheet}" skipped on ios, where it must '
+            'run: only iOS observes sheets',
+      ]);
+    });
+
+    test('fails a scenario that never ran, or ran twice', () {
+      final outcomes = run('ios')
+          .where((o) => o.name != LifecycleScenario.cancelBeforeSheet)
+          .toList();
+      outcomes.add(pass(LifecycleScenario.backToBack));
+      expect(lifecycleOutcomeProblems('ios', outcomes), [
+        '"${LifecycleScenario.backToBack}" ran 2 times on ios',
+        '"${LifecycleScenario.cancelBeforeSheet}" did not run on ios',
+      ]);
+    });
+
+    test('fails a scenario the list does not name', () {
+      final outcomes = [...run('linux'), pass('something new')];
+      expect(lifecycleOutcomeProblems('linux', outcomes), [
+        '"something new" ran on linux but is not in its list',
+      ]);
+    });
+
+    test('fails a platform with no list', () {
+      expect(lifecycleOutcomeProblems('fuchsia', const []), [
+        'no lifecycle scenario list for fuchsia',
+      ]);
+    });
+
+    test('a failed scenario is reported by the failure check, not twice', () {
+      final outcomes = [
+        for (final o in run('ios'))
+          o.name == LifecycleScenario.unseenSheet
+              ? LifecycleOutcome.failed(o.name, 'boom')
+              : o,
+      ];
+      expect(lifecycleOutcomeProblems('ios', outcomes), isEmpty);
+    });
+
+    test('the record lists each outcome, the problems and stale skips', () {
+      final outcomes = [
+        for (final o in run('ios'))
+          o.name == LifecycleScenario.logoutThree
+              ? pass(o.name)
+              : o.name == LifecycleScenario.flowTimeout
+              ? LifecycleOutcome.failed(o.name, 'line one\nline two')
+              : o,
+      ];
+      final record = lifecycleOutcomesRecord('ios', outcomes);
+      expect(record['schema'], 'oidc.e2e_event/1');
+      expect(record['type'], 'lifecycle_outcomes');
+      expect(record['platform'], 'ios');
+      expect(record['checked'], isTrue);
+      final listed = (record['outcomes']! as List).cast<Map<String, Object?>>();
+      expect(listed, hasLength(10));
+      expect(
+        listed.firstWhere((o) => o['name'] == LifecycleScenario.flowTimeout),
+        {
+          'name': LifecycleScenario.flowTimeout,
+          'outcome': 'failed',
+          'detail': 'line one',
+        },
+      );
+      expect(record['problems'], isEmpty);
+      expect(record['stale_allowed_skips'], [LifecycleScenario.logoutThree]);
+    });
+  });
+
   group('a flow that ends with its sheet unseen', () {
     Map<String, Object?> w(
       String flow,
@@ -331,23 +490,57 @@ void main() {
       bError: bSignedIn ? null : 'TimeoutException',
     );
 
+    const auth = {'class': 'SFAuthenticationViewController'};
     test('passes when the extra look at retire saw the sheet', () {
       final s = summary([
         ev('3', 'opening'),
         ev('3', 'opened'),
         ev('3', 'timeout'),
-        w('3', 'sheetSeen', {'via': 'retire'}),
+        w('3', 'sheetSeen', {...auth, 'via': 'retire'}),
         w('3', 'settled', {'waitedMs': 1100, 'capped': false}),
         ev('4', 'opening'),
         ev('4', 'opened'),
-        w('4', 'sheetSeen'),
+        w('4', 'sheetSeen', auth),
       ]);
       expect(s['a_flow'], '3');
       expect(s['b_flow'], '4');
       expect(s['a_seen_by_poll'], isFalse);
       expect(s['a_seen_at_retire_after_timeout'], isTrue);
       expect(s['b_sheet_seen'], isTrue);
+      expect(s['a_sheet_class'], 'SFAuthenticationViewController');
+      expect(s['b_sheet_class'], 'SFAuthenticationViewController');
       expect(sheetSeenAtRetireProblems(s), isEmpty);
+    });
+
+    test("fails when B's sheet is not the kind of sheet A showed", () {
+      // Run 51873223372 (lookOnceMore stubbed out): B's poll took a child
+      // controller of B's sheet, because the stale risk had claimed B's
+      // SFAuthenticationViewController.
+      final s = summary([
+        ev('17', 'opened'),
+        ev('17', 'timeout'),
+        w('17', 'sheetSeen', {...auth, 'via': 'retire'}),
+        w('17', 'settled', {'waitedMs': 1159, 'capped': false}),
+        ev('18', 'opened'),
+        w('18', 'sheetSeen', {'class': 'SFBrowserRemoteViewController'}),
+      ]);
+      expect(sheetSeenAtRetireProblems(s), [
+        "B's sheet was a SFBrowserRemoteViewController, not the "
+            'SFAuthenticationViewController A showed',
+      ]);
+    });
+
+    test("fails when a sheet's class is missing", () {
+      final s = summary([
+        ev('3', 'opened'),
+        ev('3', 'timeout'),
+        w('3', 'sheetSeen', {'via': 'retire'}),
+        ev('4', 'opened'),
+        w('4', 'sheetSeen', auth),
+      ]);
+      expect(sheetSeenAtRetireProblems(s), [
+        "the class of A's sheet is unknown, so B's can't be compared with it",
+      ]);
     });
 
     test('fails when the look missed the sheet and B lost its own', () {
