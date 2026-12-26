@@ -691,6 +691,40 @@ final class OidcFlowCoordinatorTests: XCTestCase {
     XCTAssertEqual(r.factory.last("A")!.cancelCount, 1)
   }
 
+  // e2e-gap-audit B5: a timeout must reach Dart as TIMEOUT, never as the
+  // USER_CANCELLED a closed sheet produces, and it emits no `cancelled` event.
+  func testTimeoutRepliesTimedOutNotCancelled() {
+    let r = Rig()
+    r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 1)])
+    r.probe.presented = [Sheet()]
+    r.clock.advance(1100)
+    r.probe.presented = []
+    r.clock.advance(300)
+    XCTAssertNotNil(r.log.index("reply:A:timeout"))
+    XCTAssertNil(r.log.index("reply:A:cancelled"))
+    XCTAssertEqual(r.events.events.filter { $0.type == "cancelled" }.count, 0)
+    XCTAssertEqual(r.replies["A"], 1)
+  }
+
+  // A cancelApple() is still a cancel, even after a supersede was deferred.
+  func testCancelCurrentRepliesCancelled() {
+    let r = Rig()
+    r.request("A", ephemeral: false)
+    r.coordinator.cancelCurrent()
+    r.clock.advance(400)
+    XCTAssertNotNil(r.log.index("reply:A:cancelled"))
+  }
+
+  // e2e-gap-audit B5: a superseded flow is told so, not "cancelled".
+  func testSupersedeRepliesSupersededNotCancelled() {
+    let r = Rig()
+    r.request("A", ephemeral: false)
+    r.request("B", ephemeral: false)
+    r.clock.advance(400)
+    XCTAssertNotNil(r.log.index("reply:A:superseded"))
+    XCTAssertNil(r.log.index("reply:A:cancelled"))
+  }
+
   // MARK: S16 property test
 
   func testS16RandomInterleavings() {
@@ -745,39 +779,5 @@ struct LCG {
   mutating func next() -> UInt64 {
     s = s &* 6364136223846793005 &+ 1442695040888963407
     return s >> 33
-  }
-
-  // e2e-gap-audit B5: a timeout must reach Dart as TIMEOUT, never as the
-  // USER_CANCELLED a closed sheet produces, and it emits no `cancelled` event.
-  func testTimeoutRepliesTimedOutNotCancelled() {
-    let r = Rig()
-    r.request("A", opts: ["flowTimeoutSeconds": NSNumber(value: 1)])
-    r.probe.presented = [Sheet()]
-    r.clock.advance(1100)
-    r.probe.presented = []
-    r.clock.advance(300)
-    XCTAssertNotNil(r.log.index("reply:A:timeout"))
-    XCTAssertNil(r.log.index("reply:A:cancelled"))
-    XCTAssertEqual(r.events.events.filter { $0.type == "cancelled" }.count, 0)
-    XCTAssertEqual(r.replies["A"], 1)
-  }
-
-  // A cancelApple() is still a cancel, even after a supersede was deferred.
-  func testCancelCurrentRepliesCancelled() {
-    let r = Rig()
-    r.request("A", ephemeral: false)
-    r.coordinator.cancelCurrent()
-    r.clock.advance(400)
-    XCTAssertNotNil(r.log.index("reply:A:cancelled"))
-  }
-
-  // e2e-gap-audit B5: a superseded flow is told so, not "cancelled".
-  func testSupersedeRepliesSupersededNotCancelled() {
-    let r = Rig()
-    r.request("A", ephemeral: false)
-    r.request("B", ephemeral: false)
-    r.clock.advance(400)
-    XCTAssertNotNil(r.log.index("reply:A:superseded"))
-    XCTAssertNil(r.log.index("reply:A:cancelled"))
   }
 }
