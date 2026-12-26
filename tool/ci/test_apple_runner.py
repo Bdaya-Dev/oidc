@@ -1,0 +1,320 @@
+"""Tests which runner the Apple jobs get, and that the workflows use it.
+
+Run: python3 -m unittest tool/ci/test_apple_runner.py
+"""
+
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import apple_runner  # noqa: E402
+
+WORKFLOWS = os.path.join(HERE, os.pardir, os.pardir, ".github", "workflows")
+REPO = "Bdaya-Dev/oidc"
+LABEL = "ci:self-hosted-mac"
+HOOKS = os.path.join(HERE, "self_hosted_mac", "lib.sh")
+# How long a self-hosted job can wait in its job-started hook for another
+# repository's job: the hook's CI_LOCK_MAX_WAIT_S default.
+LOCK_MAX_WAIT_S = 3600
+# Minutes each job may run on the Mac on top of that wait.
+RUN_BUDGET_MIN = {"darwin-coordinator": 15, "ios": 30, "macos": 30}
+
+
+def self_hosted_minutes(job):
+    """The timeout-minutes a job gets when its condition says self-hosted."""
+    return int(re.search(r"&& (\d+) \|\|", job["timeout-minutes"]).group(1))
+
+
+def needs_of(job):
+    needs = job.get("needs", [])
+    return [needs] if isinstance(needs, str) else needs
+
+
+ROOT = os.path.normpath(os.path.join(HERE, os.pardir, os.pardir))
+# How Dart code names something macOS-specific.
+MACOS_DART = re.compile(
+    r"""\.macos\b|\bmacos\s*:|OidcNativeOptionsApple|OidcAppleNavigationMode"""
+    r"""|OidcAppleCallbackMode"""
+    r"""|Platform\.isMacOS|TargetPlatform\.macOS|['"]macos['"]""")
+EXAMPLE = "packages/oidc/example/"
+# Files that match MACOS_DART but can't break only the native sheet, and why.
+# Everything else that matches must be under NATIVE_MACOS_PATHS.
+NOT_NATIVE_ONLY = {
+    "packages/oidc_core/lib/src/managers/user_manager_base.dart":
+        "iOS runs its native event plumbing; dropping the macos option it "
+        "carries over breaks the Mac's loopback run",
+    "packages/oidc_cli/lib/src/cli_user_manager.dart":
+        "the CLI signs in over loopback only",
+    "packages/pointycastle_plus/lib/src/platform_check/native.dart":
+        "a crypto platform check",
+    "packages/oidc_test_support/lib/src/free_port.dart":
+        "reads the OS port range for the packages' unit tests; no app or "
+        "integration test depends on it",
+    EXAMPLE + "integration_test/app_test.dart":
+        "only passes on the options that conformance/ defines",
+    EXAMPLE + "integration_test/offline_mode_test.dart":
+        "only passes on the options that conformance/ defines",
+    EXAMPLE + "integration_test/desktop_shared_port_e2e.dart":
+        "opts in to loopbackSystemBrowser, never the native sheet",
+    EXAMPLE + "integration_test/desktop_shared_port_test.dart":
+        "opts in to loopbackSystemBrowser, never the native sheet",
+}
+
+
+def macos_dart_files():
+    """Shipped and example Dart files that match MACOS_DART."""
+    patterns = ["packages/*/lib/**/*.dart", "packages/*/bin/**/*.dart",
+                EXAMPLE + "lib/**/*.dart",
+                EXAMPLE + "integration_test/**/*.dart"]
+    found = set()
+    for pattern in patterns:
+        for path in glob.glob(os.path.join(ROOT, pattern), recursive=True):
+            with open(path, encoding="utf-8") as f:
+                if MACOS_DART.search(f.read()):
+                    found.add(os.path.relpath(path, ROOT).replace(os.sep, "/"))
+    return found
+
+
+def pr(**over):
+    env = {"EVENT_NAME": "pull_request", "REPO": REPO, "ACTOR": "dev",
+           "PR_HEAD_REPO": REPO, "PR_AUTHOR": "dev", "PR_LABELS": json.dumps([LABEL])}
+    env.update(over)
+    return env
+
+
+def queue(**over):
+    env = {"EVENT_NAME": "merge_group", "REPO": REPO, "ACTOR": "dev", "QUEUE_RUNNER": ""}
+    env.update(over)
+    return env
+
+
+def pull(head=REPO, author="dev"):
+    return {"head": {"repo": None if head is None else {"full_name": head}},
+            "user": {"login": author}}
+
+
+OTHER = ("packages/oidc_core/lib/oidc_core.dart",)
+
+
+def picks(env, subjects=("fix: a (#1)",), pulls=None, files=OTHER):
+    """(self_hosted, macos_self_hosted) for the run."""
+    pulls = {1: pull()} if pulls is None else pulls
+    return apple_runner.decide(env, lambda: list(subjects), pulls.__getitem__,
+                               lambda: list(files))[:2]
+
+
+def decide(env, subjects=("fix: a (#1)",), pulls=None):
+    return picks(env, subjects, pulls)[0]
+
+
+class PullRequestTest(unittest.TestCase):
+    def test_labelled_same_repo_pr_is_self_hosted(self):
+        self.assertTrue(decide(pr()))
+
+    def test_unlabelled_pr_is_hosted(self):
+        self.assertFalse(decide(pr(PR_LABELS="[]")))
+        self.assertFalse(decide(pr(PR_LABELS=json.dumps([LABEL + "-not"]))))
+
+    def test_fork_is_never_self_hosted(self):
+        self.assertFalse(decide(pr(PR_HEAD_REPO="someone/oidc")))
+        self.assertFalse(decide(pr(PR_HEAD_REPO="")))
+
+    def test_dependabot_is_never_self_hosted(self):
+        self.assertFalse(decide(pr(ACTOR="dependabot[bot]")))
+        self.assertFalse(decide(pr(PR_AUTHOR="dependabot[bot]")))
+
+    def test_queue_switch_does_not_change_pull_requests(self):
+        self.assertTrue(decide(pr(QUEUE_RUNNER="hosted")))
+
+
+class MergeGroupTest(unittest.TestCase):
+    def test_merge_group_is_self_hosted_by_default(self):
+        self.assertTrue(decide(queue()))
+        self.assertTrue(decide(queue(QUEUE_RUNNER="self-hosted")))
+
+    def test_switch_set_to_hosted(self):
+        self.assertFalse(decide(queue(QUEUE_RUNNER="hosted")))
+
+    def test_unknown_switch_value_is_hosted(self):
+        self.assertFalse(decide(queue(QUEUE_RUNNER="Hosted ")))
+
+    def test_fork_pr_anywhere_in_the_group_is_hosted(self):
+        pulls = {1: pull(), 2: pull(head="someone/oidc")}
+        self.assertFalse(decide(queue(), ["a (#2)", "b (#1)"], pulls))
+        self.assertFalse(decide(queue(), pulls={1: pull(head=None)}))
+
+    def test_dependabot_pr_is_hosted(self):
+        self.assertFalse(decide(queue(), pulls={1: pull(author="dependabot[bot]")}))
+
+    def test_only_the_number_github_appends_counts(self):
+        pulls = {1: pull(), 2: pull(head="someone/oidc")}
+        self.assertFalse(decide(queue(), ["revert (#1) (#2)"], pulls))
+
+    def test_anything_unknown_is_hosted(self):
+        self.assertFalse(decide(queue(), ["no number"]))
+        self.assertFalse(decide(queue(), []))
+        self.assertFalse(decide(queue(), pulls={}))  # lookup fails
+
+
+class NativeMacosTest(unittest.TestCase):
+    NATIVE = [
+        "packages/oidc_darwin/darwin/oidc_darwin/Sources/oidc_darwin/A.swift",
+        "packages/oidc_darwin/pubspec.yaml",
+        "packages/oidc_platform_interface/lib/src/platform.dart",
+        "packages/oidc/example/macos/Runner/AppDelegate.swift",
+        "packages/oidc/example/integration_test/conformance/browser.dart",
+        "packages/oidc/example/integration_test/conformance/devtools_browser.dart",
+        ".github/workflows/macos_integration.yaml",
+        "packages/oidc/example/integration_test/conformance/manager.dart",
+        "packages/oidc/example/integration_test/conformance/lifecycle.dart",
+        "packages/oidc/example/integration_test/helpers.dart",
+        "packages/oidc/example/lib/app_state.dart",
+        "packages/oidc/example/lib/pages/auth.dart",
+        "packages/oidc_core/lib/src/models/settings/platform_options.dart",
+        "packages/oidc_core/lib/src/models/settings/platform_options.g.dart",
+    ]
+
+    def test_darwin_diff_keeps_only_macos_hosted(self):
+        for path in self.NATIVE:
+            with self.subTest(path=path):
+                self.assertEqual(picks(queue(), files=[*OTHER, path]),
+                                 (True, False))
+
+    def test_other_diffs_put_macos_on_the_mac(self):
+        for path in ["packages/oidc_core/lib/a.dart",
+                     "packages/oidc/example/ios/Runner/AppDelegate.swift",
+                     "packages/oidc_darwin_other/a.swift",
+                     "docs/packages/oidc_darwin/a.md"]:
+            with self.subTest(path=path):
+                self.assertEqual(picks(queue(), files=[path]), (True, True))
+
+    def test_no_files_keeps_macos_hosted(self):
+        self.assertEqual(picks(queue(), files=[]), (True, False))
+
+    def test_an_unreadable_diff_is_hosted(self):
+        for error in [subprocess.CalledProcessError(128, ["git", "diff"]),
+                      OSError("no git"),
+                      UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte")]:
+            def fail():
+                raise error
+
+            with self.subTest(error=type(error).__name__):
+                self.assertEqual(
+                    apple_runner.decide(queue(), lambda: ["a (#1)"],
+                                        {1: pull()}.__getitem__, fail)[:2],
+                    (False, False))
+
+    def test_ios_runs_the_shared_native_dart(self):
+        # The premise for leaving that code off NATIVE_MACOS_PATHS.
+        path = os.path.join(ROOT, EXAMPLE,
+                            "integration_test/conformance/lifecycle.dart")
+        with open(path, encoding="utf-8") as f:
+            found = re.search(r"const nativeQueuePlatforms = \{([^}]*)\};",
+                              f.read())
+        self.assertIsNotNone(found)
+        self.assertIn("'ios'", found.group(1))
+
+    def test_every_macos_specific_dart_file_is_listed_or_explained(self):
+        found = macos_dart_files()
+        unlisted = {f for f in found
+                    if not apple_runner.touches_native_macos([f])}
+        self.assertEqual(unlisted - set(NOT_NATIVE_ONLY), set())
+        self.assertEqual(set(NOT_NATIVE_ONLY) - unlisted, set(), "stale entry")
+
+    def test_fork_or_dependabot_is_hosted_whatever_the_diff(self):
+        for info in [pull(head="someone/oidc"), pull(author="dependabot[bot]")]:
+            for files in [OTHER, [self.NATIVE[0]]]:
+                self.assertEqual(picks(queue(), pulls={1: info}, files=files),
+                                 (False, False))
+
+    def test_a_labelled_pr_opts_every_job_in(self):
+        self.assertEqual(picks(pr(), files=[self.NATIVE[0]]), (True, True))
+
+    def test_the_listed_paths_exist(self):
+        root = os.path.join(HERE, os.pardir, os.pardir)
+        for path in apple_runner.NATIVE_MACOS_PATHS:
+            with self.subTest(path=path):
+                self.assertTrue(os.path.exists(os.path.join(root, path)))
+
+
+class OtherEventTest(unittest.TestCase):
+    def test_push_and_dispatch_are_hosted(self):
+        for event in ["push", "workflow_dispatch", "pull_request_target"]:
+            with self.subTest(event=event):
+                self.assertFalse(decide(pr(EVENT_NAME=event)))
+
+
+class MainTest(unittest.TestCase):
+    def test_writes_the_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "out")
+            env = {**os.environ, **pr(), "GITHUB_OUTPUT": out}
+            subprocess.run([sys.executable, os.path.join(HERE, "apple_runner.py")],
+                           env=env, check=True, capture_output=True)
+            with open(out) as f:
+                self.assertEqual(f.read(),
+                                 "self_hosted=true\nmacos_self_hosted=true\n")
+
+
+class WorkflowTest(unittest.TestCase):
+    def jobs(self, name):
+        yq = shutil.which("yq")
+        if yq is None:
+            self.skipTest("yq not on PATH; the ci-gate job runs this")
+        r = subprocess.run([yq, "-o=json", ".jobs", os.path.join(WORKFLOWS, name)],
+                           capture_output=True, check=True)
+        return json.loads(r.stdout)
+
+    def test_apple_jobs_use_the_picked_runner(self):
+        jobs = self.jobs("tests.yaml")
+        picked = "needs.apple-runner.outputs.self_hosted == 'true'"
+        for name in RUN_BUDGET_MIN:
+            with self.subTest(job=name):
+                job = jobs[name]
+                self.assertIn("apple-runner", needs_of(job))
+                value = job["with"]["runs_on"] if name == "macos" else job["runs-on"]
+                want = picked
+                if name == "macos":
+                    want = picked.replace(".self_hosted", ".macos_self_hosted")
+                    self.assertEqual(
+                        jobs["apple-runner"]["outputs"]["macos_self_hosted"],
+                        "${{ steps.pick.outputs.macos_self_hosted }}")
+                self.assertIn(want, value)
+                self.assertNotIn("github.event", value)
+                if name != "macos":
+                    self.assertIn(f"{picked} &&", job["timeout-minutes"])
+
+    def test_self_hosted_timeouts_cover_the_lock_wait_and_the_run(self):
+        jobs = self.jobs("tests.yaml")
+        called = self.jobs("macos_integration.yaml")["macos"]
+        self.assertIn("contains(inputs.runs_on, 'self-hosted') &&",
+                      called["timeout-minutes"])
+        jobs["macos"] = called
+        for name, budget in RUN_BUDGET_MIN.items():
+            with self.subTest(job=name):
+                self.assertGreaterEqual(self_hosted_minutes(jobs[name]),
+                                        LOCK_MAX_WAIT_S // 60 + budget)
+
+    def test_lock_wait_matches_the_hook(self):
+        with open(HOOKS, encoding="utf-8") as f:
+            found = re.search(r"CI_LOCK_MAX_WAIT_S:-(\d+)", f.read())
+        if found is None:
+            self.skipTest("the hooks here have no job lock")
+        self.assertEqual(int(found.group(1)), LOCK_MAX_WAIT_S)
+
+    def test_full_history_only_for_a_merge_group(self):
+        checkout = self.jobs("tests.yaml")["apple-runner"]["steps"][0]
+        self.assertEqual(checkout["with"]["fetch-depth"],
+                         "${{ github.event_name == 'merge_group' && '0' || '1' }}")
+
+
+if __name__ == "__main__":
+    unittest.main()
