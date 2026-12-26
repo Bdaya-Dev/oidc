@@ -42,6 +42,17 @@ String? _tryGetUnverifiedIssuer(String idToken) {
 }
 
 /// A user is a verified JWT id_token, with an optional access_token.
+///
+/// You get one from `OidcUserManager.currentUser` or `userChanges()`.
+///
+/// ```dart
+/// final user = manager.currentUser;
+/// if (user != null) {
+///   print('subject: ${user.uid}');
+///   print('email: ${user.aggregatedClaims['email']}');
+///   print('access token: ${user.token.accessToken}');
+/// }
+/// ```
 class OidcUser {
   ///
   OidcUser._({
@@ -229,6 +240,7 @@ class OidcUser {
   /// Combines claims from id_token and userinfo response.
   final Map<String, dynamic> aggregatedClaims;
 
+  /// Returns a copy of this user with [userInfo] as the userinfo response.
   OidcUser withUserInfo(Map<String, dynamic> userInfo) {
     return OidcUser._(
       idToken: idToken,
@@ -288,6 +300,8 @@ class OidcUser {
     );
   }
 
+  /// Returns a copy of this user whose [attributes] are merged with the given
+  /// [attributes]. Keys that exist in both take the new value.
   OidcUser setAttributes(Map<String, dynamic> attributes) {
     return OidcUser._(
       idToken: idToken,
@@ -303,6 +317,7 @@ class OidcUser {
     );
   }
 
+  /// Returns a copy of this user with no [attributes].
   OidcUser clearAttributes() {
     return OidcUser._(
       idToken: idToken,

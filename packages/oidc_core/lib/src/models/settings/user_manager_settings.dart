@@ -136,9 +136,28 @@ enum OidcPushedAuthorizationRequestsMode {
   never,
 }
 
+/// The configuration of an `OidcUserManager`.
 ///
+/// Only [redirectUri] is required. The other options have defaults that suit
+/// most apps.
+///
+/// ```dart
+/// final settings = OidcUserManagerSettings(
+///   // Must match a redirect URI registered with the provider.
+///   redirectUri: Uri.parse('com.my.app://oauth2redirect'),
+///   // Where the provider sends the user after logout.
+///   postLogoutRedirectUri: Uri.parse('com.my.app://logout'),
+///   scope: const ['openid', 'profile', 'email', 'offline_access'],
+///   // Refresh the token 2 minutes before it expires.
+///   refreshBefore: (token) => const Duration(minutes: 2),
+///   // Keep the user signed in while the provider is unreachable.
+///   supportOfflineAuth: true,
+///   httpTimeout: const Duration(seconds: 30),
+/// );
+/// ```
 class OidcUserManagerSettings {
-  ///
+  /// Creates the settings. See the fields of this class for what each option
+  /// does.
   const OidcUserManagerSettings({
     required this.redirectUri,
     this.uiLocales,

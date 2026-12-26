@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_darwin/oidc_darwin.dart';
 import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
+import 'package:oidc_test_support/oidc_test_support.dart';
 
 // These tests exercise the macOS `loopbackSystemBrowser` navigation mode, which
 // runs entirely in Dart (system browser + `oidc_loopback_listener`) and never
@@ -313,13 +314,6 @@ void main() {
     });
 
     group('interactive flow ownership', () {
-      Future<int> freePort() async {
-        final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-        final p = s.port;
-        await s.close();
-        return p;
-      }
-
       OidcAuthorizeRequest fixedPortRequest(int port, String state) =>
           OidcAuthorizeRequest(
             clientId: 'client-1',
@@ -388,7 +382,7 @@ void main() {
       test(
         'a retry from the same manager replaces its abandoned flow',
         () async {
-          final port = await freePort();
+          final port = await freeLoopbackPort();
           final launched = <Uri>[];
           final darwin = OidcDarwin();
           final first = await startPending(darwin, port, 's1', 'm1', launched);
@@ -400,7 +394,7 @@ void main() {
       );
 
       test('cancelInteraction ends only that owner loopback flow', () async {
-        final port = await freePort();
+        final port = await freeLoopbackPort();
         final launched = <Uri>[];
         final darwin = OidcDarwin();
         final a = await startPending(darwin, port, 's1', 'm1', launched);
@@ -413,7 +407,7 @@ void main() {
 
       test('a stale flow that fails to launch leaves the retry that replaced '
           'it listening', () async {
-        final port = await freePort();
+        final port = await freeLoopbackPort();
         final gate = Completer<bool>();
         final launched = <Uri>[];
         final darwin = OidcDarwin();
@@ -472,7 +466,7 @@ void main() {
           ({Future<Object?> outcome, List<Uri> launched, Completer<bool> gate})
         >
         startGated() async {
-          final port = await freePort();
+          final port = await freeLoopbackPort();
           final gate = Completer<bool>();
           final launched = <Uri>[];
           darwin = OidcDarwin();
@@ -540,7 +534,7 @@ void main() {
       });
 
       test('cancelAllInteractions ends every loopback flow', () async {
-        final port = await freePort();
+        final port = await freeLoopbackPort();
         final launched = <Uri>[];
         final darwin = OidcDarwin();
         final a = await startPending(darwin, port, 's1', 'm1', launched);
@@ -612,13 +606,6 @@ void main() {
     );
 
     group('browser launch failure', () {
-      Future<int> freePort() async {
-        final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-        final port = s.port;
-        await s.close();
-        return port;
-      }
-
       OidcAuthorizeRequest requestOn(int port, {String host = '127.0.0.1'}) =>
           OidcAuthorizeRequest(
             clientId: 'client-1',
@@ -671,7 +658,7 @@ void main() {
 
       test('launchUrl throwing rethrows the original error and frees the '
           'port', () async {
-        final port = await freePort();
+        final port = await freeLoopbackPort();
         final original = StateError('no browser');
         final caught = await run(
           (uri) async => throw original,
@@ -686,7 +673,7 @@ void main() {
         'launchUrl returning false throws OidcBrowserLaunchException '
         'right away, with no timeout configured, and frees the port',
         () async {
-          final port = await freePort();
+          final port = await freeLoopbackPort();
           final caught = await run((uri) async => false, requestOn(port));
 
           expect(
@@ -703,7 +690,7 @@ void main() {
 
       test('a failed bind names the address that failed, not the redirect '
           'host', () async {
-        final port = await freePort();
+        final port = await freeLoopbackPort();
         final blocker = await ServerSocket.bind(
           InternetAddress.loopbackIPv4,
           port,
