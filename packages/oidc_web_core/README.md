@@ -3,6 +3,7 @@
 [![Pub Version][pub_badge]][pub_link]
 [![License: MIT][license_badge]][license_link]
 [![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
 
 OpenID Connect for Dart web apps that don't use Flutter. It has no Flutter dependency and uses [`package:web`](https://pub.dev/packages/web) for browser APIs, so it works with frameworks like [ngdart](https://pub.dev/packages/ngdart). WebAssembly builds need `crypto_keys_plus` 2.0.0 or later.
 

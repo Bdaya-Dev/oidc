@@ -175,6 +175,7 @@ sealed class OidcNativeBrowserEvent extends OidcEvent {
             flowId: flowId,
             ownerId: ownerId,
             code: e.code,
+            details: Map.unmodifiable(e.details),
           ),
       };
 
@@ -237,6 +238,20 @@ sealed class OidcNativeBrowserEvent extends OidcEvent {
           at: at,
           flowId: flowId,
           code: map['code'] as String? ?? 'UNKNOWN',
+          details: _details(map),
+        );
+      case 'optionIgnoredOnAuthTab':
+      case 'rawIntentExtraSkipped':
+        // Android native events that report a Custom Tabs option the plugin
+        // could not apply. They surface as warnings, not as new event
+        // subtypes, so an exhaustive `switch` over OidcNativeBrowserEvent in
+        // app code keeps compiling. The native type is the warning code and
+        // its payload (`option`, or `key`/`valueType`) is in `details`.
+        return OidcBrowserNativeWarningEvent(
+          at: at,
+          flowId: flowId,
+          code: map['type']! as String,
+          details: _details(map),
         );
       default:
         return null;
@@ -341,12 +356,41 @@ final class OidcBrowserNativeWarningEvent extends OidcNativeBrowserEvent {
     required super.at,
     super.flowId,
     super.ownerId,
+    this.details = const {},
   });
 
   /// A stable warning code, e.g. `ADDITIONAL_HEADERS_UNSUPPORTED`,
   /// `EPHEMERAL_UNSUPPORTED`.
+  ///
+  /// `oidc_android` reports an option it ignored with these codes:
+  /// - `optionIgnoredOnAuthTab`: the Auth Tab launch path has no equivalent
+  ///   for a Custom Tabs option the app set; `details['option']` names it
+  ///   (for example `showTitle`).
+  /// - `rawIntentExtraSkipped`: a `rawIntentExtras` entry had a value type
+  ///   that cannot be put on the intent; `details['key']` and
+  ///   `details['valueType']` (the JVM simple class name, e.g. `byte[]`)
+  ///   identify it.
   final String code;
+
+  /// The native payload of the warning beyond `type`, `flowId` and
+  /// `timestampMs`, for example `{'option': 'showTitle'}`. Empty when the
+  /// platform sent nothing more.
+  ///
+  /// Events parsed from native maps, and their [withOwner] copies, hold an
+  /// unmodifiable map. Code that constructs the event directly should pass an
+  /// unmodifiable map too.
+  final Map<String, Object?> details;
 }
+
+Map<String, Object?> _details(Map<Object?, Object?> map) => Map.unmodifiable({
+      for (final entry in map.entries)
+        if (entry.key is String &&
+            !_envelopeKeys.contains(entry.key) &&
+            !(entry.key == 'code' && map['type'] == 'warning'))
+          entry.key! as String: entry.value,
+    });
+
+const _envelopeKeys = {'type', 'flowId', 'timestampMs'};
 
 OidcNativeSessionType _sessionType(String? v) => switch (v) {
       'standard' => OidcNativeSessionType.standard,

@@ -3,6 +3,7 @@
 [![Pub Version][pub_badge]][pub_link]
 [![License: MIT][license_badge]][license_link]
 [![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
 
 A small pure Dart HTTP server that waits on the loopback interface for one authorization response. Command-line tools and desktop apps use it as the redirect target when there is no web page or custom URL scheme to receive the redirect (RFC 8252 section 7.3).
 

@@ -1,5 +1,7 @@
 # oidc_web
 
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
+
 The web implementation of [`oidc`](https://pub.dev/packages/oidc). You normally depend on `oidc`, not on this package. It is endorsed, so Flutter adds it to your web build automatically.
 
 It is a thin wrapper over [`oidc_web_core`](https://pub.dev/packages/oidc_web_core), which does the browser work: opening the login page (new tab by default, or same page, popup, or hidden iframe) and receiving the redirect.

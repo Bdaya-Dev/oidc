@@ -136,9 +136,28 @@ enum OidcPushedAuthorizationRequestsMode {
   never,
 }
 
+/// The configuration of an `OidcUserManager`.
 ///
+/// Only [redirectUri] is required. The other options have defaults that suit
+/// most apps.
+///
+/// ```dart
+/// final settings = OidcUserManagerSettings(
+///   // Must match a redirect URI registered with the provider.
+///   redirectUri: Uri.parse('com.my.app://oauth2redirect'),
+///   // Where the provider sends the user after logout.
+///   postLogoutRedirectUri: Uri.parse('com.my.app://logout'),
+///   scope: const ['openid', 'profile', 'email', 'offline_access'],
+///   // Refresh the token 2 minutes before it expires.
+///   refreshBefore: (token) => const Duration(minutes: 2),
+///   // Keep the user signed in while the provider is unreachable.
+///   supportOfflineAuth: true,
+///   httpTimeout: const Duration(seconds: 30),
+/// );
+/// ```
 class OidcUserManagerSettings {
-  ///
+  /// Creates the settings. See the fields of this class for what each option
+  /// does.
   const OidcUserManagerSettings({
     required this.redirectUri,
     this.uiLocales,
@@ -191,6 +210,7 @@ class OidcUserManagerSettings {
     this.interactiveFlowMaxWait,
     this.allowVisiblePromptNoneOnNative = false,
     this.httpTimeout,
+    this.httpRetry,
   });
 
   /// The longest the manager waits for one HTTP request (headers and body)
@@ -221,6 +241,38 @@ class OidcUserManagerSettings {
   /// Defaults to `null`: no timeout, so a request can wait as long as the
   /// platform's network stack allows.
   final Duration? httpTimeout;
+
+  /// Retries the discovery and JWKS fetches when they fail before any
+  /// response arrives: a timeout or a failed connection.
+  ///
+  /// Only those two `GET` requests are retried. They are safe to send again
+  /// (RFC 9110 §9.2.2). Every other request, the token request and the other
+  /// `POST`s included, is sent once. An HTTP response is never retried,
+  /// whatever its status. See [OidcHttpRetrySettings] for the errors that
+  /// count, the backoff between attempts and the jitter.
+  ///
+  /// This helps when the first connection to the provider stalls or drops,
+  /// for example on a mobile network that is just waking up. Without a retry,
+  /// `init()` fails when the discovery fetch fails and no cached document is
+  /// there to fall back to.
+  ///
+  /// Set [httpTimeout] as well. Each attempt gets its own [httpTimeout], so a
+  /// stalled attempt ends and the next one starts. Without a timeout, a
+  /// stalled request is never retried, because nothing ends it; only
+  /// connection failures are.
+  ///
+  /// Retries also delay the fallbacks that only run after a fetch fails: a
+  /// cached discovery document, and a stored JWKS within [jwksCacheMaxAge].
+  ///
+  /// With your own `httpClient`, every attempt goes through it. Without one,
+  /// each attempt uses a new client, and so a new connection.
+  ///
+  /// [OidcUserManagerBase.dispose] ends a wait between attempts at once: no
+  /// further attempt is sent, and the request fails with the error of the
+  /// attempt before the wait.
+  ///
+  /// Defaults to `null`: no retry, so each request is sent once.
+  final OidcHttpRetrySettings? httpRetry;
 
   /// The default scopes
   static const defaultScopes = ['openid'];
