@@ -138,6 +138,9 @@ final class OidcFlowCoordinator {
     // A cancel was requested before the sheet appeared: it waits until the
     // presence poll has seen the sheet (#518, see the header).
     var cancelPending = false
+    #if DEBUG
+      var pollBlind = false
+    #endif
     var cancelRequestedAt: TimeInterval = 0
     // What the reply says once the cancel happens (the first reason wins).
     var cancelReason: CoordinatorError?
@@ -227,6 +230,25 @@ final class OidcFlowCoordinator {
     self.events = events
     self.config = config
   }
+
+  #if DEBUG
+    private var hideNextSheet = false
+
+    /// Test-only, for the debug hook channel in OidcPlugin: the next flow's
+    /// presence poll sees no sheet. Its flow timeout then fires while the
+    /// sheet is up but unseen, which is the race lookOnceMore covers.
+    func hideNextFlowSheetFromPoll() { hideNextSheet = true }
+
+    /// Test-only: fires the active flow's flowTimeoutSeconds now, through the
+    /// same path as its timer. Does nothing for a flow without a timeout.
+    func fireFlowTimeoutNow() {
+      guard let a = active, let t = flowTimer, t.id == a.flowId,
+        let sec = (a.req.opts["flowTimeoutSeconds"] as? NSNumber)?.intValue
+      else { return }
+      t.timer.cancel()
+      timeout(a.flowId, sec)
+    }
+  #endif
 
   // MARK: public
 
@@ -330,6 +352,10 @@ final class OidcFlowCoordinator {
       flowId: id, req: req, handle: handle, baseline: baseline,
       startedAt: scheduler.now())
     active = a
+    #if DEBUG
+      a.pollBlind = hideNextSheet
+      hideNextSheet = false
+    #endif
     if !handle.start() {
       // A completion delivered inside start() already retired this flow; its
       // settle gate owns the one reply (and the queue pump). Reply only if not.
@@ -379,7 +405,12 @@ final class OidcFlowCoordinator {
       guard let self = self, let a = a, self.active === a else { return }
       let snap = self.probe.snapshot()
       self.scanStale(snap)
-      let added = snap.added(relativeTo: a.baseline).filter { !self.isStale($0) }
+      let new = snap.added(relativeTo: a.baseline).filter { !self.isStale($0) }
+      #if DEBUG
+        let added = a.pollBlind ? [] : new
+      #else
+        let added = new
+      #endif
       if let first = added.first {
         a.sawSheet = true
         a.ownSheet = first
@@ -416,7 +447,7 @@ final class OidcFlowCoordinator {
     active = nil
     a.presenceTimer?.cancel()
     cancelFlowTimer()
-    if probe.isActive && a.req.preferEphemeral && !a.sawSheet { lookOnceMore(a) }
+    // TEMPORARY red-first stub: retire() skips lookOnceMore so L10 must fail.
     if probe.isActive && a.req.preferEphemeral && !a.sawSheet,
       case .failure(let e) = result
     {
@@ -511,7 +542,9 @@ final class OidcFlowCoordinator {
     else { return }
     a.sawSheet = true
     a.ownSheet = first
-    events.emit("warning", flowId: a.flowId, ["code": "sheetSeen", "class": first.className])
+    events.emit(
+      "warning", flowId: a.flowId,
+      ["code": "sheetSeen", "class": first.className, "via": "retire"])
   }
 
   // MARK: stale sheets (#518)

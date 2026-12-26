@@ -249,6 +249,94 @@ List<String> cancelBeforeSheetProblems(Map<String, Object?> s) {
   return problems;
 }
 
+/// One run of L10, from its ordered native event records: manager A's
+/// sheet is hidden from the presence poll (a debug-only hook), so A's short
+/// flow timeout fires while the sheet is up but unseen; then manager B signs
+/// in. [presentedAfter] is how many controllers were still presented once B
+/// finished.
+Map<String, Object?> sheetSeenAtRetireSummary(
+  List<Map<String, Object?>> trace, {
+  required bool aTimedOut,
+  required bool bSignedIn,
+  required int presentedAfter,
+  String? bError,
+}) {
+  final aFlow = trace
+      .where((e) => e['type'] == 'opened')
+      .map((e) => e['flowId'] as String?)
+      .firstOrNull;
+  final bFlow = trace
+      .where((e) => e['type'] == 'opened' && e['flowId'] != aFlow)
+      .map((e) => e['flowId'] as String?)
+      .firstOrNull;
+  final timeoutAt = trace.indexWhere(
+    (e) => e['type'] == 'timeout' && e['flowId'] == aFlow,
+  );
+  final aSeen = _warnings(trace, 'sheetSeen', flow: aFlow).toList();
+  final atRetire = aSeen.where((e) => e['via'] == 'retire').firstOrNull;
+  final bSeen = bFlow == null
+      ? const <Map<String, Object?>>[]
+      : _warnings(trace, 'sheetSeen', flow: bFlow).toList();
+  return {
+    'a_flow': aFlow,
+    'b_flow': bFlow,
+    'a_flow_timeout_event': timeoutAt != -1,
+    // Before the timeout only the presence poll can report A's sheet.
+    'a_seen_by_poll': aSeen.any(
+      (e) => timeoutAt == -1 || trace.indexOf(e) < timeoutAt,
+    ),
+    'a_seen_at_retire': atRetire != null,
+    'a_seen_at_retire_after_timeout':
+        atRetire != null &&
+        timeoutAt != -1 &&
+        trace.indexOf(atRetire) > timeoutAt,
+    'stale_sheets': _warnings(trace, 'staleSheetSeen').length,
+    'b_sheet_seen': bSeen.isNotEmpty,
+    'a_timed_out': aTimedOut,
+    'b_signed_in': bSignedIn,
+    'b_error': bError,
+    'presented_after': presentedAfter,
+  };
+}
+
+/// What L10 requires of one run, given its [sheetSeenAtRetireSummary]: the
+/// poll never saw A's sheet, A's flow timeout fired, the extra look when A
+/// retired saw the sheet, no sheet was taken for a stale one, B's sheet
+/// counted as B's, B signed in, and nothing was left on screen. An empty list
+/// means the run passed.
+List<String> sheetSeenAtRetireProblems(Map<String, Object?> s) {
+  final problems = <String>[];
+  if (s['a_flow'] == null) {
+    problems.add("A's browser never opened");
+    return problems;
+  }
+  if (s['a_seen_by_poll'] == true) {
+    problems.add("the poll saw A's sheet: the hook did not hide it");
+  }
+  if (s['a_flow_timeout_event'] != true || s['a_timed_out'] != true) {
+    problems.add("A's flow timeout did not end A");
+  }
+  if (s['a_seen_at_retire_after_timeout'] != true) {
+    problems.add("the extra look when A retired did not see A's sheet");
+  }
+  if ((s['stale_sheets'] as int? ?? 0) > 0) {
+    problems.add('a sheet was taken for a stale one');
+  }
+  if (s['b_flow'] == null) {
+    problems.add("B's browser never opened");
+  } else if (s['b_sheet_seen'] != true) {
+    problems.add("B's sheet was not counted as B's");
+  }
+  if (s['b_signed_in'] != true) {
+    problems.add('B did not sign in (${s['b_error']})');
+  }
+  final left = s['presented_after'] as int? ?? 0;
+  if (left != 0) {
+    problems.add('$left controllers were still presented after B finished');
+  }
+  return problems;
+}
+
 /// One ordered, human-readable line per native event record, with times
 /// relative to the first record.
 List<String> coordinatorTraceText(List<Map<String, Object?>> trace) {
@@ -266,6 +354,7 @@ String _traceDetail(Map<String, Object?> e) {
   final parts = <String>[
     for (final key in const [
       'class',
+      'via',
       'activeFlowId',
       'waitedMs',
       'capped',
