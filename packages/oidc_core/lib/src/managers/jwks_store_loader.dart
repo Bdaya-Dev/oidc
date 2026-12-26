@@ -30,12 +30,13 @@ final _logger = Logger('Oidc.JwksStoreLoader');
 /// when the response status is not 2xx, or when a 2xx body is not a JWK Set (a
 /// JSON object with a `keys` array). None of these replaces the stored copy.
 /// The copy is served only while it is younger than [staleCacheMaxAge].
-/// Without a usable copy, the error reaches the caller.
+/// Without a usable copy, the read throws [OidcKeySetUnavailableException],
+/// which carries that error.
 ///
 /// Every successful read replaces the stored copy and restarts its age, even
 /// when the in-memory cache answered it. A failed store write is handled like
 /// a failed fetch: a usable older copy is returned in place of the key set
-/// just read, and otherwise the store's error is thrown.
+/// just read, and otherwise the store's error is thrown the same way.
 class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
   /// Creates a loader that persists key sets in [store].
   ///
@@ -102,35 +103,25 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
         },
       );
       return result;
-    } catch (e) {
+    } catch (e, st) {
       // The persisted copy is an OFFLINE fallback only. Refuse to serve it past
       // [staleCacheMaxAge] so a rotated/compromised key is not trusted forever
       // when the live fetch keeps failing (OIDC Core §10.1.1).
-      final cachedValues = await store.getMany(
-        OidcStoreNamespace.discoveryDocument,
-        keys: {key, sidecarKey},
-      );
-      final cached = cachedValues[key];
+      final cached = await _usableStoredCopy(key, sidecarKey);
       if (cached == null) {
-        rethrow;
-      }
-      final fetchedAtStr = cachedValues[sidecarKey];
-      final fetchedAtMs = fetchedAtStr == null
-          ? null
-          : int.tryParse(fetchedAtStr);
-      if (fetchedAtMs == null) {
-        // Missing/unparseable timestamp (legacy or corrupt entry): fail-closed.
-        rethrow;
-      }
-      final fetchedAt = DateTime.fromMillisecondsSinceEpoch(
-        fetchedAtMs,
-        isUtc: true,
-      );
-      final age = clock.now().toUtc().difference(fetchedAt);
-      if (staleCacheMaxAge <= Duration.zero || age > staleCacheMaxAge) {
-        // Fallback disabled (zero/negative max-age) or stale beyond the allowed
-        // window: do NOT serve the cached key set.
-        rethrow;
+        _logger.warning(
+          'Fetching the JWKS from $uri failed and no stored copy can be used.',
+          e,
+          st,
+        );
+        Error.throwWithStackTrace(
+          OidcKeySetUnavailableException(
+            uri: uri,
+            cause: e,
+            causeStackTrace: st,
+          ),
+          st,
+        );
       }
       // Report the failed fetch even though the cached copy is served.
       _logger.warning(
@@ -139,6 +130,40 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
       );
       return cached;
     }
+  }
+
+  /// The stored key set under [key], or `null` when there is none, it is too
+  /// old or the store can't be read.
+  Future<String?> _usableStoredCopy(String key, String sidecarKey) async {
+    final Map<String, String> values;
+    try {
+      values = await store.getMany(
+        OidcStoreNamespace.discoveryDocument,
+        keys: {key, sidecarKey},
+      );
+    } on Object catch (e, st) {
+      _logger.warning('Reading the stored JWKS for $key failed.', e, st);
+      return null;
+    }
+    final fetchedAtStr = values[sidecarKey];
+    final fetchedAtMs = fetchedAtStr == null
+        ? null
+        : int.tryParse(fetchedAtStr);
+    if (fetchedAtMs == null) {
+      // Missing/unparseable timestamp (legacy or corrupt entry): fail-closed.
+      return null;
+    }
+    final fetchedAt = DateTime.fromMillisecondsSinceEpoch(
+      fetchedAtMs,
+      isUtc: true,
+    );
+    final age = clock.now().toUtc().difference(fetchedAt);
+    if (staleCacheMaxAge <= Duration.zero || age > staleCacheMaxAge) {
+      // Fallback disabled (zero/negative max-age) or stale beyond the allowed
+      // window: do NOT serve the cached key set.
+      return null;
+    }
+    return values[key];
   }
 }
 

@@ -6069,17 +6069,22 @@ abstract class OidcUserManagerBase {
           'Found a cached token, but the user could not be created or validated',
         );
       }
-    } on Object catch (_) {
+    } on Object catch (error) {
+      // Keys that could not be loaded say nothing about the token, so the
+      // default keeps the session for a later start to verify.
+      final removeByDefault =
+          !settings.supportOfflineAuth &&
+          error is! OidcKeySetUnavailableException;
       // Developer control (#205): let callers override the keep/discard
       // decision. `null` (default) removes the tokens unless offline auth is
       // enabled — the current behavior, preserved exactly.
       final shouldRemove = policyUser == null
-          ? !settings.supportOfflineAuth
+          ? removeByDefault
           : (settings.shouldRemoveInvalidToken?.call(
                   policyUser,
                   policyErrors,
                 ) ??
-                !settings.supportOfflineAuth);
+                removeByDefault);
       if (shouldRemove) {
         // remove invalid tokens, so that they don't get used again.
         await store.removeMany(

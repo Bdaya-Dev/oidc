@@ -190,6 +190,12 @@ A stored session that fails revalidation during `init()` is handled by the cache
 the policy keeps it, the token stays in the store. Either way no user is signed in with it: if `init()` had already signed a
 user in with that session (by refreshing it, or by cache-first restoring it), that user is signed out again.
 
+If the provider's key set can't be loaded (a timeout, a connection error or an error status, with no usable stored copy),
+the id_token is not verified at all. The default then keeps the session, so a later start can verify it, and no user is
+signed in meanwhile. The error is an `OidcKeySetUnavailableException`, whose `internalException` is what the fetch failed
+with. `shouldRemoveInvalidToken` is only asked when the loader had already built the user from the stored session, for
+example when the keys fail after a refresh; returning `true` then removes it.
+
 ### Migrating from 3.x
 
 These are the breaking changes for code that subclasses `OidcUserManagerBase`:
