@@ -142,22 +142,21 @@ melos:
       #
       # LOCAL USE ONLY. CI does not run this script: `unit_core` in
       # .github/workflows/tests.yaml runs `tool/ci/run_vm_tests.sh` per
-      # package group instead (see below for why).
+      # package group instead, one package at a time with a per-package
+      # timeout that reports every exit code.
       #
-      # concurrency: 2 here is kept as a gentle default for a developer
-      # machine. On CI it was not enough: with `melos exec -c 2` and
-      # `--coverage=coverage/vm`, `dart test`'s loader websocket to its own
-      # VM service dropped intermittently ("Connection reset by peer", or
-      # "Connection closed before full header was received") and melos's exec
-      # wrapper then hung until the job timeout after every package had
-      # already finished (CI runs 37486189186 and 50746971837). CI therefore
-      # runs one package at a time, in separate matrix legs, through a
-      # plain loop with a per-package timeout that reports every exit code.
+      # `dart --no-dds` on the coverage run: with DDS running, the VM service
+      # answers `dart test`'s loader and coverage websockets with a keep-alive
+      # redirect and closes the socket, and a connect made at the same moment
+      # can reuse that dead socket ("Connection reset by peer" / "Connection
+      # closed before full header was received"). The suite then fails to
+      # load and test_core 0.6.20 leaves `dart test` running forever. See
+      # tool/ci/run_vm_tests.sh for the full mechanism.
       run: |
         if [ "$TARGET_DART_SDK" = "min" ]; then
           melos exec -c 2 --no-flutter --dir-exists=test --ignore="*web*" -- "dart test --chain-stack-traces"
         else
-          melos exec -c 2 --no-flutter --dir-exists=test --ignore="*web*" -- "dart test --coverage=coverage/vm --chain-stack-traces"
+          melos exec -c 2 --no-flutter --dir-exists=test --ignore="*web*" -- "dart --no-dds test --coverage=coverage/vm --chain-stack-traces"
         fi
     test:web:
       name: Dart Web tests
