@@ -172,12 +172,14 @@ jobs:
           # completed. `flutter test` exits 0 when it is killed, so its status
           # alone let a stuck run pass (run 51112676229). The minimums are the
           # tests each file registers: with the conformance token, app_test has
-          # 14 and desktop_shared_port_test 4; without it (Dependabot, forks)
-          # each registers a single smoke/placeholder test.
+          # 15 (the oidc_darwin registration test and 14 conformance tests)
+          # and desktop_shared_port_test 4; without it (Dependabot, forks)
+          # app_test registers the registration and smoke tests, and
+          # desktop_shared_port_test a single placeholder.
           if [ -n "$OIDC_CONFORMANCE_TOKEN" ]; then
-            APP_MIN=14 SHARED_MIN=4
+            APP_MIN=15 SHARED_MIN=4
           else
-            APP_MIN=1 SHARED_MIN=1
+            APP_MIN=2 SHARED_MIN=1
           fi
           # The harness refuses an unset or unusable CONFORMANCE_BROWSER in CI,
           # and on the self-hosted Mac it must be the CI-owned browser.

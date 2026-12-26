@@ -7,15 +7,26 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:oidc_example/main.dart' as example;
+import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
 import 'conformance/devtools_browser.dart';
 import 'conformance/manager.dart';
 import 'shared_e2e.dart';
 import 'shared_lifecycle_e2e.dart';
+import 'shared_registration.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  // Before the preflight below can replace it.
+  final registered = OidcPlatform.instance;
   ensureLoggingConfigured();
+
+  if (registersOidcDarwin) {
+    testWidgets(
+      oidcDarwinRegistrationTest,
+      (_) async => expectOidcDarwinRegistered(registered),
+    );
+  }
 
   group('E2E', () {
     // Before any sign-in: on macOS, refuse anything that would open the

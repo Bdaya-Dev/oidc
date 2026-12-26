@@ -2381,10 +2381,11 @@ jobs:
           # 2-way, time-balanced split and why it's 2 shards, not 4.
           case "${{ matrix.shard }}" in
             heavy) CONFORMANCE_SHARD_VALUE="hybrid,implicit"; CHAIN_503_VALUE=false ;;
-            # The #503 chain test (patrol_test/chain_503_test.dart) runs in the
-            # light shard only: it needs no conformance server and that shard
-            # is the shorter one. It uses ephemeral sessions, which show no
-            # consent alert, so nothing has to tap Continue.
+            # The #503 chain tests and the native event checks
+            # (patrol_test/chain_503_test.dart) run in the light shard only:
+            # they need no conformance server and that shard is the shorter
+            # one. Only the consent-alert test uses a standard session, and it
+            # cancels the alert itself, so nothing has to tap Continue.
             light) CONFORMANCE_SHARD_VALUE="basic,rest"; CHAIN_503_VALUE=true ;;
             *)
               echo "::error::unknown matrix.shard '${{ matrix.shard }}' - expected heavy or light"
@@ -2431,11 +2432,12 @@ jobs:
           # hung after this long, and CI simulators have taken 2.6 to 35 s to
           # show a sheet. The tests' own timeouts grow with it.
           #
-          # The light legs require the three chain tests by name
-          # (required_tests in tool/ios_expected_tests.json): with CHAIN_503
-          # lost, chain_503_test.dart registers a placeholder, and a count
-          # alone could miss the swap. The names must match
-          # shared_chain_503.dart.
+          # The light legs require the five chain tests by name, and every
+          # leg the oidc_darwin registration test (required_tests in
+          # tool/ios_expected_tests.json): with CHAIN_503 lost,
+          # chain_503_test.dart registers a placeholder, and a count alone
+          # could miss the swap. The names must match shared_chain_503.dart
+          # and shared_registration.dart.
           cp coverage/patrol_lcov.info "coverage/ios-${{ matrix.shard }}-coverage.info"
         working-directory: packages/oidc/example
         env:
