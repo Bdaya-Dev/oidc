@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
 
 import '../integration_test/conformance/api.dart';
+import '../integration_test/helpers.dart';
 import '../integration_test/shared_e2e.dart';
 
 // The Config RP plan shipped broken: the harness sent request_type and
@@ -568,6 +569,25 @@ void main() {
       ]) {
         expect(planNeedsSessionState(plan), isFalse, reason: plan);
       }
+    });
+  });
+
+  group('the frontchannel_logout_uri registered off the web', () {
+    // The RP-initiated logout modules need a front- or back-channel logout URI
+    // registered, and with a front-channel one the suite answers end-session
+    // with an https page that iframes it and redirects only once the iframe
+    // has loaded. WebKit (ASWebAuthenticationSession on iOS and macOS) blocks
+    // an http iframe in an https page as mixed content and never fires its
+    // load event, so the redirect never came and every logout timed out.
+    final suiteBase = Uri.parse(conformanceBaseUrl);
+    final uri = getPlatformFrontChannelLogoutUri(suiteBase: suiteBase);
+
+    test('is https, so WebKit loads it inside the https OP page', () {
+      expect(uri.scheme, 'https');
+    });
+
+    test("is on the suite's own origin, which its X-Frame-Options allows", () {
+      expect(uri.origin, suiteBase.origin);
     });
   });
 
