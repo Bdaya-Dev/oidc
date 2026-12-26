@@ -145,6 +145,7 @@ class OidcLoopbackListener {
     final flow = _Flow(this);
     shared.add(flow);
     _live.add(flow);
+    _flowOf[this] = flow;
     try {
       final HttpServer server;
       try {
@@ -166,11 +167,35 @@ class OidcLoopbackListener {
       return await flow.result.future;
     } finally {
       _live.remove(flow);
+      if (identical(_flowOf[this], flow)) {
+        _flowOf[this] = null;
+      }
       flow.cancelTimer();
       // Wait for the socket to be released when this was the last flow, so
       // the port is free again by the time the caller sees the result.
       await shared.remove(flow);
     }
+  }
+
+  /// Cancels the flow this instance started with [listenForSingleResponse].
+  ///
+  /// Its future completes with `null`, and the server closes when it was the
+  /// last flow on it. Unlike [cancelOwner] this never touches another flow, not
+  /// even a newer one from the same [ownerId] that replaced this one.
+  ///
+  /// Returns whether this call ended a pending flow. It returns `false` when
+  /// there is nothing to cancel, or when the flow had already ended (a
+  /// redirect arrived, it timed out, or it was cancelled), so its result stands.
+  ///
+  /// Use one instance per flow. When one instance starts a second flow, this
+  /// reaches only the most recent one.
+  bool cancel() {
+    final flow = _flowOf[this];
+    if (flow == null || flow.settled) {
+      return false;
+    }
+    flow.settle(null);
+    return true;
   }
 
   /// Cancels every pending flow started with [ownerId] in this isolate.
@@ -204,6 +229,7 @@ class OidcLoopbackListener {
   }
 
   static final Set<_Flow> _live = {};
+  static final Expando<_Flow> _flowOf = Expando<_Flow>('OidcLoopbackListener');
   static final Map<int, _SharedServer> _servers = {};
   static final Map<int, Future<void>> _closing = {};
 }

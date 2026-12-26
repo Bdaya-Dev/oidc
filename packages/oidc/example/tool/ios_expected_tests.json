@@ -1,0 +1,24 @@
+{
+  "schema": "oidc.ios_expected_tests/1",
+  "comment": "What each leg of the ios job in .github/workflows/tests.yaml must leave in its .xcresult bundle, checked by tool/xcresult_tally.dart. tests: the exact number of XCTest cases (one per Dart test). allowed_skips and allowed_expected_failures map a test identifier, as the bundle names it (RunnerUITests/<file> <test name>), to the reason it may end that way; any other skip or expected failure fails the job. Update the count in the same change that adds or removes a test.",
+  "legs": {
+    "light": {
+      "comment": "CONFORMANCE_SHARD=basic,rest: 11 conformance plans + the lifecycle test, the desktop shared-port placeholder, 3 offline-mode tests.",
+      "tests": 16,
+      "allowed_skips": {},
+      "allowed_expected_failures": {}
+    },
+    "heavy": {
+      "comment": "CONFORMANCE_SHARD=hybrid,implicit: Hybrid RP and Implicit RP, the desktop shared-port placeholder, 3 offline-mode tests.",
+      "tests": 6,
+      "allowed_skips": {},
+      "allowed_expected_failures": {}
+    },
+    "no-token": {
+      "comment": "Either shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the desktop shared-port placeholder, 3 offline-mode tests.",
+      "tests": 5,
+      "allowed_skips": {},
+      "allowed_expected_failures": {}
+    }
+  }
+}
