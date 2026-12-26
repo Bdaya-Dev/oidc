@@ -1,5 +1,7 @@
-// Checks on the native events of one ASWebAuthenticationSession flow. Not
-// implemented yet: test/native_flow_events_test.dart fails against this.
+// Checks on the native events of one ASWebAuthenticationSession flow, as the
+// public nativeBrowserEvents() stream delivers them on iOS. Pure Dart, so
+// test/native_flow_events_test.dart covers the checks on the host; the iOS
+// chain tests (shared_chain_503.dart) apply them to real flows.
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
 /// How one plugin call ended.
@@ -7,19 +9,20 @@ enum FlowEnd {
   /// The call returned the redirect URL.
   redirect,
 
-  /// The call failed with SUPERSEDED.
+  /// The call failed with SUPERSEDED: a newer flow replaced it.
   superseded,
 
   /// The call failed with USER_CANCELLED.
   cancelled,
 
-  /// The call failed with TIMEOUT.
+  /// The call failed with TIMEOUT (flowTimeoutSeconds ran out).
   timedOut,
 }
 
 /// What a flow that ended with a redirect must report about that redirect.
 class ExpectedRedirect {
-  /// Creates the expectation.
+  /// Creates the expectation. Every chain-test call sends a state, so the
+  /// redirect always carries one.
   const ExpectedRedirect({
     required this.scheme,
     required this.hasCode,
@@ -36,14 +39,191 @@ class ExpectedRedirect {
   final bool hasError;
 }
 
-/// Problems with one flow's events.
+/// The view controller ASWebAuthenticationSession presents on iOS, as the
+/// coordinator's `sheetSeen` warning names it.
+const iosSheetClass = 'SFAuthenticationViewController';
+
+String _kind(OidcNativeBrowserEvent e) => switch (e) {
+  OidcBrowserOpeningEvent() => 'opening',
+  OidcBrowserOpenedEvent() => 'opened',
+  OidcBrowserRedirectReceivedEvent() => 'redirectReceived',
+  OidcBrowserFlowCancelledEvent() => 'cancelled',
+  OidcBrowserFlowFailedEvent() => 'failed',
+  OidcBrowserNativeWarningEvent(:final code) => code,
+};
+
+bool _isTerminal(OidcNativeBrowserEvent e) =>
+    e is OidcBrowserRedirectReceivedEvent ||
+    e is OidcBrowserFlowCancelledEvent ||
+    e is OidcBrowserFlowFailedEvent;
+
+bool _isTimeout(OidcBrowserFlowFailedEvent e) =>
+    e.error.raw['code'] == OidcNativeErrorCodes.timeout;
+
+bool _isWarning(OidcNativeBrowserEvent e, String code) =>
+    e is OidcBrowserNativeWarningEvent && e.code == code;
+
+/// Problems with [events], the events of one flow in arrival order, for a
+/// call that ended as [end]. Empty when the events agree with the outcome.
+///
+/// The lifecycle events (everything but warnings) must be exactly:
+/// opening, opened, redirectReceived for a redirect; opening, opened, and a
+/// failed event with the TIMEOUT code for a timeout; and for a cancel or a
+/// supersede either opening, opened, cancelled or, for a flow that was
+/// queued and never presented, opening and cancelled after a
+/// `waitingForDismissal` warning.
+///
+/// A flow that opened settles: exactly one `settled` warning, after its
+/// terminal event. An ephemeral flow that opened and ended by redirect or
+/// timeout reports its sheet: exactly one `sheetSeen`, naming
+/// [iosSheetClass]. Any `sheetSeen` must name it. [queued] true or false
+/// requires or forbids the `waitingForDismissal` warning; null leaves it
+/// open. [redirect] is required when [end] is [FlowEnd.redirect].
 List<String> flowEventProblems(
   List<OidcNativeBrowserEvent> events, {
   required FlowEnd end,
   required OidcNativeSessionType sessionType,
   ExpectedRedirect? redirect,
   bool? queued,
-}) => const [];
+}) {
+  if (events.isEmpty) return const ['no events for the flow'];
+  final problems = <String>[];
+  final id = events.first.flowId;
+  for (final e in events) {
+    if (e.flowId != id) {
+      problems.add('event ${_kind(e)} of flow ${e.flowId} among flow $id');
+    }
+  }
+  final lifecycle = events
+      .where((e) => e is! OidcBrowserNativeWarningEvent)
+      .toList();
+  final kinds = [for (final e in lifecycle) _kind(e)];
+  final opened = lifecycle.whereType<OidcBrowserOpenedEvent>().firstOrNull;
+  final waited = events.any((e) => _isWarning(e, 'waitingForDismissal'));
 
-/// Whether one flow's events are complete.
-bool flowFinished(List<OidcNativeBrowserEvent> events) => true;
+  final allowed = switch (end) {
+    FlowEnd.redirect => [
+      ['opening', 'opened', 'redirectReceived'],
+    ],
+    FlowEnd.timedOut => [
+      ['opening', 'opened', 'failed'],
+    ],
+    FlowEnd.superseded || FlowEnd.cancelled => [
+      ['opening', 'opened', 'cancelled'],
+      ['opening', 'cancelled'],
+    ],
+  };
+  final shape = kinds.join(', ');
+  final shapeOk = allowed.any((a) => a.join(', ') == shape);
+  if (!shapeOk) {
+    problems.add(
+      'lifecycle events [$shape], expected '
+      '${allowed.map((a) => '[${a.join(', ')}]').join(' or ')} '
+      'for a call that ended ${end.name}',
+    );
+  }
+  if (kinds.isNotEmpty && kinds.first != 'opening') {
+    problems.add('the first event is ${kinds.first}, not opening');
+  }
+
+  if (opened == null && kinds.contains('cancelled') && !waited) {
+    problems.add(
+      'cancelled before it opened without a waitingForDismissal warning: '
+      'only a queued flow ends without opening',
+    );
+  }
+  if (queued != null && queued != waited) {
+    problems.add(
+      queued
+          ? 'no waitingForDismissal warning: the flow did not queue'
+          : 'a waitingForDismissal warning: the flow had to queue',
+    );
+  }
+
+  if (opened != null) {
+    if (opened.sessionType != sessionType) {
+      problems.add(
+        'opened with sessionType ${opened.sessionType.name}, '
+        'expected ${sessionType.name}',
+      );
+    }
+    if (opened.captureMode !=
+        OidcRedirectCaptureMode.asWebAuthenticationSession) {
+      problems.add('opened with captureMode ${opened.captureMode.name}');
+    }
+  }
+
+  for (final e in lifecycle.whereType<OidcBrowserFlowFailedEvent>()) {
+    if (!_isTimeout(e)) {
+      problems.add(
+        'failed with ${e.error.kind.name} ${e.error.raw}, '
+        'not the TIMEOUT code',
+      );
+    } else if (end != FlowEnd.timedOut) {
+      problems.add('a TIMEOUT event for a call that ended ${end.name}');
+    }
+  }
+
+  final r = lifecycle.whereType<OidcBrowserRedirectReceivedEvent>().firstOrNull;
+  if (r != null && redirect != null) {
+    if (r.scheme != redirect.scheme) {
+      problems.add('redirect scheme ${r.scheme}, expected ${redirect.scheme}');
+    }
+    if (r.hasCode != redirect.hasCode) {
+      problems.add(
+        'redirect hasCode ${r.hasCode}, expected ${redirect.hasCode}',
+      );
+    }
+    if (!r.hasState) problems.add('redirect hasState false, expected true');
+    if (r.hasError != redirect.hasError) {
+      problems.add(
+        'redirect hasError ${r.hasError}, expected ${redirect.hasError}',
+      );
+    }
+  }
+
+  final sheets = events
+      .whereType<OidcBrowserNativeWarningEvent>()
+      .where((e) => e.code == 'sheetSeen')
+      .toList();
+  for (final s in sheets) {
+    if (s.details['class'] != iosSheetClass) {
+      problems.add('sheetSeen names ${s.details['class']}, not $iosSheetClass');
+    }
+  }
+  final sheetExpected =
+      opened != null &&
+      sessionType == OidcNativeSessionType.ephemeral &&
+      (end == FlowEnd.redirect || end == FlowEnd.timedOut);
+  if (sheets.length > 1) {
+    problems.add('${sheets.length} sheetSeen warnings, expected at most one');
+  } else if (sheetExpected && sheets.isEmpty) {
+    problems.add('no sheetSeen warning for an ephemeral sheet that showed');
+  }
+
+  final settledAt = [
+    for (final (i, e) in events.indexed)
+      if (_isWarning(e, 'settled')) i,
+  ];
+  final terminalAt = events.indexWhere(_isTerminal);
+  if (opened == null) {
+    if (settledAt.isNotEmpty) {
+      problems.add('a settled warning for a flow that never opened');
+    }
+  } else if (settledAt.length != 1) {
+    problems.add('${settledAt.length} settled warnings, expected one');
+  } else if (terminalAt < 0 || settledAt.single < terminalAt) {
+    problems.add('settled came before the terminal event');
+  }
+  return problems;
+}
+
+/// Whether [events] (one flow's, in arrival order) hold everything the flow
+/// will report: its terminal event and, once it opened, its `settled`
+/// warning. Later stale-sheet warnings are not waited for.
+bool flowFinished(List<OidcNativeBrowserEvent> events) {
+  final terminal = events.indexWhere(_isTerminal);
+  if (terminal < 0) return false;
+  if (!events.any((e) => e is OidcBrowserOpenedEvent)) return true;
+  return events.skip(terminal + 1).any((e) => _isWarning(e, 'settled'));
+}
