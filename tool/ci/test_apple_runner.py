@@ -55,6 +55,9 @@ NOT_NATIVE_ONLY = {
         "the CLI signs in over loopback only",
     "packages/pointycastle_plus/lib/src/platform_check/native.dart":
         "a crypto platform check",
+    "packages/oidc_test_support/lib/src/free_port.dart":
+        "reads the OS port range for the packages' unit tests; no app or "
+        "integration test depends on it",
     EXAMPLE + "integration_test/app_test.dart":
         "only passes on the options that conformance/ defines",
     EXAMPLE + "integration_test/offline_mode_test.dart":
