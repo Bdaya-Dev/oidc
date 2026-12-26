@@ -743,7 +743,9 @@ Future<void> runOidcConformanceTest(
       ...extraPlanVariant,
     },
     postLogoutRedirectUri: redirectUri.toString(),
-    frontChannelLogoutUri: getPlatformFrontChannelLogoutUri().toString(),
+    frontChannelLogoutUri: getPlatformFrontChannelLogoutUri(
+      suiteBase: Uri.parse(conformanceBaseUrl),
+    ).toString(),
   );
   _testLogger.info('Submitting test plan request to $path...');
 

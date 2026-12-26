@@ -77,7 +77,9 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       if (plan.clientAuthType != null) 'client_auth_type': plan.clientAuthType!,
     },
     postLogoutRedirectUri: redirectUri.toString(),
-    frontChannelLogoutUri: getPlatformFrontChannelLogoutUri().toString(),
+    frontChannelLogoutUri: getPlatformFrontChannelLogoutUri(
+      suiteBase: Uri.parse(conformanceBaseUrl),
+    ).toString(),
   );
   final planResponse = await dio.post<Map<String, dynamic>>(path, data: body);
   final planId = planResponse.data!['id'] as String;

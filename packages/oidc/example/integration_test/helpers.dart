@@ -69,19 +69,24 @@ Uri nativeConformanceRedirectUri(
 
 /// The `frontchannel_logout_uri` registered with the conformance test plan.
 ///
-/// Platform-branched for the same reason [getPlatformRedirectUri] is: only web
-/// has an http(s) origin to derive from. `Uri.base` is a `file://` URI on every
-/// other platform, and deriving a web URI from it throws before any test runs.
+/// On the web it is the app's own `redirect.html`, which hands the request to
+/// the manager. package:oidc handles front-channel logout on the web only, so
+/// off the web the value is a placeholder: the RP-initiated logout modules
+/// require a front- or back-channel logout URI, and a back-channel one would
+/// need an endpoint the suite can POST to.
 ///
-/// The non-web value is the fixed literal this harness has always sent. Front-
-/// channel logout needs a browser-reachable page, which a private-use scheme
-/// cannot provide, so there is no per-platform value to compute -- the logout
-/// profiles that depend on it are gated out on those platforms anyway.
-Uri getPlatformFrontChannelLogoutUri() => kIsWeb
+/// With a front-channel URI registered, the suite answers the end-session
+/// request with an https page that loads the URI in an iframe and redirects
+/// to `post_logout_redirect_uri` only after the iframe's load event. WebKit,
+/// which runs ASWebAuthenticationSession on iOS and macOS, blocks an http
+/// iframe in an https page as mixed content and never fires that event, so an
+/// http placeholder stalled every logout there. The placeholder is therefore
+/// the suite's own login page: https, and same-origin with the suite page
+/// that frames it, which its `X-Frame-Options: SAMEORIGIN` allows. Loading it
+/// does nothing for the client.
+Uri getPlatformFrontChannelLogoutUri({required Uri suiteBase}) => kIsWeb
     ? webFrontChannelLogoutUri(base: Uri.base)
-    : Uri.parse(
-        'http://localhost:22433/redirect.html?requestType=front-channel-logout',
-      );
+    : suiteBase.resolve('login.html');
 
 String getPlatformName() {
   return kIsWeb
