@@ -4,6 +4,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:oidc_cli/src/command_runner.dart';
 import 'package:oidc_cli/src/file_oidc_store.dart';
+import 'package:oidc_test_support/oidc_test_support.dart';
 import 'package:pub_updater/pub_updater.dart';
 import 'package:test/test.dart';
 
@@ -148,9 +149,7 @@ void main() {
     });
 
     test('reports an error when the discovery fetch fails', () async {
-      final probe = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      final deadPort = probe.port;
-      await probe.close(force: true);
+      final deadPort = await deadLoopbackPort();
 
       final result = await runner.run([
         '--store',
