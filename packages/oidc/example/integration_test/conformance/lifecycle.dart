@@ -19,11 +19,11 @@ typedef LifecyclePlan = ({
 /// Logging out needs the RP-initiated logout plan, whose modules wait for
 /// the end-session request. That plan runs GenerateSessionState on the
 /// authorization request, which throws for a redirect URI with no host (see
-/// `canGenerateSessionState` in shared_e2e.dart), so on Android, iOS and
-/// macOS (private-use scheme redirect, RFC 8252 section 7.1) the suite falls
-/// back to the Basic plan's happy-path module and drives logins only. The
-/// native logout queue is covered there by the oidc_android/oidc_darwin unit
-/// tests instead.
+/// `canGenerateSessionState` in shared_e2e.dart). The lifecycle suite
+/// registers `getPlatformRedirectUri(needsSessionState: true)`, which has a
+/// host on every platform the harness runs on, so this falls back to the
+/// Basic plan's happy-path module (logins only) only for a platform that
+/// still has none.
 LifecyclePlan lifecyclePlanFor({required bool canGenerateSessionState}) =>
     canGenerateSessionState
     ? (

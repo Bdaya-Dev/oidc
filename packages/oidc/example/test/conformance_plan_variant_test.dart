@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
 
 import '../integration_test/conformance/api.dart';
+import '../integration_test/helpers.dart';
 import '../integration_test/shared_e2e.dart';
 
 // The Config RP plan shipped broken: the harness sent request_type and
@@ -545,7 +546,89 @@ void main() {
     });
   });
 
+  group('the logout plans need session_state', () {
+    test('every logout-family plan does', () {
+      for (final plan in [
+        'oidcc-client-rp-initiated-logout-rp-basic',
+        'oidcc-client-front-channel-logout-rp-basic',
+        'oidcc-client-back-channel-logout-rp-basic',
+        'oidcc-client-rp-session-management-rp-basic',
+      ]) {
+        expect(planNeedsSessionState(plan), isTrue, reason: plan);
+      }
+    });
+
+    test('the login plans do not, so they keep the RFC 8252 redirect', () {
+      for (final plan in [
+        'oidcc-client-basic-certification-test-plan',
+        'oidcc-client-hybrid-certification-test-plan',
+        'oidcc-client-implicit-certification-test-plan',
+        'oidcc-client-config-certification-test-plan',
+        'oidcc-client-formpost-basic-certification-test-plan',
+        'oidcc-client-dynamic-certification-test-plan',
+      ]) {
+        expect(planNeedsSessionState(plan), isFalse, reason: plan);
+      }
+    });
+  });
+
+  group('the frontchannel_logout_uri registered off the web', () {
+    // The RP-initiated logout modules need a front- or back-channel logout URI
+    // registered, and with a front-channel one the suite answers end-session
+    // with an https page that iframes it and redirects only once the iframe
+    // has loaded. WebKit (ASWebAuthenticationSession on iOS and macOS) blocks
+    // an http iframe in an https page as mixed content and never fires its
+    // load event, so the redirect never came and every logout timed out.
+    final suiteBase = Uri.parse(conformanceBaseUrl);
+    final uri = getPlatformFrontChannelLogoutUri(suiteBase: suiteBase);
+
+    test('is https, so WebKit loads it inside the https OP page', () {
+      expect(uri.scheme, 'https');
+    });
+
+    test("is on the suite's own origin, which its X-Frame-Options allows", () {
+      expect(uri.origin, suiteBase.origin);
+    });
+  });
+
+  group('front-channel logout runs where package:oidc implements it', () {
+    test('only the front-channel plans are front-channel plans', () {
+      expect(
+        isFrontChannelLogoutPlan('oidcc-client-front-channel-logout-rp-basic'),
+        isTrue,
+      );
+      for (final plan in [
+        'oidcc-client-rp-initiated-logout-rp-basic',
+        'oidcc-client-back-channel-logout-rp-basic',
+        'oidcc-client-rp-session-management-rp-basic',
+        'oidcc-client-basic-certification-test-plan',
+      ]) {
+        expect(isFrontChannelLogoutPlan(plan), isFalse, reason: plan);
+      }
+    });
+
+    test('package:oidc handles it on the web only', () {
+      expect(platformSupportsFrontChannelLogout('Web'), isTrue);
+      for (final p in ['android', 'ios', 'macos', 'linux', 'windows']) {
+        expect(platformSupportsFrontChannelLogout(p), isFalse, reason: p);
+      }
+    });
+  });
+
   group('session_state generation needs an authority in redirect_uri', () {
+    test('the authority-bearing custom scheme redirect can generate one', () {
+      // GenerateSessionState builds `scheme://host`; the scheme can be
+      // anything, only the host must be present.
+      expect(
+        canGenerateSessionState(
+          Uri.parse(
+            'com.bdayadev.oidc.example://oidc-conformance/oauth2redirect',
+          ),
+        ),
+        isTrue,
+      );
+    });
+
     test('a loopback redirect can generate one', () {
       expect(
         canGenerateSessionState(Uri.parse('http://localhost:22434')),

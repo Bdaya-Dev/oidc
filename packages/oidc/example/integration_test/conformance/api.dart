@@ -8,8 +8,6 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:oidc/oidc.dart';
 
-import 'browser.dart';
-
 /// Variant dimensions a plan's modules require to be stated outright.
 ///
 /// The suite defaults some dimensions and demands others, and which is which
@@ -1291,9 +1289,10 @@ enum LogoutStateOutcome {
   /// `OidcFlowTimeoutException`.
   timeout,
 
-  /// The only flow waiting on the loopback listener is handed the response and
-  /// the manager rejects the unknown state at once ("Didn't receive correct
-  /// state value").
+  /// The only waiting flow is handed the response (by the loopback listener,
+  /// ASWebAuthenticationSession or the Custom Tabs redirect activity, none of
+  /// which look at `state`) and the manager rejects the unknown state at once
+  /// ("Didn't receive correct state value").
   stateMismatch,
 
   /// Handed to the only waiting flow, which has no state to check: the logout
@@ -1302,18 +1301,15 @@ enum LogoutStateOutcome {
 }
 
 /// The expected [LogoutStateOutcome] of [moduleName] on [platform] (the value
-/// of `getPlatformName()`) with [browser] (this run's [conformanceBrowser] by
-/// default).
+/// of `getPlatformName()`).
 ///
-/// Linux, windows and macOS in the loopback mode have exactly one flow waiting
-/// in these modules, so the loopback listener hands it the unmatched response;
-/// the web cannot attribute a redirect to the waiting popup. Other platforms do
-/// not run the logout plans with a host-less redirect, so they stay
-/// unconstrained.
+/// Every non-web platform has exactly one flow waiting in these modules, and
+/// its redirect capture hands that flow the unmatched response, so the
+/// manager's own state check decides (`handleEndSessionResponse`). The web
+/// cannot attribute a redirect to the waiting popup.
 LogoutStateOutcome expectedLogoutStateOutcome(
   String moduleName, {
   required String platform,
-  ConformanceBrowser? browser,
 }) {
   final otherState = moduleName.endsWith('-other-state');
   final noState = moduleName.endsWith('-no-state');
@@ -1323,10 +1319,7 @@ LogoutStateOutcome expectedLogoutStateOutcome(
   if (platform == 'Web') {
     return LogoutStateOutcome.timeout;
   }
-  if (usesLoopbackRedirect(platform, browser: browser ?? conformanceBrowser)) {
-    return otherState
-        ? LogoutStateOutcome.stateMismatch
-        : LogoutStateOutcome.returnsAtOnce;
-  }
-  return LogoutStateOutcome.unconstrained;
+  return otherState
+      ? LogoutStateOutcome.stateMismatch
+      : LogoutStateOutcome.returnsAtOnce;
 }

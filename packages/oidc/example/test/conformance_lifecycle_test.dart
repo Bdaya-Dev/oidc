@@ -6,6 +6,7 @@ import 'package:oidc/oidc.dart';
 
 import '../integration_test/conformance/api.dart'
     show LogoutStateOutcome, expectedLogoutStateOutcome;
+import '../integration_test/conformance/browser.dart';
 import '../integration_test/conformance/lifecycle.dart';
 import '../integration_test/conformance/manager.dart';
 import '../integration_test/desktop_shared_port_e2e.dart'
@@ -34,6 +35,25 @@ void main() {
       expect(plan.planName, 'oidcc-client-basic-certification-test-plan');
       expect(plan.moduleName, 'oidcc-client-test');
       expect(plan.logsOut, isFalse);
+    });
+
+    test('the redirect the lifecycle suite uses on android, ios and macOS '
+        'can log out', () {
+      for (final p in ['android', 'ios', 'macos']) {
+        final redirect = nativeConformanceRedirectUri(
+          p,
+          browser: ConformanceBrowser.native,
+          needsSessionState: true,
+        );
+        expect(canGenerateSessionState(redirect), isTrue, reason: p);
+        expect(
+          lifecyclePlanFor(
+            canGenerateSessionState: canGenerateSessionState(redirect),
+          ).logsOut,
+          isTrue,
+          reason: p,
+        );
+      }
     });
 
     test('desktop loopback redirects can log out', () {
@@ -142,7 +162,11 @@ void main() {
       expectedLogoutStateOutcome(none, platform: 'Web'),
       LogoutStateOutcome.timeout,
     );
-    for (final p in ['linux', 'windows']) {
+    // Every non-web platform has one flow waiting, and its redirect capture
+    // (loopback listener, ASWebAuthenticationSession, the Custom Tabs
+    // redirect activity) hands it the response; the manager then checks the
+    // state.
+    for (final p in ['linux', 'windows', 'android', 'ios', 'macos']) {
       expect(
         expectedLogoutStateOutcome(other, platform: p),
         LogoutStateOutcome.stateMismatch,
@@ -157,10 +181,6 @@ void main() {
         'oidcc-client-test-rp-init-logout',
         platform: 'linux',
       ),
-      LogoutStateOutcome.unconstrained,
-    );
-    expect(
-      expectedLogoutStateOutcome(other, platform: 'macos'),
       LogoutStateOutcome.unconstrained,
     );
   });

@@ -139,24 +139,55 @@ bool isBackChannelLogoutPlan(String planName) =>
 ///
 /// OpenID Connect Session Management derives `session_state` from the Client's
 /// ORIGIN, and the suite builds that origin as `scheme://host` taken from
-/// `redirect_uri` (`GenerateSessionState.java:69`). Every logout plan inherits
-/// that condition through
+/// `redirect_uri` (`GenerateSessionState.java`, `getOrigin`). Every logout plan
+/// inherits that condition through
 /// `AbstractOIDCCClientLogoutTest.validateAuthorizationEndpointRequestParameters`,
 /// so it runs on the AUTHORIZATION request, before any redirect is issued.
 ///
-/// A private-use URI scheme has no authority, so `URI.getHost()` returns null
-/// and the suite throws an NPE it does not catch (its handler covers only
-/// `URISyntaxException`). The module then never redirects, the client waits out
-/// `flowTimeoutSeconds`, and the plan reports zero logins.
+/// A private-use URI scheme in the RFC 8252 section 7.1 form
+/// (`com.example.app:/oauth2redirect`, "only a single slash ('/') appears
+/// after the scheme component") has no authority, so `URI.getHost()` returns
+/// null and the suite throws an NPE it does not catch (its handler covers only
+/// `URISyntaxException`). The module then never redirects, and the client
+/// waits out `flowTimeoutSeconds`.
 ///
-/// The redirect URI is NOT the thing to change. RFC 8252 section 7.1: "as there
-/// is no naming authority for private-use URI scheme redirects, only a single
-/// slash ('/') appears after the scheme component". Giving it an authority to
-/// please the suite would break the BCP this package exists to conform to, on
-/// every native plan, to work around an upstream defect. It is also consistent
-/// with README.md scoping Session Management as web-only: a native app has no
-/// origin for `session_state` to be computed from in the first place.
+/// So the runs that need `session_state` ([planNeedsSessionState] and the
+/// lifecycle suite) register the same scheme WITH an authority on android,
+/// ios and macOS: `getPlatformRedirectUri(needsSessionState: true)`. The app
+/// registers, and ASWebAuthenticationSession and Custom Tabs match, the
+/// scheme only, so the library path is the same for both forms. Every login
+/// plan keeps the RFC 8252 form, which stays the recommendation for real
+/// apps. This check remains as the guard for a platform that still has no
+/// host.
 bool canGenerateSessionState(Uri redirectUri) => redirectUri.host.isNotEmpty;
+
+/// Whether [planName]'s modules compute `session_state` on the authorization
+/// request (see [canGenerateSessionState]): every logout-family plan.
+bool planNeedsSessionState(String planName) =>
+    isLogoutConformancePlan(planName);
+
+/// Whether [planName] is the Front-Channel Logout profile.
+bool isFrontChannelLogoutPlan(String planName) =>
+    planName.contains('front-channel-logout');
+
+/// Whether package:oidc handles Front-Channel Logout on [platform] (a
+/// `getPlatformName()` value): only on the web.
+///
+/// OpenID Connect Front-Channel Logout 1.0 section 2: the OP renders the RP's
+/// `frontchannel_logout_uri` in an iframe during logout, so the RP can clear
+/// the session it keeps in that browser. On the web, `redirect.html` is that
+/// page and the manager acts on the request. Every other platform's
+/// `listenToFrontChannelLogoutRequests` returns an empty stream
+/// (oidc_android, oidc_darwin, oidc_desktop): a native app keeps its session
+/// in the app, not in the browser, and serves no page the OP could load. The
+/// docs say so too (oidc-usage.md, oidc-session-management.md).
+///
+/// The suite cannot tell either: its front-channel modules end in REVIEW,
+/// because an iframe's `onload` fires even when the page failed to load
+/// (`AbstractOIDCCClientLogoutTest.handleFrontChannelLogoutCallbackHandler`).
+/// On desktop that verdict came back with nothing listening on the
+/// registered URI, so it proves nothing there.
+bool platformSupportsFrontChannelLogout(String platform) => platform == 'Web';
 
 /// Whether [planName] is an OpenID Connect Session Management RP profile
 /// (`oidcc-client-rp-session-management-rp-basic`, plus the not-yet-wired
@@ -639,24 +670,44 @@ Future<void> runOidcConformanceTest(
     return;
   }
 
+  // The logout plans need a redirect the suite can compute session_state
+  // from; see [canGenerateSessionState].
+  final redirectUri = getPlatformRedirectUri(
+    needsSessionState: planNeedsSessionState(planName),
+  );
+
+  if (isFrontChannelLogoutPlan(planName) &&
+      !platformSupportsFrontChannelLogout(platform)) {
+    // Not a skipped failure: package:oidc does not implement Front-Channel
+    // Logout on this platform, so there is no client behaviour to observe.
+    // The logout itself runs in the RP-initiated logout plan.
+    markTestSkipped(
+      "$planName has the OP load the RP's frontchannel_logout_uri in an "
+      'iframe during logout (OpenID Connect Front-Channel Logout 1.0 section '
+      '2). package:oidc handles that request on the web only; on $platform '
+      'nothing serves the page, and the session lives in the app, not in that '
+      "browser. The suite's REVIEW verdict for these modules cannot tell a "
+      'loaded page from a failed one. The RP-initiated logout plan covers the '
+      'logout itself.',
+    );
+    return;
+  }
+
   if (isLogoutConformancePlan(planName) &&
-      !canGenerateSessionState(getPlatformRedirectUri())) {
+      !canGenerateSessionState(redirectUri)) {
     // Not a client defect and not a skipped failure: the suite aborts before it
     // ever issues a redirect, so there is no client behaviour to observe.
     markTestSkipped(
       '$planName runs GenerateSessionState on the AUTHORIZATION request, which '
-      'builds an origin as scheme://host from redirect_uri '
-      '(GenerateSessionState.java:69). $platform redirects to '
-      '${getPlatformRedirectUri()}, a private-use scheme with no authority, so '
-      'getHost() is null and the suite throws before issuing any redirect. '
-      'RFC 8252 section 7.1 requires that shape, so the redirect URI is correct '
-      'and the suite cannot run these modules against it.',
+      'builds an origin as scheme://host from redirect_uri. $platform '
+      'redirects to $redirectUri, which has no host, so the suite throws '
+      'before issuing any redirect.',
     );
     return;
   }
 
   if (isFormPostConformancePlan(planName) &&
-      !canReceiveFormPost(getPlatformRedirectUri(), platform)) {
+      !canReceiveFormPost(redirectUri, platform)) {
     // Not a skipped failure: nothing on this platform can observe a POST body,
     // so there is no outcome to test. Two distinct reasons share this gate:
     // a custom scheme is not an HTTP endpoint (no browser can POST to it), and
@@ -665,7 +716,7 @@ Future<void> runOidcConformanceTest(
       '$planName delivers the response as a form POST, which $platform cannot '
       'receive: ${platform.toLowerCase() == 'web' ? 'redirect.html reads '
                 'location.hash/search, and a page script has no access to a '
-                'POST body' : '${getPlatformRedirectUri().scheme}: is not an '
+                'POST body' : '${redirectUri.scheme}: is not an '
                 'HTTP endpoint, so no browser can POST to it'}.',
     );
     return;
@@ -673,7 +724,6 @@ Future<void> runOidcConformanceTest(
 
   const clientId = 'my_client';
   const clientSecret = 'my_client_secret';
-  final redirectUri = getPlatformRedirectUri();
   _testLogger.fine('Client ID: $clientId, redirectUri: $redirectUri');
 
   final (path, body) = prepareTestPlanRequest(
@@ -693,7 +743,9 @@ Future<void> runOidcConformanceTest(
       ...extraPlanVariant,
     },
     postLogoutRedirectUri: redirectUri.toString(),
-    frontChannelLogoutUri: getPlatformFrontChannelLogoutUri().toString(),
+    frontChannelLogoutUri: getPlatformFrontChannelLogoutUri(
+      suiteBase: Uri.parse(conformanceBaseUrl),
+    ).toString(),
   );
   _testLogger.info('Submitting test plan request to $path...');
 
