@@ -86,10 +86,12 @@ LegExpectations _expect(
   int tests, {
   Map<String, String> skips = const {},
   Map<String, String> expectedFailures = const {},
+  List<String> required = const [],
 }) => LegExpectations(
   tests: tests,
   allowedSkips: skips,
   allowedExpectedFailures: expectedFailures,
+  requiredTests: required,
 );
 
 void main() {
@@ -163,6 +165,50 @@ void main() {
         ),
       );
       expect(listed.errors, isEmpty, reason: listed.errors.join('\n'));
+    });
+
+    test(
+      'fails a required test that is missing or did not pass, naming it',
+      () {
+        // The count alone can't tell a lost test from a stand-in: a placeholder
+        // that registers when a dart-define is lost keeps the total the same.
+        const kept = 'RunnerUITests/offline_mode_test a';
+        const skipped = 'RunnerUITests/offline_mode_test b';
+        const lost = 'RunnerUITests/chain_503_test ephemeral: chain (#503)';
+        final result = reconcileXcresult(
+          _summary(total: 16, passed: 15, skipped: 1),
+          _tests(_light(results: {'offline_mode_test b': 'Skipped'})),
+          expectations: _expect(
+            16,
+            skips: {skipped: 'allowed to skip, but required to run'},
+            required: [kept, skipped, lost],
+          ),
+        );
+        final joined = result.errors.join('\n');
+        expect(
+          joined,
+          contains(
+            '2 required test(s) did not pass:\n'
+            '  $skipped (Skipped)\n'
+            '  $lost (not in the bundle)',
+          ),
+        );
+        expect(joined, isNot(contains(kept)));
+        expect(result.toJson()['required_tests'], 3);
+        expect(result.toJson()['result'], 'failed');
+      },
+    );
+
+    test('passes when every required test passed', () {
+      final result = reconcileXcresult(
+        _summary(total: 16, passed: 16),
+        _tests(_light()),
+        expectations: _expect(
+          16,
+          required: ['RunnerUITests/offline_mode_test c'],
+        ),
+      );
+      expect(result.errors, isEmpty, reason: result.errors.join('\n'));
     });
 
     test('fails when a test never ran', () {
@@ -265,9 +311,26 @@ void main() {
       final json = jsonDecode(
         File('tool/ios_expected_tests.json').readAsStringSync(),
       );
-      expect(LegExpectations.parse(json, 'light').tests, 16);
-      expect(LegExpectations.parse(json, 'heavy').tests, 6);
-      expect(LegExpectations.parse(json, 'no-token').tests, 5);
+      const file = 'RunnerUITests/chain_503_test';
+      const endSession =
+          '$file ephemeral: end-session then authorize chain completes (#503)';
+      const twoManagers =
+          '$file ephemeral: two managers, concurrent and chained flows all '
+          'complete (#503)';
+      const consent =
+          '$file non-ephemeral: consent alert is never cancelled by the plugin '
+          '(#503)';
+      const chain = [endSession, twoManagers, consent];
+      final light = LegExpectations.parse(json, 'light');
+      expect(light.tests, 19);
+      expect(light.requiredTests, chain);
+      final heavy = LegExpectations.parse(json, 'heavy');
+      expect(heavy.tests, 7);
+      expect(heavy.requiredTests, isEmpty);
+      final noTokenLight = LegExpectations.parse(json, 'no-token-light');
+      expect(noTokenLight.tests, 8);
+      expect(noTokenLight.requiredTests, chain);
+      expect(LegExpectations.parse(json, 'no-token-heavy').tests, 6);
     });
 
     test('rejects a missing leg, a bad count and a skip without a reason', () {
@@ -297,6 +360,21 @@ void main() {
         () => LegExpectations.parse({'legs': <String, Object?>{}}, 'light'),
         throwsFormatException,
       );
+      for (final bad in [
+        'RunnerUITests/a',
+        [' '],
+        [1],
+        ['RunnerUITests/a', 'RunnerUITests/a'],
+      ]) {
+        expect(
+          () => LegExpectations.parse(
+            doc({'tests': 1, 'required_tests': bad}),
+            'light',
+          ),
+          throwsFormatException,
+          reason: '$bad',
+        );
+      }
     });
   });
 

@@ -2380,8 +2380,12 @@ jobs:
           # its _knownShards tags) -- see the job comment above for the
           # 2-way, time-balanced split and why it's 2 shards, not 4.
           case "${{ matrix.shard }}" in
-            heavy) CONFORMANCE_SHARD_VALUE="hybrid,implicit" ;;
-            light) CONFORMANCE_SHARD_VALUE="basic,rest" ;;
+            heavy) CONFORMANCE_SHARD_VALUE="hybrid,implicit"; CHAIN_503_VALUE=false ;;
+            # The #503 chain test (patrol_test/chain_503_test.dart) runs in the
+            # light shard only: it needs no conformance server and that shard
+            # is the shorter one. It uses ephemeral sessions, which show no
+            # consent alert, so nothing has to tap Continue.
+            light) CONFORMANCE_SHARD_VALUE="basic,rest"; CHAIN_503_VALUE=true ;;
             *)
               echo "::error::unknown matrix.shard '${{ matrix.shard }}' - expected heavy or light"
               exit 1
@@ -2401,13 +2405,13 @@ jobs:
           # after being killed. Counts and allowlists per leg are in
           # tool/ios_expected_tests.json; without OIDC_CONFORMANCE_TOKEN
           # (Dependabot) app_test registers its smoke test instead of the plans,
-          # which is the no-token leg. It reads the bundle, not patrol's printed
+          # which is the shard's no-token leg. It reads the bundle, not patrol's printed
           # summary: patrol counts that from a log stream that drops lines
           # under load (run 51688884935: 16 tests passed, patrol printed
           # Total 14 / Successful 13). The verdict is in
           # patrol-ios.log.xcresult-tally.json.
           EXPECTED_LEG="${{ matrix.shard }}"
-          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG=no-token; fi
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG="no-token-${{ matrix.shard }}"; fi
           bash tool/run_tallied.sh xcresult "$EXPECTED_LEG" patrol-ios.log \
             --xcresult-dir build --expectations tool/ios_expected_tests.json -- \
             patrol_plus test \
@@ -2420,7 +2424,18 @@ jobs:
               --dart-define=CI=true \
               --dart-define=CONFORMANCE_SHARD="$CONFORMANCE_SHARD_VALUE" \
               --dart-define=CONFORMANCE_FORCE_STALL_MODULE="${IOS_FORCE_STALL_MODULE:-}" \
+              --dart-define=CHAIN_503="$CHAIN_503_VALUE" \
+              --dart-define=CHAIN_WAIT_S=60 \
               --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN}
+          # CHAIN_WAIT_S=60 (default 20): the chain tests report a call as
+          # hung after this long, and CI simulators have taken 2.6 to 35 s to
+          # show a sheet. The tests' own timeouts grow with it.
+          #
+          # The light legs require the three chain tests by name
+          # (required_tests in tool/ios_expected_tests.json): with CHAIN_503
+          # lost, chain_503_test.dart registers a placeholder, and a count
+          # alone could miss the swap. The names must match
+          # shared_chain_503.dart.
           cp coverage/patrol_lcov.info "coverage/ios-${{ matrix.shard }}-coverage.info"
         working-directory: packages/oidc/example
         env:
