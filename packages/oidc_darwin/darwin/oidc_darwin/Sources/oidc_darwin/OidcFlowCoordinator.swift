@@ -447,7 +447,7 @@ final class OidcFlowCoordinator {
     active = nil
     a.presenceTimer?.cancel()
     cancelFlowTimer()
-    if probe.isActive && a.req.preferEphemeral && !a.sawSheet { lookOnceMore(a) }
+    // TEMPORARY red-first stub: retire() skips lookOnceMore so L10 must fail.
     if probe.isActive && a.req.preferEphemeral && !a.sawSheet,
       case .failure(let e) = result
     {
