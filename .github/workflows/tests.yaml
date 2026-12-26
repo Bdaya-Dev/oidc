@@ -2017,6 +2017,8 @@ jobs:
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
             packages/oidc/example/logcat-android-dump.txt
+            packages/oidc/example/logcat-android-network.txt
+            packages/oidc/example/logcat-android-network.txt.after-reset
             packages/oidc/example/build/app/reports/androidTests/**/*.html
       - name: Upload Android diagnostics
         if: always() && steps.scrub_1.outcome == 'success'
@@ -2027,6 +2029,8 @@ jobs:
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
             packages/oidc/example/logcat-android-dump.txt
+            packages/oidc/example/logcat-android-network.txt
+            packages/oidc/example/logcat-android-network.txt.after-reset
             packages/oidc/example/build/app/reports/androidTests/**/*.html
           if-no-files-found: warn
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
