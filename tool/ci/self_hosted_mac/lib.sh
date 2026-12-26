@@ -17,6 +17,16 @@ KEEP_FREE_GB="${CI_KEEP_FREE_GB:-15}"
 # Caps for caches that persist between jobs on purpose.
 PUB_CACHE_CAP_GB=6
 TOOL_FLUTTER_KEEP=2
+# One job at a time across every runner on this Mac: two simulator jobs starve
+# each other on 16 GB. A lock older than this is stale even if its pid is alive;
+# keep it above the longest job timeout of any workflow that runs here.
+LOCK_FILE="$RUNNERS_ROOT/locks/job"
+LOCK_MAX_AGE_S="${CI_LOCK_MAX_AGE_S:-7200}"
+LOCK_POLL_S="${CI_LOCK_POLL_S:-5}"
+LOCK_LOG_EVERY_S="${CI_LOCK_LOG_EVERY_S:-60}"
+# A job that can't get the machine in this time fails. A hook can't read the
+# job's timeout-minutes, so set this in a runner's .env if its jobs have less.
+LOCK_MAX_WAIT_S="${CI_LOCK_MAX_WAIT_S:-3600}"
 
 log() { echo "[runner-hook] $*"; }
 
@@ -44,27 +54,223 @@ runner_dir() {
   esac
 }
 
+job_id() {
+  printf '%s/%s#%s.%s' "${GITHUB_REPOSITORY:-?}" "${GITHUB_JOB:-?}" \
+    "${GITHUB_RUN_ID:-?}" "${GITHUB_RUN_ATTEMPT:-?}" | tr -d '"\\'
+}
+
+is_worker() { # pid
+  case "$(ps -ww -o command= -p "$1" 2>/dev/null)" in
+    *Runner.Worker*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# The pid that lives exactly as long as the job: the Runner.Worker above this
+# hook. Fails if there is none, since a lock recording any other process could
+# be taken over while the job runs.
+job_pid() {
+  [ -z "${CI_LOCK_PID:-}" ] || { echo "$CI_LOCK_PID"; return; }
+  local p="$PPID"
+  while [ "${p:-1}" -gt 1 ]; do
+    is_worker "$p" && { echo "$p"; return; }
+    p="$(ps -o ppid= -p "$p" | tr -d ' ')"
+  done
+  return 1
+}
+
+# One JSON line per lock event. Extra arguments are string key/value pairs.
+lock_log() { # action, waited_s, [key value]...
+  local action="$1" waited="$2" extra=""
+  shift 2
+  while [ "$#" -ge 2 ]; do
+    extra="$extra,\"$1\":\"$2\""
+    shift 2
+  done
+  printf '{"event":"runner_lock","action":"%s","runner":"%s","job":"%s","waited_s":%d%s}\n' \
+    "$action" "${RUNNER_NAME:-?}" "$(job_id)" "$waited" "$extra"
+}
+
+# Creates a file that must not exist yet (O_EXCL), so of two callers exactly
+# one succeeds: 1 if it is there already, 2 if it was created but not written.
+# Not mkdir: uutils mkdir (Ubuntu 26.04) can succeed for both.
+claim() { # file, content
+  (
+    set -C
+    exec 9>"$1" || exit 1
+    printf '%s' "$2" >&9 || exit 2
+  ) 2>/dev/null
+}
+
+lock_field() { # name
+  [ -f "$LOCK_FILE" ] || return 0
+  sed -n "s/^$1=//p" "$LOCK_FILE"
+}
+
+# Prints why the current lock can be taken over, or nothing if it is held.
+lock_stale_reason() {
+  [ -f "$LOCK_FILE" ] || return 0
+  if [ -z "$(lock_field acquired_at)" ] || [ -z "$(lock_field pid)" ]; then
+    # Another job may be between creating the lock and writing it.
+    [ -z "$(find "$LOCK_FILE" -maxdepth 0 -mmin +1 2>/dev/null)" ] || echo no_owner
+  elif [ "$(lock_field runner)" = "${RUNNER_NAME:-?}" ]; then
+    # A runner runs one job at a time, so its own lock is a leftover.
+    echo same_runner
+  elif ! kill -0 "$(lock_field pid)" 2>/dev/null; then
+    echo dead_pid
+  elif ! is_worker "$(lock_field pid)"; then
+    # The pid was reused, for example after a reboot.
+    echo not_worker
+  elif [ $(($(date +%s) - $(lock_field acquired_at))) -gt "$LOCK_MAX_AGE_S" ]; then
+    echo max_age
+  fi
+}
+
+# A second lock that makes "check the owner, then remove" one step, so nobody
+# removes a lock that was just taken.
+take_reap_lock() {
+  claim "$LOCK_FILE.reap" "" && return 0
+  # Left behind by a hook that was killed while holding it.
+  [ -z "$(find "$LOCK_FILE.reap" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rm -f "$LOCK_FILE.reap"
+  return 1
+}
+
+reap_stale_lock() { # waited_s
+  local reason holder
+  take_reap_lock || return 1
+  reason="$(lock_stale_reason)"
+  if [ -n "$reason" ]; then
+    holder="$(lock_field runner)"
+    rm -f "$LOCK_FILE"
+    lock_log steal "$1" reason "$reason" holder "$holder"
+  fi
+  rm -f "$LOCK_FILE.reap"
+}
+
+lock_fail() { # action, waited_s, message
+  lock_log "$1" "$2" holder "$(lock_field runner)" holder_job "$(lock_field job)"
+  echo "::error::runner hook: $3"
+  return 1
+}
+
+# Blocks until this runner's job holds the machine, or fails: a job never runs
+# without the lock. The wait counts against the job's timeout-minutes.
+acquire_lock() {
+  local start waited pid record rc holder last=-1 broken=0
+  start="$(date +%s)"
+  if ! mkdir -p "${LOCK_FILE%/*}"; then
+    lock_fail error 0 "cannot create ${LOCK_FILE%/*}"
+    return 1
+  fi
+  if ! pid="$(job_pid)"; then
+    lock_fail error 0 "no Runner.Worker above this hook to record as the lock's owner"
+    return 1
+  fi
+  while true; do
+    waited=$(($(date +%s) - start))
+    printf -v record 'runner=%s\njob=%s\npid=%s\nacquired_at=%s\nwaited_s=%s\n' \
+      "${RUNNER_NAME:-?}" "$(job_id)" "$pid" "$(date +%s)" "$waited"
+    rc=0
+    claim "$LOCK_FILE" "$record" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      lock_log acquire "$waited" pid "$pid"
+      return 0
+    fi
+    if [ "$rc" -ne 1 ]; then
+      # Drop what this job half-wrote. Only status 2 proves it created the
+      # file; on any other, leave a lock that names another runner.
+      holder="$(lock_field runner)"
+      if [ "$rc" -eq 2 ] || [ -z "$holder" ] || [ "$holder" = "${RUNNER_NAME:-?}" ]; then
+        rm -f "$LOCK_FILE"
+      fi
+      lock_fail error "$waited" "cannot write the lock $LOCK_FILE"
+      return 1
+    fi
+    if [ -f "$LOCK_FILE" ]; then
+      broken=0
+    else
+      # Released between the two checks, unless it keeps happening.
+      broken=$((broken + 1))
+      if [ -e "$LOCK_FILE" ] || [ "$broken" -ge 3 ]; then
+        lock_fail error "$waited" "cannot create the lock $LOCK_FILE"
+        return 1
+      fi
+      sleep 1
+      continue
+    fi
+    if [ "$waited" -ge "$LOCK_MAX_WAIT_S" ]; then
+      lock_fail timeout "$waited" "gave up after ${waited} s waiting for the job on $(lock_field runner)"
+      return 1
+    fi
+    if [ -n "$(lock_stale_reason)" ] && reap_stale_lock "$waited"; then
+      continue
+    fi
+    if [ "$last" -lt 0 ] || [ $((waited - last)) -ge "$LOCK_LOG_EVERY_S" ]; then
+      last="$waited"
+      lock_log wait "$waited" holder "$(lock_field runner)" holder_job "$(lock_field job)"
+    fi
+    sleep "$LOCK_POLL_S"
+  done
+}
+
+# Releases the lock only if this runner holds it.
+release_lock() {
+  [ "$(lock_field runner)" = "${RUNNER_NAME:-?}" ] || return 0
+  local waited tries=0
+  until take_reap_lock; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 90 ]; then
+      # The next waiter takes it over once this job's worker is gone.
+      lock_fail error 0 "could not take $LOCK_FILE.reap to release the lock"
+      return 1
+    fi
+    sleep 1
+  done
+  if [ "$(lock_field runner)" = "${RUNNER_NAME:-?}" ]; then
+    waited="$(lock_field waited_s)"
+    rm -f "$LOCK_FILE"
+    lock_log release "${waited:-0}"
+  fi
+  rm -f "$LOCK_FILE.reap"
+}
+
+# Set when a cleanup step failed: the hook finishes cleaning, then fails.
+HOOK_FAILED=0
+
 # Simulator devices this runner instance created ("ci-<runner name>__...").
 # The "__" delimiter keeps runner "x-1" from matching runner "x-10"'s devices.
 delete_ci_simulators() {
   [ -n "${RUNNER_NAME:-}" ] || return 0
-  local prefix="ci-${RUNNER_NAME}__"
-  xcrun simctl list devices --json 2>/dev/null |
-    /usr/bin/jq -r --arg p "$prefix" '.devices[][] | select(.name | startswith($p)) | .udid' |
-    while read -r udid; do
-      [ -n "$udid" ] || continue
-      log "deleting CI simulator $udid"
-      # Shutting down an already-shut-down device fails harmlessly; a failed
-      # delete leaves a device (and any tokens in it) behind, so say so.
-      xcrun simctl shutdown "$udid" >/dev/null 2>&1
-      if ! out="$(xcrun simctl delete "$udid" 2>&1)"; then
-        echo "::error::runner hook: could not delete CI simulator $udid: $out"
-      fi
-    done
+  local prefix="ci-${RUNNER_NAME}__" udid state out
+  while read -r udid state; do
+    [ -n "$udid" ] || continue
+    [ "$state" = Shutdown ] || shutdown_simulator "$udid"
+    log "deleting CI simulator $udid"
+    # A failed delete leaves a device (and any tokens in it) behind, so say so.
+    if ! out="$(xcrun simctl delete "$udid" 2>&1)"; then
+      echo "::error::runner hook: could not delete CI simulator $udid: $out"
+    fi
+  done < <(xcrun simctl list devices --json 2>/dev/null |
+    /usr/bin/jq -r --arg p "$prefix" '.devices[][] | select(.name | startswith($p)) | "\(.udid) \(.state)"')
+}
+
+# simctl exits 149 for a device that is already shut down, which one can become
+# after it was listed. Any other failure fails the hook.
+shutdown_simulator() { # udid
+  local out rc=0 result=error
+  out="$(xcrun simctl shutdown "$1" 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  [ "$rc" -ne 149 ] || result=already_shut_down
+  printf '{"event":"simulator_shutdown","udid":"%s","exit":%d,"result":"%s"}\n' "$1" "$rc" "$result"
+  if [ "$result" = error ]; then
+    echo "::error::runner hook: could not shut down CI simulator $1: $out"
+    HOOK_FAILED=1
+  fi
 }
 
 # The example app's sandbox preferences, which hold a macOS test run's tokens.
 # The macOS job deletes them itself; this covers a job that died before that.
+# Only oidc's jobs touch them: they are not another repository's to delete.
 EXAMPLE_PREFS_DOMAIN="$HOME/Library/Containers/com.example.myplugin.example/Data/Library/Preferences/com.example.myplugin.example"
 # 0 when the domain's plist holds keys, 1 when it is empty or absent, 2 when it
 # can't be read (never treated as empty). `defaults read` can't tell: after a
@@ -84,6 +290,7 @@ sys.exit(0 if data else 1)
 PY
 }
 delete_example_prefs() {
+  [ "${GITHUB_REPOSITORY:-}" = Bdaya-Dev/oidc ] || return 0
   local rc=0
   example_prefs_state || rc=$?
   if [ "$rc" -eq 2 ]; then
