@@ -11,8 +11,8 @@
 #   its sheet to the default browser, so the native sheet never runs there.
 #   Headless Chrome also doesn't need an unlocked screen; the native sheet
 #   timed out on every login once the screen locked (run 51112676229).
-# * Hosted runners (the default: pushes, workflow_dispatch and every PR
-#   without the ci:self-hosted-mac label): ASWebAuthenticationSession, the
+# * Hosted runners (see tests.yaml's `apple-runner` job for which runs get
+#   which): ASWebAuthenticationSession, the
 #   macOS default (CONFORMANCE_BROWSER=native). Safari is the default browser
 #   there.
 #
@@ -38,7 +38,9 @@ env:
 jobs:
   macos:
     runs-on: ${{ fromJSON(inputs.runs_on) }}
-    timeout-minutes: 60
+    # The self-hosted Mac's job can wait up to an hour for another
+    # repository's job (see tests.yaml's darwin-coordinator).
+    timeout-minutes: ${{ contains(inputs.runs_on, 'self-hosted') && 120 || 60 }}
     defaults:
       run:
         # Non-login (`bash --noprofile --norc -eo pipefail`): on the
