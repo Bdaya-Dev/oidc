@@ -38,6 +38,11 @@ case "$*" in
     ;;
   "shell ip route show table all") echo "fake-route" ;;
   "shell getprop") printf '[net.dns1]: [10.0.2.3]\n[ro.other]: [x]\n' ;;
+  "logcat -d -v threadtime")
+    printf '%s\n' 'I resolv  : res_nsend: used send_dg 0 terrno: 101' \
+      'V WifiPickerTracker: [AndroidWifi][Connected / No internet access]' \
+      'I other   : unrelated'
+    ;;
   *) exit 3 ;;
 esac
 """
@@ -59,6 +64,7 @@ class AndroidNetworkWaitTest(unittest.TestCase):
         self.set("bad_polls", "0")
         self.set("bad", NO_INTERNET)
         self.set("good", VALIDATED)
+        self.logcat = os.path.join(self.tmp.name, "dump.txt").replace(os.sep, "/")
 
     def set(self, name, value):
         with open(os.path.join(self.state, name), "w", newline="\n") as f:
@@ -74,6 +80,7 @@ class AndroidNetworkWaitTest(unittest.TestCase):
         env["PATH"] = self.bin + os.pathsep + env["PATH"]
         env["NETWORK_WAIT_SECONDS"] = wait
         env["NETWORK_WAIT_INTERVAL"] = "0.1"
+        env["NETWORK_WAIT_LOGCAT"] = self.logcat
         return subprocess.run(
             [BASH, SCRIPT, "emulator-5554"],
             env=env, capture_output=True, text=True, timeout=60,
@@ -104,6 +111,14 @@ class AndroidNetworkWaitTest(unittest.TestCase):
         self.assertIn("[net.dns1]", r.stdout)
         self.assertNotIn("ro.other", r.stdout)
         self.assertIn("NetworkAgentInfo{network{100}", r.stdout)
+
+    def test_a_timeout_keeps_the_logcat(self):
+        r = self.assert_times_out(NO_INTERNET)
+        with open(self.logcat) as f:
+            self.assertIn("unrelated", f.read())
+        self.assertIn("terrno: 101", r.stdout)
+        self.assertIn("No internet access", r.stdout)
+        self.assertNotIn("unrelated", r.stdout)
 
     def test_another_validated_network_does_not_count(self):
         other = VALIDATED.split("\n")[2].replace("network{100}", "network{101}")

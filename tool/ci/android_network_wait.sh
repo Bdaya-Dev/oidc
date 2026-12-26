@@ -9,6 +9,8 @@
 # Environment (all optional):
 #   NETWORK_WAIT_SECONDS   wall-clock limit for the wait (default 120)
 #   NETWORK_WAIT_INTERVAL  pause between polls, as `sleep` takes it (default 2)
+#   NETWORK_WAIT_LOGCAT    file a timeout saves the logcat to (default
+#                          logcat-android-dump.txt, which the job uploads)
 #
 # Exit status: 0 validated; 1 not within the limit (an ::error:: line, then the
 # routes, the connectivity service's state and the DNS properties); 2 usage
@@ -62,4 +64,13 @@ sh_on_device getprop | grep -i dns || echo "(no dns property)"
 echo "--- dumpsys connectivity (first 400 lines) ---"
 head -n 400 "$work/dumpsys"
 cat "$work/err" 2>/dev/null
+# The logcat stream starts after this script, so save the buffer here: netd and
+# wifi say why there is no network.
+log="${NETWORK_WAIT_LOGCAT:-logcat-android-dump.txt}"
+if timeout -k 2 60 adb -s "$emu_id" logcat -d -v threadtime > "$log" < /dev/null; then
+  echo "--- resolver and wifi lines (last 100; all of logcat is in $log) ---"
+  grep -E 'resolv |NetworkMonitor|WifiPickerTracker|WifiClientMode|DhcpClient|IpClient' "$log" | tail -n 100
+else
+  echo "(logcat -d failed)"
+fi
 exit 1
