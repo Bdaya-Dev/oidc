@@ -1,22 +1,25 @@
 # Heavily inspired by https://github.com/cfug/dio/blob/main/.github/workflows/tests.yml
 name: Test and Code Coverage
 
+# No `paths-ignore` here: a workflow skipped by a path filter never reports
+# its checks, so a required check would stay "Expected" on a docs-only PR and
+# block it. The `changes` job does the filtering instead, and `ci-gate`
+# reports one result for the whole run (see both jobs below).
 on:
   push:
     branches:
       - main
     tags:
       - "v*.*.*"
-    paths-ignore:
-      - "**.md"
   pull_request:
     # `labeled` so that adding ci:self-hosted-mac (see darwin-coordinator)
     # starts a run on the Mac without a new push.
     types: [opened, synchronize, reopened, labeled]
     branches:
       - main
-    paths-ignore:
-      - "**.md"
+  # The merge queue's checks: a queue that requires ci-gate waits for this
+  # event's run, not the PR's.
+  merge_group:
   workflow_dispatch:
     inputs:
       ios_heavy_diagnostics:
@@ -51,6 +54,13 @@ env:
   # workflow `env:` is documented to support.
   WEB_EXCLUDE_TAGS: ${{ github.event_name == 'pull_request' && 'slow-web-crypto' || '' }}
 
+# A job-level `defaults.run` REPLACES this block wholesale, shell included: a
+# job that only sets `working-directory` fell back to GitHub's default
+# `bash -e {0}`, which has no pipefail, so `cmd | tee file` exited 0 when `cmd`
+# failed. Every job-level `defaults.run` below therefore repeats a `shell:`
+# (`bash` = `bash --noprofile --norc -eo pipefail {0}`; not the `-l` login form
+# here, which on the macOS runners would reorder PATH). tool/ci/check_workflow_shell.py
+# fails CI if one forgets.
 defaults:
   run:
     shell: bash -leo pipefail {0}
@@ -86,6 +96,148 @@ defaults:
 # introduces must be accounted for there, same as `unit_tests` was before).
 # ---------------------------------------------------------------------------
 jobs:
+  # Decides which test jobs a change can affect. Each output is 'true' or
+  # 'false', and 'true' whenever the answer is unclear:
+  #   code: anything but Markdown changed (tool/ci/code_changed.sh, the rule
+  #         the old workflow-level `paths-ignore: ["**.md"]` applied). Every
+  #         test job runs only when it is 'true'.
+  #   e2e:  something beyond docs changed: a path other than *.md and docs/,
+  #         or a .dart file whose tokens differ with comments left out
+  #         (tool/ci/e2e_changed.sh). The E2E jobs (android, darwin-
+  #         coordinator, ios, macos, linux, web, windows) also need it.
+  # Analyze, format and the unit tests still run on comment-only changes.
+  # A new output goes in `outputs:` below and in tool/ci/ci_gate_policy.json,
+  # which tells ci-gate which jobs may skip when it is 'false'; ci-gate
+  # checks that the two lists match.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      code: ${{ steps.decide.outputs.code }}
+      e2e: ${{ steps.decide.outputs.e2e }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          # Full history for the merge base. No blobs up front: the name-only
+          # diffs compare trees, and the few .dart blobs the token comparison
+          # reads are fetched on demand.
+          fetch-depth: 0
+          filter: blob:none
+      # A pull request compares its merge base with its head (what the PR
+      # changes), a merge group its base with its head (what the group adds
+      # to main), a branch push before with after. Anything else leaves the
+      # range empty, which both scripts answer with 'true'. That covers tags,
+      # workflow_dispatch, and pull_request activity other than opened,
+      # synchronize and reopened (a `labeled` event, for example): those
+      # always run everything, so a label never produces a fresh green
+      # ci-gate from a narrower answer.
+      - name: Pick the commits to compare
+        id: range
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          REF_TYPE: ${{ github.ref_type }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          base=""
+          head=""
+          case "$EVENT/$ACTION" in
+            pull_request/opened | pull_request/synchronize | pull_request/reopened)
+              if base=$(git merge-base "$PR_BASE" "$PR_HEAD"); then
+                head=$PR_HEAD
+              else
+                echo "::warning::no merge base for $PR_BASE and $PR_HEAD"
+                base=""
+              fi
+              ;;
+            merge_group/*)
+              base=$MG_BASE
+              head=$MG_HEAD
+              ;;
+            push/*)
+              if [ "$REF_TYPE" = branch ]; then
+                base=$PUSH_BEFORE
+                head=$PUSH_AFTER
+              fi
+              ;;
+          esac
+          echo "Comparing '$base'..'$head' for $EVENT/$ACTION"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+      - name: Classify changed paths
+        id: paths
+        env:
+          BASE: ${{ steps.range.outputs.base }}
+          HEAD: ${{ steps.range.outputs.head }}
+        run: |
+          code=$(tool/ci/code_changed.sh "$BASE" "$HEAD")
+          e2e=$(tool/ci/e2e_changed.sh paths "$BASE" "$HEAD")
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
+      # Only when every non-docs change is an edit to an existing .dart file.
+      # If Dart can't be set up, the next step answers 'true'.
+      - name: Set up Dart for the token comparison
+        if: steps.paths.outputs.e2e == 'dart'
+        continue-on-error: true
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.14.3
+      - name: Compare .dart files without comments
+        id: tokens
+        if: steps.paths.outputs.e2e == 'dart'
+        env:
+          BASE: ${{ steps.range.outputs.base }}
+          HEAD: ${{ steps.range.outputs.head }}
+        run: |
+          if ! command -v dart >/dev/null; then
+            echo "::warning::Dart is not set up; running the E2E jobs"
+            e2e=true
+          elif ! (cd tool/ci/dart_tokens && dart pub get --enforce-lockfile); then
+            echo "::warning::dart pub get failed; running the E2E jobs"
+            e2e=true
+          else
+            e2e=$(tool/ci/e2e_changed.sh tokens "$BASE" "$HEAD")
+          fi
+          echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
+      # A job whose output is anything but 'true' skips, so refuse any answer
+      # that is not exactly 'true' or 'false', and an e2e answer that would
+      # run the E2E jobs without the code jobs they build on.
+      - name: Decide
+        id: decide
+        env:
+          CODE: ${{ steps.paths.outputs.code }}
+          E2E_PATHS: ${{ steps.paths.outputs.e2e }}
+          E2E_TOKENS: ${{ steps.tokens.outputs.e2e }}
+        run: |
+          code=$CODE
+          e2e=$E2E_PATHS
+          if [ "$e2e" = dart ]; then
+            e2e=$E2E_TOKENS
+          fi
+          for answer in "code=$code" "e2e=$e2e"; do
+            case "$answer" in
+              *=true | *=false) ;;
+              *) echo "::error::changes answered '$answer'"; exit 1 ;;
+            esac
+          done
+          if [ "$code" = false ] && [ "$e2e" = true ]; then
+            echo "::error::e2e=true with code=false"
+            exit 1
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
+          {
+            echo "Test jobs run: $code"
+            echo
+            echo "E2E jobs run: $e2e"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # VM tests (both channels), split into three serial legs per SDK (see the
   # matrix below), plus format + analyze (stable, on the cli-jose leg) and VM
   # coverage formatting (stable only).
@@ -94,10 +246,14 @@ jobs:
   # step has its own bound, and tool/ci/run_vm_tests.sh bounds every package.
   # History: run 37486189186's unit_core (beta) hung 85+ minutes after a
   # "Connection reset by peer" on a package's VM-service websocket, and run
-  # 50746971837 hit its 10-minute bound the same way, because melos's exec
-  # wrapper never returned after every package had finished. Running the
-  # packages through a plain per-package-timeout loop removes that wrapper.
+  # 50746971837 hit its 10-minute bound the same way. The `dart test` process
+  # itself never exited: the suite that failed to load left its isolate
+  # running. tool/ci/run_vm_tests.sh now runs `dart --no-dds test`, which
+  # removes the cause of the dropped websocket (see the comment there), and
+  # bounds each package with its own timeout.
   unit_core:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     name: unit_core (${{ matrix.sdk }}, ${{ matrix.group }})
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -132,6 +288,15 @@ jobs:
           flutter-version: ""
       - run: |
           echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
+      # A job-level defaults.run replaces the workflow default, shell included;
+      # a job that dropped pipefail turned `build | tee log` into a step that
+      # passes when the build fails. See tool/ci/check_workflow_shell.py.
+      - name: "[Verify step] Workflow shells keep pipefail"
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet 'pyyaml==6.0.2'
+          python3 tool/ci/check_workflow_shell.py --self-test
+          python3 tool/ci/check_workflow_shell.py
       - name: "[Verify step] ✨ Format"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: melos run format
@@ -152,19 +317,33 @@ jobs:
             echo "::error::unit_core groups are out of date: add the new/removed package to the matrix and ALL_VM_GROUPS"
             exit 1
           fi
-      - name: "[Verify step] Artifact scrubber self-test"
+      # The Gradle init script's tests run on the version the app builds with.
+      - name: Read the app's Gradle version
+        id: gradle-version
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py
+        run: |
+          set -eo pipefail
+          version="$(sed -n 's/^distributionUrl=.*gradle-\([0-9.]*\)-.*/\1/p' packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties)"
+          [ -n "$version" ]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Set up the app's Gradle
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ steps.gradle-version.outputs.version }}
+          cache-disabled: true
+      - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
       - name: "[Verify step] Artifact scrubber mutation check"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: python3 tool/ci/mutation_check_scrub.py
-      # A plain loop with a per-package `timeout`, not `melos exec`: a dropped
-      # VM-service websocket used to leave melos's exec wrapper hanging until
-      # the step bound after every package had finished, hiding the other
-      # results. The script records every package's exit code and fails at the
+      # A plain loop with a per-package `timeout`, not `melos exec`: a package
+      # whose `dart test` never exits used to hold the whole step until its
+      # bound, hiding the other results. The script records every package's exit code and fails at the
       # end naming the packages that failed. It also prints per-package wall
       # time and the peak memory over the run.
       - name: "[Verify step] Test Dart packages [VM]"
@@ -217,6 +396,8 @@ jobs:
   # checkout or melos bootstrap) with no bound of its own. Measured actual
   # durations are far smaller (~2-4m PR-scope, ~4-7m push-scope).
   unit_chrome:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 160
     strategy:
@@ -283,6 +464,8 @@ jobs:
   # backstop above this job's own step-level bounds (18m PR-scope, 150m
   # push-scope), not the primary gate.
   unit_firefox:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 160
     strategy:
@@ -340,7 +523,8 @@ jobs:
   # of silently losing coverage.
   unit_jose_chrome:
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -349,6 +533,7 @@ jobs:
         shard: [1, 2, 3, 4]
     defaults:
       run:
+        shell: bash
         working-directory: packages/jose_plus
     steps:
       - name: Checkout Code
@@ -407,7 +592,8 @@ jobs:
   # advisory; this full per-file sweep is blocking, same as the original job).
   unit_jose_firefox:
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -416,6 +602,7 @@ jobs:
         shard: [1, 2, 3, 4]
     defaults:
       run:
+        shell: bash
         working-directory: packages/jose_plus
     env:
       MOZ_HEADLESS: "1"
@@ -478,7 +665,8 @@ jobs:
   # unchanged from the original job.
   unit_webcore_coverage:
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' && github.event_name != 'pull_request' }}
     timeout-minutes: 20
     steps:
       - name: Checkout Code
@@ -522,6 +710,8 @@ jobs:
   # timeout-minutes (job level): backstop above the 10m step-level bound
   # already on the test step below (setup overhead ~2-3m).
   unit_oidc_web_chrome:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -575,6 +765,8 @@ jobs:
   # process like its dart2js jobs do, and honors WEB_EXCLUDE_TAGS on PRs.
   # timeout-minutes: backstop above the step-level bounds below.
   unit_wasm:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -670,6 +862,8 @@ jobs:
   # the example app is the one step here that hasn't been individually
   # measured in isolation.
   unit_flutter:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -884,7 +1078,13 @@ jobs:
 
   # integration tests
   android:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     runs-on: ubuntu-latest
+    env:
+      # The Android Emulator revision this job installs and caches (see "Restore
+      # the Android Emulator"). 37.3.10 is the revision in the logs of #529's runs.
+      EMULATOR_REVISION: "37.3.10"
     # Bound for a stuck emulator: without one, a hung leg ran for GitHub's
     # 6-hour default (both basic legs on #543 sat about 5 hours before they
     # were cancelled, and main's API 35 leg did the same). Green legs take 9 to
@@ -948,6 +1148,7 @@ jobs:
             disk: 6G
     defaults:
       run:
+        shell: bash
         working-directory: packages/oidc/example
     steps:
       - name: Checkout Code
@@ -971,11 +1172,14 @@ jobs:
 
       - name: Configure Android AVD home
         run: |
-          # GitHub hosted runners have more free space under /mnt than $HOME.
-          # This prevents "Not enough space to create userdata partition" errors.
+          # android-emulator-runner exports ANDROID_AVD_HOME=$HOME/.android/avd
+          # when it first runs, so the AVD lives there whatever is set here.
+          # The same value from the start keeps the cache paths and the steps
+          # before the action in agreement.
           echo "ANDROID_SDK_HOME=/mnt/.android" >> $GITHUB_ENV
-          echo "ANDROID_AVD_HOME=/mnt/.android/avd" >> $GITHUB_ENV
-          sudo mkdir -p /mnt/.android/avd
+          echo "ANDROID_AVD_HOME=$HOME/.android/avd" >> $GITHUB_ENV
+          mkdir -p "$HOME/.android/avd"
+          sudo mkdir -p /mnt/.android
           sudo chown -R "$USER":"$USER" /mnt/.android
 
       # gradle/actions/setup-gradle's own `cache-read-only` default is
@@ -1006,68 +1210,378 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      # Applies to every Gradle build below, the ones `flutter` starts too.
+      - name: Install the CI Gradle init script
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp "$GITHUB_WORKSPACE/tool/ci/gradle/ci-repositories.init.gradle" ~/.gradle/init.d/
       - name: Gradle cache
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: ${{ github.ref_name != github.event.repository.default_branch || matrix.shard != 'basic' }}
+          # modules-2 (downloaded dependencies) is cached below under an exact
+          # key instead. setup-gradle restores it through a manifest entry that
+          # resolves by prefix to the NEWEST main entry, so one empty or partial
+          # entry from main (or an evicted 1 GB bundle: the repository cache
+          # sits above its 10 GB cap) sends every later job to Maven Central,
+          # which answers 429 (runs 51002660574, #538 job 157503742278).
+          gradle-home-cache-excludes: caches/modules-2
       - name: Run flutter precache
         run: flutter precache -v
-      # Robolectric downloads android-all-instrumented-*.jar into
-      # ~/.m2/repository at test time, and Maven Central answers 429 when the
-      # shared runner IPs hit it too often (run 50671596287). Gradle's own
-      # kotlin-stdlib resolution failed the same way (run 50677926981).
-      # setup-gradle above caches ~/.gradle/caches; these two cover what it
-      # does not store (the Robolectric jars in ~/.m2; setup-gradle also keeps
-      # its own copy of the wrapper distribution). Restore and save are split
-      # so the save can sit right after the unit-test step, which has to
-      # succeed for the jars to be whole.
-      - name: Restore Gradle wrapper and Maven (Robolectric) caches
+      # Everything a leg downloads from Maven Central or Google Maven lives in
+      # three places, cached together under one exact key (hash of the Gradle
+      # files): ~/.gradle/caches/modules-2 (dependencies and plugins),
+      # ~/.m2/repository (Robolectric's android-all-instrumented jar) and
+      # ~/.gradle/wrapper. Maven Central answers 429 when the shared runner
+      # IPs hit it too often (runs 50671596287, 50677926981, 51002660574), so
+      # a leg that restores an exact-key hit must download (almost) nothing.
+      # The Flutter engine's embedding jars (io.flutter:flutter_embedding_*) are
+      # resolved into modules-2 by the engine revision, which the Gradle files
+      # do not mention: a Flutter bump changes it with no Gradle file changing,
+      # so the key needs it too or a stale entry restores and the new jars
+      # download from the network again.
+      - name: Read the Flutter engine revision
+        id: flutter-engine
+        shell: bash
+        run: |
+          file="$FLUTTER_ROOT/bin/internal/engine.version"
+          rev=""
+          # Read only if the file exists, so a missing file reaches the error
+          # below instead of ending the step through set -e with no message.
+          if [ -r "$file" ]; then
+            rev="$(tr -d '[:space:]' < "$file")"
+          fi
+          if [ -z "$rev" ]; then
+            echo "::error::no Flutter engine revision found in $file"
+            exit 1
+          fi
+          echo "revision=${rev:0:12}" >> "$GITHUB_OUTPUT"
+      # The versions of the Flutter plugins the example resolves (patrol_plus,
+      # url_launcher_android, ...) decide which Android artifacts Gradle
+      # downloads, and a pubspec.lock change moves them without touching any
+      # Gradle file. Hash each plugin's name and path (the pub cache path carries
+      # the version); date_created and the other fields change on every
+      # `flutter pub get`, so they stay out.
+      - name: Hash the resolved Flutter plugin versions
+        id: flutter-plugins
+        shell: bash
+        working-directory: packages/oidc/example
+        run: |
+          file=".flutter-plugins-dependencies"
+          if [ ! -r "$file" ]; then
+            echo "::error::$file not found in packages/oidc/example; flutter pub get did not run"
+            exit 1
+          fi
+          entries="$(jq -r '.plugins.android[] | "\(.name) \(.path)"' "$file" | sort)"
+          if [ -z "$entries" ]; then
+            echo "::error::$file lists no Android plugins; cannot key the cache on their versions"
+            exit 1
+          fi
+          echo "hash=$(printf '%s\n' "$entries" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      # Two SDK packages are not on the runner image (ubuntu-26.04 carries NDK
+      # 27.3, 29.0 and 30.0, CMake 3.31.5 and 4.1.2) and AGP downloads them
+      # itself, during configuration or the native build, and unzips them
+      # without checking the archive:
+      #  - the NDK Flutter pins (`ndkVersion = flutter.ndkVersion`, 28.2.13676358
+      #    on Flutter 3.50). A truncated download failed jobs 157969677336 and
+      #    157836677891 with "Error on ZipFile unknown archive" and "Failed to
+      #    install ndk;28.2.13676358". A newer preinstalled NDK is not a drop-in:
+      #    the version is Flutter's pinned minimum for the plugins' native code.
+      #  - CMake 3.22.1, AGP's built-in default for jni's externalNativeBuild
+      #    (jni 1.3.0 names no version; its `version` line is commented out).
+      #    Neither the plugins nor Flutter state it, so it is pinned here, and the
+      #    tripwire after the first Gradle step fails with a clear message if AGP
+      #    ever installs a package this step did not.
+      # Install exactly these two first, from a cache or with sdkmanager, which
+      # verifies the archive checksum and stops with a clear error. No retry: a
+      # failed download fails the step.
+      - name: Read the NDK version Flutter wants
+        id: ndk
+        shell: bash
+        env:
+          CMAKE_VERSION: "3.22.1"
+        run: |
+          file="$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt"
+          version=""
+          if [ -r "$file" ]; then
+            version="$(sed -n 's/.*val ndkVersion: String = "\([0-9.]*\)".*/\1/p' "$file" | head -1)"
+          fi
+          if [ -z "$version" ]; then
+            echo "::error::could not read the default ndkVersion from $file"
+            exit 1
+          fi
+          # These values become a directory name that the install step removes.
+          for v in "$version" "$CMAKE_VERSION"; do
+            if ! printf '%s' "$v" | grep -Eq '^[0-9]+(\.[0-9]+)+$'; then
+              echo "::error::refusing the version string '$v': not dotted numbers"
+              exit 1
+            fi
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dir=$ANDROID_HOME/ndk/$version" >> "$GITHUB_OUTPUT"
+          echo "cmake_version=$CMAKE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "cmake_dir=$ANDROID_HOME/cmake/$CMAKE_VERSION" >> "$GITHUB_OUTPUT"
+      - name: Restore the NDK and CMake
+        id: ndk-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ steps.ndk.outputs.dir }}
+            ${{ steps.ndk.outputs.cmake_dir }}
+          key: android-sdk-pkgs-${{ runner.os }}-ndk${{ steps.ndk.outputs.version }}-cmake${{ steps.ndk.outputs.cmake_version }}
+      - name: Install the NDK and CMake (cache miss only)
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        shell: bash
+        env:
+          NDK_DIR: ${{ steps.ndk.outputs.dir }}
+          NDK_VERSION: ${{ steps.ndk.outputs.version }}
+          CMAKE_DIR: ${{ steps.ndk.outputs.cmake_dir }}
+          CMAKE_VERSION: ${{ steps.ndk.outputs.cmake_version }}
+        run: |
+          set -eo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then
+            sdkmanager="$(command -v sdkmanager || true)"
+          fi
+          if [ -z "$sdkmanager" ]; then
+            echo "::error::sdkmanager not found under $ANDROID_HOME/cmdline-tools"
+            exit 1
+          fi
+          # Remove whatever is there first: a partial restore or an earlier
+          # failed install must not survive into the check below.
+          for dir in "$NDK_DIR" "$CMAKE_DIR"; do
+            case "$dir" in
+              "$ANDROID_HOME"/ndk/?*|"$ANDROID_HOME"/cmake/?*) rm -rf -- "$dir" ;;
+              *) echo "::error::refusing to remove unexpected path $dir"; exit 1 ;;
+            esac
+          done
+          "$sdkmanager" --install "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION"
+      - name: Check the NDK and CMake
+        shell: bash
+        env:
+          NDK_DIR: ${{ steps.ndk.outputs.dir }}
+          NDK_VERSION: ${{ steps.ndk.outputs.version }}
+          CMAKE_DIR: ${{ steps.ndk.outputs.cmake_dir }}
+          CMAKE_VERSION: ${{ steps.ndk.outputs.cmake_version }}
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          grep -q "Pkg.Revision *= *$NDK_VERSION" "$NDK_DIR/source.properties" 2>/dev/null \
+            || fail "$NDK_DIR is not NDK $NDK_VERSION (missing or wrong source.properties)"
+          [ -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] \
+            || fail "NDK $NDK_VERSION is incomplete: toolchains/llvm/prebuilt/linux-x86_64/bin/clang is missing"
+          grep -q "Pkg.Revision *= *$CMAKE_VERSION" "$CMAKE_DIR/source.properties" 2>/dev/null \
+            || fail "$CMAKE_DIR is not CMake $CMAKE_VERSION (missing or wrong source.properties)"
+          [ -x "$CMAKE_DIR/bin/cmake" ] \
+            || fail "CMake $CMAKE_VERSION is incomplete: bin/cmake is missing"
+          echo "NDK $NDK_VERSION: $(du -sm "$NDK_DIR" | cut -f1) MB unpacked; CMake $CMAKE_VERSION: $(du -sm "$CMAKE_DIR" | cut -f1) MB unpacked"
+      # Saved right after the check, on main by the basic leg only (like the
+      # other Android caches), so a later test failure does not lose it. The
+      # repo cache is over its 10 GB limit until #545 frees the 3.47.6 SDK
+      # entries; eviction is least-recently-used. The restore step logs the
+      # entry's compressed size ("Cache Size") on every later run.
+      - name: Save the NDK and CMake
+        if: steps.ndk-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ steps.ndk.outputs.dir }}
+            ${{ steps.ndk.outputs.cmake_dir }}
+          key: android-sdk-pkgs-${{ runner.os }}-ndk${{ steps.ndk.outputs.version }}-cmake${{ steps.ndk.outputs.cmake_version }}
+      # The Android Emulator package. reactivecircus/android-emulator-runner runs
+      # `sdkmanager --install emulator` on every job (the action has no input to
+      # skip it), and sdkmanager downloads a package it finds out of date: a
+      # truncated download failed #559's hybrid job with "Error reading Zip
+      # content from a SeekableByteChannel". sdkmanager does nothing for a
+      # package that is already installed at the newest revision, so install
+      # exactly that revision first, from a cache or with a checked sdkmanager
+      # run, and the action's call becomes a no-op. The revision cannot be
+      # chosen (sdkmanager installs the newest stable one), so it is pinned by
+      # EMULATOR_REVISION: when Google ships a newer one this step warns, skips
+      # the cache and lets the action install it as before, until the pin is
+      # bumped. The emulator script checks the revision again after the action.
+      # `env.ANDROID_HOME` is not available in expressions (the env context holds
+      # only variables the workflow itself sets, not the runner's), so resolve
+      # the directory in a step and pass it on as an output, like the NDK.
+      - name: Resolve the Android Emulator directory
+        id: emulator-dir
+        shell: bash
+        run: |
+          if [ -z "${ANDROID_HOME:-}" ] || [ "${ANDROID_HOME#/}" = "$ANDROID_HOME" ]; then
+            echo "::error::ANDROID_HOME is empty or not an absolute path ('${ANDROID_HOME:-}')"
+            exit 1
+          fi
+          echo "dir=$ANDROID_HOME/emulator" >> "$GITHUB_OUTPUT"
+      - name: Restore the Android Emulator
+        id: emulator-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.emulator-dir.outputs.dir }}
+          key: android-emulator-${{ runner.os }}-${{ env.EMULATOR_REVISION }}
+      - name: Install the Android Emulator (cache miss only)
+        id: emulator-install
+        if: steps.emulator-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -eo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then
+            sdkmanager="$(command -v sdkmanager || true)"
+          fi
+          if [ -z "$sdkmanager" ]; then
+            echo "::error::sdkmanager not found under $ANDROID_HOME/cmdline-tools"
+            exit 1
+          fi
+          case "$ANDROID_HOME" in
+            /?*) rm -rf -- "$ANDROID_HOME/emulator" ;;
+            *) echo "::error::ANDROID_HOME is not set to an absolute path"; exit 1 ;;
+          esac
+          "$sdkmanager" --install emulator --channel=0
+      - name: Check the Android Emulator
+        id: emulator-check
+        shell: bash
+        env:
+          EMULATOR_DIR: ${{ steps.emulator-dir.outputs.dir }}
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          dir="$EMULATOR_DIR"
+          [ -n "$dir" ] || fail "the resolved Android Emulator directory is empty"
+          [ -d "$dir" ] || fail "$dir does not exist after the restore or install"
+          [ -x "$dir/emulator" ] || fail "the Android Emulator is missing or incomplete: $dir/emulator is not executable"
+          # The package's own record of what is installed. The binary is not
+          # run: `emulator -version` starts QEMU, which needs display and audio
+          # libraries this step has no business depending on.
+          rc=0
+          actual="$(python3 "$GITHUB_WORKSPACE/tool/ci/sdk_package_revision.py" "$dir/source.properties" --expect "$EMULATOR_REVISION")" || rc=$?
+          case "$rc" in
+            0)
+              echo "Android Emulator $actual installed (pinned)"
+              echo "pinned=true" >> "$GITHUB_OUTPUT"
+              ;;
+            3)
+              echo "::warning::the newest Android Emulator is $actual, not the pinned $EMULATOR_REVISION; bump EMULATOR_REVISION in tests.yaml. Nothing is cached for it."
+              echo "pinned=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *) fail "could not read the Android Emulator's revision from $dir/source.properties (status $rc)" ;;
+          esac
+      # Saved from main by the basic leg only, right after the check, and only
+      # when the installed revision is the pinned one.
+      - name: Save the Android Emulator
+        if: steps.emulator-cache.outputs.cache-hit != 'true' && steps.emulator-check.outputs.pinned == 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.emulator-dir.outputs.dir }}
+          key: android-emulator-${{ runner.os }}-${{ env.EMULATOR_REVISION }}
+      - name: Restore Android dependency caches
         id: android-deps-cache
         uses: actions/cache/restore@v6
         with:
           path: |
+            ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
             ~/.m2/repository
-          key: android-deps-${{ runner.os }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml') }}
+          key: android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml', 'tool/ci/gradle/*.gradle') }}
           restore-keys: |
-            android-deps-${{ runner.os }}-
+            android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-
+      - name: "[Deps] Count restored artifacts"
+        run: |
+          count=0
+          for dir in "$HOME/.gradle/caches/modules-2/files-2.1" "$HOME/.m2/repository"; do
+            if [ -d "$dir" ]; then
+              count=$((count + $(find "$dir" -type f | wc -l)))
+            fi
+          done
+          echo "DEPS_BEFORE=$count" >> "$GITHUB_ENV"
+          echo "exact cache hit: ${{ steps.android-deps-cache.outputs.cache-hit }}"
       # Native (Kotlin/Robolectric) tests for the oidc_android plugin, covering
       # the redirect-capture path the Dart suite cannot reach: it mocks the
       # Pigeon channel, so OidcPlugin.kt never executes there. JVM-only, so it
       # needs no emulator and fails fast, ahead of one.
+      - name: "[Guard] a failing command in a pipe fails the step"
+        run: |
+          # If this job's shell lost pipefail, the `| tee` steps below would
+          # report success for a failing build. Prove the shell has it.
+          if (false | cat) 2>/dev/null; then
+            echo "::error::this job's shell does not fail a failing pipe (no pipefail); set defaults.run.shell"
+            exit 1
+          fi
+      # Baseline for the tripwire below: every SDK package this job installed
+      # itself is on disk by now, each with its source.properties.
+      - name: "[Guard] Record the installed SDK packages"
+        shell: bash
+        run: |
+          set -eo pipefail
+          find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-before-gradle.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/sdk-packages-before-gradle.txt") SDK packages installed"
       - name: "[Verify step] Native Android unit tests (oidc_android)"
         # gradlew / gradle-wrapper.jar are gitignored repo-wide (only
         # gradle-wrapper.properties is tracked), so a fresh checkout has no
         # wrapper to invoke. --config-only generates the android build files
         # without building any artifact.
         run: |
-          flutter build apk --config-only
+          flutter build apk --config-only 2>&1 | tee "$RUNNER_TEMP/first-gradle.log"
           cd android
-          ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests
-      # Saved only from main and only by the basic shard, like setup-gradle's
-      # own cache above: PR-scoped saves are not shared with other PRs, and
-      # they push main's large Flutter caches out of the repository quota.
-      # PR runs restore main's entry.
-      - name: Save Gradle wrapper and Maven (Robolectric) caches
-        if: steps.android-deps-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            ~/.gradle/wrapper
-            ~/.m2/repository
-          key: ${{ steps.android-deps-cache.outputs.cache-primary-key }}
+          ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests 2>&1 | tee -a "$RUNNER_TEMP/first-gradle.log"
+      # Tripwire, not a test-result gate: when AGP downloads an SDK package
+      # itself, a new <package>/source.properties appears under $ANDROID_HOME.
+      # Everything this job needs is installed above, so a new one means a
+      # package went missing from the image, and it should fail here with the
+      # package path instead of later as a truncated-download flake.
+      - name: "[Guard] AGP installed no SDK package during the first Gradle step"
+        if: always()
+        shell: bash
+        run: |
+          set -eo pipefail
+          before="$RUNNER_TEMP/sdk-packages-before-gradle.txt"
+          if [ ! -f "$before" ]; then
+            echo "::error::no SDK package baseline ($before); the record step did not run"
+            exit 1
+          fi
+          find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-after-gradle.txt"
+          LC_ALL=C comm -13 "$before" "$RUNNER_TEMP/sdk-packages-after-gradle.txt" > "$RUNNER_TEMP/sdk-packages-new-in-gradle.txt"
+          if [ -s "$RUNNER_TEMP/sdk-packages-new-in-gradle.txt" ]; then
+            cat "$RUNNER_TEMP/sdk-packages-new-in-gradle.txt"
+            echo "::error::AGP installed SDK packages on its own (listed above). Install them in the 'Install the NDK and CMake' step."
+            exit 1
+          fi
+      # A new system image needs a new snapshot, so its revision is in the key.
+      - name: Resolve the system image revision
+        id: image
+        env:
+          IMAGE: system-images;android-${{ matrix.api-level }};${{ matrix.target }};${{ matrix.arch }}
+        run: |
+          set -eo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list --channel=0 > "$RUNNER_TEMP/sdk-list.txt"
+          revision="$(python3 "$GITHUB_WORKSPACE/tool/ci/system_image_revision.py" "$IMAGE" < "$RUNNER_TEMP/sdk-list.txt")"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "$IMAGE revision $revision"
+      # If a restored snapshot boots an unhealthy emulator: delete the entry
+      # (`gh cache delete <key>`) or raise v1 below, and the next main push
+      # makes a new one.
       - name: AVD cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         id: avd-cache
         with:
           path: |
-            /mnt/.android/avd/*
-            /mnt/.android/adb*
+            ~/.android/avd/*
+            ~/.android/adb*
           # include arch + target to avoid reusing old 32-bit / browserless images
-          key: avd-${{ matrix.api-level }}-${{ matrix.arch }}-${{ matrix.target }}-r${{ matrix.ram }}-d${{ matrix.disk }}-novulkan
+          key: avd-v1-image${{ steps.image.outputs.revision }}-emulator${{ env.EMULATOR_REVISION }}-${{ matrix.api-level }}-${{ matrix.arch }}-${{ matrix.target }}-r${{ matrix.ram }}-d${{ matrix.disk }}-novulkan
 
+      # Only where the result is saved: the API 33 basic leg on main. Elsewhere
+      # a snapshot would be thrown away, and stopping the emulator to write one
+      # can hang. The tests' emulator step creates the AVD itself when there is
+      # none. API 35 is not cached: its AVD is twice the size and does not fit.
       - name: create AVD and generate snapshot for caching
-        if: steps.avd-cache.outputs.cache-hit != 'true'
+        id: avd-create
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'basic' && matrix.api-level == 33 && steps.avd-cache.outputs.cache-hit != 'true' }}
         # Boot has its own 15-minute timeout (emulator-boot-timeout); this
         # bounds the step around it.
         timeout-minutes: 20
@@ -1084,6 +1598,25 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           script: echo "Generated AVD snapshot for caching."
+      # A snapshot that was not written would be saved as a cache hit that
+      # boots cold on every later run.
+      - name: Check the AVD snapshot
+        if: steps.avd-create.outcome == 'success'
+        run: |
+          snapshot="$HOME/.android/avd/test.avd/snapshots/default_boot"
+          if [ ! -d "$snapshot" ]; then
+            echo "::error::no snapshot at $snapshot"
+            exit 1
+          fi
+          du -sh "$HOME/.android/avd"
+      - name: Save AVD cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.avd-create.outcome == 'success' && steps.emulator-check.outputs.pinned == 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: ${{ steps.avd-cache.outputs.cache-primary-key }}
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
@@ -1097,6 +1630,16 @@ jobs:
           # patrol_cli_plus installs the `patrol_plus` executable into the pub
           # cache bin; make sure it's resolvable inside the emulator-runner shell.
           export PATH="$PATH:$HOME/.pub-cache/bin"
+
+          # The action ran `sdkmanager --install emulator` just before this script. If
+          # it replaced the emulator the workflow pinned, say so: it means a newer
+          # revision was released (the download is then unverified again).
+          emu_props="$ANDROID_HOME/emulator/source.properties"
+          emu_rev="$(sed -n 's/^Pkg.Revision *= *//p' "$emu_props" 2>/dev/null | tr -d '[:space:]\r')"
+          case "$emu_rev" in
+            "$EMULATOR_REVISION"|"$EMULATOR_REVISION".*) echo "Android Emulator $emu_rev (pinned)" ;;
+            *) echo "::warning::Android Emulator is ${emu_rev:-unknown}, not the pinned $EMULATOR_REVISION" ;;
+          esac
 
           echo "ADB devices before:"
           timeout -k 2 10 adb devices -l || true
@@ -1137,36 +1680,11 @@ jobs:
           # line and discards element 0.
           # Ref: chromium.org/developers/how-tos/run-chromium-with-flags
           echo "--- suppressing Chrome first-run ---"
-          timeout -k 2 20 adb -s "$EMU_ID" root >/dev/null 2>&1 || true
-          # `adb root` restarts adbd, so the device goes offline for a moment.
-          # Without a wait, the next adb command runs against an offline device;
-          # the meminfo read below, which `set -e` does not forgive, failed 2 of
-          # 6 stock jobs in run 51081704049 before any test ran. Poll a shell
-          # round trip instead of `adb wait-for-device`: it proves adbd serves
-          # commands again, and it cannot return before adbd has gone down. A
-          # device that never returns stops the run here with a clear error.
-          # The 90 s limit is wall-clock ($SECONDS), not a try count: a hung
-          # `adb shell` is cut off after 10 s per try, so the poll ends by about
-          # 100 s however the tries behave.
-          adbd_back=0
-          deadline=$((SECONDS + 90))
-          while [ "$SECONDS" -lt "$deadline" ]; do
-            # Output goes to a file, not a pipe: a hung adb child that outlives
-            # `timeout` would otherwise keep a pipe open and block the read.
-            : > "$RUNNER_TEMP/boot_completed.txt"
-            if ! timeout -k 2 10 adb -s "$EMU_ID" shell getprop sys.boot_completed > "$RUNNER_TEMP/boot_completed.txt" 2>/dev/null < /dev/null; then
-              : # offline or hung: the file stays empty and the loop tries again
-            fi
-            if [ "$(tr -d '[:space:]' < "$RUNNER_TEMP/boot_completed.txt")" = "1" ]; then
-              adbd_back=1
-              break
-            fi
-            sleep 1
-          done
-          if [ "$adbd_back" -ne 1 ]; then
-            echo "::error::$EMU_ID did not answer adb shell within 90s after adb root"
-            exit 1
-          fi
+          # `adb root` restarts adbd and the device goes offline for a moment.
+          # The script runs `adb root`, then waits until adbd serves commands
+          # again, and exits non-zero with an ::error:: line if it never does
+          # (tested in tool/ci/test_adb_wait_after_root.py).
+          "$GITHUB_WORKSPACE/tool/ci/adb_wait_after_root.sh" "$EMU_ID"
           timeout -k 2 10 adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line' || true
           timeout -k 2 10 adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
           timeout -k 2 10 adb -s "$EMU_ID" shell 'cat /data/local/tmp/chrome-command-line' || true
@@ -1259,8 +1777,19 @@ jobs:
           }
           trap stop_logcat EXIT
           trap 'stop_logcat; exit 143' INT TERM
+          # Baseline for the tripwire after the run: the SDK packages present
+          # before patrol builds the app (the emulator action's installs are
+          # done by now).
+          find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-before-patrol.txt"
+          # --no-uninstall: before and after the tests patrol_cli_plus 5.5.2
+          # would uninstall through adb_plus 5.1.0, which first loops on `adb
+          # shell service list` with no time limit, so one unresponsive binder
+          # service hangs the step until its timeout. Every leg boots its own
+          # emulator, and the orchestrator's clearPackageData resets the app
+          # between tests. Remove with the Patrol release that bounds the call.
           set +e
           patrol_plus test \
+            --no-uninstall \
             --coverage \
             --coverage-ignore="**/*.g.dart" \
             --coverage-workspace \
@@ -1316,8 +1845,7 @@ jobs:
           # for the app's redirect scheme. If it resolves, capture is wired and a
           # remaining failure is browser or flow side; if not, the wiring is.
           # Read the manifest from the APK patrol built, not from the device:
-          # patrol uninstalls the app when it finishes, so an adb probe afterwards
-          # always reports it missing. This reads the bytes that were installed.
+          # this reads the bytes that were installed, and needs no device.
           echo "--- APK manifest: which scheme is OidcRedirectActivity registered for? ---"
           APK="$(find build/app/outputs -name 'app-debug.apk' -print -quit 2>/dev/null || true)"
           echo "apk: ${APK:-<none found>}"
@@ -1330,6 +1858,16 @@ jobs:
             fi
           fi
           echo "--- end post-run diagnostics ---"
+          # Same tripwire as after the first Gradle step, for the build patrol runs (the native CMake build of jni
+          # happens there): a package AGP installs itself is a failure. Placed after
+          # the failure diagnostics so a failed run still prints them first.
+          find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-after-patrol.txt"
+          LC_ALL=C comm -13 "$RUNNER_TEMP/sdk-packages-before-patrol.txt" "$RUNNER_TEMP/sdk-packages-after-patrol.txt" > "$RUNNER_TEMP/sdk-packages-new-in-patrol.txt"
+          if [ -s "$RUNNER_TEMP/sdk-packages-new-in-patrol.txt" ]; then
+            cat "$RUNNER_TEMP/sdk-packages-new-in-patrol.txt"
+            echo "::error::AGP installed SDK packages on its own during the patrol build (listed above); install them in the workflow's NDK and CMake step."
+            exit 1
+          fi
 
           # patrol_cli_plus exits 0 on a run that executed nothing, because its
           # android backend only inspects gradle's exit code. Until a release
@@ -1382,6 +1920,74 @@ jobs:
           emulator-boot-timeout: 900
           target: ${{ matrix.target }}
           script: ./android_emulator_ci.sh
+      # The script stops the logcat stream with a trap, but bash defers a trap
+      # while patrol runs in the foreground, so a step timeout or cancel that
+      # only signals the script leaves the stream running and still writing
+      # logcat-android.txt. Stop it right after the emulator step, before the
+      # dependency cache is saved and before the scrub step reads that file.
+      - name: Stop the Android logcat stream
+        if: always()
+        # The job's default working-directory is packages/oidc/example.
+        run: '"$GITHUB_WORKSPACE/tool/ci/stop_logcat_stream.sh"'
+      - name: "[Deps] Count downloaded artifacts"
+        if: always()
+        run: |
+          # A missing directory (the job failed before the first download) counts
+          # as zero instead of failing this always() step.
+          after=0
+          for dir in "$HOME/.gradle/caches/modules-2/files-2.1" "$HOME/.m2/repository"; do
+            if [ -d "$dir" ]; then
+              after=$((after + $(find "$dir" -type f | wc -l)))
+            fi
+          done
+          echo "dependency files before the build: ${DEPS_BEFORE:-?}, after: $after, newly downloaded: $((after - ${DEPS_BEFORE:-0}))"
+      # Save at the END of the job: the androidTest and test-services
+      # dependencies are only resolved by connectedDebugAndroidTest, so an
+      # earlier save (run 51043682795: 1662 restored, 185 more downloaded) is
+      # incomplete. Gradle prints "Starting N tests on <device>" only after it
+      # has resolved everything, which marks a complete set even when a test
+      # then fails. The evidence is structured: connectedDebugAndroidTest's
+      # JUnit XML holding at least one test case, which it only writes once
+      # tests ran. Saved only from main and only by the basic shard: PR-scoped
+      # saves are not shared with other PRs and push main's large Flutter caches
+      # out of the repository quota. PR runs restore main's entry.
+      - name: "[Deps] Is the dependency set complete?"
+        id: deps-complete
+        if: always() && steps.android-deps-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -eo pipefail
+          cases="$(python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          total = 0
+          for path in glob.glob(
+              'build/app/outputs/androidTest-results/connected/**/*.xml',
+              recursive=True,
+          ):
+              try:
+                  root = ET.parse(path).getroot()
+              except ET.ParseError:
+                  continue
+              total += sum(1 for _ in root.iter('testcase'))
+          print(total)
+          PY
+          )"
+          echo "JUnit test cases from connectedDebugAndroidTest: $cases"
+          if [ "$cases" -gt 0 ]; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "the run never reached test execution; not saving a partial dependency set"
+          fi
+      - name: Save Android dependency caches
+        if: always() && steps.deps-complete.outputs.complete == 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: ${{ steps.android-deps-cache.outputs.cache-primary-key }}
       # Diagnostics only, same reasoning as the iOS job: moved off the normal
       # path and gated on failure so it no longer costs anything when the run
       # is healthy.
@@ -1436,6 +2042,8 @@ jobs:
           if-no-files-found: error
 
   darwin-coordinator:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     # #503: unit tests for the pure-Foundation iOS flow coordinator (settle gate,
     # queue, flow timeout, multi-manager semantics). Short and unsharded. The plugin
     # package itself cannot be `swift test`ed (its FlutterFramework dependency is
@@ -1476,6 +2084,8 @@ jobs:
           swift test --package-path packages/oidc_darwin/darwin/coordinator_tests
 
   ios:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     # Gating iOS environment: macos-26 image, Xcode 26.6 (selected explicitly
     # in the step below), iOS 26 simulator. Previously pinned to macos-15
     # (Xcode 16.4) because XCUITest's app relaunch between patrolTests failed
@@ -1517,23 +2127,19 @@ jobs:
     #
     # `needs: [... ios ...]` on upload-coverage already waits for every
     # matrix leg and skips if any fails/cancels -- no separate aggregator job
-    # is needed for that. No branch-protection required status check
-    # currently names "ios" on this repo (checked via `gh api
-    # repos/Bdaya-Dev/oidc/branches/main/protection` -> 404 "Required status
-    # checks not enabled"), so the per-shard context names ("ios (heavy)" /
-    # "ios (light)" instead of a single "ios") are not a breaking change
-    # today; revisit if required checks are ever turned on for this branch.
+    # is needed for that. Branch protection requires `ci-gate` (the last job
+    # in this file), never a job's own check, so the per-shard context names
+    # ("ios (heavy)" / "ios (light)") can change without touching it.
     #
-    # The simulator boot is kicked off in the background (`simctl boot &`,
-    # detached with `disown`) right AFTER "Set up Environment", so it overlaps
-    # only "Run flutter precache" and the Patrol CLI activation. It used to
-    # start before setup, and booting alongside the Flutter install made that
-    # install 3-4x slower (see the note on the boot step). `simctl
-    # bootstatus -b` right before the tests step is the
-    # actual gate: it boots the device if the background kick-off hasn't
-    # finished yet, and either way blocks until CoreSimulatorService reports
-    # the device as *actually* registered -- see the note on that step for
-    # why a bare `boot` is not enough on its own.
+    # The simulator boot is kicked off in the background (`simctl boot &&
+    # simctl bootstatus`, detached with `disown`) right AFTER "Set up
+    # Environment", so it overlaps only "Run flutter precache" and the Patrol
+    # CLI activation. It used to start before setup, and booting alongside the
+    # Flutter install made that install 3-4x slower (see the note on the boot
+    # step). That background command is the only one that ever asks for a
+    # boot; "Wait for Simulator to be Ready" right before the tests step waits
+    # for it to finish and checks its exit code -- see the note on that step
+    # for why a second boot request there is a race.
     #
     # #469: on this runner (macos-26: GitHub's standard arm64 runner, 3 vCPU /
     # 7 GB RAM) the simulator's browser intermittently takes 30-150s to start,
@@ -1570,6 +2176,7 @@ jobs:
         shard: [heavy, light]
     defaults:
       run:
+        shell: bash
         working-directory: packages/oidc/example
     steps:
       - name: Checkout Code
@@ -1608,8 +2215,12 @@ jobs:
         # `nohup ... & disown`
         # detaches the boot from this step's shell so it keeps running after
         # the step exits -- the job's later "Wait for Simulator" step is the
-        # actual synchronization point (see that step for why it uses
-        # `bootstatus -b`, not a `simctl list | grep Booted` poll).
+        # actual synchronization point. The background command asks for the
+        # boot (`simctl boot`) and then blocks until CoreSimulatorService
+        # reports the boot finished (`simctl bootstatus` without -b, see the
+        # wait step), and it writes its exit code to simctl-boot.rc for the
+        # wait step to check. The rc file is written to a temporary name and
+        # renamed, so the wait step never reads it half-written.
         #
         # On the self-hosted Mac the job never touches the owner's own
         # simulators: it creates a throwaway iPhone on the newest installed
@@ -1634,7 +2245,9 @@ jobs:
           : "${UDID:?No available iPhone simulator found}"
           : "${OS_VER:?Could not parse simulator OS version}"
           echo "Booting UDID=$UDID on iOS $OS_VER (runtime $RUNTIME_KEY) in the background"
-          nohup xcrun simctl boot "$UDID" > "$RUNNER_TEMP/simctl-boot.log" 2>&1 &
+          rm -f "$RUNNER_TEMP/simctl-boot.rc" "$RUNNER_TEMP/simctl-boot.rc.tmp"
+          nohup sh -c 'xcrun simctl boot "$1" && xcrun simctl bootstatus "$1"; echo "$?" > "$2.tmp" && mv "$2.tmp" "$2"' \
+            sh "$UDID" "$RUNNER_TEMP/simctl-boot.rc" > "$RUNNER_TEMP/simctl-boot.log" 2>&1 &
           disown
           echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
           echo "SIMULATOR_OS=$OS_VER" >> "$GITHUB_ENV"
@@ -1645,8 +2258,9 @@ jobs:
         # fixing the exit-70 device-resolution race on the slow macos-26 simulator.
         run: dart pub global activate patrol_cli_plus 5.5.2
       - name: Wait for Simulator to be Ready
-        # `xcrun simctl boot` (kicked off above, in the background) only
-        # *initiates* the boot and returns almost immediately; `simctl list
+        timeout-minutes: 15
+        # A bare `xcrun simctl boot` only *initiates* the boot and returns
+        # almost immediately; `simctl list
         # devices` can report "Booted" before CoreSimulatorService has
         # actually finished registering the device with Xcode's destination
         # resolver. patrol_cli_plus's `test-without-building` invocation
@@ -1659,15 +2273,44 @@ jobs:
         # reported "Unable to find a device matching the provided destination
         # specifier" for the exact same booted UDID (exit 70, before any test
         # ran) -- a CoreSimulatorService registration race, not a
-        # destination-string mismatch. `simctl bootstatus <udid> -b` is
-        # Apple's CI-safe boot primitive: it boots the device if it isn't
-        # already booting/booted, and blocks until CoreSimulatorService
-        # reports it has *actually* finished booting, closing this race at
-        # the source. Calling it here (after the background kick-off above)
-        # is idempotent: if the device is already booted it returns
-        # immediately, and if it's still booting it waits the remainder.
+        # destination-string mismatch. `simctl bootstatus <udid>` blocks
+        # until CoreSimulatorService reports the device has *actually*
+        # finished booting, which closes that race at the source.
+        #
+        # The boot request itself must happen exactly once. This step used to
+        # run `bootstatus -b`, which boots the device if it isn't booting yet,
+        # after `simctl boot &` had already asked. That is NOT idempotent: if
+        # bootstatus looks while the device still reads "Shutdown", it asks
+        # for a boot of its own, and whichever request loses fails with
+        # SimError 405 "Unable to boot device in current state: Booted". In
+        # run 51021543633 (job 157524996698) the background boot was
+        # requested about 0.7s before this step started, the device still
+        # read "Shutdown" about 1.2s after that request, and the background
+        # boot won. Now "Start Simulator" runs `simctl boot && simctl
+        # bootstatus` as one background command, and this step only waits
+        # for its exit code, fails with its log if that is not 0, and then
+        # runs bootstatus WITHOUT -b, which never boots: on a booted device it
+        # returns at once.
         run: |
-          xcrun simctl bootstatus "${SIMULATOR_UDID:?Simulator UDID was not exported}" -b
+          : "${SIMULATOR_UDID:?Simulator UDID was not exported}"
+          rc_file="$RUNNER_TEMP/simctl-boot.rc"
+          log_file="$RUNNER_TEMP/simctl-boot.log"
+          deadline=$((SECONDS + 600))
+          while [ ! -f "$rc_file" ]; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::the background 'simctl boot && simctl bootstatus' wrote no exit code within 600s"
+              if [ -f "$log_file" ]; then cat "$log_file"; else echo "::warning::no boot log at $log_file"; fi
+              exit 1
+            fi
+            sleep 1
+          done
+          rc="$(cat "$rc_file")"
+          if [ -f "$log_file" ]; then cat "$log_file"; else echo "::warning::no boot log at $log_file"; fi
+          if [ "$rc" != "0" ]; then
+            echo "::error::the background 'simctl boot && simctl bootstatus' exited with $rc (log above)"
+            exit 1
+          fi
+          xcrun simctl bootstatus "$SIMULATOR_UDID"
           echo "Simulator is ready."
       - name: Start iOS diagnostics
         # patrol forwards none of the app's Dart print/logging output on iOS,
@@ -1756,10 +2399,21 @@ jobs:
           # sharded and run in every leg (they're fast and run no network
           # conformance flow).
           # tool/run_tallied.sh tees the output to patrol-ios.log and fails the
-          # step unless patrol printed a complete, reconciling summary with at
-          # least 4 tests (app_test + 3 offline), even if patrol exits 0 after
-          # being killed.
-          bash tool/run_tallied.sh patrol 4 patrol-ios.log -- \
+          # step unless the .xcresult bundle xcodebuild wrote under build/
+          # during this step holds exactly the leg's expected number of tests
+          # and each passed or is an allowlisted skip, even if patrol exits 0
+          # after being killed. Counts and allowlists per leg are in
+          # tool/ios_expected_tests.json; without OIDC_CONFORMANCE_TOKEN
+          # (Dependabot) app_test registers its smoke test instead of the plans,
+          # which is the no-token leg. It reads the bundle, not patrol's printed
+          # summary: patrol counts that from a log stream that drops lines
+          # under load (run 51688884935: 16 tests passed, patrol printed
+          # Total 14 / Successful 13). The verdict is in
+          # patrol-ios.log.xcresult-tally.json.
+          EXPECTED_LEG="${{ matrix.shard }}"
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG=no-token; fi
+          bash tool/run_tallied.sh xcresult "$EXPECTED_LEG" patrol-ios.log \
+            --xcresult-dir build --expectations tool/ios_expected_tests.json -- \
             patrol_plus test \
               --coverage \
               --coverage-ignore="**/*.g.dart" \
@@ -1797,6 +2451,11 @@ jobs:
           D="$RUNNER_TEMP/simlog"
           if [ "${{ job.status }}" != "success" ]; then
             xcrun simctl io "$SIMULATOR_UDID" screenshot "$D/final.png" || true
+          fi
+          # The test step's verdict, written by tool/xcresult_tally.dart. It
+          # is missing when the step failed before the tally ran.
+          if [ -f patrol-ios.log.xcresult-tally.json ]; then
+            cp patrol-ios.log.xcresult-tally.json "$D/xcresult-tally.json"
           fi
           # `|| true` throughout: this shell runs with -e and pipefail, and
           # video.pid only exists with heavy diagnostics on.
@@ -1852,6 +2511,7 @@ jobs:
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
+            ${{ runner.temp }}/simlog/xcresult-tally.json
       - name: Upload iOS diagnostics
         if: always() && steps.scrub_3.outcome == 'success'
         uses: actions/upload-artifact@v7
@@ -1862,6 +2522,7 @@ jobs:
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
+            ${{ runner.temp }}/simlog/xcresult-tally.json
           if-no-files-found: warn
       # Diagnostics only: this used to run unconditionally on every job, ahead
       # of the tests, costing ~148s (run 37346215172) for information that is
@@ -1887,6 +2548,8 @@ jobs:
           if-no-files-found: error
 
   web:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -2200,7 +2863,11 @@ jobs:
     with:
       runs_on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-latest"' }}
     secrets: inherit
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
   linux:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     runs-on: ubuntu-latest
     # Sharded 4 ways like android (see that job's comment on why 4, not the
     # 2 ios uses): setup here is cheap (apt packages + flutter precache, no
@@ -2216,6 +2883,7 @@ jobs:
     #   options: --user root
     defaults:
       run:
+        shell: bash
         working-directory: packages/oidc/example
     steps:
       - name: Checkout Code
@@ -2295,6 +2963,8 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
   windows:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
     runs-on: windows-latest
     # Sharded like linux (see that job's comment): cheap setup, so splitting
     # the 13 conformance plans into parallel matrix legs is close to a pure
@@ -2305,6 +2975,7 @@ jobs:
         shard: [basic, implicit, hybrid, rest]
     defaults:
       run:
+        shell: bash
         working-directory: packages/oidc/example
     steps:
       - name: Checkout Code
@@ -2519,3 +3190,69 @@ jobs:
         with:
           files: coverage/lcov.info          
           fail_ci_if_error: false
+
+  # The one check from this workflow that branch protection and the merge
+  # queue require. It needs every other job and runs `if: always()`, so a
+  # failed dependency cannot skip it: GitHub reports a skipped job as
+  # passing, so a skipped gate would let a red run merge. It passes when
+  # `changes` succeeded with exact 'true'/'false' answers and every other job
+  # succeeded, or skipped where tool/ci/ci_gate_policy.json allows: its
+  # `changes` output was 'false', or it is an allowed skip for this event
+  # (the alls-green `allowed-skips` model). Any other skip, a failure or a
+  # cancellation fails it. Sources: GitHub's "Handling skipped but required
+  # checks" (docs.github.com, troubleshooting required status checks) and
+  # re-actors/alls-green. A job added to this file must be added to `needs`
+  # below; the "needs every job" step fails until it is.
+  ci-gate:
+    if: always()
+    needs:
+      [
+        changes,
+        unit_core,
+        unit_chrome,
+        unit_firefox,
+        unit_jose_chrome,
+        unit_jose_firefox,
+        unit_webcore_coverage,
+        unit_oidc_web_chrome,
+        unit_wasm,
+        unit_flutter,
+        unit_tests_coverage,
+        android,
+        darwin-coordinator,
+        ios,
+        web,
+        macos,
+        linux,
+        windows,
+        upload-coverage,
+      ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            tool/ci
+            .github/workflows
+      - name: Set up Dart
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.14.3
+      - name: Test the token comparison tool
+        working-directory: tool/ci/dart_tokens
+        run: |
+          dart pub get --enforce-lockfile
+          dart format --output=none --set-exit-if-changed .
+          dart analyze --fatal-infos
+          dart test
+      - name: Test the gate and the change filters
+        run: python3 -m unittest tool/ci/test_ci_gate.py
+      - name: Check that ci-gate needs every job and the policy matches
+        run: yq -o=json '.jobs' .github/workflows/tests.yaml | tool/ci/ci_gate.sh coverage tool/ci/ci_gate_policy.json ci-gate
+      - name: Every needed job succeeded or skipped where the policy allows
+        env:
+          EVENT: ${{ github.event_name }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: tool/ci/ci_gate.sh results tool/ci/ci_gate_policy.json "$EVENT" <<< "$NEEDS"
