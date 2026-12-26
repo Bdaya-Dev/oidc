@@ -334,7 +334,7 @@ jobs:
           cache-disabled: true
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_android_patrol_watchdog.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -1787,7 +1787,12 @@ jobs:
           # service hangs the step until its timeout. Every leg boots its own
           # emulator, and the orchestrator's clearPackageData resets the app
           # between tests. Remove with the Patrol release that bounds the call.
+          # A run still going after 15 minutes (green ones end far sooner) is
+          # recorded and killed while the step still has time to upload it
+          # (tool/ci/android_patrol_watchdog.sh, tested in
+          # tool/ci/test_android_patrol_watchdog.py). Status 124.
           set +e
+          "$GITHUB_WORKSPACE/tool/ci/android_patrol_watchdog.sh" "$EMU_ID" patrol-hang-diagnostics -- \
           patrol_plus test \
             --no-uninstall \
             --coverage \
@@ -1899,7 +1904,7 @@ jobs:
           EOF
           chmod +x android_emulator_ci.sh
       - name: Run Android Emulator and Integration Tests
-        # 4 to 9 minutes when green (boot included); 25 is 2.8x the slowest.
+        # 5 to 11 minutes when green (boot included); 25 is over twice the slowest.
         # A step timeout also lets the `if: always()` diagnostics steps run, so
         # the artifact still carries the patrol log and logcat of a hung leg.
         timeout-minutes: 25
@@ -2014,6 +2019,7 @@ jobs:
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
             packages/oidc/example/logcat-android-dump.txt
+            packages/oidc/example/patrol-hang-diagnostics
             packages/oidc/example/build/app/reports/androidTests/**/*.html
       - name: Upload Android diagnostics
         if: always() && steps.scrub_1.outcome == 'success'
@@ -2024,6 +2030,7 @@ jobs:
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
             packages/oidc/example/logcat-android-dump.txt
+            packages/oidc/example/patrol-hang-diagnostics
             packages/oidc/example/build/app/reports/androidTests/**/*.html
           if-no-files-found: warn
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
