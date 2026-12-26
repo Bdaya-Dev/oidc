@@ -196,4 +196,136 @@ void main() {
     }
     expect(desktopSharedPortRedirectUri().port, isNot(0));
   });
+
+  group('cancel before the sheet (#518)', () {
+    Map<String, Object?> w(
+      String flow,
+      int at,
+      String code, [
+      Map<String, Object?> more = const {},
+    ]) => {
+      'type': 'warning',
+      'flowId': flow,
+      'timestampMs': at,
+      'code': code,
+      ...more,
+    };
+    Map<String, Object?> ev(String flow, int at, String type) => {
+      'type': type,
+      'flowId': flow,
+      'timestampMs': at,
+    };
+
+    // The shipped path, timed like the simulator run: A's sheet shows about
+    // 100 ms after the cancel request, cancel() dismisses it, A settles and
+    // B opens about 1.3 s after the request.
+    final shipped = [
+      ev('7', 0, 'opening'),
+      ev('7', 5, 'opened'),
+      w('7', 60, 'cancelDeferred'),
+      ev('8', 70, 'opening'),
+      w('8', 70, 'waitingForDismissal'),
+      w('7', 164, 'sheetSeen', {'class': 'SFAuthenticationViewController'}),
+      ev('7', 164, 'cancelled'),
+      w('7', 1330, 'settled', {'waitedMs': 1166, 'capped': false}),
+      ev('8', 1331, 'opened'),
+      w('8', 1900, 'sheetSeen'),
+    ];
+    Map<String, Object?> summary(
+      List<Map<String, Object?>> trace, {
+      bool bSignedIn = true,
+      int presentedAfter = 0,
+    }) => cancelBeforeSheetSummary(
+      trace,
+      bSignedIn: bSignedIn,
+      bMs: 3000,
+      presentedAfter: presentedAfter,
+      bError: bSignedIn ? null : 'TimeoutException',
+    );
+
+    test('times the wait for the sheet, the dismissal and B', () {
+      final s = summary(shipped);
+      expect(s['a_flow'], '7');
+      expect(s['b_flow'], '8');
+      expect(s['cancel_deferred'], isTrue);
+      expect(s['a_sheet_seen_ms'], 104);
+      expect(s['a_cancelled_ms'], 104);
+      expect(s['a_wait_timed_out'], isFalse);
+      expect(s['a_settle_ms'], 1166);
+      expect(s['a_settle_capped'], isFalse);
+      expect(s['stale_sheets'], 0);
+      expect(s['b_started_after_a_settled'], isTrue);
+      expect(s['b_wait_ms'], 1261);
+      expect(cancelBeforeSheetProblems(s), isEmpty);
+    });
+
+    test('a cancel that came after the sheet still has to leave nothing', () {
+      final s = summary([
+        ev('1', 0, 'opened'),
+        w('1', 40, 'sheetSeen'),
+        ev('1', 60, 'cancelled'),
+        w('1', 900, 'settled', {'waitedMs': 840, 'capped': false}),
+        ev('2', 901, 'opened'),
+      ]);
+      expect(s['cancel_deferred'], isFalse);
+      expect(s['a_sheet_seen_ms'], isNull);
+      expect(cancelBeforeSheetProblems(s), isEmpty);
+    });
+
+    test('fails a run whose cancel did not wait for the sheet', () {
+      final s = summary([
+        ev('1', 0, 'opened'),
+        w('1', 10, 'cancelDeferred'),
+        ev('1', 20, 'cancelled'),
+        w('1', 50, 'settled', {'waitedMs': 30, 'capped': false}),
+        ev('2', 51, 'opened'),
+        w('1', 150, 'staleSheetSeen'),
+      ], presentedAfter: 3);
+      expect(cancelBeforeSheetProblems(s), [
+        "A's sheet never showed after the cancel request",
+        'a late sheet showed after its flow had ended',
+        '3 controllers were still presented after B finished',
+      ]);
+    });
+
+    test('fails a run that gave up waiting, or where B is hurt', () {
+      final s = summary([
+        ev('1', 0, 'opened'),
+        w('1', 10, 'cancelDeferred'),
+        w('1', 60010, 'deferredCancelTimedOut', {'waitedMs': 60000}),
+        ev('1', 60010, 'cancelled'),
+        ev('2', 60020, 'opened'),
+        w('1', 60050, 'settled', {'waitedMs': 40, 'capped': false}),
+      ], bSignedIn: false);
+      expect(cancelBeforeSheetProblems(s), [
+        "A's sheet never showed after the cancel request",
+        "the cancel gave up waiting for A's sheet",
+        'B started before A settled',
+        'B did not sign in (TimeoutException)',
+      ]);
+    });
+
+    test('fails a run where A never opened or never settled', () {
+      expect(cancelBeforeSheetProblems(summary(const [])), [
+        "A's browser never opened",
+      ]);
+      expect(
+        cancelBeforeSheetProblems(
+          summary([ev('1', 0, 'opened'), ev('1', 50, 'cancelled')]),
+        ),
+        ['A never settled', "B's browser never opened"],
+      );
+    });
+
+    test('the trace text keeps the order and the useful fields', () {
+      final lines = coordinatorTraceText(shipped);
+      expect(lines, hasLength(shipped.length));
+      expect(lines.first, '+0ms 7:opening');
+      expect(
+        lines[5],
+        '+164ms 7:sheetSeen(class=SFAuthenticationViewController)',
+      );
+      expect(lines[7], '+1330ms 7:settled(waitedMs=1166 capped=false)');
+    });
+  });
 }
