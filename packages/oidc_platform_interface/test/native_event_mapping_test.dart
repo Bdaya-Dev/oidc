@@ -80,10 +80,10 @@ void main() {
     test('a plain warning keeps its extra payload too', () {
       final w = OidcNativeBrowserEvent.fromMap(const {
         'type': 'warning',
-        'code': 'deferredCancelExpired',
+        'code': 'deferredCancelTimedOut',
         'waitedMs': 40,
       })! as OidcBrowserNativeWarningEvent;
-      expect(w.code, 'deferredCancelExpired');
+      expect(w.code, 'deferredCancelTimedOut');
       expect(w.details, {'waitedMs': 40});
     });
   });

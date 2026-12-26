@@ -88,7 +88,7 @@ EXAMPLE = "packages/oidc/example"
 EXAMPLE_PLATFORM_DIRS = ("android", "ios", "macos", "linux", "windows", "web")
 WORKFLOW = ".github/workflows/tests.yaml"
 # Jobs that decide the selection or judge it: a change to them runs everything.
-SELECTION_JOBS = ("changes", "ci-gate")
+SELECTION_JOBS = ("changes", "apple-runner", "ci-gate")
 RESOLUTION_FILES = ("pubspec.yaml", "pubspec.lock", "pubspec_overrides.yaml")
 # Files in a non-example member that only analyze or unit tests read.
 UNIT_ONLY_MEMBER_FILES = ("analysis_options.yaml", "dart_test.yaml", "LICENSE")
@@ -906,7 +906,12 @@ def check(repo, rev, jobs, policy):
             want = f"${{{{ needs.changes.outputs.{group} == 'true' }}}}"
             if spec.get("if") != want:
                 problems.append(f"{job}: if must be {want!r}, is {spec.get('if')!r}")
-            if spec.get("needs") not in ("changes", ["changes"]):
+            needs = spec.get("needs")
+            needs = [needs] if isinstance(needs, str) else list(needs or [])
+            # The Apple jobs may also wait for the job that picks their runner.
+            if group == "apple" and "apple-runner" in needs:
+                needs.remove("apple-runner")
+            if needs != ["changes"]:
                 problems.append(f"{job}: needs must be exactly changes, is {spec.get('needs')!r}")
     # The harness split the package map relies on: only the macOS job runs the
     # integration_test/*_test.dart entrypoints.
