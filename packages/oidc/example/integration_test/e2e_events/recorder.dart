@@ -119,7 +119,7 @@ class E2eEventRecorder {
   void emit(String type, Map<String, Object?> fields) {
     final specs = eventFields[type] ?? const <String, FieldSpec>{};
     bool keep(String key, Object? value) =>
-        value != null || specs[key]?.kind == FieldKind.nullableString;
+        value != null || (specs[key]?.kind.isNullable ?? false);
     final event = <String, Object?>{
       'schema': e2eEventSchema,
       'seq': _seq,

@@ -3,10 +3,15 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:oidc/oidc.dart';
 
+import '../integration_test/conformance/http_client.dart';
+import '../integration_test/conformance/lifecycle.dart';
 import '../integration_test/e2e_events/recorder.dart';
 import '../integration_test/e2e_events/schema.dart';
+import '../tool/conformance_http.dart';
 
 void main() {
   late Directory dir;
@@ -124,10 +129,10 @@ void main() {
     test('rejects an unknown type and another schema version', () {
       final errors = validateEvent({
         ...envelope('mystery'),
-        'schema': 'oidc.e2e.event/2',
+        'schema': 'oidc.e2e_event/2',
       });
       expect(errors, contains('unknown event type "mystery"'));
-      expect(errors, contains(startsWith('schema is "oidc.e2e.event/2"')));
+      expect(errors, contains(startsWith('schema is "oidc.e2e_event/2"')));
     });
 
     test('rejects an unknown platform', () {
@@ -403,6 +408,121 @@ void main() {
         }),
         isEmpty,
       );
+    });
+  });
+  group('records the lifecycle suite and the HTTP client write', () {
+    late List<String> lines;
+    late E2eEventRecorder recorder;
+
+    setUp(() {
+      lines = [];
+      recorder = E2eEventRecorder(
+        platform: 'ios',
+        shard: 'light',
+        harness: 'patrol',
+        ci: true,
+        tokenPresent: true,
+        printLine: lines.add,
+      );
+    });
+
+    // What tool/conformance_http.dart and a reader of the files get back.
+    Map<String, Object?> last() {
+      final line = lines.last.substring(e2eEventFramePrefix.length);
+      final event = jsonDecode(line) as Map<String, Object?>;
+      expect(validateEvent(event), isEmpty);
+      return event;
+    }
+
+    // Traces that reach each nullable field both ways.
+    final traces = <String, List<Map<String, Object?>>>{
+      'no events': [],
+      'a deferred cancel': [
+        {'type': 'opening', 'flowId': 'a', 'timestampMs': 1},
+        {'type': 'opened', 'flowId': 'a', 'timestampMs': 2},
+        {
+          'type': 'warning',
+          'code': 'cancelDeferred',
+          'flowId': 'a',
+          'timestampMs': 3,
+        },
+        {
+          'type': 'warning',
+          'code': 'settled',
+          'flowId': 'a',
+          'waitedMs': 4,
+          'capped': false,
+          'timestampMs': 7,
+        },
+        {'type': 'opening', 'flowId': 'b', 'timestampMs': 8},
+        {'type': 'opened', 'flowId': 'b', 'timestampMs': 9},
+      ],
+    };
+
+    for (final MapEntry(key: name, value: trace) in traces.entries) {
+      test('a cancel-before-sheet run summary, $name', () {
+        recorder.emit('cancel_before_sheet_run', {
+          'run': 'run 1',
+          ...cancelBeforeSheetSummary(
+            trace,
+            bSignedIn: true,
+            bMs: 5,
+            presentedAfter: 0,
+          ),
+        });
+        expect(last().keys, containsAll(['a_flow', 'a_settle_ms', 'b_error']));
+      });
+    }
+
+    test('a trace event keeps its index apart from the envelope seq', () {
+      for (final type in ['cancel_before_sheet_trace', 'unseen_sheet_trace']) {
+        recorder.emit(type, {
+          'run': 'run 1',
+          'index': 1,
+          'of': 2,
+          'event': {'type': 'opened', 'flowId': 'a'},
+        });
+        expect(last()['index'], 1);
+        expect(last()['event'], {'type': 'opened', 'flowId': 'a'});
+      }
+    });
+
+    test('an unseen-sheet run summary', () {
+      recorder.emit('unseen_sheet_run', {
+        'run': 'run 1',
+        'a_flow': 'a',
+        'b_flow': null,
+        'a_flow_timeout_event': true,
+        'a_seen_by_poll': false,
+        'a_seen_at_retire': true,
+        'a_seen_at_retire_after_timeout': true,
+        'stale_sheets': 0,
+        'b_sheet_seen': false,
+        'a_timed_out': true,
+        'b_signed_in': false,
+        'b_error': null,
+        'presented_after': 0,
+      });
+      expect(last().containsKey('b_flow'), isTrue);
+    });
+
+    test('an HTTP attempt line from the client', () async {
+      final logs = <String>[];
+      final client = ConformanceHttpClient(
+        retryBudget: const Duration(seconds: 1),
+        innerFactory: (_) => MockClient((_) async => http.Response('{}', 200)),
+        log: logs.add,
+      );
+      await client.get(Uri.parse('https://op.test/x?state=secret'));
+      final event =
+          jsonDecode(logs.single.substring(conformanceEventMarker.length + 1))
+              as Map<String, Object?>;
+      recorder.emit('conformance_http_attempt', {
+        for (final MapEntry(:key, :value) in event.entries)
+          if (key != 'schema' && key != 'type') key: value,
+      });
+      expect(last()['outcome'], 'response');
+      expect(extractAttempts(lines), hasLength(1));
     });
   });
 }

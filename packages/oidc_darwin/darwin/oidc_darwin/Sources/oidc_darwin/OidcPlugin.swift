@@ -30,11 +30,12 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
   // engine (#503). Each engine registers its own plugin instance, so there is
   // one coordinator per engine, not per process. Every OidcUserManager in the
   // engine shares it, and nothing is keyed by manager.
+  private lazy var nativeEvents = OidcNativeEvents(handler: eventStreamHandler)
   private lazy var coordinator = OidcFlowCoordinator(
     factory: OidcSessionFactory(),
     probe: OidcPlatformProbe(),
     scheduler: OidcMainScheduler(),
-    events: OidcNativeEvents(handler: eventStreamHandler))
+    events: nativeEvents)
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     let instance = OidcPlugin()
@@ -51,6 +52,41 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
     // Flutter only calls detachFromEngine(for:) on instances the plugin
     // published, and keeps the published instance alive for the engine's life.
     registrar.publish(instance)
+    #if DEBUG
+      // Test-only, never compiled into a release build: the integration tests
+      // record every native event of the engine as one ordered trace (each
+      // manager's events() stream carries only its own flows) and read how
+      // many controllers are presented, to check the #518
+      // cancel-before-the-sheet path on a real simulator.
+      let hooks = FlutterMethodChannel(
+        name: "dev.bdaya.oidc_darwin/test_hooks", binaryMessenger: messenger)
+      hooks.setMethodCallHandler { [weak instance] call, result in
+        guard let instance = instance else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        onMain {
+          switch call.method {
+          case "startCoordinatorTrace":
+            instance.nativeEvents.recorded = []
+            result(nil)
+          case "stopCoordinatorTrace":
+            instance.nativeEvents.recorded = nil
+            result(nil)
+          case "takeCoordinatorTrace":
+            // Every native event since the last take, as JSON strings.
+            let taken = instance.nativeEvents.recorded ?? []
+            if instance.nativeEvents.recorded != nil { instance.nativeEvents.recorded = [] }
+            result(taken)
+          case "presentedControllerCount":
+            // Read-only: what the coordinator's presence probe sees now.
+            result(OidcPlatformProbe().snapshot().refs.filter { $0.object != nil }.count)
+          default:
+            result(FlutterMethodNotImplemented)
+          }
+        }
+      }
+    #endif
   }
 
   public func detachFromEngine(for registrar: FlutterPluginRegistrar) {
@@ -164,18 +200,45 @@ private func onMain(_ work: @escaping () -> Void) {
 /// Emits observability events to Dart on the main thread.
 private final class OidcNativeEvents: EventSink {
   let handler: OidcEventStreamHandler
+  #if DEBUG
+    /// Test-only: every emitted event as JSON between the debug hook's
+    /// startCoordinatorTrace and stopCoordinatorTrace; nil otherwise.
+    var recorded: [String]?
+  #endif
   init(handler: OidcEventStreamHandler) { self.handler = handler }
 
   func emit(_ type: String, flowId: String, _ extra: [String: Any?]) {
-    guard let sink = handler.sink else { return }
     var event: [String: Any?] = [
       "type": type,
       "flowId": flowId,
       "timestampMs": Int(Date().timeIntervalSince1970 * 1000),
     ]
     for (k, v) in extra { event[k] = v }
+    #if DEBUG
+      if recorded != nil { record(event) }
+    #endif
+    guard let sink = handler.sink else { return }
     onMain { sink.success(event) }
   }
+
+  #if DEBUG
+    private func record(_ event: [String: Any?]) {
+      func plain(_ v: Any?) -> Any {
+        guard let v = v else { return NSNull() }
+        if let m = v as? [String: Any?] { return m.mapValues { plain($0) } }
+        return v
+      }
+      let object = event.mapValues { plain($0) }
+      guard JSONSerialization.isValidJSONObject(object),
+        let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+        let json = String(data: data, encoding: .utf8)
+      else {
+        recorded?.append("{\"type\":\"unrecordable\"}")
+        return
+      }
+      recorded?.append(json)
+    }
+  #endif
 
   func emitCompletion(flowId: String, _ result: Result<URL?, NSError>) {
     switch result {

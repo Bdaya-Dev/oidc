@@ -16,7 +16,7 @@
 import 'dart:convert';
 
 /// The value of every event's `schema` field.
-const e2eEventSchema = 'oidc.e2e.event/1';
+const e2eEventSchema = 'oidc.e2e_event/1';
 
 /// Prefix of the stdout mirror of each event: `OIDC_E2E_EVENT <json>`. The
 /// mirror is for people reading a job log; CI decides from the files.
@@ -30,7 +30,22 @@ const maxFieldLength = 2000;
 const clipMarker = '...[clipped]';
 
 /// The JSON type a field must have.
-enum FieldKind { string, integer, boolean, stringList, nullableString }
+enum FieldKind {
+  string,
+  integer,
+  boolean,
+  stringList,
+  object,
+  nullableString,
+  nullableInteger,
+  nullableBoolean;
+
+  /// Whether null is a value of this kind, written as such.
+  bool get isNullable =>
+      this == nullableString ||
+      this == nullableInteger ||
+      this == nullableBoolean;
+}
 
 /// A field of an event: its kind, and whether it may be absent.
 class FieldSpec {
@@ -50,6 +65,8 @@ const _b = FieldSpec(FieldKind.boolean);
 const _list = FieldSpec(FieldKind.stringList);
 const _listOpt = FieldSpec(FieldKind.stringList, optional: true);
 const _nullable = FieldSpec(FieldKind.nullableString);
+const _iNull = FieldSpec(FieldKind.nullableInteger);
+const _bNull = FieldSpec(FieldKind.nullableBoolean);
 
 /// Fields every event carries.
 const envelopeFields = <String, FieldSpec>{
@@ -96,6 +113,15 @@ const errorFields = <String, FieldSpec>{
   'error': _sOpt,
   'cause_class': _sOpt,
   'cause': _sOpt,
+};
+
+/// One native event of a lifecycle run's trace: `index` counts from 1 to
+/// `of`. `seq` is the envelope's, so the position has its own name.
+const _traceFields = <String, FieldSpec>{
+  'run': _s,
+  'index': _i,
+  'of': _i,
+  'event': FieldSpec(FieldKind.object),
 };
 
 /// The per-type fields, on top of [envelopeFields].
@@ -164,6 +190,59 @@ const eventFields = <String, Map<String, FieldSpec>>{
     'successful_logouts': _i,
     'rejected_modules': _i,
   },
+  // One attempt of a conformance manager's GET (conformance/http_client.dart),
+  // read back by tool/conformance_http.dart.
+  'conformance_http_attempt': {
+    'request': _s,
+    'method': _s,
+    'url': _s,
+    'attempt': _i,
+    'outcome': FieldSpec(
+      FieldKind.string,
+      allowed: {'response', 'timeout', 'connection_error', 'error'},
+    ),
+    'phase': _s,
+    'elapsed_ms': _i,
+    'status': FieldSpec(FieldKind.integer, optional: true),
+    'error': _sOpt,
+  },
+  // The lifecycle scenarios (shared_lifecycle_e2e.dart); the run summaries
+  // mirror the maps in conformance/lifecycle.dart.
+  'cancel_before_sheet_trace': _traceFields,
+  'cancel_before_sheet_run': {
+    'run': _s,
+    'a_flow': _nullable,
+    'b_flow': _nullable,
+    'cancel_deferred': _b,
+    'a_sheet_seen_ms': _iNull,
+    'a_cancelled_ms': _iNull,
+    'a_wait_timed_out': _b,
+    'a_settle_ms': _iNull,
+    'a_settle_capped': _bNull,
+    'stale_sheets': _i,
+    'b_started_after_a_settled': _bNull,
+    'b_wait_ms': _iNull,
+    'b_signed_in': _b,
+    'b_ms': _i,
+    'b_error': _nullable,
+    'presented_after': _i,
+  },
+  'unseen_sheet_trace': _traceFields,
+  'unseen_sheet_run': {
+    'run': _s,
+    'a_flow': _nullable,
+    'b_flow': _nullable,
+    'a_flow_timeout_event': _b,
+    'a_seen_by_poll': _b,
+    'a_seen_at_retire': _b,
+    'a_seen_at_retire_after_timeout': _b,
+    'stale_sheets': _i,
+    'b_sheet_seen': _b,
+    'a_timed_out': _b,
+    'b_signed_in': _b,
+    'b_error': _nullable,
+    'presented_after': _i,
+  },
 };
 
 /// Problems with one decoded event; empty when it is valid.
@@ -227,6 +306,18 @@ String? _checkValue(Object? value, FieldSpec spec) {
     case FieldKind.boolean:
       if (value is! bool) {
         return 'must be true or false';
+      }
+    case FieldKind.nullableInteger:
+      if (value != null && value is! int) {
+        return 'must be an integer or null';
+      }
+    case FieldKind.nullableBoolean:
+      if (value != null && value is! bool) {
+        return 'must be true, false or null';
+      }
+    case FieldKind.object:
+      if (value is! Map) {
+        return 'must be an object';
       }
     case FieldKind.stringList:
       if (value is! List || value.any((e) => e is! String)) {
