@@ -24,6 +24,7 @@ workspace:
   - packages/oidc_linux
   - packages/oidc_loopback_listener
   - packages/oidc_platform_interface
+  - packages/oidc_test_support
   - packages/oidc_web
   - packages/oidc_web/example
   - packages/oidc_web_core
@@ -286,6 +287,9 @@ melos:
         flutter: false
         ignore:
           - oidc_cli
+          # Test helpers built on dart:io, with VM-only tests: `dart test` in a
+          # browser would find none and exit 79.
+          - oidc_test_support
           # pointycastle_plus is a vendored fork; upstream supports only the
           # VM, Chrome and node (some suites need dart:io or run out of memory
           # in Firefox). The VM is covered by test:vm, Chrome by unit_wasm.
