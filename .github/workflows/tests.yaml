@@ -246,9 +246,11 @@ jobs:
   # step has its own bound, and tool/ci/run_vm_tests.sh bounds every package.
   # History: run 37486189186's unit_core (beta) hung 85+ minutes after a
   # "Connection reset by peer" on a package's VM-service websocket, and run
-  # 50746971837 hit its 10-minute bound the same way, because melos's exec
-  # wrapper never returned after every package had finished. Running the
-  # packages through a plain per-package-timeout loop removes that wrapper.
+  # 50746971837 hit its 10-minute bound the same way. The `dart test` process
+  # itself never exited: the suite that failed to load left its isolate
+  # running. tool/ci/run_vm_tests.sh now runs `dart --no-dds test`, which
+  # removes the cause of the dropped websocket (see the comment there), and
+  # bounds each package with its own timeout.
   unit_core:
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
@@ -315,19 +317,33 @@ jobs:
             echo "::error::unit_core groups are out of date: add the new/removed package to the matrix and ALL_VM_GROUPS"
             exit 1
           fi
+      # The Gradle init script's tests run on the version the app builds with.
+      - name: Read the app's Gradle version
+        id: gradle-version
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: |
+          set -eo pipefail
+          version="$(sed -n 's/^distributionUrl=.*gradle-\([0-9.]*\)-.*/\1/p' packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties)"
+          [ -n "$version" ]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Set up the app's Gradle
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ steps.gradle-version.outputs.version }}
+          cache-disabled: true
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
       - name: "[Verify step] Artifact scrubber mutation check"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: python3 tool/ci/mutation_check_scrub.py
-      # A plain loop with a per-package `timeout`, not `melos exec`: a dropped
-      # VM-service websocket used to leave melos's exec wrapper hanging until
-      # the step bound after every package had finished, hiding the other
-      # results. The script records every package's exit code and fails at the
+      # A plain loop with a per-package `timeout`, not `melos exec`: a package
+      # whose `dart test` never exits used to hold the whole step until its
+      # bound, hiding the other results. The script records every package's exit code and fails at the
       # end naming the packages that failed. It also prints per-package wall
       # time and the peak memory over the run.
       - name: "[Verify step] Test Dart packages [VM]"
@@ -1156,11 +1172,14 @@ jobs:
 
       - name: Configure Android AVD home
         run: |
-          # GitHub hosted runners have more free space under /mnt than $HOME.
-          # This prevents "Not enough space to create userdata partition" errors.
+          # android-emulator-runner exports ANDROID_AVD_HOME=$HOME/.android/avd
+          # when it first runs, so the AVD lives there whatever is set here.
+          # The same value from the start keeps the cache paths and the steps
+          # before the action in agreement.
           echo "ANDROID_SDK_HOME=/mnt/.android" >> $GITHUB_ENV
-          echo "ANDROID_AVD_HOME=/mnt/.android/avd" >> $GITHUB_ENV
-          sudo mkdir -p /mnt/.android/avd
+          echo "ANDROID_AVD_HOME=$HOME/.android/avd" >> $GITHUB_ENV
+          mkdir -p "$HOME/.android/avd"
+          sudo mkdir -p /mnt/.android
           sudo chown -R "$USER":"$USER" /mnt/.android
 
       # gradle/actions/setup-gradle's own `cache-read-only` default is
@@ -1191,6 +1210,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      # Applies to every Gradle build below, the ones `flutter` starts too.
+      - name: Install the CI Gradle init script
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp "$GITHUB_WORKSPACE/tool/ci/gradle/ci-repositories.init.gradle" ~/.gradle/init.d/
       - name: Gradle cache
         uses: gradle/actions/setup-gradle@v6
         with:
@@ -1463,9 +1487,9 @@ jobs:
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
             ~/.m2/repository
-          key: android-deps-v5-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml') }}
+          key: android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml', 'tool/ci/gradle/*.gradle') }}
           restore-keys: |
-            android-deps-v5-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-
+            android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-
       - name: "[Deps] Count restored artifacts"
         run: |
           count=0
@@ -1527,18 +1551,37 @@ jobs:
             echo "::error::AGP installed SDK packages on its own (listed above). Install them in the 'Install the NDK and CMake' step."
             exit 1
           fi
+      # A new system image needs a new snapshot, so its revision is in the key.
+      - name: Resolve the system image revision
+        id: image
+        env:
+          IMAGE: system-images;android-${{ matrix.api-level }};${{ matrix.target }};${{ matrix.arch }}
+        run: |
+          set -eo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list --channel=0 > "$RUNNER_TEMP/sdk-list.txt"
+          revision="$(python3 "$GITHUB_WORKSPACE/tool/ci/system_image_revision.py" "$IMAGE" < "$RUNNER_TEMP/sdk-list.txt")"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "$IMAGE revision $revision"
+      # If a restored snapshot boots an unhealthy emulator: delete the entry
+      # (`gh cache delete <key>`) or raise v1 below, and the next main push
+      # makes a new one.
       - name: AVD cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         id: avd-cache
         with:
           path: |
-            /mnt/.android/avd/*
-            /mnt/.android/adb*
+            ~/.android/avd/*
+            ~/.android/adb*
           # include arch + target to avoid reusing old 32-bit / browserless images
-          key: avd-${{ matrix.api-level }}-${{ matrix.arch }}-${{ matrix.target }}-r${{ matrix.ram }}-d${{ matrix.disk }}-novulkan
+          key: avd-v1-image${{ steps.image.outputs.revision }}-emulator${{ env.EMULATOR_REVISION }}-${{ matrix.api-level }}-${{ matrix.arch }}-${{ matrix.target }}-r${{ matrix.ram }}-d${{ matrix.disk }}-novulkan
 
+      # Only where the result is saved: the API 33 basic leg on main. Elsewhere
+      # a snapshot would be thrown away, and stopping the emulator to write one
+      # can hang. The tests' emulator step creates the AVD itself when there is
+      # none. API 35 is not cached: its AVD is twice the size and does not fit.
       - name: create AVD and generate snapshot for caching
-        if: steps.avd-cache.outputs.cache-hit != 'true'
+        id: avd-create
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'basic' && matrix.api-level == 33 && steps.avd-cache.outputs.cache-hit != 'true' }}
         # Boot has its own 15-minute timeout (emulator-boot-timeout); this
         # bounds the step around it.
         timeout-minutes: 20
@@ -1555,6 +1598,25 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           script: echo "Generated AVD snapshot for caching."
+      # A snapshot that was not written would be saved as a cache hit that
+      # boots cold on every later run.
+      - name: Check the AVD snapshot
+        if: steps.avd-create.outcome == 'success'
+        run: |
+          snapshot="$HOME/.android/avd/test.avd/snapshots/default_boot"
+          if [ ! -d "$snapshot" ]; then
+            echo "::error::no snapshot at $snapshot"
+            exit 1
+          fi
+          du -sh "$HOME/.android/avd"
+      - name: Save AVD cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.avd-create.outcome == 'success' && steps.emulator-check.outputs.pinned == 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: ${{ steps.avd-cache.outputs.cache-primary-key }}
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
@@ -1618,36 +1680,11 @@ jobs:
           # line and discards element 0.
           # Ref: chromium.org/developers/how-tos/run-chromium-with-flags
           echo "--- suppressing Chrome first-run ---"
-          timeout -k 2 20 adb -s "$EMU_ID" root >/dev/null 2>&1 || true
-          # `adb root` restarts adbd, so the device goes offline for a moment.
-          # Without a wait, the next adb command runs against an offline device;
-          # the meminfo read below, which `set -e` does not forgive, failed 2 of
-          # 6 stock jobs in run 51081704049 before any test ran. Poll a shell
-          # round trip instead of `adb wait-for-device`: it proves adbd serves
-          # commands again, and it cannot return before adbd has gone down. A
-          # device that never returns stops the run here with a clear error.
-          # The 90 s limit is wall-clock ($SECONDS), not a try count: a hung
-          # `adb shell` is cut off after 10 s per try, so the poll ends by about
-          # 100 s however the tries behave.
-          adbd_back=0
-          deadline=$((SECONDS + 90))
-          while [ "$SECONDS" -lt "$deadline" ]; do
-            # Output goes to a file, not a pipe: a hung adb child that outlives
-            # `timeout` would otherwise keep a pipe open and block the read.
-            : > "$RUNNER_TEMP/boot_completed.txt"
-            if ! timeout -k 2 10 adb -s "$EMU_ID" shell getprop sys.boot_completed > "$RUNNER_TEMP/boot_completed.txt" 2>/dev/null < /dev/null; then
-              : # offline or hung: the file stays empty and the loop tries again
-            fi
-            if [ "$(tr -d '[:space:]' < "$RUNNER_TEMP/boot_completed.txt")" = "1" ]; then
-              adbd_back=1
-              break
-            fi
-            sleep 1
-          done
-          if [ "$adbd_back" -ne 1 ]; then
-            echo "::error::$EMU_ID did not answer adb shell within 90s after adb root"
-            exit 1
-          fi
+          # `adb root` restarts adbd and the device goes offline for a moment.
+          # The script runs `adb root`, then waits until adbd serves commands
+          # again, and exits non-zero with an ::error:: line if it never does
+          # (tested in tool/ci/test_adb_wait_after_root.py).
+          "$GITHUB_WORKSPACE/tool/ci/adb_wait_after_root.sh" "$EMU_ID"
           timeout -k 2 10 adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line' || true
           timeout -k 2 10 adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
           timeout -k 2 10 adb -s "$EMU_ID" shell 'cat /data/local/tmp/chrome-command-line' || true
@@ -1744,8 +1781,15 @@ jobs:
           # before patrol builds the app (the emulator action's installs are
           # done by now).
           find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-before-patrol.txt"
+          # --no-uninstall: before and after the tests patrol_cli_plus 5.5.2
+          # would uninstall through adb_plus 5.1.0, which first loops on `adb
+          # shell service list` with no time limit, so one unresponsive binder
+          # service hangs the step until its timeout. Every leg boots its own
+          # emulator, and the orchestrator's clearPackageData resets the app
+          # between tests. Remove with the Patrol release that bounds the call.
           set +e
           patrol_plus test \
+            --no-uninstall \
             --coverage \
             --coverage-ignore="**/*.g.dart" \
             --coverage-workspace \
@@ -1801,8 +1845,7 @@ jobs:
           # for the app's redirect scheme. If it resolves, capture is wired and a
           # remaining failure is browser or flow side; if not, the wiring is.
           # Read the manifest from the APK patrol built, not from the device:
-          # patrol uninstalls the app when it finishes, so an adb probe afterwards
-          # always reports it missing. This reads the bytes that were installed.
+          # this reads the bytes that were installed, and needs no device.
           echo "--- APK manifest: which scheme is OidcRedirectActivity registered for? ---"
           APK="$(find build/app/outputs -name 'app-debug.apk' -print -quit 2>/dev/null || true)"
           echo "apk: ${APK:-<none found>}"
@@ -1877,6 +1920,15 @@ jobs:
           emulator-boot-timeout: 900
           target: ${{ matrix.target }}
           script: ./android_emulator_ci.sh
+      # The script stops the logcat stream with a trap, but bash defers a trap
+      # while patrol runs in the foreground, so a step timeout or cancel that
+      # only signals the script leaves the stream running and still writing
+      # logcat-android.txt. Stop it right after the emulator step, before the
+      # dependency cache is saved and before the scrub step reads that file.
+      - name: Stop the Android logcat stream
+        if: always()
+        # The job's default working-directory is packages/oidc/example.
+        run: '"$GITHUB_WORKSPACE/tool/ci/stop_logcat_stream.sh"'
       - name: "[Deps] Count downloaded artifacts"
         if: always()
         run: |
@@ -2079,16 +2131,15 @@ jobs:
     # in this file), never a job's own check, so the per-shard context names
     # ("ios (heavy)" / "ios (light)") can change without touching it.
     #
-    # The simulator boot is kicked off in the background (`simctl boot &`,
-    # detached with `disown`) right AFTER "Set up Environment", so it overlaps
-    # only "Run flutter precache" and the Patrol CLI activation. It used to
-    # start before setup, and booting alongside the Flutter install made that
-    # install 3-4x slower (see the note on the boot step). `simctl
-    # bootstatus -b` right before the tests step is the
-    # actual gate: it boots the device if the background kick-off hasn't
-    # finished yet, and either way blocks until CoreSimulatorService reports
-    # the device as *actually* registered -- see the note on that step for
-    # why a bare `boot` is not enough on its own.
+    # The simulator boot is kicked off in the background (`simctl boot &&
+    # simctl bootstatus`, detached with `disown`) right AFTER "Set up
+    # Environment", so it overlaps only "Run flutter precache" and the Patrol
+    # CLI activation. It used to start before setup, and booting alongside the
+    # Flutter install made that install 3-4x slower (see the note on the boot
+    # step). That background command is the only one that ever asks for a
+    # boot; "Wait for Simulator to be Ready" right before the tests step waits
+    # for it to finish and checks its exit code -- see the note on that step
+    # for why a second boot request there is a race.
     #
     # #469: on this runner (macos-26: GitHub's standard arm64 runner, 3 vCPU /
     # 7 GB RAM) the simulator's browser intermittently takes 30-150s to start,
@@ -2164,8 +2215,12 @@ jobs:
         # `nohup ... & disown`
         # detaches the boot from this step's shell so it keeps running after
         # the step exits -- the job's later "Wait for Simulator" step is the
-        # actual synchronization point (see that step for why it uses
-        # `bootstatus -b`, not a `simctl list | grep Booted` poll).
+        # actual synchronization point. The background command asks for the
+        # boot (`simctl boot`) and then blocks until CoreSimulatorService
+        # reports the boot finished (`simctl bootstatus` without -b, see the
+        # wait step), and it writes its exit code to simctl-boot.rc for the
+        # wait step to check. The rc file is written to a temporary name and
+        # renamed, so the wait step never reads it half-written.
         #
         # On the self-hosted Mac the job never touches the owner's own
         # simulators: it creates a throwaway iPhone on the newest installed
@@ -2190,7 +2245,9 @@ jobs:
           : "${UDID:?No available iPhone simulator found}"
           : "${OS_VER:?Could not parse simulator OS version}"
           echo "Booting UDID=$UDID on iOS $OS_VER (runtime $RUNTIME_KEY) in the background"
-          nohup xcrun simctl boot "$UDID" > "$RUNNER_TEMP/simctl-boot.log" 2>&1 &
+          rm -f "$RUNNER_TEMP/simctl-boot.rc" "$RUNNER_TEMP/simctl-boot.rc.tmp"
+          nohup sh -c 'xcrun simctl boot "$1" && xcrun simctl bootstatus "$1"; echo "$?" > "$2.tmp" && mv "$2.tmp" "$2"' \
+            sh "$UDID" "$RUNNER_TEMP/simctl-boot.rc" > "$RUNNER_TEMP/simctl-boot.log" 2>&1 &
           disown
           echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
           echo "SIMULATOR_OS=$OS_VER" >> "$GITHUB_ENV"
@@ -2201,8 +2258,9 @@ jobs:
         # fixing the exit-70 device-resolution race on the slow macos-26 simulator.
         run: dart pub global activate patrol_cli_plus 5.5.2
       - name: Wait for Simulator to be Ready
-        # `xcrun simctl boot` (kicked off above, in the background) only
-        # *initiates* the boot and returns almost immediately; `simctl list
+        timeout-minutes: 15
+        # A bare `xcrun simctl boot` only *initiates* the boot and returns
+        # almost immediately; `simctl list
         # devices` can report "Booted" before CoreSimulatorService has
         # actually finished registering the device with Xcode's destination
         # resolver. patrol_cli_plus's `test-without-building` invocation
@@ -2215,15 +2273,44 @@ jobs:
         # reported "Unable to find a device matching the provided destination
         # specifier" for the exact same booted UDID (exit 70, before any test
         # ran) -- a CoreSimulatorService registration race, not a
-        # destination-string mismatch. `simctl bootstatus <udid> -b` is
-        # Apple's CI-safe boot primitive: it boots the device if it isn't
-        # already booting/booted, and blocks until CoreSimulatorService
-        # reports it has *actually* finished booting, closing this race at
-        # the source. Calling it here (after the background kick-off above)
-        # is idempotent: if the device is already booted it returns
-        # immediately, and if it's still booting it waits the remainder.
+        # destination-string mismatch. `simctl bootstatus <udid>` blocks
+        # until CoreSimulatorService reports the device has *actually*
+        # finished booting, which closes that race at the source.
+        #
+        # The boot request itself must happen exactly once. This step used to
+        # run `bootstatus -b`, which boots the device if it isn't booting yet,
+        # after `simctl boot &` had already asked. That is NOT idempotent: if
+        # bootstatus looks while the device still reads "Shutdown", it asks
+        # for a boot of its own, and whichever request loses fails with
+        # SimError 405 "Unable to boot device in current state: Booted". In
+        # run 51021543633 (job 157524996698) the background boot was
+        # requested about 0.7s before this step started, the device still
+        # read "Shutdown" about 1.2s after that request, and the background
+        # boot won. Now "Start Simulator" runs `simctl boot && simctl
+        # bootstatus` as one background command, and this step only waits
+        # for its exit code, fails with its log if that is not 0, and then
+        # runs bootstatus WITHOUT -b, which never boots: on a booted device it
+        # returns at once.
         run: |
-          xcrun simctl bootstatus "${SIMULATOR_UDID:?Simulator UDID was not exported}" -b
+          : "${SIMULATOR_UDID:?Simulator UDID was not exported}"
+          rc_file="$RUNNER_TEMP/simctl-boot.rc"
+          log_file="$RUNNER_TEMP/simctl-boot.log"
+          deadline=$((SECONDS + 600))
+          while [ ! -f "$rc_file" ]; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::the background 'simctl boot && simctl bootstatus' wrote no exit code within 600s"
+              if [ -f "$log_file" ]; then cat "$log_file"; else echo "::warning::no boot log at $log_file"; fi
+              exit 1
+            fi
+            sleep 1
+          done
+          rc="$(cat "$rc_file")"
+          if [ -f "$log_file" ]; then cat "$log_file"; else echo "::warning::no boot log at $log_file"; fi
+          if [ "$rc" != "0" ]; then
+            echo "::error::the background 'simctl boot && simctl bootstatus' exited with $rc (log above)"
+            exit 1
+          fi
+          xcrun simctl bootstatus "$SIMULATOR_UDID"
           echo "Simulator is ready."
       - name: Start iOS diagnostics
         # patrol forwards none of the app's Dart print/logging output on iOS,

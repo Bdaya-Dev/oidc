@@ -5,6 +5,8 @@ allprojects {
     }
 }
 
+apply from: 'pin-dynamic-versions.gradle'
+
 rootProject.buildDir = '../build'
 subprojects {
     project.buildDir = "${rootProject.buildDir}/${project.name}"
