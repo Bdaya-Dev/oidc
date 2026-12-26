@@ -19,7 +19,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:flutter_test/flutter_test.dart'
     show addTearDown, expect, isEmpty, isFalse;
 import 'package:oidc/oidc.dart' show OidcNativeOptionsApple;
@@ -270,6 +270,7 @@ void registerChain503Tests(Chain503Register register) {
     _chainTests(register, ephemeral: ephemeral);
   }
   registerNativeStubTests(register);
+  _modalTest(register);
   _consentAlertTest(register);
 }
 
@@ -754,6 +755,90 @@ void _timeoutTest(Chain503Register register) {
     },
     // One call bounded by twice CHAIN_WAIT_S.
     _boundFor(2),
+  );
+}
+
+/// The coordinator's settle cap (OidcFlowCoordinator's settleCapMs).
+const _settleCapMs = 2000;
+
+void _modalTest(Chain503Register register) {
+  // An end-session while the app shows its own modal (a plain view
+  // controller, presented by the DEBUG-only test hook). The sheet presents
+  // over the modal; the call returns the stub's redirect, its settle gate
+  // waits no longer than the cap, and the app's modal is still up afterwards.
+  // iPhone simulator only: an iPad form sheet and multi-window scenes are not
+  // covered.
+  register(
+    'ephemeral: end-session completes while an app modal is open (#520)',
+    () async {
+      const hooks = MethodChannel('dev.bdaya.oidc_darwin/test_hooks');
+      Future<int> presented() async =>
+          await hooks.invokeMethod<int>('presentedControllerCount') ?? -1;
+      final stub = await _stub();
+      final base = 'http://127.0.0.1:${stub.port}';
+      final api = OidcAppleHostApi();
+      final events = _Events.start();
+      final failures = <String>[];
+      final before = await presented();
+      if (before != 0) failures.add('$before controllers presented before');
+      await hooks.invokeMethod<void>('presentTestModal');
+      var modalUp = true;
+      try {
+        final withModal = await presented();
+        if (withModal != 1) {
+          failures.add('$withModal controllers presented with the modal up');
+        }
+        final from = events.mark;
+        final outcome = await _outcome(
+          api.endSessionApple(
+            '$base/end?state=m1',
+            '$_scheme:/logout',
+            _scheme,
+            true,
+            {},
+          ),
+        );
+        if (outcome == 'HUNG') {
+          failures.add('end-session hung with the modal up');
+          try {
+            await api.cancelApple();
+          } catch (_) {}
+        } else {
+          failures.addAll(
+            await _flowProblems(events, from, 'end-session over a modal', [
+              _Call(outcome, redirect: _endRedirect, queued: false),
+            ], ephemeral: true),
+          );
+          final ids = events.flowsSince(from);
+          final settled = ids.isEmpty
+              ? null
+              : events
+                    .of(ids.first)
+                    .whereType<OidcBrowserNativeWarningEvent>()
+                    .where((e) => e.code == 'settled')
+                    .firstOrNull;
+          final waited = settled?.details['waitedMs'];
+          if (waited is! int || waited > _settleCapMs + 500) {
+            failures.add(
+              'the settle gate waited ${waited}ms, over the '
+              '${_settleCapMs}ms cap',
+            );
+          }
+        }
+        modalUp = false;
+        final stillUp = await hooks.invokeMethod<bool>('dismissTestModal');
+        if (stillUp != true) {
+          failures.add('the app modal was gone after the end-session');
+        }
+        final after = await presented();
+        if (after != 0) failures.add('$after controllers presented after');
+      } finally {
+        if (modalUp) await hooks.invokeMethod<bool>('dismissTestModal');
+      }
+      await stub.close(force: true);
+      expect(failures, isEmpty, reason: failures.join('; '));
+    },
+    _boundFor(1),
   );
 }
 

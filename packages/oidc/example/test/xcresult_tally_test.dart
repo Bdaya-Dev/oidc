@@ -331,6 +331,9 @@ void main() {
       const timeout =
           '$file ephemeral: a sign-in that never redirects times out with a '
           'failed event (#520)';
+      const modal =
+          '$file ephemeral: end-session completes while an app modal is open '
+          '(#520)';
       const consent =
           '$file non-ephemeral: consent alert is never cancelled by the plugin '
           '(#503)';
@@ -342,16 +345,17 @@ void main() {
         headers,
         cancel,
         timeout,
+        modal,
         consent,
       ];
       final light = LegExpectations.parse(json, 'light');
-      expect(light.tests, 24);
+      expect(light.tests, 25);
       expect(light.requiredTests, chain);
       final heavy = LegExpectations.parse(json, 'heavy');
       expect(heavy.tests, 8);
       expect(heavy.requiredTests, [registration]);
       final noTokenLight = LegExpectations.parse(json, 'no-token-light');
-      expect(noTokenLight.tests, 13);
+      expect(noTokenLight.tests, 14);
       expect(noTokenLight.requiredTests, chain);
       final noTokenHeavy = LegExpectations.parse(json, 'no-token-heavy');
       expect(noTokenHeavy.tests, 7);

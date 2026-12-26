@@ -3,8 +3,8 @@
   "comment": "What each leg of the ios job in .github/workflows/tests.yaml must leave in its .xcresult bundle, checked by tool/xcresult_tally.dart. tests: the exact number of XCTest cases (one per Dart test). required_tests lists test identifiers, as the bundle names them (RunnerUITests/<file> <test name>), that must be in the bundle and pass. allowed_skips and allowed_expected_failures map a test identifier to the reason it may end that way; any other skip or expected failure fails the job. Update the count in the same change that adds or removes a test.",
   "legs": {
     "light": {
-      "comment": "CONFORMANCE_SHARD=basic,rest and CHAIN_503=true: 11 conformance plans + the lifecycle test, the oidc_darwin registration test, the desktop shared-port placeholder, 3 offline-mode tests, the 7 chain tests (the 3 #503 chain tests and the 4 native stub tests). The chain tests and the registration test are required by name: if CHAIN_503 were lost, chain_503_test.dart would register one placeholder instead.",
-      "tests": 24,
+      "comment": "CONFORMANCE_SHARD=basic,rest and CHAIN_503=true: 11 conformance plans + the lifecycle test, the oidc_darwin registration test, the desktop shared-port placeholder, 3 offline-mode tests, the 8 chain tests (the 3 #503 chain tests, the 4 native stub tests and the app-modal test). The chain tests and the registration test are required by name: if CHAIN_503 were lost, chain_503_test.dart would register one placeholder instead.",
+      "tests": 25,
       "required_tests": [
         "RunnerUITests/app_test oidc_darwin is the registered OidcPlatform",
         "RunnerUITests/chain_503_test ephemeral: end-session then authorize chain completes (#503)",
@@ -13,6 +13,7 @@
         "RunnerUITests/chain_503_test ephemeral: additionalHeaderFields reach the sign-in request (#520)",
         "RunnerUITests/chain_503_test ephemeral: a cancelled sign-in ends with a cancelled event (#520)",
         "RunnerUITests/chain_503_test ephemeral: a sign-in that never redirects times out with a failed event (#520)",
+        "RunnerUITests/chain_503_test ephemeral: end-session completes while an app modal is open (#520)",
         "RunnerUITests/chain_503_test non-ephemeral: consent alert is never cancelled by the plugin (#503)"
       ],
       "allowed_skips": {},
@@ -28,8 +29,8 @@
       "allowed_expected_failures": {}
     },
     "no-token-light": {
-      "comment": "The light shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the oidc_darwin registration test, the desktop shared-port placeholder, 3 offline-mode tests, the 7 chain tests (they need no conformance server).",
-      "tests": 13,
+      "comment": "The light shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the oidc_darwin registration test, the desktop shared-port placeholder, 3 offline-mode tests, the 8 chain tests (they need no conformance server).",
+      "tests": 14,
       "required_tests": [
         "RunnerUITests/app_test oidc_darwin is the registered OidcPlatform",
         "RunnerUITests/chain_503_test ephemeral: end-session then authorize chain completes (#503)",
@@ -38,6 +39,7 @@
         "RunnerUITests/chain_503_test ephemeral: additionalHeaderFields reach the sign-in request (#520)",
         "RunnerUITests/chain_503_test ephemeral: a cancelled sign-in ends with a cancelled event (#520)",
         "RunnerUITests/chain_503_test ephemeral: a sign-in that never redirects times out with a failed event (#520)",
+        "RunnerUITests/chain_503_test ephemeral: end-session completes while an app modal is open (#520)",
         "RunnerUITests/chain_503_test non-ephemeral: consent alert is never cancelled by the plugin (#503)"
       ],
       "allowed_skips": {},
