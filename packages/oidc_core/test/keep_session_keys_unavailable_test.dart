@@ -119,20 +119,37 @@ Future<void> _inFakeTime(Future<void> Function() body) async {
 
 enum _Keys { timeout, connectionError, status503, wrongKey }
 
+/// A store that cannot read the persisted key set back.
+class _NoKeySetReadStore extends OidcMemoryStore {
+  @override
+  Future<Map<String, String>> getMany(
+    OidcStoreNamespace namespace, {
+    required Set<String> keys,
+    String? managerId,
+  }) async {
+    if (keys.any((k) => k.endsWith('::oidc_jwks_fetched_at'))) {
+      throw StateError('store read failed');
+    }
+    return super.getMany(namespace, keys: keys, managerId: managerId);
+  }
+}
+
 var _n = 0;
 
 typedef _Outcome = ({bool signedIn, bool tokensKept, int jwksRequests});
 
 /// Starts a manager over a stored session and reports where it settles.
 ///
-/// With [failAfter], the key set answers that many requests before it starts
-/// failing with a connection error.
+/// With [failAfter], the key set answers that many requests before [keys]
+/// takes effect. [afterInit] runs on the started manager.
 Future<_Outcome> _start({
   required OidcInitMode mode,
   _Keys? keys,
   int? failAfter,
   bool expiredAccessToken = false,
   OidcShouldRemoveInvalidTokenCallback? shouldRemoveInvalidToken,
+  OidcMemoryStore? memoryStore,
+  Future<void> Function(_Manager manager)? afterInit,
 }) async {
   // A new issuer per run: the refetch rate limit is static, per issuer.
   final issuer = 'https://op-${_n++}.example.com';
@@ -173,10 +190,10 @@ Future<_Outcome> _start({
         return http.Response('{}', 404);
       }
       jwksRequests++;
-      if (failAfter != null && jwksRequests > failAfter) {
-        throw http.ClientException('Connection refused', request.url);
-      }
-      switch (keys) {
+      final answer = failAfter != null && jwksRequests <= failAfter
+          ? null
+          : keys;
+      switch (answer) {
         case _Keys.timeout:
           await Future<void>.delayed(const Duration(seconds: 12));
           return http.Response(_jwks(_key), 200);
@@ -190,7 +207,7 @@ Future<_Outcome> _start({
           return http.Response(_jwks(_key), 200);
       }
     });
-    final store = OidcMemoryStore();
+    final store = memoryStore ?? OidcMemoryStore();
     await store.init();
     await store.setMany(
       OidcStoreNamespace.discoveryDocument,
@@ -243,6 +260,7 @@ Future<_Outcome> _start({
     );
     await manager.init();
     await Future<void>.delayed(const Duration(seconds: 90));
+    await afterInit?.call(manager);
     outcome = (
       signedIn: manager.currentUser != null,
       tokensKept:
@@ -291,6 +309,7 @@ void main() {
       test('keeps the session when the keys fail after a refresh', () async {
         final outcome = await _start(
           mode: mode,
+          keys: _Keys.connectionError,
           failAfter: 1,
           expiredAccessToken: true,
         );
@@ -304,6 +323,7 @@ void main() {
           var asked = 0;
           final outcome = await _start(
             mode: mode,
+            keys: _Keys.connectionError,
             failAfter: 1,
             expiredAccessToken: true,
             shouldRemoveInvalidToken: (user, errors) {
@@ -318,6 +338,68 @@ void main() {
       );
     });
   }
+
+  for (final mode in OidcInitMode.values) {
+    test('${mode.name}: keeps the session when the store cannot be read and '
+        'the keys fail', () async {
+      final outcome = await _start(
+        mode: mode,
+        keys: _Keys.connectionError,
+        memoryStore: _NoKeySetReadStore(),
+      );
+      expect(outcome.signedIn, isFalse);
+      expect(outcome.tokensKept, isTrue);
+    });
+  }
+
+  test('a failed store read does not replace the fetch error', () async {
+    final cause = http.ClientException('Connection refused');
+    final store = _NoKeySetReadStore();
+    await store.init();
+
+    await expectLater(
+      OidcJwksStoreLoader(
+        store: store,
+        httpClient: MockClient((_) async => throw cause),
+      ).readAsString(Uri.parse('https://op.example.com/jwks')),
+      throwsA(
+        isA<OidcKeySetUnavailableException>().having(
+          (e) => e.internalException,
+          'internalException',
+          same(cause),
+        ),
+      ),
+    );
+  });
+
+  test('a forced refresh reports a key fetch timeout as transient', () async {
+    Object? thrown;
+    final outcome = await _start(
+      mode: OidcInitMode.blockingValidate,
+      keys: _Keys.timeout,
+      failAfter: 1,
+      afterInit: (manager) async {
+        expect(manager.currentUser, isNotNull);
+        try {
+          await manager.getAccessToken(forceRefresh: true);
+        } on Object catch (e) {
+          thrown = e;
+        }
+      },
+    );
+
+    expect(
+      thrown,
+      isA<OidcKeySetUnavailableException>()
+          .having((e) => e.kind, 'kind', OidcTokenRefreshFailureKind.transient)
+          .having(
+            (e) => e.internalException,
+            'internalException',
+            isA<OidcHttpTimeoutException>(),
+          ),
+    );
+    expect(outcome.tokensKept, isTrue);
+  });
 
   test('the failed fetch stays reachable and is logged', () async {
     final cause = http.ClientException('Connection refused');
