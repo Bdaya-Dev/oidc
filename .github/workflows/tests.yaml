@@ -3245,12 +3245,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # The whole tree: test_apple_runner.py checks the paths it lists and
+      # scans the packages' Dart sources.
       - name: Checkout Code
         uses: actions/checkout@v7
-        with:
-          sparse-checkout: |
-            tool/ci
-            .github/workflows
       - name: Set up Dart
         uses: dart-lang/setup-dart@v1
         with:
