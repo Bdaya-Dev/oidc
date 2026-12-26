@@ -97,6 +97,15 @@ class _UnverifiedOidcPlatform implements OidcPlatform {
       throw UnimplementedError();
 
   @override
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) =>
+      throw UnimplementedError();
+
+  @override
   Stream<OidcNativeBrowserEvent> nativeBrowserEvents() => const Stream.empty();
 
   @override
@@ -104,6 +113,56 @@ class _UnverifiedOidcPlatform implements OidcPlatform {
 
   @override
   Future<void> cancelAllInteractions() async {}
+}
+
+/// A third-party platform written before `getAuthorizationRedirect` existed:
+/// it implements only `getAuthorizationResponse`.
+class _LegacyOidcPlatform extends OidcPlatform with MockPlatformInterfaceMixin {
+  _LegacyOidcPlatform(this.response);
+
+  final OidcAuthorizeResponse? response;
+  int calls = 0;
+
+  @override
+  Map<String, dynamic> prepareForRedirectFlow(
+    OidcPlatformSpecificOptions options,
+  ) =>
+      const {};
+
+  @override
+  Future<OidcAuthorizeResponse?> getAuthorizationResponse(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async {
+    calls++;
+    return response;
+  }
+
+  @override
+  Future<OidcEndSessionResponse?> getEndSessionResponse(
+    OidcProviderMetadata metadata,
+    OidcEndSessionRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async =>
+      null;
+
+  @override
+  Stream<OidcFrontChannelLogoutIncomingRequest>
+      listenToFrontChannelLogoutRequests(
+    Uri listenOn,
+    OidcFrontChannelRequestListeningOptions options,
+  ) =>
+          const Stream.empty();
+
+  @override
+  Stream<OidcMonitorSessionResult> monitorSessionStatus({
+    required Uri checkSessionIframe,
+    required OidcMonitorSessionStatusRequest request,
+  }) =>
+      const Stream.empty();
 }
 
 void main() {
@@ -169,6 +228,45 @@ void main() {
       final fake = _FakeOidcPlatform();
       await expectLater(fake.cancelInteraction('owner'), completes);
       await expectLater(fake.cancelAllInteractions(), completes);
+    });
+  });
+
+  group(
+      'getAuthorizationRedirect default (a platform with only the old '
+      'method)', () {
+    test('wraps the parsed response unchanged', () async {
+      final response = OidcAuthorizeResponse.fromJson(const {
+        'code': 'c',
+        'state': 's',
+      });
+      final platform = _LegacyOidcPlatform(response);
+      final redirect = await platform.getAuthorizationRedirect(
+        metadata,
+        authorizeRequest,
+        platformOptions,
+        const {},
+      );
+      expect(platform.calls, 1);
+      expect(
+        redirect,
+        isA<OidcAuthorizeRedirectParsed>()
+            .having((r) => r.response, 'response', same(response)),
+      );
+      expect(await redirect!.resolve(), same(response));
+    });
+
+    test('keeps a cancelled flow null', () async {
+      final platform = _LegacyOidcPlatform(null);
+      expect(
+        await platform.getAuthorizationRedirect(
+          metadata,
+          authorizeRequest,
+          platformOptions,
+          const {},
+        ),
+        isNull,
+      );
+      expect(platform.calls, 1);
     });
   });
 

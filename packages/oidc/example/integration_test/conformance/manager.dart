@@ -3,6 +3,7 @@ import 'package:oidc_default_store/oidc_default_store.dart';
 
 import 'browser.dart';
 import 'devtools_browser.dart';
+import 'http_client.dart';
 
 /// iOS's conformance flow timeout. Why it is longer than the other
 /// platforms' 30s is written up at its use in [conformanceManager].
@@ -65,6 +66,14 @@ OidcUserManager conformanceManager(
     clientSecret: clientSecret,
   ),
   store: OidcDefaultStore(),
+  // Bounds every request the manager makes (see conformanceRequestTimeout)
+  // and sends a GET again on a new connection while attempts fail in
+  // transport. On hosted macOS runners a fresh connection to the suite now and
+  // then gets no answer at all, for minutes.
+  httpClient: ConformanceHttpClient(
+    retryableTimeout: conformanceAttemptTimeout,
+    retryBudget: conformanceRetryBudget,
+  ),
   settings: OidcUserManagerSettings(
     redirectUri: redirectUri,
     postLogoutRedirectUri: postLogoutRedirectUri,

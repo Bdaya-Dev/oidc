@@ -1,0 +1,17 @@
+{
+  "outputs": ["code", "e2e"],
+  "skip_when_false": {
+    "*": ["code"],
+    "android": ["e2e"],
+    "darwin-coordinator": ["e2e"],
+    "ios": ["e2e"],
+    "macos": ["e2e"],
+    "linux": ["e2e"],
+    "windows": ["e2e"],
+    "web": ["e2e"],
+    "upload-coverage": ["e2e"]
+  },
+  "allowed_skips": {
+    "pull_request": ["unit_jose_chrome", "unit_jose_firefox", "unit_webcore_coverage"]
+  }
+}
