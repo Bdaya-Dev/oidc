@@ -24,7 +24,7 @@ class OidcOfflineAuthErrorHandler {
       return OfflineAuthErrorType.networkUnavailable;
     }
 
-    if (error is TimeoutException) {
+    if (error is TimeoutException || error is OidcHttpTimeoutException) {
       return OfflineAuthErrorType.networkTimeout;
     }
 

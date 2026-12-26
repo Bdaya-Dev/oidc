@@ -546,6 +546,11 @@ class OidcConstants_ProviderMetadata {
   static const idTokenSigningAlgValuesSupported =
       'id_token_signing_alg_values_supported';
 
+  ///JSON array containing a list of the JWS "alg" values supported by the OP
+  ///for signing JARM authorization responses (JARM §5).
+  static const authorizationSigningAlgValuesSupported =
+      'authorization_signing_alg_values_supported';
+
   ///JSON array containing a list of the JWE "alg" values supported by the OP for the ID Token
   static const idTokenEncryptionAlgValuesSupported =
       'id_token_encryption_alg_values_supported';

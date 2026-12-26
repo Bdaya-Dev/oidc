@@ -20,6 +20,7 @@ import 'package:http/testing.dart';
 import 'package:jose_plus/jose.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
+import 'package:vm_service/vm_service.dart' as vm_service;
 import 'package:vm_service/vm_service_io.dart' as vm_service_io;
 
 const _issuer = 'https://op.example.com';
@@ -209,9 +210,9 @@ List<WeakReference<Function>> _trackRegisteredCallbacks(void Function() body) {
 ///
 /// So this asks the VM for a real full collection instead, through the VM
 /// service's `getAllocationProfile(gc: true)`, which collects BOTH
-/// generations before it returns. The service
-/// is already running under `dart test --coverage`; otherwise it is started
-/// here, bound to loopback, and stopped again afterwards. The count is then
+/// generations before it returns. The service is already running under
+/// `dart test --coverage`; otherwise [_vmServiceForGc] starts it, bound to
+/// loopback, for the rest of this file (see there). The count is then
 /// exact: a genuinely retained target is always counted and an unreachable
 /// one never is, so a leak fails deterministically and a non-leak never does.
 Future<int> _aliveAfterGc(List<WeakReference<Function>> refs) async {
@@ -227,9 +228,33 @@ Future<int> _aliveAfterGc(List<WeakReference<Function>> refs) async {
 
 /// Forces a full, synchronous garbage collection of this isolate's heap.
 Future<void> _collectAllGarbage() async {
+  final service = await (_vmServiceForGc ??= _connectVmServiceForGc());
+  await service.getAllocationProfile(
+    dev.Service.getIsolateId(Isolate.current)!,
+    gc: true,
+  );
+}
+
+/// The one VM service connection every [_collectAllGarbage] call in this file
+/// shares; [_releaseVmServiceForGc] closes it after the last test.
+///
+/// The service web server must not be turned off and on again between calls.
+/// Under plain `dart test` (no `--coverage`) the VM starts a DDS process each
+/// time the web server is turned on and redirects every new connection to it.
+/// When the previous call had just turned the server off, the next call's
+/// connection was redirected to a DDS port that was not listening, and the
+/// test failed with `Connection refused` (about 1 run in 3 of `dart test -j 4`
+/// on oidc_core). One server and one connection per file never hits that.
+Future<vm_service.VmService>? _vmServiceForGc;
+
+/// Whether [_connectVmServiceForGc] turned the web server on (so this file
+/// turns it off again), as opposed to finding it running under `--coverage`.
+bool _startedVmServiceForGc = false;
+
+Future<vm_service.VmService> _connectVmServiceForGc() async {
   var info = await dev.Service.getInfo();
-  final startedHere = info.serverWebSocketUri == null;
-  if (startedHere) {
+  if (info.serverWebSocketUri == null) {
+    _startedVmServiceForGc = true;
     info = await dev.Service.controlWebServer(
       enable: true,
       silenceOutput: true,
@@ -239,15 +264,26 @@ Future<void> _collectAllGarbage() async {
   if (uri == null) {
     fail('the VM service is unavailable, so a full GC cannot be forced');
   }
-  final service = await vm_service_io.vmServiceConnectUri(uri.toString());
+  return vm_service_io.vmServiceConnectUri(uri.toString());
+}
+
+/// Closes the shared connection and, if this file turned the web server on,
+/// turns it off. Runs once, after every test in the file.
+Future<void> _releaseVmServiceForGc() async {
+  final pending = _vmServiceForGc;
+  _vmServiceForGc = null;
+  vm_service.VmService? service;
   try {
-    await service.getAllocationProfile(
-      dev.Service.getIsolateId(Isolate.current)!,
-      gc: true,
-    );
+    service = await pending;
+  } on Object {
+    // The connection never opened; the test that tried has already failed
+    // with this error, so only the web server is left to turn off.
+  }
+  try {
+    await service?.dispose();
   } finally {
-    await service.dispose();
-    if (startedHere) {
+    if (_startedVmServiceForGc) {
+      _startedVmServiceForGc = false;
       await dev.Service.controlWebServer();
     }
   }
@@ -276,6 +312,8 @@ Zone _errorZone(List<Object> uncaught) {
 }
 
 void main() {
+  tearDownAll(_releaseVmServiceForGc);
+
   group('userChangesAfterInit (#453)', () {
     test(
       'emits nothing while init() is in flight, unlike userChanges()',
