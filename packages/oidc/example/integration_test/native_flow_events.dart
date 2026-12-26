@@ -85,6 +85,7 @@ List<String> flowEventProblems(
   required OidcNativeSessionType sessionType,
   ExpectedRedirect? redirect,
   bool? queued,
+  bool observesSheets = true,
 }) {
   if (events.isEmpty) return const ['no events for the flow'];
   final problems = <String>[];
@@ -221,7 +222,10 @@ List<String> flowEventProblems(
 /// Whether [events] (one flow's, in arrival order) hold everything the flow
 /// will report: its terminal event and, once it opened, its `settled`
 /// warning. Later stale-sheet warnings are not waited for.
-bool flowFinished(List<OidcNativeBrowserEvent> events) {
+bool flowFinished(
+  List<OidcNativeBrowserEvent> events, {
+  bool observesSheets = true,
+}) {
   final terminal = events.indexWhere(_isTerminal);
   if (terminal < 0) return false;
   if (!events.any((e) => e is OidcBrowserOpenedEvent)) return true;
