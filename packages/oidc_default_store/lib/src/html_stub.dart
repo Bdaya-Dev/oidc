@@ -19,6 +19,20 @@ class Storage {
   void removeItem(String key) {
     _storage.remove(key);
   }
+
+  /// The number of stored entries.
+  int get length => _storage.length;
+
+  /// The key at [index], or `null` when out of range.
+  String? key(int index) {
+    if (index < 0 || index >= _storage.length) {
+      return null;
+    }
+    return _storage.keys.elementAt(index);
+  }
+
+  /// Removes every entry.
+  void clear() => _storage.clear();
 }
 
 /// Stub window object exposing local/session storage.

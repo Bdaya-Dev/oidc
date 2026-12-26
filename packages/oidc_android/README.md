@@ -1,5 +1,7 @@
 # oidc_android
 
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
+
 The Android implementation of [`oidc`](https://pub.dev/packages/oidc). You normally depend on `oidc`, not on this package. It is endorsed, so Flutter adds it to your Android build automatically.
 
 It opens the authorization and end-session URLs in an Auth Tab (falling back to a Chrome Custom Tab) and returns the captured redirect to Dart. The OIDC logic itself lives in `oidc_core`.
@@ -43,7 +45,7 @@ import io.flutter.embedding.android.FlutterFragmentActivity
 class MainActivity : FlutterFragmentActivity()
 ```
 
-With a plain `FlutterActivity` login still works. The plugin opens a Custom Tab and the redirect arrives through `OidcRedirectActivity`, but without Auth Tab's process-death resilience.
+With a plain `FlutterActivity` login still works. The plugin opens a Custom Tab and the redirect arrives through `OidcRedirectActivity` instead.
 
 ## How the redirect is captured
 
@@ -51,10 +53,15 @@ Two paths run side by side, and whichever fires first wins:
 
 | Browser | Capture path |
 | --- | --- |
-| Chrome 137+ with a `ComponentActivity` host | Auth Tab's Activity Result API, which survives process death |
+| Chrome 137+ with a `ComponentActivity` host | Auth Tab's Activity Result API, which survives a configuration change such as a rotation |
 | Any other browser or host | The `OidcRedirectActivity` intent-filter, delivered in memory |
 
-On the intent-filter path, if Android kills your app's process while the browser is open, the login can't resume and the user has to retry.
+If Android kills your app's process while the browser is open, the sign-in isn't resumed on either path for now. The result is dropped when the app comes back, and the user has to sign in again.
+
+## Limits
+
+- A Custom Tab that the user minimizes into Chrome's floating window and then closes from there is detected only when the user allows Chrome usage reporting. Otherwise the flow keeps waiting. Set `flowTimeoutSeconds` on `OidcNativeOptionsAndroid` to bound the wait; the next sign-in from the same manager also replaces it.
+- If a Flutter engine detaches while a sign-in is pending, the pending call ends as cancelled and a redirect that arrives afterwards is ignored.
 
 ## Documentation
 

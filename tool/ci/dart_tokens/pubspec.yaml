@@ -1,0 +1,15 @@
+# Compares two versions of a Dart file token by token, with comments left
+# out. tool/ci/e2e_changed.sh uses it to tell a comment-only change from a
+# code change. Not part of the pub workspace: it resolves on its own, so its
+# analyzer version never touches the packages' resolution.
+name: ci_dart_tokens
+publish_to: none
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  analyzer: ^14.8.0
+
+dev_dependencies:
+  test: ^1.34.0
