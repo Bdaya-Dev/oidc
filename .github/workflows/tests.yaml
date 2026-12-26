@@ -334,7 +334,7 @@ jobs:
           cache-disabled: true
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_host_probe.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -1899,6 +1899,7 @@ jobs:
           EOF
           chmod +x android_emulator_ci.sh
       - name: Run Android Emulator and Integration Tests
+        id: integration
         # 4 to 9 minutes when green (boot included); 25 is 2.8x the slowest.
         # A step timeout also lets the `if: always()` diagnostics steps run, so
         # the artifact still carries the patrol log and logcat of a hung leg.
@@ -1920,6 +1921,23 @@ jobs:
           emulator-boot-timeout: 900
           target: ${{ matrix.target }}
           script: ./android_emulator_ci.sh
+      # A manager's GET that stalls is sent again (ConformanceHttpClient); this
+      # annotates each request that failed in transport and fails the job past
+      # this platform's budget (tool/conformance_http_policy.json).
+      - name: Check conformance HTTP attempts
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        shell: bash
+        env:
+          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+        run: |
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then
+            echo "No conformance token: no plan ran, so there is nothing to check."
+            exit 0
+          fi
+          dart run tool/conformance_http.dart \
+            --policy tool/conformance_http_policy.json --platform android \
+            logcat-android.txt logcat-android-dump.txt
       # The script stops the logcat stream with a trap, but bash defers a trap
       # while patrol runs in the foreground, so a step timeout or cancel that
       # only signals the script leaves the stream running and still writing
@@ -2356,6 +2374,12 @@ jobs:
             done
           ' > "$D/host-load.log" 2>&1 &
           echo $! >> "$D/pids"
+          # Whether the host reaches the conformance suite while the tests
+          # run: one JSON line every 15s, to set beside the app's own
+          # attempts when a request stalls.
+          nohup bash "$GITHUB_WORKSPACE/tool/ci/host_probe.sh" \
+            > "$D/host-probe.jsonl" 2>&1 &
+          echo $! >> "$D/pids"
           if [ "$IOS_HEAVY_DIAGNOSTICS" = "true" ]; then
             nohup xcrun simctl spawn "$SIMULATOR_UDID" log stream --style compact --level info \
               --predicate 'process == "Runner" OR process == "SafariViewService" OR subsystem BEGINSWITH "com.apple.AuthenticationServices"' \
@@ -2372,6 +2396,7 @@ jobs:
             echo $! > "$D/video.pid"
           fi
       - name: Integration Tests (Patrol)
+        id: integration
         run: |
           # PUB_CACHE: the self-hosted runner keeps its own pub cache.
           export PATH="$PATH:${PUB_CACHE:-$HOME/.pub-cache}/bin"
@@ -2476,6 +2501,24 @@ jobs:
           grep -E 'flutter: .*(\[e2e\]|Suite verdict|Login flow threw)' \
             "$D/runner.log" | cut -c1-400 || true
           gzip -9 "$D"/*.log || true
+      # A manager's GET that stalls is sent again (ConformanceHttpClient), and
+      # each attempt is one OIDC_E2E_EVENT line. This annotates every request
+      # that failed in transport and fails the job past
+      # max_stalled_requests_per_job (tool/conformance_http_policy.json).
+      - name: Check conformance HTTP attempts
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        env:
+          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+        run: |
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then
+            echo "No conformance token: no plan ran, so there is nothing to check."
+            exit 0
+          fi
+          dart run tool/conformance_http.dart \
+            --policy tool/conformance_http_policy.json --platform ios \
+            --json-out "$RUNNER_TEMP/simlog/conformance-http.json" \
+            "$RUNNER_TEMP/simlog/runner.log.gz"
       # Per-shard name: this job is sharded 2 ways (see the job comment
       # above), and actions/upload-artifact requires unique artifact names
       # within one workflow run.
@@ -2489,6 +2532,8 @@ jobs:
           paths: |
             ${{ runner.temp }}/simlog/*.log.gz
             ${{ runner.temp }}/simlog/metrics.txt
+            ${{ runner.temp }}/simlog/host-probe.jsonl
+            ${{ runner.temp }}/simlog/conformance-http.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
             ${{ runner.temp }}/simlog/xcresult-tally.json
@@ -2500,6 +2545,8 @@ jobs:
           path: |
             ${{ runner.temp }}/simlog/*.log.gz
             ${{ runner.temp }}/simlog/metrics.txt
+            ${{ runner.temp }}/simlog/host-probe.jsonl
+            ${{ runner.temp }}/simlog/conformance-http.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
             ${{ runner.temp }}/simlog/xcresult-tally.json
@@ -2635,6 +2682,7 @@ jobs:
           echo "--- serving origin: https://rp.oidc.test:22433 ---"
           openssl x509 -in .ci/tls/rp.pem -noout -subject -ext subjectAltName
       - name: Run Web Integration Tests (Patrol + Playwright)
+        id: integration
         working-directory: ${{ matrix.working-directory }}
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
@@ -2755,6 +2803,23 @@ jobs:
           exit "$TALLY_RC"
         shell: bash
 
+      # A manager's GET that stalls is sent again (ConformanceHttpClient); this
+      # annotates each request that failed in transport and fails the job past
+      # this platform's budget (tool/conformance_http_policy.json).
+      - name: Check conformance HTTP attempts
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: ${{ matrix.working-directory }}
+        shell: bash
+        env:
+          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+        run: |
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then
+            echo "No conformance token: no plan ran, so there is nothing to check."
+            exit 0
+          fi
+          dart run tool/conformance_http.dart \
+            --policy tool/conformance_http_policy.json --platform web \
+            patrol-web.log
       # if: always() -- these exist to explain a FAILED run, so the step that
       # uploads them must survive the failure. Without it the job went straight
       # from "##[error]Process completed with exit code 1" to "Post job
@@ -2880,6 +2945,7 @@ jobs:
       - name: Activate Patrol CLI (patrol_cli_plus)
         run: dart pub global activate patrol_cli_plus 5.5.2
       - name: Integration Tests (Patrol)
+        id: integration
         working-directory: packages/oidc/example
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
@@ -2913,6 +2979,23 @@ jobs:
               --dart-define=CONFORMANCE_SHARD=${{ matrix.shard }} \
               --dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN
           cp coverage/patrol_lcov.info "coverage/linux-${{ matrix.shard }}-coverage.info"
+      # A manager's GET that stalls is sent again (ConformanceHttpClient); this
+      # annotates each request that failed in transport and fails the job past
+      # this platform's budget (tool/conformance_http_policy.json).
+      - name: Check conformance HTTP attempts
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        shell: bash
+        env:
+          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+        run: |
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then
+            echo "No conformance token: no plan ran, so there is nothing to check."
+            exit 0
+          fi
+          dart run tool/conformance_http.dart \
+            --policy tool/conformance_http_policy.json --platform linux \
+            patrol-linux.log
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_8
         uses: ./.github/actions/scrub_artifacts
@@ -2967,6 +3050,7 @@ jobs:
       - name: Activate Patrol CLI (patrol_cli_plus)
         run: dart pub global activate patrol_cli_plus 5.5.2
       - name: Integration Tests (Patrol)
+        id: integration
         working-directory: packages/oidc/example
         run: |
           export PATH="$PATH:$HOME/AppData/Local/Pub/Cache/bin:$HOME/.pub-cache/bin"
@@ -2997,6 +3081,23 @@ jobs:
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
         shell: bash
+      # A manager's GET that stalls is sent again (ConformanceHttpClient); this
+      # annotates each request that failed in transport and fails the job past
+      # this platform's budget (tool/conformance_http_policy.json).
+      - name: Check conformance HTTP attempts
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        shell: bash
+        env:
+          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+        run: |
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then
+            echo "No conformance token: no plan ran, so there is nothing to check."
+            exit 0
+          fi
+          dart run tool/conformance_http.dart \
+            --policy tool/conformance_http_policy.json --platform windows \
+            patrol-windows.log
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_10
         uses: ./.github/actions/scrub_artifacts

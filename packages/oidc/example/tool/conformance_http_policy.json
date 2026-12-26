@@ -1,0 +1,12 @@
+{
+  "schema": "oidc.conformance_http_policy/1",
+  "comment": "Read by tool/conformance_http.dart. max_stalled_requests_per_job: the most conformance manager requests that may fail in transport, recovered or not, in one job that still passes. Sized from what was seen: hosted iOS stalls (4 failed jobs of 204 from 2026-12-17 to 2026-12-24, one request each, and 1 of 22 ios (heavy) jobs on 2026-12-25) get 2; the platforms where none was seen get 1.",
+  "max_stalled_requests_per_job": {
+    "android": 1,
+    "ios": 2,
+    "linux": 1,
+    "macos": 1,
+    "web": 1,
+    "windows": 1
+  }
+}

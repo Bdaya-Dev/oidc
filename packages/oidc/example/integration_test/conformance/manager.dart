@@ -67,11 +67,12 @@ OidcUserManager conformanceManager(
   ),
   store: OidcDefaultStore(),
   // Bounds every request the manager makes (see conformanceRequestTimeout)
-  // and sends a GET again on a new connection when one attempt fails in
+  // and sends a GET again on a new connection while attempts fail in
   // transport. On hosted macOS runners a fresh connection to the suite now and
-  // then gets no answer at all; one such discovery GET failed a whole plan.
+  // then gets no answer at all, for minutes.
   httpClient: ConformanceHttpClient(
-    maxAttempts: conformanceManagerRequestAttempts,
+    retryableTimeout: conformanceAttemptTimeout,
+    retryBudget: conformanceRetryBudget,
   ),
   settings: OidcUserManagerSettings(
     redirectUri: redirectUri,
