@@ -11,6 +11,7 @@ import 'package:http/http.dart' as http;
 
 import '../integration_test/conformance/http_client.dart';
 import '../integration_test/conformance/manager.dart';
+import '../tool/conformance_http.dart';
 
 /// An inner client that records how it was used and answers with [onSend].
 class _FakeInner extends http.BaseClient {
@@ -562,6 +563,34 @@ void main() {
       await expectLater(client.get(url), throwsA(isA<StateError>()));
       expect(inner.sends, 1);
     });
+  });
+
+  test("the report tool sees a hole in the client's own numbering", () async {
+    final lines = <String>[];
+    final client = ConformanceHttpClient(
+      retryBudget: const Duration(seconds: 5),
+      innerFactory: (_) => _FakeInner(
+        (_) async => http.StreamedResponse(const Stream.empty(), 200),
+      ),
+      log: lines.add,
+    );
+    for (var i = 0; i < 3; i++) {
+      await client.get(url);
+    }
+    // This client's numbers start wherever the earlier tests left them.
+    // This client's numbers start wherever the earlier tests left them, so
+    // only the holes between its own requests are looked at.
+    final ids = extractAttempts([
+      lines.join('\n'),
+    ]).map((a) => a['request']).toList();
+    List<Object?> between(List<Object?> ids) => [
+      for (final hole in missingRequests(ids))
+        if (hole['after'] != null) hole['count'],
+    ];
+
+    expect(ids, hasLength(3));
+    expect(between(ids), isEmpty);
+    expect(between([ids.first, ids.last]), [1]);
   });
 
   testWidgets('conformance managers retry their GETs on a time budget', (
