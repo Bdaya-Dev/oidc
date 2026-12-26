@@ -289,3 +289,23 @@ jobs:
           path: packages/oidc/example/coverage/macos-*-coverage.info
           include-hidden-files: true
           if-no-files-found: error
+
+      # The `flutter test --file-reporter json:` reports that tool/run_tallied.sh
+      # tallies: each test by name with its result, so a reader can check
+      # which tests ran without the console output. Uploaded on failure too.
+      - name: "[Security] Scrub secrets before: Upload Test Reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          allow-empty: "true"
+          paths: |
+            packages/oidc/example/build/test-reports
+      - name: Upload Test Reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-test-reports
+          path: packages/oidc/example/build/test-reports
+          if-no-files-found: warn
