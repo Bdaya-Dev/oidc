@@ -3,7 +3,7 @@
 // and holds no real account, token or hostname.
 //
 //   dart run tool/screenshot_idp.dart --port 8765 \
-//     [--issuer http://127.0.0.1:8765] [--capture-command "bash tool/capture_screenshot.sh"]
+//     [--issuer http://127.0.0.1:8765] [--capture-shell /bin/bash --capture-script tool/capture_screenshot.sh]
 //
 // What it does beyond a plain provider, so every platform's capture works the
 // same way:
@@ -56,10 +56,11 @@ Future<void> main(List<String> args) async {
 
   final port = int.parse(arg('port') ?? '8765');
   _issuer = arg('issuer') ?? 'http://127.0.0.1:$port';
-  _captureCommand = (arg('capture-command') ?? '')
-      .split(' ')
-      .where((p) => p.isNotEmpty)
-      .toList();
+  // Two arguments rather than one command line: the paths may hold spaces.
+  final script = arg('capture-script');
+  _captureCommand = script == null
+      ? const []
+      : [arg('capture-shell') ?? 'bash', script];
 
   final generated = JsonWebKey.generate('RS256');
   _key = JsonWebKey.fromJson({
@@ -155,14 +156,16 @@ Future<void> _handle(HttpRequest request) async {
 Future<bool> _capture(String name) async {
   if (!RegExp(r'^[a-z0-9-]+$').hasMatch(name)) return false;
   if (_captureCommand.isEmpty) {
-    stdout.writeln('capture "$name": no --capture-command, skipped');
+    stdout.writeln('capture "$name": no --capture-script, skipped');
     return true;
   }
   final result = await Process.run(_captureCommand.first, [
     ..._captureCommand.skip(1),
     name,
   ]);
-  stdout.writeln('capture "$name": exit ${result.exitCode} ${result.stderr}');
+  stdout.writeln(
+    'capture "$name": exit ${result.exitCode} ${result.stdout} ${result.stderr}',
+  );
   return result.exitCode == 0;
 }
 

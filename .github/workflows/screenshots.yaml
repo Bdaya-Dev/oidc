@@ -21,7 +21,7 @@ on:
       - ".github/workflows/screenshots.yaml"
       - "packages/oidc/example/tool/*screenshot*"
       - "packages/oidc/example/tool/web_screenshots.cjs"
-      - "packages/oidc/example/patrol_test/screenshots_test.dart"
+      - "packages/oidc/example/screenshots/**"
 
 permissions:
   contents: read
@@ -63,7 +63,7 @@ jobs:
             http://127.0.0.1:22433 "$GITHUB_WORKSPACE/shots/web"
       - name: Provider log
         if: always()
-        run: cat "$RUNNER_TEMP/idp.log" || true
+        run: cat "$RUNNER_TEMP/idp.log"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -177,13 +177,15 @@ jobs:
           export PATH="$PATH:$HOME/.pub-cache/bin"
           adb wait-for-device
           EMU_ID="$(adb devices | while read -r serial state _; do if [ "$state" = "device" ]; then echo "$serial"; break; fi; done)"
-          # The app and Chrome reach the provider on the runner through this.
-          adb -s "$EMU_ID" reverse tcp:8765 tcp:8765
           # Chrome's first-run screens would sit in the shots.
-          adb -s "$EMU_ID" root || true
+          adb -s "$EMU_ID" root
           sleep 3
-          adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line' || true
-          adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
+          adb -s "$EMU_ID" wait-for-device
+          # The app and Chrome reach the provider on the runner through this.
+          # It comes after `adb root`, which restarts adbd and drops forwards.
+          adb -s "$EMU_ID" reverse tcp:8765 tcp:8765
+          adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line'
+          adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome'
           bash tool/run_screenshots.sh android "$GITHUB_WORKSPACE/shots/android" -- \
             patrol_plus test --target patrol_test/screenshots_test.dart \
               -d "$EMU_ID" --verbose --dart-define=OIDC_ISSUER=http://127.0.0.1:8765

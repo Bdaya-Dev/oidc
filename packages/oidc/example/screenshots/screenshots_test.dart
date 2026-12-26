@@ -1,6 +1,9 @@
-// Takes the screenshots for pub.dev and the READMEs. Not part of the regular
-// CI: only the screenshots workflow runs it, against the throwaway provider in
-// tool/screenshot_idp.dart (OIDC_ISSUER points at it).
+// Takes the screenshots for pub.dev and the READMEs, against the throwaway
+// provider in tool/screenshot_idp.dart (OIDC_ISSUER points at it).
+//
+// It lives outside patrol_test/ so that the E2E jobs, which run that whole
+// directory, never bundle it. tool/run_screenshots.sh copies it in for the one
+// run that targets it (the Patrol CLI only bundles files from there).
 //
 // The test signs in through the real example app and, at each step, asks the
 // provider to run the host-side capture command (GET <issuer>/capture/<name>),
@@ -31,10 +34,10 @@ Future<void> _capture(PatrolIntegrationTester $, String name) async {
 }
 
 void main() {
-  // Every other Patrol run picks this file up too (they run the whole
-  // directory). It only means something with a screenshot provider behind
-  // OIDC_ISSUER, so without one it is skipped.
-  patrolTest('sign-in screenshots', skip: _issuer.isEmpty, ($) async {
+  patrolTest('sign-in screenshots', ($) async {
+    if (_issuer.isEmpty) {
+      throw StateError('pass --dart-define=OIDC_ISSUER=<screenshot provider>');
+    }
     await $.pumpWidgetAndSettle(buildExampleApp());
 
     await $('Go to Auth Page').tap();

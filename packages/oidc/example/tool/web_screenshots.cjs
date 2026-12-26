@@ -22,14 +22,17 @@ fs.mkdirSync(outDir, { recursive: true });
   const context = await browser.newContext({
     viewport: { width: 1100, height: 760 },
     deviceScaleFactor: 1,
+    // A runner with a POSIX locale reports "en-US@posix", which Intl.Locale
+    // rejects; Flutter 3.47 then throws before drawing the first frame.
+    locale: 'en-US',
   });
   const page = await context.newPage();
   page.on('console', (m) => console.log('[app]', m.text()));
+  page.on('pageerror', (e) => console.log('[app error]', e.stack || e.message));
   await page.goto(origin, { waitUntil: 'load' });
   await page
     .locator('flt-semantics-placeholder')
-    .evaluate((el) => el.click())
-    .catch(() => {});
+    .evaluate((el) => el.click(), undefined, { timeout: 60000 });
   const button = (name) => page.getByRole('button', { name });
 
   await button('Go to Auth Page').click({ timeout: 60000 });

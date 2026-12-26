@@ -23,10 +23,30 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 export CAPTURE_PLATFORM="$platform" CAPTURE_DIR="$out"
 
+# The provider is a native program: on Windows a bare "bash" there is WSL's, not
+# the Git Bash running this script, so hand it full paths.
+shell="$BASH"
+capture="$here/capture_screenshot.sh"
+if command -v cygpath >/dev/null 2>&1; then
+  shell="$(cygpath -m "$BASH")"
+  capture="$(cygpath -m "$capture")"
+fi
+
+# The Patrol CLI only bundles tests from patrol_test/ (see the test's header).
+test_copy="$here/../patrol_test/screenshots_test.dart"
+cp "$here/../screenshots/screenshots_test.dart" "$test_copy"
+idp=""
+cleanup() {
+  rm -f "$test_copy"
+  if [ -n "$idp" ]; then
+    kill "$idp"
+  fi
+}
+trap cleanup EXIT
+
 dart run "$here/screenshot_idp.dart" --port "$port" \
-  --capture-command "bash $here/capture_screenshot.sh" >"$out.idp.log" 2>&1 &
+  --capture-shell "$shell" --capture-script "$capture" >"$out.idp.log" 2>&1 &
 idp=$!
-trap 'kill "$idp" 2>/dev/null || true' EXIT
 
 up=""
 for _ in $(seq 1 90); do
