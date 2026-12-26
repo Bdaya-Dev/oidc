@@ -76,7 +76,9 @@ bool _isWarning(OidcNativeBrowserEvent e, String code) =>
 /// A flow that opened settles: exactly one `settled` warning, after its
 /// terminal event. An ephemeral flow that opened and ended by redirect or
 /// timeout reports its sheet: exactly one `sheetSeen`, naming
-/// [iosSheetClass]. Any `sheetSeen` must name it. [queued] true or false
+/// [iosSheetClass]. Any `sheetSeen` must name it. With [observesSheets]
+/// false (macOS, where the coordinator has no presentation probe), a flow
+/// reports neither `sheetSeen` nor `settled`. [queued] true or false
 /// requires or forbids the `waitingForDismissal` warning; null leaves it
 /// open. [redirect] is required when [end] is [FlowEnd.redirect].
 List<String> flowEventProblems(
@@ -192,7 +194,11 @@ List<String> flowEventProblems(
       problems.add('sheetSeen names ${s.details['class']}, not $iosSheetClass');
     }
   }
+  if (!observesSheets && sheets.isNotEmpty) {
+    problems.add('a sheetSeen warning where no sheets are observed');
+  }
   final sheetExpected =
+      observesSheets &&
       opened != null &&
       sessionType == OidcNativeSessionType.ephemeral &&
       (end == FlowEnd.redirect || end == FlowEnd.timedOut);
@@ -207,7 +213,11 @@ List<String> flowEventProblems(
       if (_isWarning(e, 'settled')) i,
   ];
   final terminalAt = events.indexWhere(_isTerminal);
-  if (opened == null) {
+  if (!observesSheets) {
+    if (settledAt.isNotEmpty) {
+      problems.add('a settled warning where no sheets are observed');
+    }
+  } else if (opened == null) {
     if (settledAt.isNotEmpty) {
       problems.add('a settled warning for a flow that never opened');
     }
@@ -221,13 +231,16 @@ List<String> flowEventProblems(
 
 /// Whether [events] (one flow's, in arrival order) hold everything the flow
 /// will report: its terminal event and, once it opened, its `settled`
-/// warning. Later stale-sheet warnings are not waited for.
+/// warning (with [observesSheets]). Later stale-sheet warnings are not
+/// waited for.
 bool flowFinished(
   List<OidcNativeBrowserEvent> events, {
   bool observesSheets = true,
 }) {
   final terminal = events.indexWhere(_isTerminal);
   if (terminal < 0) return false;
-  if (!events.any((e) => e is OidcBrowserOpenedEvent)) return true;
+  if (!observesSheets || !events.any((e) => e is OidcBrowserOpenedEvent)) {
+    return true;
+  }
   return events.skip(terminal + 1).any((e) => _isWarning(e, 'settled'));
 }
