@@ -54,6 +54,11 @@ simulator run (iOS 26.5) is described in the PR.
       finish, and `flowTimeoutSeconds` is the only bound.
 - [ ] Standard session: tap Cancel/supersede the flow right after tapping Continue on
       the consent alert (about 50 ms window). No orphan sheet stays on screen.
+- [ ] Cancel before the sheet: with `preferEphemeral` true, start a login, call
+      `cancelInteraction()` at once, then start a second login. The first sheet
+      appears and closes by itself (`cancelDeferred`, then `sheetSeen` and
+      `cancelled`), the second sheet shows and completes, and nothing stays on
+      screen. Note how long the second sheet takes to appear.
 - [ ] `sheetSeen` warning reports `SFAuthenticationViewController` each round
       (proves the presentation probe sees the sheet).
 - [ ] macOS behaves as before (no added latency, no new warnings).

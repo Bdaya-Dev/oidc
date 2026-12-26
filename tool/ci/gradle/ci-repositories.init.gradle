@@ -1,0 +1,102 @@
+// Gradle init script for CI. Jobs copy it into ~/.gradle/init.d, so it applies
+// to every build there, including the ones `flutter` starts. It is not part of
+// any published package.
+//
+// Maven Central answers 429 to the shared runner addresses. Gradle 8.14.5, the
+// app's wrapper version, does not move on to another repository after that
+// (tool/ci/test_gradle_ci_repositories.py shows it; 8.14.0 did), so this keeps
+// Central, retries it longer, and leaves as little as possible to fetch.
+
+import org.gradle.internal.operations.BuildOperationDescriptor
+import org.gradle.internal.operations.BuildOperationListener
+import org.gradle.internal.operations.BuildOperationListenerManager
+import org.gradle.internal.operations.OperationFinishEvent
+import org.gradle.internal.operations.OperationIdentifier
+import org.gradle.internal.operations.OperationProgressEvent
+import org.gradle.internal.operations.OperationStartEvent
+
+// Gradle gives up on a repository after 3 tries, 1s and 2s apart. Six tries
+// with a doubling wait from 2s ride out about a minute.
+System.setProperty('org.gradle.internal.repository.max.tentatives', '6')
+System.setProperty('org.gradle.internal.repository.initial.backoff',
+        System.getenv('CI_REPOSITORY_BACKOFF_MS') ?: '2000')
+
+// Robolectric downloads this jar with its own client, in one try. Gradle
+// fetches it instead: with retries, and into the cached dependency directory.
+// The version follows the SDK in the tests' @Config and the Robolectric
+// release; with offline mode on, a mismatch fails naming the jar it wants.
+def androidAll = 'org.robolectric:android-all-instrumented:13-robolectric-9030017-i7'
+// Robolectric's fetcher compares the jar with the repository's .sha512; Gradle
+// does not, so the check is made here. From, under
+// https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/:
+// 13-robolectric-9030017-i7/android-all-instrumented-13-robolectric-9030017-i7.jar.sha512
+def androidAllSha512 = '0ffcb15c867dcfd87e57b6eef601067de84d23db0e818f8ea8a6035745482a144e91eb65a7f532dd9614ce27eba67204b117b7185058c2aac074dcb26e62acc9'
+
+allprojects { project ->
+    // A dynamic version makes Gradle ask every repository, Central included,
+    // for its version list, even when the jar is cached.
+    configurations.configureEach {
+        resolutionStrategy.failOnDynamicVersions()
+    }
+    if (project.name == 'oidc_android') {
+        project.afterEvaluate {
+            def jars = project.configurations.detachedConfiguration(
+                    project.dependencies.create(androidAll))
+            jars.transitive = false
+            def directory = project.layout.buildDirectory.dir('robolectric-deps')
+            def fetch = project.tasks.register('ciRobolectricJars', Sync) {
+                from jars
+                into directory
+                // Checked on every run, not only when the copy is redone.
+                outputs.upToDateWhen { false }
+                doLast {
+                    directory.get().asFile.eachFile { jar ->
+                        def digest = java.security.MessageDigest.getInstance('SHA-512')
+                        jar.eachByte(1 << 20) { bytes, length -> digest.update(bytes, 0, length) }
+                        def actual = digest.digest().encodeHex().toString()
+                        if (actual != androidAllSha512) {
+                            throw new GradleException(
+                                    "SHA-512 of ${jar.name} is ${actual}, expected ${androidAllSha512}")
+                        }
+                    }
+                }
+            }
+            project.tasks.withType(Test).configureEach {
+                dependsOn fetch
+                systemProperty 'robolectric.offline', 'true'
+                systemProperty 'robolectric.dependency.dir',
+                        directory.get().asFile.absolutePath
+            }
+        }
+    }
+}
+
+// With CI_DOWNLOAD_LOG set, appends one JSON line for every remote resource
+// Gradle asks for, so a job can show what it fetched.
+def downloadLog = System.getenv('CI_DOWNLOAD_LOG')
+if (downloadLog && gradle.parent == null) {
+    def file = new File(downloadLog)
+    def manager = gradle.services.get(BuildOperationListenerManager)
+    def listener = new BuildOperationListener() {
+        @Override
+        void started(BuildOperationDescriptor descriptor, OperationStartEvent event) {
+            def details = descriptor.details
+            if (details != null && details.metaClass.respondsTo(details, 'getLocation')) {
+                def url = String.valueOf(details.location)
+                if (url.startsWith('http')) {
+                    synchronized (file) {
+                        file << groovy.json.JsonOutput.toJson([url: url]) + '\n'
+                    }
+                }
+            }
+        }
+
+        @Override
+        void progress(OperationIdentifier identifier, OperationProgressEvent event) {}
+
+        @Override
+        void finished(BuildOperationDescriptor descriptor, OperationFinishEvent event) {}
+    }
+    manager.addListener(listener)
+    gradle.buildFinished { manager.removeListener(listener) }
+}
