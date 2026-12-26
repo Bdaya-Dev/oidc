@@ -18,8 +18,10 @@
 // Shared by both runners, like shared_e2e.dart.
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
 import 'package:oidc_example/app_state.dart' as app_state;
@@ -548,6 +550,174 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       return problems.isEmpty
           ? LifecycleOutcome.passed(name, 'B signed in, verdict $v')
           : LifecycleOutcome.failed(name, problems.join('; '));
+    });
+
+    // L9 (#518): A is cancelled right after its browser opened, before its
+    // sheet is on screen, and B signs in straight after. The cancel waits for
+    // A's sheet and then cancels the presented session, which dismisses it;
+    // B starts once it is gone. Three runs, each checked from one ordered
+    // trace of native events recorded by the debug-only hook: the cancel
+    // waited for the sheet, A settled before B started, B signed in, and
+    // nothing is left on screen. At least one run must have reached the
+    // cancel-before-the-sheet path.
+    await scenario('cancel before the sheet waits for it', () async {
+      const name = 'cancel before the sheet waits for it';
+      if (platform != 'ios') {
+        return const LifecycleOutcome.skipped(
+          name,
+          'only iOS observes sheets and defers a cancel until one shows',
+        );
+      }
+      const hooks = MethodChannel('dev.bdaya.oidc_darwin/test_hooks');
+      Future<List<Map<String, Object?>>> take() async {
+        final raw =
+            await hooks.invokeListMethod<String>('takeCoordinatorTrace') ??
+            const <String>[];
+        return [
+          for (final s in raw) (jsonDecode(s) as Map).cast<String, Object?>(),
+        ];
+      }
+
+      Future<int> presented() async =>
+          await hooks.invokeMethod<int>('presentedControllerCount') ?? 0;
+
+      try {
+        await hooks.invokeMethod<void>('startCoordinatorTrace');
+      } on MissingPluginException {
+        return const LifecycleOutcome.failed(
+          name,
+          'test hook missing: the iOS host is not a debug build',
+        );
+      }
+      const runs = 3;
+      final problems = <String>[];
+      final lines = <String>[];
+      var deferredRuns = 0;
+      try {
+        for (var i = 1; i <= runs; i++) {
+          final run = 'run $i';
+          final leftBefore = await presented();
+          if (leftBefore != 0) {
+            problems.add(
+              '$run: $leftBefore controllers presented at the start',
+            );
+            break;
+          }
+          await take();
+          final (a, override) = await holdOpenManager(
+            'lifecycle-cancel-before-sheet-a$i',
+            options: conformanceOptionsWithFlowTimeout(120),
+          );
+          final live = await readyInstance();
+          final b = await newManager(
+            'lifecycle-cancel-before-sheet-b$i',
+            live.issuer,
+            options: conformanceOptionsWithFlowTimeout(40),
+          );
+          final opened = Completer<void>();
+          final sub = a.events().listen((e) {
+            if (e is OidcBrowserOpenedEvent && !opened.isCompleted) {
+              opened.complete();
+            }
+          });
+          final aLogin = a.loginAuthorizationCodeFlow(
+            discoveryDocumentOverride: override,
+          );
+          unawaited(aLogin.then<OidcUser?>((_) => null, onError: (_) => null));
+          try {
+            await opened.future.timeout(const Duration(seconds: 60));
+          } on TimeoutException {
+            problems.add('$run: A never reported its browser as opened');
+          }
+          await a.cancelInteraction();
+          try {
+            final user = await aLogin.timeout(_promptBound);
+            if (user != null) problems.add('$run: A signed in');
+          } on Object catch (e) {
+            problems.add('$run: A threw $e instead of returning null');
+          }
+          final bWatch = Stopwatch()..start();
+          OidcUser? bUser;
+          Object? bError;
+          try {
+            bUser = await b.loginAuthorizationCodeFlow().timeout(_flowBound);
+          } on Object catch (e) {
+            bError = e;
+          }
+          bWatch.stop();
+          // B's reply comes after its own settle gate, which gives up after
+          // 2 s; allow its sheet a little longer to go. A sheet that stays is
+          // the #518 failure.
+          var left = await presented();
+          final leftBy = DateTime.now().add(const Duration(seconds: 5));
+          while (left != 0 && DateTime.now().isBefore(leftBy)) {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+            left = await presented();
+          }
+          final trace = await take();
+          await sub.cancel();
+          await disposeManager(a);
+          await disposeManager(b);
+
+          final summary = cancelBeforeSheetSummary(
+            trace,
+            bSignedIn: bUser != null,
+            bMs: bWatch.elapsedMilliseconds,
+            presentedAfter: left,
+            bError: bError?.toString(),
+          );
+          if (summary['cancel_deferred'] == true) deferredRuns++;
+          for (final (seq, e) in trace.indexed) {
+            final line = jsonEncode({
+              'schema': 'oidc.e2e_event/1',
+              'type': 'cancel_before_sheet_trace',
+              'run': run,
+              'seq': seq + 1,
+              'of': trace.length,
+              'event': e,
+            });
+            print('OIDC_E2E_EVENT $line');
+          }
+          final record = {
+            'schema': 'oidc.e2e_event/1',
+            'type': 'cancel_before_sheet_run',
+            'run': run,
+            ...summary,
+          };
+          print('OIDC_E2E_EVENT ${jsonEncode(record)}');
+          final text = coordinatorTraceText(trace);
+          for (var k = 0; k < text.length; k += 10) {
+            final part = text.skip(k).take(10).join(', ');
+            print('[lifecycle] L9 $run trace: $part');
+          }
+          lines.add(
+            summary['cancel_deferred'] == true
+                ? "$run: A's sheet seen ${summary['a_sheet_seen_ms']}ms after "
+                      'the cancel request, settled after '
+                      '${summary['a_settle_ms']}ms, B waited '
+                      '${summary['b_wait_ms']}ms to open and signed in '
+                      '${bUser != null} (${bWatch.elapsedMilliseconds}ms)'
+                : "$run: A's sheet was up before the cancel, B signed in "
+                      '${bUser != null} (${bWatch.elapsedMilliseconds}ms)',
+          );
+          for (final p in cancelBeforeSheetProblems(summary)) {
+            problems.add('$run: $p');
+          }
+        }
+      } finally {
+        await hooks.invokeMethod<void>('stopCoordinatorTrace');
+      }
+      if (problems.isEmpty && deferredRuns == 0) {
+        problems.add(
+          "no run reached the path: A's sheet was always up before the cancel",
+        );
+      }
+      return problems.isEmpty
+          ? LifecycleOutcome.passed(name, lines.join('\n'))
+          : LifecycleOutcome.failed(
+              name,
+              '${lines.join('\n')}\n${problems.join('; ')}',
+            );
     });
   } finally {
     for (final sub in eventSubs) {
