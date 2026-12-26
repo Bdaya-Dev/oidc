@@ -239,7 +239,7 @@ The keys at `jwks_uri` decide which signatures are trusted, so these limits appl
 - Each request is given 10 seconds. If you set `OidcUserManagerSettings.httpTimeout`, that value applies instead. With `httpRetry`, every attempt is a request of its own. So is every redirect, except in a browser, where a request and its redirects share the time.
 - A response larger than 1 MiB is refused and isn't retried.
 
-The manager takes keys from the `jwks_uri` of the discovery document it is using now. When a provider moves its keys to a new URL, the old URL is no longer read, and its keys are no longer trusted. Keys you add to your own `keyStore` stay.
+The manager takes keys from the `jwks_uri` of the discovery document it is using now. When a provider moves its keys to a new URL, the old URL is no longer read, and its keys are no longer trusted. Keys you add to your own `keyStore` stay. A key URL that can't be loaded, yours or the provider's, doesn't stop the others from being tried. If none of the keys that did load matches, the load error is thrown.
 
 ### Upgrading
 

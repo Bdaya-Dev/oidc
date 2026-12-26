@@ -121,18 +121,33 @@ class _OidcClientSecretKeyStore extends JsonWebKeyStore {
     String operation,
   ) async* {
     final secret = currentClientSecret();
-    // `alg: none` resolves to a single `null` candidate; letting both stores
-    // answer it would merely duplicate that candidate.
-    if (secret != null && header.algorithm != 'none') {
-      yield* _keyStoreFor(secret).findJsonWebKeys(header, operation);
-    }
-    yield* inner.findJsonWebKeys(header, operation);
     final jwksUri = discoveryJwksUri();
-    if (jwksUri != null && header.algorithm != 'none') {
-      yield* (JsonWebKeyStore()..addKeySetUrl(jwksUri)).findJsonWebKeys(
-        header,
-        operation,
-      );
+    final signed = header.algorithm != 'none';
+    // `alg: none` resolves to a single `null` candidate; letting every source
+    // answer it would merely duplicate that candidate.
+    final sources = [
+      if (secret != null && signed) _keyStoreFor(secret),
+      inner,
+      if (jwksUri != null && signed) JsonWebKeyStore()..addKeySetUrl(jwksUri),
+    ];
+    // A source that can't be loaded must not hide the keys of the others. Its
+    // error is raised only after them: a caller that found no matching key then
+    // sees a failed load, as the missing source may hold the key.
+    Object? failure;
+    StackTrace? failureStackTrace;
+    for (final source in sources) {
+      try {
+        await for (final key in source.findJsonWebKeys(header, operation)) {
+          yield key;
+        }
+      } on Object catch (e, st) {
+        _logger.warning('A key source could not be loaded.', e, st);
+        failure ??= e;
+        failureStackTrace ??= st;
+      }
+    }
+    if (failure != null) {
+      Error.throwWithStackTrace(failure, failureStackTrace!);
     }
   }
 
