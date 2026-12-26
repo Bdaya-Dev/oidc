@@ -81,6 +81,14 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
           case "presentedControllerCount":
             // Read-only: what the coordinator's presence probe sees now.
             result(OidcPlatformProbe().snapshot().refs.filter { $0.object != nil }.count)
+          #if os(iOS)
+            case "presentTestModal":
+              // An app's own modal, open while a flow runs (the verification
+              // checklist's "logout while an app modal is open").
+              OidcTestModal.present(result)
+            case "dismissTestModal":
+              OidcTestModal.dismiss(result)
+          #endif
           default:
             result(FlutterMethodNotImplemented)
           }
@@ -188,6 +196,58 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
       details: ["domain": error.domain, "code": String(error.code)])
   }
 }
+
+#if DEBUG && os(iOS)
+  /// Test-only, never compiled into a release build: one plain modal view
+  /// controller over the key window's top view controller, standing in for a
+  /// modal the app itself shows.
+  private enum OidcTestModal {
+    static var modal: UIViewController?
+
+    private static func top() -> UIViewController? {
+      let window = UIApplication.shared.connectedScenes
+        .compactMap { $0 as? UIWindowScene }
+        .flatMap { $0.windows }
+        .first { $0.isKeyWindow }
+      var top = window?.rootViewController
+      while let next = top?.presentedViewController { top = next }
+      return top
+    }
+
+    /// Replies nil once the modal is on screen, or an error when there is no
+    /// key window or a test modal is already up.
+    static func present(_ result: @escaping FlutterResult) {
+      guard modal == nil else {
+        result(FlutterError(code: "TEST_MODAL_UP", message: "a test modal is already up", details: nil))
+        return
+      }
+      guard let top = top() else {
+        result(FlutterError(code: "NO_KEY_WINDOW", message: "no key window to present from", details: nil))
+        return
+      }
+      let vc = UIViewController()
+      vc.view.backgroundColor = .systemBackground
+      vc.view.accessibilityIdentifier = "oidc_test_modal"
+      modal = vc
+      top.present(vc, animated: true) { result(nil) }
+    }
+
+    /// Replies true after dismissing a modal that was still on screen, false
+    /// when none was presented (nothing else dismissed it in between).
+    static func dismiss(_ result: @escaping FlutterResult) {
+      guard let vc = modal else {
+        result(false)
+        return
+      }
+      modal = nil
+      guard vc.presentingViewController != nil else {
+        result(false)
+        return
+      }
+      vc.dismiss(animated: true) { result(true) }
+    }
+  }
+#endif
 
 private func onMain(_ work: @escaping () -> Void) {
   if Thread.isMainThread {
