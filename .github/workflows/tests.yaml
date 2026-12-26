@@ -2405,13 +2405,13 @@ jobs:
           # after being killed. Counts and allowlists per leg are in
           # tool/ios_expected_tests.json; without OIDC_CONFORMANCE_TOKEN
           # (Dependabot) app_test registers its smoke test instead of the plans,
-          # which is the no-token leg. It reads the bundle, not patrol's printed
+          # which is the shard's no-token leg. It reads the bundle, not patrol's printed
           # summary: patrol counts that from a log stream that drops lines
           # under load (run 51688884935: 16 tests passed, patrol printed
           # Total 14 / Successful 13). The verdict is in
           # patrol-ios.log.xcresult-tally.json.
           EXPECTED_LEG="${{ matrix.shard }}"
-          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG=no-token; fi
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG="no-token-${{ matrix.shard }}"; fi
           bash tool/run_tallied.sh xcresult "$EXPECTED_LEG" patrol-ios.log \
             --xcresult-dir build --expectations tool/ios_expected_tests.json -- \
             patrol_plus test \
@@ -2431,16 +2431,11 @@ jobs:
           # hung after this long, and CI simulators have taken 2.6 to 35 s to
           # show a sheet. The tests' own timeouts grow with it.
           #
-          # The count above can't tell whether the chain tests ran: with
-          # CHAIN_503 lost, chain_503_test.dart registers a placeholder and
-          # the total goes up. So the light shard also requires each of them
-          # by name. The names must match shared_chain_503.dart.
-          if [ "$CHAIN_503_VALUE" = true ]; then
-            dart run tool/patrol_tally.dart patrol-ios.log --minimum-tests 4 \
-              --require-test 'ephemeral: end-session then authorize chain completes (#503)' \
-              --require-test 'ephemeral: two managers, concurrent and chained flows all complete (#503)' \
-              --require-test 'non-ephemeral: consent alert is never cancelled by the plugin (#503)'
-          fi
+          # The light legs require the three chain tests by name
+          # (required_tests in tool/ios_expected_tests.json): with CHAIN_503
+          # lost, chain_503_test.dart registers a placeholder, and a count
+          # alone could miss the swap. The names must match
+          # shared_chain_503.dart.
           cp coverage/patrol_lcov.info "coverage/ios-${{ matrix.shard }}-coverage.info"
         working-directory: packages/oidc/example
         env:
