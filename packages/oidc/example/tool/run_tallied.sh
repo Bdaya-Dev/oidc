@@ -2,7 +2,8 @@
 # Runs one test command and fails unless the run provably completed.
 #
 #   tool/run_tallied.sh json   <min-tests> <report.json> [options] -- flutter test <args>
-#   tool/run_tallied.sh patrol <min-tests> <output.log>  -- patrol_plus test <args>
+#   tool/run_tallied.sh patrol <leg> <output.log> --expectations <json> \
+#     -- patrol_plus test <args>
 #   tool/run_tallied.sh xcresult <leg> <output.log> --xcresult-dir <dir> \
 #     --expectations <json> -- patrol_plus test <args>
 #
@@ -10,7 +11,9 @@
 #   tool/test_json_tally.dart (a "done" event, every started test finished).
 #   Any runner that writes package:test's JSON reporter works.
 # patrol: tees the output to <output.log> and checks it with
-#   tool/patrol_tally.dart (a complete summary whose buckets add up).
+#   tool/patrol_tally.dart against leg <leg> of <json> (a complete summary
+#   whose buckets add up, exactly the leg's number of tests, and no skip the
+#   leg doesn't allow). <leg> takes the place of <min-tests>.
 # xcresult: tees the output to <output.log> and checks the one .xcresult
 #   bundle the run wrote to <dir> against leg <leg> of <json> with
 #   tool/xcresult_tally.dart (the expected number of tests ran, every one
@@ -25,8 +28,8 @@
 # running command returns, so a cancelled step can't fall through to a pass.
 # `flutter test` itself exits 0 when killed, which is why the tally exists.
 #
-# --xcresult-dir <dir> and --expectations <json> are required for xcresult and
-# only allowed there.
+# --expectations <json> is required for patrol and xcresult and only allowed
+# there. --xcresult-dir <dir> is required for xcresult and only allowed there.
 #
 # Options, json only, all off by default:
 #   --first-suite-timeout <seconds>  fail with status 124 when no suite has
@@ -43,7 +46,7 @@
 set -uo pipefail
 
 usage() {
-  echo "usage: $0 json|patrol <min-tests> <report> [options] -- <command...>" >&2
+  echo "usage: $0 json <min-tests>|patrol <leg>|xcresult <leg> <report> [options] -- <command...>" >&2
   exit 64
 }
 if [ "$#" -lt 5 ]; then
@@ -87,8 +90,16 @@ if [ "$kind" = xcresult ] && { [ -z "$xcresult_dir" ] || [ -z "$expectations" ];
   echo "xcresult needs --xcresult-dir and --expectations" >&2
   exit 64
 fi
-if [ "$kind" != xcresult ] && { [ -n "$xcresult_dir" ] || [ -n "$expectations" ]; }; then
-  echo "--xcresult-dir and --expectations are only supported for xcresult" >&2
+if [ "$kind" != xcresult ] && [ -n "$xcresult_dir" ]; then
+  echo "--xcresult-dir is only supported for xcresult" >&2
+  exit 64
+fi
+if [ "$kind" = patrol ] && [ -z "$expectations" ]; then
+  echo "patrol needs --expectations" >&2
+  exit 64
+fi
+if [ "$kind" = json ] && [ -n "$expectations" ]; then
+  echo "--expectations is only supported for patrol and xcresult" >&2
   exit 64
 fi
 case "$first_suite_timeout" in
@@ -243,6 +254,9 @@ if [ "$kind" = xcresult ]; then
     --json-out "$report.xcresult-tally.json"
   tally_rc=$?
   rm -f "$preexisting"
+elif [ "$kind" = patrol ]; then
+  dart run "$tally" "$report" --expectations "$expectations" --leg "$min"
+  tally_rc=$?
 else
   dart run "$tally" "$report" --minimum-tests "$min"
   tally_rc=$?
