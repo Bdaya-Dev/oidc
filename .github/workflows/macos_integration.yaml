@@ -216,6 +216,20 @@ jobs:
             flutter test integration_test/desktop_shared_port_test.dart "${COVERAGE[@]}" \
             -d macos --coverage-path coverage/macos-shared-port-coverage.info \
             "${DEFINES[@]}" -r expanded
+
+          # Real ASWebAuthenticationSession flows against a loopback stub
+          # (round trips, additionalHeaderFields, cancel, timeout; 4 tests).
+          # They open the default browser, so they run on hosted runners
+          # (Safari) only, never on the self-hosted Mac, whose default browser
+          # is the owner's. The file refuses any CONFORMANCE_BROWSER but native.
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            bash tool/run_tallied.sh json 4 "$REPORTS/macos-native-stub.json" -- \
+              flutter test integration_test/native_stub_test.dart "${COVERAGE[@]}" \
+              -d macos --coverage-path coverage/macos-native-stub-coverage.info \
+              "${DEFINES[@]}" -r expanded
+          else
+            echo "::notice::integration_test/native_stub_test.dart runs on hosted macOS runners only: it opens the default browser."
+          fi
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
 

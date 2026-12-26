@@ -322,6 +322,12 @@ void main() {
       const roundTrip =
           '$file ephemeral: end-session, sign-in and error redirects report '
           'their native events (#520)';
+      const headers =
+          '$file ephemeral: additionalHeaderFields reach the sign-in request '
+          '(#520)';
+      const cancel =
+          '$file ephemeral: a cancelled sign-in ends with a cancelled event '
+          '(#520)';
       const timeout =
           '$file ephemeral: a sign-in that never redirects times out with a '
           'failed event (#520)';
@@ -333,17 +339,19 @@ void main() {
         endSession,
         twoManagers,
         roundTrip,
+        headers,
+        cancel,
         timeout,
         consent,
       ];
       final light = LegExpectations.parse(json, 'light');
-      expect(light.tests, 22);
+      expect(light.tests, 24);
       expect(light.requiredTests, chain);
       final heavy = LegExpectations.parse(json, 'heavy');
       expect(heavy.tests, 8);
       expect(heavy.requiredTests, [registration]);
       final noTokenLight = LegExpectations.parse(json, 'no-token-light');
-      expect(noTokenLight.tests, 11);
+      expect(noTokenLight.tests, 13);
       expect(noTokenLight.requiredTests, chain);
       final noTokenHeavy = LegExpectations.parse(json, 'no-token-heavy');
       expect(noTokenHeavy.tests, 7);

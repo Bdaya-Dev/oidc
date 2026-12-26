@@ -2432,7 +2432,7 @@ jobs:
           # hung after this long, and CI simulators have taken 2.6 to 35 s to
           # show a sheet. The tests' own timeouts grow with it.
           #
-          # The light legs require the five chain tests by name, and every
+          # The light legs require the seven chain tests by name, and every
           # leg the oidc_darwin registration test (required_tests in
           # tool/ios_expected_tests.json): with CHAIN_503 lost,
           # chain_503_test.dart registers a placeholder, and a count alone

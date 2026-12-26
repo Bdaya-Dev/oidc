@@ -13,6 +13,8 @@
 // _consentAlertTest covers standard sessions in unattended runs.
 // Every call's native events, read from the public nativeBrowserEvents()
 // stream, are checked against how the call ended (native_flow_events.dart).
+// registerNativeStubTests holds the stub tests that also run on macOS, through
+// native_stub_test.dart on hosted runners (see that file).
 // ignore_for_file: avoid_print
 import 'dart:async';
 import 'dart:io';
@@ -20,6 +22,7 @@ import 'dart:io';
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart'
     show addTearDown, expect, isEmpty, isFalse;
+import 'package:oidc/oidc.dart' show OidcNativeOptionsApple;
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
 import 'native_flow_events.dart';
@@ -37,9 +40,23 @@ const _standard = bool.fromEnvironment('CHAIN_STANDARD');
 /// the call instead of a bare test timeout. Two minutes cover setup.
 Duration _boundFor(int calls) => Duration(seconds: calls * _waitSeconds + 120);
 
-Future<HttpServer> _stub() async {
+/// Only iOS has a presentation probe: there the coordinator reports each
+/// sheet (sheetSeen) and its settle gate (settled); macOS reports neither.
+final _observesSheets = Platform.isIOS;
+
+/// One request the stub received.
+typedef _Seen = ({String path, String? state, HttpHeaders headers});
+
+/// The loopback stand-in for an authorization server. Records every request
+/// in [seen] when given.
+Future<HttpServer> _stub({List<_Seen>? seen}) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   server.listen((req) async {
+    seen?.add((
+      path: req.uri.path,
+      state: req.uri.queryParameters['state'],
+      headers: req.headers,
+    ));
     if (_stubDelayMs > 0) {
       // ignore: use_named_constants, avoid_redundant_argument_values
       await Future<void>.delayed(const Duration(milliseconds: _stubDelayMs));
@@ -199,7 +216,12 @@ Future<List<String>> _flowProblems(
   bool finished() {
     final ids = events.flowsSince(from);
     return ids.length >= calls.length &&
-        ids.take(calls.length).every((id) => flowFinished(events.of(id)));
+        ids
+            .take(calls.length)
+            .every(
+              (id) =>
+                  flowFinished(events.of(id), observesSheets: _observesSheets),
+            );
   }
 
   final complete = await events.until(finished);
@@ -228,6 +250,7 @@ Future<List<String>> _flowProblems(
             : OidcNativeSessionType.standard,
         redirect: call.redirect,
         queued: call.queued,
+        observesSheets: _observesSheets,
       ).map((p) => '$label: $p'),
     );
   }
@@ -246,9 +269,18 @@ void registerChain503Tests(Chain503Register register) {
   for (final ephemeral in [if (_standard) false, true]) {
     _chainTests(register, ephemeral: ephemeral);
   }
-  _roundTripTest(register);
-  _timeoutTest(register);
+  registerNativeStubTests(register);
   _consentAlertTest(register);
+}
+
+/// Registers the stub tests that need neither a second caller nor a tap, so
+/// they also run on macOS: the end-session, sign-in and error round trips,
+/// additionalHeaderFields, a programmatic cancel and flowTimeoutSeconds.
+void registerNativeStubTests(Chain503Register register) {
+  _roundTripTest(register);
+  _headersTest(register);
+  _cancelTest(register);
+  _timeoutTest(register);
 }
 
 void _chainTests(Chain503Register register, {required bool ephemeral}) {
@@ -530,6 +562,147 @@ void _roundTripTest(Chain503Register register) {
       expect(failures, isEmpty, reason: failures.join('; '));
     },
     _boundFor(3),
+  );
+}
+
+/// Whether this OS sends ASWebAuthenticationSession.additionalHeaderFields
+/// (iOS 17.4, macOS 14.4); throws if the version can't be read.
+bool _sendsAdditionalHeaders() {
+  final v = RegExp(r'(\d+)\.(\d+)').firstMatch(Platform.operatingSystemVersion);
+  if (v == null) {
+    throw StateError('no OS version in "${Platform.operatingSystemVersion}"');
+  }
+  final version = (int.parse(v[1]!), int.parse(v[2]!));
+  final (major, minor) = Platform.isIOS ? (17, 4) : (14, 4);
+  return version.$1 > major || (version.$1 == major && version.$2 >= minor);
+}
+
+void _headersTest(Chain503Register register) {
+  // The header set through OidcNativeOptionsApple reaches the stub on the
+  // sign-in's first request, and a sign-in without the option sends none.
+  // Before iOS 17.4 / macOS 14.4 the option is documented as ignored, so
+  // there the header must be absent.
+  register(
+    'ephemeral: additionalHeaderFields reach the sign-in request (#520)',
+    () async {
+      final seen = <_Seen>[];
+      final stub = await _stub(seen: seen);
+      final base = 'http://127.0.0.1:${stub.port}';
+      final api = OidcAppleHostApi();
+      final events = _Events.start();
+      final sends = _sendsAdditionalHeaders();
+      const header = 'X-Oidc-E2e';
+      final failures = <String>[];
+      for (final (state, options) in [
+        (
+          'h1',
+          const OidcNativeOptionsApple(
+            additionalHeaderFields: {header: 'h1'},
+          ).toJson(),
+        ),
+        ('h0', <String, Object?>{}),
+      ]) {
+        final from = events.mark;
+        final outcome = await _outcome(
+          api.authorizeApple(
+            '$base/auth?state=$state',
+            '$_scheme:/cb',
+            _scheme,
+            true,
+            options,
+          ),
+        );
+        if (outcome == 'HUNG') {
+          failures.add('sign-in $state hung');
+          try {
+            await api.cancelApple();
+          } catch (_) {}
+          continue;
+        }
+        failures.addAll(
+          await _flowProblems(events, from, 'sign-in $state', [
+            _Call(outcome, redirect: _authRedirect, queued: false),
+          ], ephemeral: true),
+        );
+        final requests = seen
+            .where((r) => r.path == '/auth' && r.state == state)
+            .toList();
+        if (requests.isEmpty) {
+          failures.add('sign-in $state: the stub saw no /auth request');
+          continue;
+        }
+        final want = state == 'h1' && sends ? 'h1' : null;
+        final got = requests.first.headers.value(header);
+        if (got != want) {
+          failures.add(
+            'sign-in $state on ${Platform.operatingSystemVersion}: '
+            '$header was ${got ?? 'absent'}, expected ${want ?? 'absent'}',
+          );
+        }
+      }
+      await stub.close(force: true);
+      expect(failures, isEmpty, reason: failures.join('; '));
+    },
+    _boundFor(2),
+  );
+}
+
+void _cancelTest(Chain503Register register) {
+  // cancelApple on a sign-in whose page is up: the call ends USER_CANCELLED
+  // and the stream reports a cancelled event. On iOS the cancel waits for
+  // the sheet to be seen first, so it never races the sheet's appearance.
+  register(
+    'ephemeral: a cancelled sign-in ends with a cancelled event (#520)',
+    () async {
+      final stub = await _stub();
+      final base = 'http://127.0.0.1:${stub.port}';
+      final api = OidcAppleHostApi();
+      final events = _Events.start();
+      final from = events.mark;
+      final pending = _outcome(
+        api.authorizeApple(
+          '$base/hold?state=c1',
+          '$_scheme:/cb',
+          _scheme,
+          true,
+          {},
+        ),
+      );
+      bool up() {
+        final ids = events.flowsSince(from);
+        if (ids.isEmpty) return false;
+        return events
+            .of(ids.first)
+            .any(
+              (e) => _observesSheets
+                  ? e is OidcBrowserNativeWarningEvent && e.code == 'sheetSeen'
+                  : e is OidcBrowserOpenedEvent,
+            );
+      }
+
+      final failures = <String>[];
+      if (!await events.until(
+        up,
+        within: const Duration(seconds: _waitSeconds),
+      )) {
+        failures.add('the sign-in page was not up after ${_waitSeconds}s');
+      }
+      await api.cancelApple();
+      final outcome = await pending;
+      if (outcome != 'cancelled') {
+        failures.add('the call ended $outcome, not cancelled');
+      }
+      if (outcome != 'HUNG') {
+        failures.addAll(
+          await _flowProblems(events, from, 'cancelled sign-in', [
+            _Call(outcome, queued: false),
+          ], ephemeral: true),
+        );
+      }
+      await stub.close(force: true);
+      expect(failures, isEmpty, reason: failures.join('; '));
+    },
+    _boundFor(2),
   );
 }
 
