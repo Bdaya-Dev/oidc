@@ -7,6 +7,8 @@
 .pub/
 .dart_tool/
 pubspec.lock
+# CI tool resolved on its own; `dart pub get --enforce-lockfile` needs it.
+!tool/ci/dart_tokens/pubspec.lock
 flutter_export_environment.sh
 coverage/
 
