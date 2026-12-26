@@ -241,7 +241,7 @@ The keys at `jwks_uri` decide which signatures are trusted, so these limits appl
 
 The manager takes keys from the `jwks_uri` of the discovery document it is using now. When a provider moves its keys to a new URL, the old URL is no longer read, and its keys are no longer trusted. Keys you add to your own `keyStore` stay.
 
-### Upgrading: `http` provider URLs
+### Upgrading
 
 Earlier versions fetched an `http` `jwks_uri` from any host, and followed a redirect to one. Now sign-in fails when the key set is on an `http` URL that isn't loopback, or when an `https` `jwks_uri` redirects to `http`. Point the redirect at an `https` URL. The first rule mostly affects test setups:
 
@@ -249,6 +249,8 @@ Earlier versions fetched an `http` `jwks_uri` from any host, and followed a redi
 - A provider on your computer reached from the Android emulator as `http://10.0.2.2:8080`: run `adb reverse tcp:8080 tcp:8080`, use `http://localhost:8080` and set the provider's issuer to match, or serve it over `https`.
 
 A provider whose key set takes more than 10 seconds to answer now fails too. Set `httpTimeout` to the longer time you need.
+
+The manager also no longer adds the discovery `jwks_uri` to a `keyStore` you pass to it. If your app verifies its own JWTs with that object, use `manager.keyStore`, which reads the current `jwks_uri`, or add the URL to your store yourself.
 
 ## Discovery document issuer validation
 

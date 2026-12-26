@@ -40,7 +40,7 @@ final _logger = Logger('Oidc.JwksStoreLoader');
 class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
   /// Creates a loader that persists key sets in [store].
   ///
-  /// [cacheExpiry] and [httpClient] are passed to the underlying
+  /// [cacheExpiry], [httpClient] and [timeout] are passed to the underlying
   /// [DefaultJsonWebKeySetLoader].
   OidcJwksStoreLoader({
     required this.store,
