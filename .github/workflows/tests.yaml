@@ -2066,7 +2066,7 @@ jobs:
     # job-started hook refuses to run below 19 GB free (a job uses up to about
     # 4 GB while it runs, and the machine keeps at least 15 GB).
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'ci:self-hosted-mac')) && fromJSON('["self-hosted","macOS","ARM64","bdaya-mac"]') || 'macos-26' }}
-    timeout-minutes: 10
+    timeout-minutes: 40
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
@@ -2094,6 +2094,27 @@ jobs:
           python3 tool/ci/check_swift_tests_ran.py
           "$RUNNER_TEMP/coordinator-xunit.xml"
           packages/oidc_darwin/darwin/coordinator_tests/Tests
+      # TEMPORARY (removed before merge): 30 consecutive parallel runs, each
+      # checked, to show --parallel adds no nondeterminism on macOS.
+      - name: "TEMP: 30 consecutive parallel runs"
+        run: |
+          set -euo pipefail
+          pass=0
+          fail=0
+          for i in $(seq 1 30); do
+            out="$RUNNER_TEMP/loop-$i.xml"
+            if swift test --skip-build --parallel --xunit-output "$out" \
+                --package-path packages/oidc_darwin/darwin/coordinator_tests > "$RUNNER_TEMP/loop-$i.log" 2>&1 \
+              && python3 tool/ci/check_swift_tests_ran.py "$out" packages/oidc_darwin/darwin/coordinator_tests/Tests; then
+              pass=$((pass + 1))
+            else
+              fail=$((fail + 1))
+              echo "::error::iteration $i failed"
+              tail -40 "$RUNNER_TEMP/loop-$i.log"
+            fi
+          done
+          echo "RESULT pass=$pass fail=$fail"
+          [ "$fail" -eq 0 ]
 
   ios:
     needs: changes
