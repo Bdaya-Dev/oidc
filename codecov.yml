@@ -13,3 +13,10 @@ ignore:
   # Vendored fork of pointycastle 4.0.0; its upstream test suite runs in CI
   # but its coverage is not a measure of this repo's own code.
   - "packages/pointycastle_plus/**"
+
+# Each upload carries one flag: `unit`, or the E2E group whose jobs produced
+# it (android, apple, linux, windows, web). A pull request that skips a group
+# keeps that group's last coverage on its base instead of losing it.
+flag_management:
+  default_rules:
+    carryforward: true

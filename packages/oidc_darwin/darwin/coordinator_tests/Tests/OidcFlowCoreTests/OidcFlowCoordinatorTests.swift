@@ -737,15 +737,6 @@ final class OidcFlowCoordinatorTests: XCTestCase {
       XCTAssertEqual(violations, [])
     }
   }
-}
-
-struct LCG {
-  var s: UInt64
-  init(seed: UInt64) { s = seed &* 6364136223846793005 &+ 1442695040888963407 }
-  mutating func next() -> UInt64 {
-    s = s &* 6364136223846793005 &+ 1442695040888963407
-    return s >> 33
-  }
 
   // e2e-gap-audit B5: a timeout must reach Dart as TIMEOUT, never as the
   // USER_CANCELLED a closed sheet produces, and it emits no `cancelled` event.
@@ -779,5 +770,14 @@ struct LCG {
     r.clock.advance(400)
     XCTAssertNotNil(r.log.index("reply:A:superseded"))
     XCTAssertNil(r.log.index("reply:A:cancelled"))
+  }
+}
+
+struct LCG {
+  var s: UInt64
+  init(seed: UInt64) { s = seed &* 6364136223846793005 &+ 1442695040888963407 }
+  mutating func next() -> UInt64 {
+    s = s &* 6364136223846793005 &+ 1442695040888963407
+    return s >> 33
   }
 }

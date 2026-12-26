@@ -37,7 +37,7 @@ dev_dependencies:
     sdk: flutter
   # The macOS harness swaps in a host API and a url_launcher backend that refuse
   # to open the default browser when the run uses the CI-owned one
-  # (integration_test/conformance/devtools_browser.dart).
+  # (integration_test/conformance/macos_browser_guard.dart).
   oidc_darwin: ^1.1.3
   # patrol_plus: published fork of Patrol (pub.dev) that adds desktop
   # (linux/windows) test backends and a Playwright-based web runner. The

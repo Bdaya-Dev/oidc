@@ -35,18 +35,27 @@ UNIT_JOBS = [
     "unit_wasm", "unit_flutter", "unit_tests_coverage",
 ]
 E2E_JOBS = ["android", "darwin-coordinator", "ios", "web", "macos", "linux", "windows"]
-JOBS = UNIT_JOBS + E2E_JOBS + ["upload-coverage"]
+JOBS = UNIT_JOBS + E2E_JOBS + ["ci_selection_tests", "upload-coverage"]
 SKIP_ON_PRS = ["unit_jose_chrome", "unit_jose_firefox", "unit_webcore_coverage"]
+# tool/ci/job_select.py's E2E job groups, each a `changes` output.
+GROUPS = {"android": ["android"], "apple": ["darwin-coordinator", "ios", "macos"],
+          "linux": ["linux"], "windows": ["windows"], "web": ["web"]}
 
 
-def needs(code, e2e, changes="success", **overrides):
+def needs(code, e2e, changes="success", groups=None, **overrides):
     """A toJSON(needs) payload as GitHub builds it: every job succeeded
-    unless `overrides` says otherwise (job id -> result; use `_` for `-`)."""
-    payload = {"changes": {"result": changes, "outputs": {}}}
+    unless `overrides` says otherwise (job id -> result; use `_` for `-`).
+    Each group answers like `e2e` unless `groups` says otherwise (group ->
+    answer, or None to leave it out)."""
+    payload = {"changes": {"result": changes, "outputs": {"selection": "{}"}}}
     if code is not None:
         payload["changes"]["outputs"]["code"] = code
     if e2e is not None:
         payload["changes"]["outputs"]["e2e"] = e2e
+    for group in GROUPS:
+        answer = (groups or {}).get(group, e2e)
+        if answer is not None:
+            payload["changes"]["outputs"][group] = answer
     for job in JOBS:
         payload[job] = {"result": overrides.get(job.replace("-", "_"), "success"), "outputs": {}}
     return payload
@@ -91,11 +100,21 @@ class GateResultsTest(unittest.TestCase):
         self.assertPasses(needs("false", "false", **skipped(*JOBS)))
 
     def test_comment_only_run_passes(self):
-        # code=true, e2e=false: unit jobs run, E2E jobs and the coverage
-        # upload that waits on them skip.
-        self.assertPasses(needs("true", "false", **skipped(*E2E_JOBS, "upload-coverage")))
-        self.assertPasses(needs("true", "false",
-                                **skipped(*E2E_JOBS, "upload-coverage", *SKIP_ON_PRS)))
+        # code=true, e2e=false: unit jobs and the coverage upload run, every
+        # E2E group skips.
+        self.assertPasses(needs("true", "false", **skipped(*E2E_JOBS)))
+        self.assertPasses(needs("true", "false", **skipped(*E2E_JOBS, *SKIP_ON_PRS)))
+
+    def test_selected_groups_run_and_the_rest_skip(self):
+        for group, jobs in GROUPS.items():
+            with self.subTest(group=group):
+                answers = {g: "true" if g == group else "false" for g in GROUPS}
+                others = [j for g, js in GROUPS.items() if g != group for j in js]
+                self.assertPasses(needs("true", "true", groups=answers, **skipped(*others)))
+
+    def test_coverage_upload_must_run_on_a_code_change(self):
+        self.assertFails(needs("true", "false", **skipped(*E2E_JOBS, "upload-coverage")),
+                         says="upload-coverage was skipped although code=true")
 
     # Skips the policy does not allow (review mutations M12, M14).
 
@@ -106,16 +125,23 @@ class GateResultsTest(unittest.TestCase):
 
     def test_m14_dropped_needs_skips_a_job_on_a_code_change(self):
         # Without `needs: changes` the job reads an empty output and skips.
-        for job in ["unit_wasm", "android", "darwin-coordinator", "upload-coverage"]:
+        for job in ["unit_wasm", "android", "darwin-coordinator", "upload-coverage",
+                    "ci_selection_tests"]:
             with self.subTest(job=job):
                 self.assertFails(needs("true", "true", **skipped(job)),
                                  says=f"{job} was skipped although")
 
-    def test_e2e_job_skipped_with_e2e_true_fails(self):
-        for job in E2E_JOBS:
-            with self.subTest(job=job):
-                self.assertFails(needs("true", "true", **skipped(job)),
-                                 says="e2e=true")
+    def test_e2e_job_skipped_with_its_group_true_fails(self):
+        for group, jobs in GROUPS.items():
+            for job in jobs:
+                with self.subTest(job=job):
+                    self.assertFails(needs("true", "true", **skipped(job)),
+                                     says=f"{job} was skipped although code=true, {group}=true")
+
+    def test_e2e_job_skipped_because_another_group_is_false_fails(self):
+        # ios may skip on apple=false only; android=false does not cover it.
+        self.assertFails(needs("true", "true", groups={"android": "false"}, **skipped("android", "ios")),
+                         says="ios was skipped although code=true, apple=true")
 
     def test_unit_job_skipped_on_comment_only_change_fails(self):
         self.assertFails(needs("true", "false", **skipped(*E2E_JOBS, "unit_flutter")),
@@ -135,6 +161,8 @@ class GateResultsTest(unittest.TestCase):
                          says="unit_core ended failure")
         self.assertFails(needs("true", "false", android="failure"),
                          says="android ended failure")
+        self.assertFails(needs("true", "true", groups={"web": "false"}, web="failure"),
+                         says="web ended failure")
 
     def test_cancelled_and_unknown_results_fail(self):
         self.assertFails(needs("true", "true", ios="cancelled"), says="ios ended cancelled")
@@ -166,6 +194,16 @@ class GateResultsTest(unittest.TestCase):
                           ("false", ""), ("True", "true"), ("dart", "true"), ("true", "dart")]:
             with self.subTest(code=code, e2e=e2e):
                 self.assertFails(needs(code, e2e, **skipped(*JOBS)), says="changes answered")
+        for answer in [None, "", "True", "yes"]:
+            for group in GROUPS:
+                with self.subTest(group=group, answer=answer):
+                    self.assertFails(needs("true", "true", groups={group: answer}, **skipped(*GROUPS[group])),
+                                     says=f"changes answered {group}=")
+
+    def test_data_outputs_are_not_answers(self):
+        payload = needs("true", "true")
+        payload["changes"]["outputs"]["selection"] = '{"mode": "pr"}'
+        self.assertPasses(payload)
         payload = needs("false", "false", **skipped(*JOBS))
         del payload["changes"]["outputs"]
         self.assertFails(payload, says="changes answered")
@@ -253,6 +291,50 @@ class GateCoverageTest(unittest.TestCase):
                 r = self.coverage(self.jobs(), policy)
                 self.assertEqual(r.returncode, 1)
                 self.assertIn(text, r.stdout)
+
+    GROUPED = {"outputs": ["code", "g"], "data_outputs": ["d"],
+               "skip_when_false": {"*": ["code"], "a": ["g"]}, "groups": {"g": ["a"]},
+               "no_group": ["u"], "allowed_skips": {}}
+
+    def grouped_jobs(self):
+        return {"changes": {"outputs": {"code": "x", "g": "x", "d": "x"}}, "a": {"needs": "changes"},
+                "u": {"needs": "changes"}, "ci-gate": {"if": "always()", "needs": ["changes", "a", "u"]}}
+
+    def test_groups_and_data_outputs_pass(self):
+        r = self.coverage(self.grouped_jobs(), self.GROUPED)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_data_output_missing_from_policy_fails(self):
+        r = self.coverage(self.grouped_jobs(), {**self.GROUPED, "data_outputs": []})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(b"differ from the changes outputs", r.stdout)
+
+    def test_bad_groups_fail(self):
+        jobs = self.grouped_jobs()
+        jobs["b"] = {"needs": "changes"}
+        jobs["ci-gate"]["needs"].append("b")
+        for policy, text in [
+            ({**self.GROUPED, "groups": {"h": ["a"]}}, b"policy group h is not an output"),
+            ({**self.GROUPED, "groups": {"g": ["gone"]}}, b"policy group g names unknown job gone"),
+            ({**self.GROUPED, "skip_when_false": {"*": ["code"]}},
+             b'a is in group g, so skip_when_false must be ["g"], is []'),
+            ({**self.GROUPED, "skip_when_false": {"*": ["code"], "a": ["g", "code"]}},
+             b'a is in group g, so skip_when_false must be ["g"]'),
+            ({**self.GROUPED, "outputs": ["code", "g", "h"], "groups": {"g": ["a"], "h": ["a"]},
+              "skip_when_false": {"*": ["code"], "a": ["g"]}}, b"job a is in more than one group"),
+            ({**self.GROUPED, "no_group": ["gone"]}, b"policy names unknown job gone"),
+        ]:
+            with self.subTest(policy=policy):
+                r = self.coverage(jobs, policy)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn(text, r.stdout)
+
+    def test_bad_optional_policy_keys_fail_closed(self):
+        for key, value in [("data_outputs", "d"), ("no_group", [1]), ("groups", []), ("groups", {"g": "a"})]:
+            with self.subTest(key=key, value=value):
+                r = self.coverage(self.grouped_jobs(), {**self.GROUPED, key: value})
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(b"is not a valid policy", r.stdout)
 
     def test_missing_gate_or_changes_job_fails(self):
         self.assertEqual(self.coverage({"a": {}}).returncode, 1)

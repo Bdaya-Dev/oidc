@@ -273,6 +273,13 @@ jobs:
             fi
           fi
 
+      - name: "[Coverage] Make source paths repository-relative"
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          "$(command -v python3 || command -v python)" "$GITHUB_WORKSPACE/tool/ci/relativize_lcov.py" \
+            --workspace "$GITHUB_WORKSPACE" --base packages/oidc/example \
+            packages/oidc/example/coverage/macos-*-coverage.info
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_7
         uses: ./.github/actions/scrub_artifacts

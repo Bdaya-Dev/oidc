@@ -7,9 +7,9 @@ analyzer:
     sort_pub_dependencies: ignore
     deprecated_member_use_from_same_package: ignore
     document_ignores: ignore
-
     # invalid_dependency: ignore
 
+    depend_on_referenced_packages: error
 linter:
   rules:
     document_ignores: false
@@ -21,12 +21,12 @@ linter:
     lines_longer_than_80_chars: false
     avoid_positional_boolean_parameters: false
     # deprecated_member_use_from_same_package: false
-# Uncomment the following section to specify additional rules.
 
+    depend_on_referenced_packages: true
+# Uncomment the following section to specify additional rules.
 # linter:
 #   rules:
 #     - camel_case_types
-
 # analyzer:
 #   exclude:
 #     - path/to/excluded/files/**

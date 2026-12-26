@@ -13,6 +13,7 @@ import '../integration_test/conformance/api.dart';
 import '../integration_test/conformance/browser.dart';
 import '../integration_test/conformance/devtools_browser.dart';
 import '../integration_test/conformance/lifecycle.dart';
+import '../integration_test/conformance/macos_browser_guard.dart';
 import '../integration_test/conformance/manager.dart';
 import '../integration_test/helpers.dart';
 
