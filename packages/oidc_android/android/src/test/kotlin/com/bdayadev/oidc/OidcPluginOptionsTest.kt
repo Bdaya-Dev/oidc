@@ -379,15 +379,16 @@ class OidcPluginOptionsTest {
 
         val first = mutableListOf<Result<String?>>()
         start(first)
-        val requestCode = shadowOf(componentActivity).nextStartedActivityForResult.requestCode
+        val firstCode = shadowOf(componentActivity).nextStartedActivityForResult.requestCode
         componentPlugin.cancel()
         assertEquals(1, first.size)
 
         val second = mutableListOf<Result<String?>>()
         start(second)
+        val secondCode = shadowOf(componentActivity).nextStartedActivityForResult.requestCode
         // The dismissed tab's result lands after the second flow started.
         componentActivity.activityResultRegistry.dispatchResult(
-            requestCode,
+            firstCode,
             Activity.RESULT_CANCELED,
             null,
         )
@@ -395,7 +396,7 @@ class OidcPluginOptionsTest {
 
         // The second tab's own result still ends the second flow.
         componentActivity.activityResultRegistry.dispatchResult(
-            requestCode,
+            secondCode,
             Activity.RESULT_CANCELED,
             null,
         )
