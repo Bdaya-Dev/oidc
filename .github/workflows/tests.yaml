@@ -445,12 +445,14 @@ jobs:
       # A job-level defaults.run replaces the workflow default, shell included;
       # a job that dropped pipefail turned `build | tee log` into a step that
       # passes when the build fails. See tool/ci/check_workflow_shell.py.
-      - name: "[Verify step] Workflow shells keep pipefail"
+      - name: "[Verify step] Workflow shells keep pipefail, jobs state permissions"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: |
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet 'pyyaml==6.0.2'
           python3 tool/ci/check_workflow_shell.py --self-test
           python3 tool/ci/check_workflow_shell.py
+          python3 -m unittest tool/ci/test_check_workflow_permissions.py
+          python3 tool/ci/check_workflow_permissions.py
       - name: "[Verify step] ✨ Format"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: melos run format
