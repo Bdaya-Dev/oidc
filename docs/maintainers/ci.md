@@ -1,5 +1,56 @@
 # CI
 
+## Which device tests run
+
+The `changes` job in `tests.yaml` picks the device (E2E) jobs, in five groups.
+The rules are in `tool/ci/job_select.py`.
+
+| Group | Jobs |
+| --- | --- |
+| `android` | `android` |
+| `apple` | `ios`, `macos`, `darwin-coordinator` |
+| `linux` | `linux` |
+| `windows` | `windows` |
+| `web` | `web` |
+
+A pull request runs a group only when it changes that platform's own code or
+its test setup. The merge queue also runs every group that the change reaches
+through shared Dart code, so those tests still run before the merge.
+
+| The pull request changes | Device jobs on the pull request | In the merge queue |
+| --- | --- | --- |
+| `lib/` of a shared package, for example `oidc_core` or `x509_plus` | none | every platform built from it |
+| A platform package's `lib/`, native code or `pubspec.yaml` | that platform | the same, or more |
+| A platform folder of the example app | that platform | that platform |
+| The E2E tests, their helpers or the example app | all | all |
+| A workflow or `tool/ci` file that runs device jobs | the jobs it runs | the same |
+| Another pubspec or lockfile | all | all |
+| A path no rule knows | all | all |
+| Only docs or comments | none | none |
+
+A platform package is a federated implementation (its `pubspec.yaml` names its
+platforms) or one listed in `PLATFORM_PACKAGES` in `job_select.py`. Add a new
+package that holds code for one platform to that list. Otherwise it counts as
+shared.
+
+To run every device job on a pull request, add the `ci:device-tests` label:
+
+```sh
+gh pr edit <number> --add-label ci:device-tests
+```
+
+Adding the label starts a full run, and later pushes stay full while the label
+is there.
+
+Unit, analyze, wasm and browser unit jobs don't depend on these groups. Pushes
+to `main`, nightly runs, manual runs and release tags don't use the pull
+request rule. The job summary of `changes` names the device jobs a pull request
+left to the queue. `ci-gate` accepts those skips and still fails when a
+selected job fails or doesn't run.
+
+The queue is the only run of those tests before the merge. Don't merge around
+it.
+
 ## Where the Apple jobs run
 
 `ios` and `macos` run on a hosted image or on the
