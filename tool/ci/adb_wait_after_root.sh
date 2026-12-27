@@ -19,7 +19,7 @@
 # commands again, and it cannot return before adbd has gone down.
 #
 # The limit is wall-clock ($SECONDS), not a try count: a hung `adb shell` is
-# cut off after 10 s per try, so the poll ends by about limit + 10 s however
+# cut off after 10 s per try, so the poll ends by about limit + 11 s however
 # the tries behave. Output goes to files, not a pipe, so a hung adb child that
 # outlives `timeout` cannot keep a pipe open and block the read.
 #
@@ -52,7 +52,9 @@ fi
 last_rc=0
 polls=0
 deadline=$((SECONDS + limit))
-while [ "$SECONDS" -lt "$deadline" ]; do
+# $SECONDS counts whole seconds, so poll while it is still `<=` the deadline.
+# That waits at least the limit; `<` would give up to 1 s early.
+while [ "$SECONDS" -le "$deadline" ]; do
   polls=$((polls + 1))
   : > "$work/boot.out"
   : > "$work/boot.err"
