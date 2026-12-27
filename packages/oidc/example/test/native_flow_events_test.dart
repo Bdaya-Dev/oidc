@@ -397,6 +397,38 @@ void main() {
     });
   });
 
+  group('outcomeProblem', () {
+    // The events of a call cancelled by mistake are consistent, so only the
+    // outcome shows the fault.
+    test('fails a step that had to return its redirect and did not', () {
+      for (final outcome in [
+        'cancelled',
+        'error:SUPERSEDED',
+        'error:TIMEOUT',
+        'null',
+        'HUNG',
+      ]) {
+        expect(
+          outcomeProblem('round 0 auth', outcome),
+          'round 0 auth ended $outcome, expected ok',
+        );
+      }
+    });
+
+    test('passes an outcome the step allows', () {
+      expect(outcomeProblem('sign-in', 'ok'), isNull);
+      const replaced = {'ok', 'error:SUPERSEDED'};
+      expect(
+        outcomeProblem('A', 'error:SUPERSEDED', allowed: replaced),
+        isNull,
+      );
+      expect(
+        outcomeProblem('A', 'cancelled', allowed: replaced),
+        'A ended cancelled, expected ok or error:SUPERSEDED',
+      );
+    });
+  });
+
   group('flowFinished', () {
     test('waits for settled once the flow opened', () {
       expect(

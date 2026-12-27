@@ -302,6 +302,10 @@ void _chainTests(Chain503Register register, {required bool ephemeral}) {
             } catch (_) {}
             continue;
           }
+          // Nothing here cancels or replaces a call, so each returns its
+          // redirect.
+          final wrong = outcomeProblem('round $i $step', outcome);
+          if (wrong != null) failures.add(wrong);
           // The previous call had settled before this one started, so this
           // one never waits for a sheet to go.
           failures.addAll(
@@ -377,6 +381,16 @@ void _chainTests(Chain503Register register, {required bool ephemeral}) {
         _outcome(auth('B', i)),
       ]);
       check(what, outcomes);
+      void checkReplaced() {
+        final wrong = outcomeProblem(
+          '$what, A',
+          outcomes[0],
+          allowed: const {'ok', 'error:SUPERSEDED'},
+        );
+        if (wrong != null) failures.add(wrong);
+      }
+
+      checkReplaced();
       await checkEvents(what, from, [
         _Call(outcomes[0], redirect: _authRedirect, queued: false),
         _Call(outcomes[1], redirect: _authRedirect, queued: true),
@@ -390,6 +404,7 @@ void _chainTests(Chain503Register register, {required bool ephemeral}) {
         _outcome(auth('C', i)),
       ]);
       check(what, outcomes);
+      checkReplaced();
       if (outcomes[1] != 'error:SUPERSEDED') {
         failures.add(
           '$what: B, queued behind A, ended ${outcomes[1]}, not '
@@ -479,10 +494,9 @@ void _roundTripTest(Chain503Register register) {
         } on PlatformException catch (e) {
           outcome = 'error:${e.code}';
         }
-        if (outcome == 'ok') {
-          final p = _urlProblem(what, url, expected);
-          if (p != null) failures.add(p);
-        }
+        final p =
+            outcomeProblem(what, outcome) ?? _urlProblem(what, url, expected);
+        if (p != null) failures.add(p);
         failures.addAll(
           await _flowProblems(events, from, what, [
             _Call(outcome, redirect: redirect, queued: false),

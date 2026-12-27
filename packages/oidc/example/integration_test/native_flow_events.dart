@@ -19,6 +19,18 @@ enum FlowEnd {
   timedOut,
 }
 
+/// A failure when a call of [what] ended as [outcome], which is not in
+/// [allowed]; null otherwise. Events that agree with an outcome do not make it
+/// the right one, so a step judges both. [outcome] is "ok", "cancelled",
+/// "error:<code>", "null" or "HUNG".
+String? outcomeProblem(
+  String what,
+  String outcome, {
+  Set<String> allowed = const {'ok'},
+}) => allowed.contains(outcome)
+    ? null
+    : '$what ended $outcome, expected ${allowed.join(' or ')}';
+
 /// What a flow that ended with a redirect must report about that redirect.
 class ExpectedRedirect {
   /// Creates the expectation. Every chain-test call sends a state, so the
