@@ -22,6 +22,16 @@ Usage:
                                          workspace member and heavy job has a
                                          group
 
+A pull request runs less than that (`pr_groups`): a group only when the diff
+touches that platform's own code or its test setup. Two rules differ from the
+ones below, for workspace members other than the example:
+  - lib/ counts only for the platforms the package belongs to: a federated
+    implementation's `flutter.plugin.platforms`, or PLATFORM_PACKAGES. A shared
+    package's lib/ belongs to none, so its device tests wait for the queue.
+  - a platform package's pubspec.yaml counts for its own platforms only.
+Every other path counts on a pull request as it does in the queue. The label
+ci:device-tests runs every device job on the pull request.
+
 Every answer fails safe: anything unclear (a missing revision, a failed git
 or yq call, a path no rule recognises, an exception) selects every group.
 
@@ -83,6 +93,16 @@ PLATFORM_GROUP = {
     "linux": "linux",
     "windows": "windows",
     "web": "web",
+}
+# A label that runs every device job on a pull request.
+DEVICE_LABEL = "ci:device-tests"
+# Platform code that is not a federated implementation, so no pubspec says
+# which platforms it belongs to. A package missing here counts as shared, and
+# its device tests wait for the merge queue.
+PLATFORM_PACKAGES = {
+    "oidc_desktop": frozenset({"linux", "windows"}),
+    "oidc_loopback_listener": frozenset({"apple", "linux", "windows"}),
+    "oidc_web_core": frozenset({"web"}),
 }
 EXAMPLE = "packages/oidc/example"
 EXAMPLE_PLATFORM_DIRS = ("android", "ios", "macos", "linux", "windows", "web")
@@ -636,10 +656,30 @@ def classify_path(ctx, path):
     return ALL, "no rule recognises this path"
 
 
+def pr_groups(ctx, path, groups):
+    """The part of `groups` (what `path` selects in the merge queue) that a
+    pull request runs: everything, except where the path reaches a platform
+    only through shared Dart code."""
+    if not path.startswith("packages/"):
+        return groups
+    ws = ctx.workspace
+    member = ws.member_of(path)
+    if member is None or member == EXAMPLE:
+        return groups
+    name = ws.members[member]
+    rel = path[len(member) + 1:]
+    own = ws.platform_groups(name) or PLATFORM_PACKAGES.get(name, NONE)
+    if rel.startswith("lib/") or (rel == "pubspec.yaml" and own):
+        return groups & own
+    return groups
+
+
 def select(repo, base, head, policy=None):
-    """The selection for base..head as a dict; every group true when unclear."""
+    """The selection for base..head as a dict; every group true when unclear.
+    `groups` is what the merge queue runs, `pr_groups` what a pull request
+    runs of it."""
     out = {"base": base, "head": head, "groups": {g: True for g in GROUPS},
-           "paths": [], "unclear": None}
+           "pr_groups": {g: True for g in GROUPS}, "paths": [], "unclear": None}
     try:
         policy = policy or load_policy()
         base_c, head_c = repo.commit(base), repo.commit(head)
@@ -647,17 +687,20 @@ def select(repo, base, head, policy=None):
         if not changes:
             raise Unclear("empty diff")
         ctx = Context(repo, base_c, head_c, policy)
-        union = set()
+        union, pr_union = set(), set()
         for status, path in changes:
             if status not in ("A", "M", "D", "T"):
                 groups, why = ALL, f"unexpected git status {status}"
             else:
                 groups, why = classify_path(ctx, path)
             union |= groups
+            pr_union |= pr_groups(ctx, path, groups)
             out["paths"].append({"status": status, "path": path,
                                  "groups": sorted(groups), "rule": why})
         out["groups"] = {g: g in union for g in GROUPS}
+        out["pr_groups"] = {g: g in pr_union for g in GROUPS}
     except Exception as e:  # noqa: BLE001 - every failure selects everything
+        out["pr_groups"] = {g: True for g in GROUPS}
         out["groups"] = {g: True for g in GROUPS}
         out["unclear"] = f"{type(e).__name__}: {e}"
     return out
@@ -667,11 +710,29 @@ def select(repo, base, head, policy=None):
 # The `changes` job's decision
 
 
+def answers_every_group(groups):
+    return isinstance(groups, dict) and sorted(groups) == sorted(GROUPS) and \
+        all(isinstance(v, bool) for v in groups.values())
+
+
+def wants_device_tests(labels):
+    """True when the pull request has DEVICE_LABEL, or when its labels cannot
+    be read."""
+    try:
+        names = json.loads(labels)
+    except ValueError:
+        return True
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return True
+    return DEVICE_LABEL in names
+
+
 def decide(env):
     """Returns ({output: value}, summary lines). `env` holds:
     EVENT, ACTION, REF, REF_TYPE   the github context
     CODE, E2E                      the #599 answers for the range ('true'/'false')
     SELECT                         `select` JSON for the range, or empty
+    PR_LABELS                      JSON list of the pull request's labels
     QUEUE                          `queue-tested` JSON, or empty (main pushes)
     """
     code, e2e = env.get("CODE", ""), env.get("E2E", "")
@@ -683,9 +744,7 @@ def decide(env):
     event, action = env.get("EVENT", ""), env.get("ACTION", "")
     sel = json.loads(env["SELECT"]) if env.get("SELECT") else None
     if sel is not None:
-        groups = sel.get("groups")
-        if not isinstance(groups, dict) or sorted(groups) != sorted(GROUPS) or \
-                not all(isinstance(v, bool) for v in groups.values()):
+        if not answers_every_group(sel.get("groups")):
             raise ValueError("SELECT has no boolean answer for every group")
     # What selection would run for this range, when there is one.
     would_run = None
@@ -694,9 +753,19 @@ def decide(env):
 
     pr_event = event == "pull_request" and action in ("opened", "synchronize", "reopened")
     main_push = event == "push" and env.get("REF_TYPE") == "branch" and env.get("REF") == "refs/heads/main"
-    if pr_event and would_run is not None:
-        mode, reason = "pr", "pull request: groups selected from the changed paths"
-        run = dict(would_run)
+    deferred = []
+    if pr_event and would_run is not None and wants_device_tests(env.get("PR_LABELS", "")):
+        mode = "full"
+        reason = f"pull request labelled {DEVICE_LABEL}, or its labels cannot be read: everything runs"
+        code = e2e = "true"
+        run = {g: True for g in GROUPS}
+    elif pr_event and would_run is not None:
+        mode, reason = "pr", "pull request: groups whose own code or test setup changed"
+        own = sel.get("pr_groups")
+        if not answers_every_group(own):
+            own = would_run
+        run = {g: would_run[g] and own[g] for g in GROUPS}
+        deferred = [g for g in GROUPS if would_run[g] and not run[g]]
     elif event == "merge_group" and would_run is not None:
         # The group's combined diff (base_sha..head_sha) is exactly what
         # lands, so the PR rules apply to it. The nightly full run and the
@@ -728,12 +797,20 @@ def decide(env):
         run = {g: True for g in GROUPS}
     selection = {"mode": mode, "reason": reason, "event": event,
                  "base": (sel or {}).get("base"), "head": (sel or {}).get("head"),
-                 "would_run": would_run, "unclear": (sel or {}).get("unclear")}
+                 "would_run": would_run, "deferred": deferred,
+                 "unclear": (sel or {}).get("unclear")}
     outputs = {"code": code, "e2e": e2e}
     outputs.update({g: "true" if run[g] else "false" for g in GROUPS})
     outputs["selection"] = json.dumps(selection, sort_keys=True, separators=(",", ":"))
     summary = [f"Job selection: {mode} ({reason})", "", "| output | answer |", "| --- | --- |"]
     summary += [f"| {k} | {outputs[k]} |" for k in ["code", "e2e", *GROUPS]]
+    if deferred:
+        jobs = load_policy()["groups"]
+        summary += ["", "Device tests left to the merge queue:", ""]
+        summary += [f"- {g}: " + ", ".join(f"`{j}`" for j in jobs[g]) for g in deferred]
+        summary += ["", "This pull request reaches these platforms only through shared Dart code. "
+                    "The merge queue runs these jobs before the merge. To run them here, add the "
+                    f"`{DEVICE_LABEL}` label."]
     return outputs, summary
 
 
@@ -843,8 +920,9 @@ def last_green_nightly(repo_slug, token, api="https://api.github.com", get=api_g
 
 
 def escapes(needs, selection, policy, event, sha):
-    """The escape log: on a full run, every failed heavy job whose group PR
-    selection would have skipped for this range."""
+    """The escape log: on a full run, every failed heavy job whose group the
+    selection (the merge queue's, not the narrower pull request one) would
+    have skipped for this range."""
     would_run = selection.get("would_run")
     failed = []
     for job, data in sorted(needs.items()):
@@ -890,6 +968,8 @@ def check(repo, rev, jobs, policy):
             problems.append(f"{path} does not classify: {type(e).__name__}: {e}")
             continue
         counts[tuple(sorted(groups))] = counts.get(tuple(sorted(groups)), 0) + 1
+    for name in sorted(set(PLATFORM_PACKAGES) - set(ws.members.values())):
+        problems.append(f"PLATFORM_PACKAGES names {name}, which is not a workspace member")
     for d, name in sorted(ws.members.items()):
         if name not in ws.groups:
             problems.append(f"workspace member {d} has no entry in the package map")
@@ -1016,8 +1096,8 @@ def main(argv):
             f.write("\n")
         print(json.dumps(log, sort_keys=True))
         for e in log["escapes"] or []:
-            print(f"::warning::selection escape: {e['job']} failed on a full run, and PR "
-                  f"selection would have skipped the {e['group']} group for this range")
+            print(f"::warning::selection escape: {e['job']} failed on a full run, and the merge "
+                  f"queue's selection would have skipped the {e['group']} group for this range")
         return 0
     if cmd == "check" and len(argv) in (2, 4) and (len(argv) == 2 or argv[2] == "--report"):
         policy = load_policy()

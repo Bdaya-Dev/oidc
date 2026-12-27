@@ -287,7 +287,7 @@ jobs:
       - name: Activate Patrol CLI (patrol_cli_plus)
         # patrol_cli_plus >= 5.4.1 defaults xcodebuild -destination-timeout to 30s,
         # fixing the exit-70 device-resolution race on the slow macos-26 simulator.
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Wait for Simulator to be Ready
         timeout-minutes: 15
         # A bare `xcrun simctl boot` only *initiates* the boot and returns

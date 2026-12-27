@@ -1,6 +1,6 @@
 // See file LICENSE for more information.
 
-library api.key_derivators;
+library;
 
 import 'dart:typed_data';
 
@@ -40,8 +40,8 @@ class HkdfParameters extends CipherParameters {
   HkdfParameters._(this.ikm, this.desiredKeyLength,
       [this.salt, this.info, this.skipExtract = false]);
 
-  factory HkdfParameters(ikm, desiredKeyLength,
-      [salt, info, skipExtract = false]) {
+  factory HkdfParameters(dynamic ikm, dynamic desiredKeyLength,
+      [dynamic salt, dynamic info, dynamic skipExtract = false]) {
     if (ikm == null) {
       throw ArgumentError('IKM (input keying material) should not be null');
     }

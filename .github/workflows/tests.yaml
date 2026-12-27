@@ -114,13 +114,17 @@ jobs:
   #         (tool/ci/e2e_changed.sh).
   #   android, apple, linux, windows, web: the E2E job groups
   #         (tool/ci/job_select.py; apple is ios, macos and
-  #         darwin-coordinator). A pull request runs a group when e2e is
-  #         'true' and one of its changed paths can affect that group. Paths
+  #         darwin-coordinator). The merge queue runs a group when e2e is
+  #         'true' and one of the changed paths can affect that group. Paths
   #         no rule recognises run every group.
-  #   selection: JSON for the ci-gate escape log (mode, range, and what PR
-  #         selection would have run for this range).
+  #   selection: JSON for the ci-gate escape log (mode, range, what the merge
+  #         queue's selection would run for this range, and the groups a pull
+  #         request left to the queue).
   # Which runs select:
-  #   pull_request (opened, synchronize, reopened): by changed path.
+  #   pull_request (opened, synchronize, reopened): by changed path, and only
+  #         the groups whose own code or test setup changed. A change that
+  #         reaches a platform only through shared Dart code is left to the
+  #         merge queue. The `ci:device-tests` label runs every group.
   #   merge_group: by the paths changed between the merge base of main
   #         (fetched at run time) and the group's head_sha, which covers
   #         every queued entry main does not have yet. Not base_sha: with
@@ -318,6 +322,7 @@ jobs:
           ACTION: ${{ github.event.action }}
           REF: ${{ github.ref }}
           REF_TYPE: ${{ github.ref_type }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           E2E=$E2E_PATHS
           if [ "$E2E" = dart ]; then
@@ -485,7 +490,7 @@ jobs:
           cache-disabled: true
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_host_probe.py tool/ci/test_relativize_lcov.py tool/ci/test_merge_lcov.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_android_network_wait.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_host_probe.py tool/ci/test_relativize_lcov.py tool/ci/test_merge_lcov.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -1778,7 +1783,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Prepare Android integration script
         run: |
           cat <<'EOF' > android_emulator_ci.sh
@@ -1843,6 +1848,9 @@ jobs:
           # again, and exits non-zero with an ::error:: line if it never does
           # (tested in tool/ci/test_adb_wait_after_root.py).
           "$GITHUB_WORKSPACE/tool/ci/adb_wait_after_root.sh" "$EMU_ID"
+          # An emulator can come up with no internet; fail by name before any test
+          # (tested in tool/ci/test_android_network_wait.py).
+          "$GITHUB_WORKSPACE/tool/ci/android_network_wait.sh" "$EMU_ID"
           timeout -k 2 10 adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line' || true
           timeout -k 2 10 adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' || true
           timeout -k 2 10 adb -s "$EMU_ID" shell 'cat /data/local/tmp/chrome-command-line' || true
@@ -1939,15 +1947,8 @@ jobs:
           # before patrol builds the app (the emulator action's installs are
           # done by now).
           find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-before-patrol.txt"
-          # --no-uninstall: before and after the tests patrol_cli_plus 5.5.2
-          # would uninstall through adb_plus 5.1.0, which first loops on `adb
-          # shell service list` with no time limit, so one unresponsive binder
-          # service hangs the step until its timeout. Every leg boots its own
-          # emulator, and the orchestrator's clearPackageData resets the app
-          # between tests. Remove with the Patrol release that bounds the call.
           set +e
           patrol_plus test \
-            --no-uninstall \
             --coverage \
             --coverage-ignore="**/*.g.dart" \
             --coverage-workspace \
@@ -2190,6 +2191,8 @@ jobs:
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
             packages/oidc/example/logcat-android-dump.txt
+            packages/oidc/example/logcat-android-network.txt
+            packages/oidc/example/logcat-android-network.txt.after-reset
             packages/oidc/example/build/app/reports/androidTests/**/*.html
       - name: Upload Android diagnostics
         if: always() && steps.scrub_1.outcome == 'success'
@@ -2200,6 +2203,8 @@ jobs:
             packages/oidc/example/patrol-android.log
             packages/oidc/example/logcat-android.txt
             packages/oidc/example/logcat-android-dump.txt
+            packages/oidc/example/logcat-android-network.txt
+            packages/oidc/example/logcat-android-network.txt.after-reset
             packages/oidc/example/build/app/reports/androidTests/**/*.html
           if-no-files-found: warn
       - name: "[Coverage] Make source paths repository-relative"
@@ -2380,7 +2385,7 @@ jobs:
         # supplied certificate in its own Dart-side readiness probe
         # (Bdaya-Dev/patrol#44). All three are needed to serve the RP at the
         # conformant origin the step below builds; 5.4.1 has none of them.
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       # ubuntu-latest is 24.04, which restricts unprivileged user namespaces via
       # AppArmor; re-allow them so Playwright's Chromium sandbox can initialize.
       # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
@@ -2742,7 +2747,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Integration Tests (Patrol)
         id: integration
         working-directory: packages/oidc/example
@@ -2854,7 +2859,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Integration Tests (Patrol)
         id: integration
         working-directory: packages/oidc/example

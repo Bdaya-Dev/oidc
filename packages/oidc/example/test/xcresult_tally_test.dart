@@ -312,13 +312,14 @@ void main() {
         File('tool/ios_expected_tests.json').readAsStringSync(),
       );
       const file = 'RunnerUITests/chain_503_test';
+      // As the bundle names them: patrol_plus 6 writes + for each space.
       const endSession =
-          '$file ephemeral: end-session then authorize chain completes (#503)';
+          '$file+ephemeral:+end-session+then+authorize+chain+completes+(#503)';
       const twoManagers =
-          '$file ephemeral: two managers, concurrent and chained flows all '
-          'complete (#503)';
+          '$file+ephemeral:+two+managers,+concurrent+and+chained+flows+all+'
+          'complete+(#503)';
       const consent =
-          '$file non-ephemeral: consent alert is never cancelled by the plugin '
+          '$file+non-ephemeral:+consent+alert+is+never+cancelled+by+the+plugin+'
           '(#503)';
       const chain = [endSession, twoManagers, consent];
       final light = LegExpectations.parse(json, 'light');
