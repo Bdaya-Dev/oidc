@@ -226,15 +226,30 @@ echo "# a waiter does not remove a stale lock another waiter is removing"
 fresh_home reaping
 mkdir -p "${lock%/*}"
 printf 'runner=a\njob=j\npid=%s\nacquired_at=0\nwaited_s=0\n' "$dead" >"$lock"
-: >"$lock.reap"
+# Another waiter holding the reap lock, for as long as it lives. However old the
+# file looks, only that process may give the lock up.
+hold_reap() {
+  rm -f "$tmp/held"
+  perl -e 'use Fcntl qw(:flock); open(F, ">>", $ARGV[0]) or die; flock(F, LOCK_EX) or die;
+    open(R, ">", $ARGV[1]) or die; close R; sleep 60' "$lock.reap" "$tmp/held" &
+  holder=$!
+  procs+=("$holder")
+  for _ in $(seq 1 600); do [ -e "$tmp/held" ] && break; /bin/sleep 0.05; done
+  touch -t 202001010000 "$lock.reap"
+}
+hold_reap
 CI_LOCK_MAX_WAIT_S=3 in_runner b "$alive" acquire_lock >"$tmp/reaping.log" 2>&1
 check "the stale lock is left alone while the reap lock is held" has "$lock" '^runner=a$'
 check "and nothing is taken over" lacks "$tmp/reaping.log" '"action":"steal"'
+kill "$holder"
+wait "$holder" 2>/dev/null
+CI_LOCK_MAX_WAIT_S=3 in_runner b "$alive" acquire_lock >"$tmp/orphan.log" 2>&1
+check "a reap lock whose holder died is free at once" has "$tmp/orphan.log" '"action":"steal"'
 
 echo "# release goes through the same reap lock"
 fresh_home release
 in_runner a "$alive" acquire_lock >/dev/null 2>&1
-: >"$lock.reap"
+hold_reap
 # release_lock sleeps only when it finds the reap lock held: a stub sleep tells
 # the test that it got there.
 napping="$tmp/napping"
@@ -246,9 +261,31 @@ releaser=$!
 procs+=("$releaser")
 check "release finds the reap lock held" wait_for "$tmp/release.naps" nap
 check "and has not removed the lock" test -f "$lock"
-rm "$lock.reap"
+kill "$holder"
 wait "$releaser"
 check "then removes the lock" test ! -e "$lock"
+
+echo "# two runners with one name, in different installations"
+fresh_home samename
+ws() { echo "$HOME/actions-runners/$1/_work/r/r"; }
+GITHUB_WORKSPACE="$(ws one)" in_runner mac "$alive" acquire_lock >/dev/null 2>&1
+GITHUB_WORKSPACE="$(ws two)" CI_LOCK_MAX_WAIT_S=2 in_runner mac "$alive" acquire_lock >"$tmp/samename.log" 2>&1
+check "the second does not take the first's live lock" lacks "$tmp/samename.log" '"action":"acquire"'
+GITHUB_WORKSPACE="$(ws two)" in_runner mac "$alive" release_lock >/dev/null 2>&1
+check "nor release it" test -f "$lock"
+GITHUB_WORKSPACE="$(ws one)" CI_LOCK_MAX_WAIT_S=2 in_runner mac "$alive" acquire_lock >"$tmp/leftover.log" 2>&1
+check "the same installation takes its leftover over" has "$tmp/leftover.log" '"reason":"same_runner"'
+
+echo "# a lock freed after the wait limit is not taken"
+fresh_home overdue
+in_runner a "$alive" acquire_lock >/dev/null 2>&1
+overdue="$tmp/overdue-bin"
+mkdir -p "$overdue"
+printf '#!/bin/sh\n/bin/sleep 3\nrm -f "%s"\n' "$lock" >"$overdue/sleep"
+chmod +x "$overdue/sleep"
+PATH="$overdue:$PATH" CI_LOCK_MAX_WAIT_S=2 in_runner b "$alive" acquire_lock >"$tmp/overdue.log" 2>&1
+check "the overdue waiter does not acquire" lacks "$tmp/overdue.log" '"action":"acquire"'
+check "and reports the timeout" has "$tmp/overdue.log" '"action":"timeout"'
 
 echo "# waiting is bounded and never ends in an unprotected job"
 fresh_home bounded
@@ -384,6 +421,12 @@ import plistlib, sys
 d = plistlib.load(open(sys.argv[1], "rb"))
 assert d == {"Label": "x", "KeepAlive": True, "ThrottleInterval": 30}, d
 ' "$tmp/agent.plist"
+  # A write that fails half way must leave the installed plist as it was.
+  printf '<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>%04000d</string></dict></plist>\n' 0 >"$tmp/full.plist"
+  cp "$tmp/full.plist" "$tmp/full.before"
+  full_disk() { ! (trap '' XFSZ; ulimit -f 1; python3 "$src/configure_launchagent.py" "$tmp/full.plist" 2>/dev/null); }
+  check "configure_launchagent.py fails when it cannot write" full_disk
+  check "and leaves the plist untouched" cmp -s "$tmp/full.plist" "$tmp/full.before"
 fi
 
 echo "$fails failure(s)"

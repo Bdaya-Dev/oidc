@@ -2,4 +2,9 @@ analyzer:
   exclude:
     - build/**
     - web/**
+  errors:
+    depend_on_referenced_packages: error
 include: package:flutter_lints/flutter.yaml
+linter:
+  rules:
+    depend_on_referenced_packages: true

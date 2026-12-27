@@ -54,6 +54,10 @@ runner_dir() {
   esac
 }
 
+# Who holds the lock: the runner's name and its own directory. Names alone can
+# repeat across repositories.
+owner_id() { printf '%s@%s' "${RUNNER_NAME:-?}" "$(runner_dir)"; }
+
 job_id() {
   printf '%s/%s#%s.%s' "${GITHUB_REPOSITORY:-?}" "${GITHUB_JOB:-?}" \
     "${GITHUB_RUN_ID:-?}" "${GITHUB_RUN_ATTEMPT:-?}" | tr -d '"\\'
@@ -113,7 +117,7 @@ lock_stale_reason() {
   if [ -z "$(lock_field acquired_at)" ] || [ -z "$(lock_field pid)" ]; then
     # Another job may be between creating the lock and writing it.
     [ -z "$(find "$LOCK_FILE" -maxdepth 0 -mmin +1 2>/dev/null)" ] || echo no_owner
-  elif [ "$(lock_field runner)" = "${RUNNER_NAME:-?}" ]; then
+  elif [ "$(lock_field owner)" = "$(owner_id)" ]; then
     # A runner runs one job at a time, so its own lock is a leftover.
     echo same_runner
   elif ! kill -0 "$(lock_field pid)" 2>/dev/null; then
@@ -127,13 +131,18 @@ lock_stale_reason() {
 }
 
 # A second lock that makes "check the owner, then remove" one step, so nobody
-# removes a lock that was just taken.
+# removes a lock that was just taken. It is a kernel lock on file descriptor 8:
+# a hook that dies frees it, so nothing ever has to remove the file, which
+# could hand two waiters the lock at once.
 take_reap_lock() {
-  claim "$LOCK_FILE.reap" "" && return 0
-  # Left behind by a hook that was killed while holding it.
-  [ -z "$(find "$LOCK_FILE.reap" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rm -f "$LOCK_FILE.reap"
+  { exec 8>>"$LOCK_FILE.reap"; } 2>/dev/null || return 1
+  perl -e 'use Fcntl qw(:flock); open(my $f, ">>&=", 8) or exit 2;
+    exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)' && return 0
+  drop_reap_lock
   return 1
 }
+
+drop_reap_lock() { exec 8>&-; }
 
 reap_stale_lock() { # waited_s
   local reason holder
@@ -144,7 +153,7 @@ reap_stale_lock() { # waited_s
     rm -f "$LOCK_FILE"
     lock_log steal "$1" reason "$reason" holder "$holder"
   fi
-  rm -f "$LOCK_FILE.reap"
+  drop_reap_lock
 }
 
 lock_fail() { # action, waited_s, message
@@ -168,8 +177,13 @@ acquire_lock() {
   fi
   while true; do
     waited=$(($(date +%s) - start))
-    printf -v record 'runner=%s\njob=%s\npid=%s\nacquired_at=%s\nwaited_s=%s\n' \
-      "${RUNNER_NAME:-?}" "$(job_id)" "$pid" "$(date +%s)" "$waited"
+    # Before the claim: a lock freed after the limit is not this job's to take.
+    if [ "$waited" -gt 0 ] && [ "$waited" -ge "$LOCK_MAX_WAIT_S" ]; then
+      lock_fail timeout "$waited" "gave up after ${waited} s waiting for the job on $(lock_field runner)"
+      return 1
+    fi
+    printf -v record 'owner=%s\nrunner=%s\njob=%s\npid=%s\nacquired_at=%s\nwaited_s=%s\n' \
+      "$(owner_id)" "${RUNNER_NAME:-?}" "$(job_id)" "$pid" "$(date +%s)" "$waited"
     rc=0
     claim "$LOCK_FILE" "$record" || rc=$?
     if [ "$rc" -eq 0 ]; then
@@ -179,8 +193,8 @@ acquire_lock() {
     if [ "$rc" -ne 1 ]; then
       # Drop what this job half-wrote. Only status 2 proves it created the
       # file; on any other, leave a lock that names another runner.
-      holder="$(lock_field runner)"
-      if [ "$rc" -eq 2 ] || [ -z "$holder" ] || [ "$holder" = "${RUNNER_NAME:-?}" ]; then
+      holder="$(lock_field owner)"
+      if [ "$rc" -eq 2 ] || [ -z "$holder" ] || [ "$holder" = "$(owner_id)" ]; then
         rm -f "$LOCK_FILE"
       fi
       lock_fail error "$waited" "cannot write the lock $LOCK_FILE"
@@ -198,10 +212,6 @@ acquire_lock() {
       sleep 1
       continue
     fi
-    if [ "$waited" -ge "$LOCK_MAX_WAIT_S" ]; then
-      lock_fail timeout "$waited" "gave up after ${waited} s waiting for the job on $(lock_field runner)"
-      return 1
-    fi
     if [ -n "$(lock_stale_reason)" ] && reap_stale_lock "$waited"; then
       continue
     fi
@@ -215,7 +225,7 @@ acquire_lock() {
 
 # Releases the lock only if this runner holds it.
 release_lock() {
-  [ "$(lock_field runner)" = "${RUNNER_NAME:-?}" ] || return 0
+  [ "$(lock_field owner)" = "$(owner_id)" ] || return 0
   local waited tries=0
   until take_reap_lock; do
     tries=$((tries + 1))
@@ -226,12 +236,12 @@ release_lock() {
     fi
     sleep 1
   done
-  if [ "$(lock_field runner)" = "${RUNNER_NAME:-?}" ]; then
+  if [ "$(lock_field owner)" = "$(owner_id)" ]; then
     waited="$(lock_field waited_s)"
     rm -f "$LOCK_FILE"
     lock_log release "${waited:-0}"
   fi
-  rm -f "$LOCK_FILE.reap"
+  drop_reap_lock
 }
 
 # Set when a cleanup step failed: the hook finishes cleaning, then fails.
@@ -275,7 +285,7 @@ EXAMPLE_PREFS_DOMAIN="$HOME/Library/Containers/com.example.myplugin.example/Data
 # 0 when the domain's plist holds keys, 1 when it is empty or absent, 2 when it
 # can't be read (never treated as empty). `defaults read` can't tell: after a
 # delete, cfprefsd leaves an empty plist that still reads back as `{}`.
-# Same contract as tool/ci/plist_has_keys.py, inlined because the hooks must
+# Same contract as the plist key checker the macOS job runs, inlined because the hooks must
 # not depend on a job's checkout.
 example_prefs_state() {
   [ -f "$EXAMPLE_PREFS_DOMAIN.plist" ] || return 1

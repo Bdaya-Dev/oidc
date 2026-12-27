@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 
@@ -32,11 +33,18 @@ class _FakeInner extends http.BaseClient {
 /// Undoes flutter_test's fake [HttpClient] so a test can use real sockets.
 class _RealSockets extends HttpOverrides {}
 
+/// The event on an attempt's line.
+Map<String, dynamic> _event(String line) {
+  expect(line, startsWith('$conformanceEventMarker '));
+  return jsonDecode(line.substring(conformanceEventMarker.length + 1))
+      as Map<String, dynamic>;
+}
+
 // On GitHub-hosted macOS runners a conformance manager's request sometimes
 // hangs for 100 to 140 s before failing, so the test sat for two minutes and
 // then reported only "Couldn't fetch the discoveryDocument". These tests pin
 // that every request is bounded, that the bound covers the body as well as
-// the headers, that nothing is retried unless maxAttempts asks for it, and
+// the headers, that nothing is retried unless a retryBudget asks for it, and
 // that no connection is shared between requests or attempts.
 void main() {
   final url = Uri.parse(
@@ -46,7 +54,7 @@ void main() {
   test('passes a response through and closes its inner client', () async {
     final inners = <_FakeInner>[];
     final client = ConformanceHttpClient(
-      innerFactory: () {
+      innerFactory: (_) {
         final inner = _FakeInner(
           (request) async => http.StreamedResponse(
             Stream.value(utf8.encode('{"issuer":"x"}')),
@@ -76,7 +84,7 @@ void main() {
     final inner = _FakeInner((_) => Completer<http.StreamedResponse>().future);
     final client = ConformanceHttpClient(
       timeout: const Duration(milliseconds: 100),
-      innerFactory: () => inner,
+      innerFactory: (_) => inner,
     );
 
     final sw = Stopwatch()..start();
@@ -106,7 +114,7 @@ void main() {
     );
     final client = ConformanceHttpClient(
       timeout: const Duration(milliseconds: 100),
-      innerFactory: () => inner,
+      innerFactory: (_) => inner,
     );
 
     await expectLater(
@@ -125,7 +133,7 @@ void main() {
           url,
         ),
       );
-      final client = ConformanceHttpClient(innerFactory: () => inner);
+      final client = ConformanceHttpClient(innerFactory: (_) => inner);
 
       await expectLater(
         client.get(url),
@@ -159,7 +167,7 @@ void main() {
   // with "Connection closed before full header was received", and passed on
   // its retry. Both were fresh connections. The manager's GETs now get the
   // same bounded retry the harness's own GETs have.
-  group('with maxAttempts', () {
+  group('with a retry budget', () {
     final discovery = utf8.encode('{"issuer":"x"}');
 
     http.StreamedResponse ok(http.BaseRequest request) =>
@@ -170,10 +178,10 @@ void main() {
       final logs = <String>[];
       final client = ConformanceHttpClient(
         timeout: const Duration(milliseconds: 100),
-        maxAttempts: 3,
+        retryBudget: const Duration(minutes: 1),
         retryDelay: Duration.zero,
         log: logs.add,
-        innerFactory: () {
+        innerFactory: (_) {
           // The first attempt never answers; the second does.
           final inner = _FakeInner(
             inners.isEmpty
@@ -191,13 +199,10 @@ void main() {
       expect(response.body, '{"issuer":"x"}');
       expect(inners, hasLength(2), reason: 'each attempt gets its own client');
       expect(inners.every((i) => i.sends == 1 && i.closed), isTrue);
-      expect(logs, [
-        allOf(
-          startsWith('[e2e] retry GET $url'),
-          contains('ConformanceHttpTimeoutException'),
-          contains('attempt 1/3'),
-        ),
-      ]);
+      expect(
+        [for (final e in logs.map(_event)) (e['attempt'], e['outcome'])],
+        [(1, 'timeout'), (2, 'response')],
+      );
     });
 
     test(
@@ -205,10 +210,10 @@ void main() {
       () async {
         final inners = <_FakeInner>[];
         final client = ConformanceHttpClient(
-          maxAttempts: 3,
+          retryBudget: const Duration(minutes: 1),
           retryDelay: Duration.zero,
           log: (_) {},
-          innerFactory: () {
+          innerFactory: (_) {
             final inner = _FakeInner(
               inners.isEmpty
                   ? (_) async => throw http.ClientException(
@@ -234,10 +239,10 @@ void main() {
       final seen = <http.BaseRequest>[];
       var first = true;
       final client = ConformanceHttpClient(
-        maxAttempts: 2,
+        retryBudget: const Duration(minutes: 1),
         retryDelay: Duration.zero,
         log: (_) {},
-        innerFactory: () => _FakeInner((request) async {
+        innerFactory: (_) => _FakeInner((request) async {
           seen.add(request);
           if (first) {
             first = false;
@@ -285,7 +290,7 @@ void main() {
       });
       final logs = <String>[];
       final client = ConformanceHttpClient(
-        maxAttempts: 3,
+        retryBudget: const Duration(minutes: 1),
         retryDelay: Duration.zero,
         log: logs.add,
       );
@@ -303,35 +308,198 @@ void main() {
       expect(response.statusCode, 200);
       expect(response.body, '{"issuer":"x"}');
       expect(hits, 3);
-      expect(logs, hasLength(2));
+      expect(logs, hasLength(3));
       expect(
         logs.first,
         contains('Connection closed before full header was received'),
       );
     });
 
-    test('gives up after maxAttempts with the last error', () async {
-      final inners = <_FakeInner>[];
+    test('keeps going past three attempts while the budget lasts', () async {
+      var sends = 0;
       final client = ConformanceHttpClient(
-        timeout: const Duration(milliseconds: 50),
-        maxAttempts: 3,
+        retryBudget: const Duration(minutes: 1),
         retryDelay: Duration.zero,
         log: (_) {},
-        innerFactory: () {
-          final inner = _FakeInner(
-            (_) => Completer<http.StreamedResponse>().future,
+        innerFactory: (_) => _FakeInner((request) async {
+          if (++sends < 6) {
+            throw http.ClientException('Connection reset', url);
+          }
+          return http.StreamedResponse(
+            const Stream.empty(),
+            200,
+            request: request,
           );
-          inners.add(inner);
-          return inner;
-        },
+        }),
       );
 
-      await expectLater(
-        client.get(url),
-        throwsA(isA<ConformanceHttpTimeoutException>()),
+      expect((await client.get(url)).statusCode, 200);
+      expect(sends, 6);
+    });
+
+    test('20 s attempts, delays of 1, 2, 4, 8 then 10 s, and no attempt that '
+        'would start after 5 minutes', () {
+      fakeAsync((async) {
+        final starts = <int>[];
+        final ends = <int>[];
+        final inners = <_FakeInner>[];
+        final client = ConformanceHttpClient(
+          retryableTimeout: conformanceAttemptTimeout,
+          retryBudget: conformanceRetryBudget,
+          log: (_) => ends.add(async.elapsed.inSeconds),
+          innerFactory: (_) {
+            starts.add(async.elapsed.inSeconds);
+            final inner = _FakeInner(
+              (_) => Completer<http.StreamedResponse>().future,
+            );
+            inners.add(inner);
+            return inner;
+          },
+        );
+        Object? error;
+        unawaited(
+          client.get(url).then<void>((_) {}, onError: (Object e) => error = e),
+        );
+
+        async.elapse(const Duration(minutes: 10));
+
+        expect(starts, [0, 21, 43, 67, 95, 125, 155, 185, 215, 245, 275]);
+        expect(ends, [for (final start in starts) start + 20]);
+        expect(error, isA<ConformanceHttpTimeoutException>());
+        expect(inners.every((i) => i.sends == 1 && i.closed), isTrue);
+      });
+    });
+
+    test('an event never carries a query, not even in the error', () async {
+      final secret = url.replace(query: 'secret=s');
+      final lines = <String>[];
+      var sends = 0;
+      final client = ConformanceHttpClient(
+        retryableTimeout: const Duration(milliseconds: 50),
+        retryBudget: const Duration(minutes: 1),
+        retryDelay: Duration.zero,
+        log: lines.add,
+        innerFactory: (_) => _FakeInner((request) async {
+          if (++sends == 1) {
+            throw http.ClientException('Connection reset', secret);
+          }
+          if (sends == 2) {
+            return Completer<http.StreamedResponse>().future;
+          }
+          return http.StreamedResponse(
+            const Stream.empty(),
+            200,
+            request: request,
+          );
+        }),
       );
-      expect(inners, hasLength(3));
-      expect(inners.every((i) => i.sends == 1 && i.closed), isTrue);
+
+      await client.get(secret);
+
+      expect(lines, hasLength(3));
+      expect(lines.join(), isNot(contains('secret')));
+      expect(
+        '${ConformanceHttpTimeoutException('GET', secret, Duration.zero)}',
+        isNot(contains('secret')),
+      );
+      expect(_event(lines[0])['error'], contains('Connection reset'));
+      expect(_event(lines[1])['error'], contains(url.path));
+    });
+
+    test('a request sent once has its own, longer bound', () async {
+      final client = ConformanceHttpClient(
+        timeout: const Duration(milliseconds: 500),
+        retryableTimeout: const Duration(milliseconds: 20),
+        retryBudget: const Duration(minutes: 1),
+        innerFactory: (_) => _FakeInner((request) async {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          return http.StreamedResponse(
+            const Stream.empty(),
+            200,
+            request: request,
+          );
+        }),
+      );
+
+      expect((await client.post(url)).statusCode, 200);
+    });
+
+    test('over a real socket: no request or attempt arrives on an earlier '
+        "one's connection", () async {
+      // A kept-alive connection that has gone silent (a NAT dropping it, say)
+      // must not carry a later request or attempt.
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final ports = <int>[];
+      server.listen((request) async {
+        ports.add(request.connectionInfo!.remotePort);
+        if (ports.length == 2) {
+          return; // never answered, connection left open
+        }
+        request.response.write('ok');
+        await request.response.close();
+      });
+      final events = <Map<String, dynamic>>[];
+      final client = ConformanceHttpClient(
+        retryableTimeout: const Duration(seconds: 1),
+        retryBudget: const Duration(minutes: 1),
+        retryDelay: Duration.zero,
+        log: (line) => events.add(_event(line)),
+      );
+
+      final url = Uri.parse('http://127.0.0.1:${server.port}/jwks?secret=s');
+      final bodies = await HttpOverrides.runWithHttpOverrides(
+        () async => [
+          (await client.get(url)).body,
+          (await client.get(url)).body,
+        ],
+        _RealSockets(),
+      );
+
+      expect(bodies, ['ok', 'ok']);
+      expect(ports.toSet(), hasLength(3), reason: 'ports: $ports');
+      expect(
+        [for (final e in events) (e['attempt'], e['outcome'], e['phase'])],
+        [
+          (1, 'response', 'reading_body'),
+          (1, 'timeout', 'awaiting_headers'),
+          (2, 'response', 'reading_body'),
+        ],
+      );
+      expect(events[1]['request'], events[2]['request']);
+      expect(events[0]['request'], isNot(events[1]['request']));
+      expect(events[1]['elapsed_ms'], greaterThanOrEqualTo(1000));
+      expect(events[2]['status'], 200);
+      expect(events[0]['url'], 'http://127.0.0.1:${server.port}/jwks');
+    });
+
+    test('over a real socket: an attempt that never finishes TLS is reported '
+        'as still connecting', () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final accepted = <Socket>[];
+      addTearDown(() async {
+        for (final socket in accepted) {
+          socket.destroy();
+        }
+        await server.close();
+      });
+      server.listen(accepted.add);
+      final events = <Map<String, dynamic>>[];
+      final client = ConformanceHttpClient(
+        retryableTimeout: const Duration(seconds: 1),
+        retryBudget: const Duration(milliseconds: 1),
+        log: (line) => events.add(_event(line)),
+      );
+
+      await HttpOverrides.runWithHttpOverrides(
+        () => expectLater(
+          client.get(Uri.parse('https://127.0.0.1:${server.port}/')),
+          throwsA(isA<ConformanceHttpTimeoutException>()),
+        ),
+        _RealSockets(),
+      );
+
+      expect(events.single['phase'], 'connecting');
     });
 
     test('a POST is never sent twice', () async {
@@ -344,10 +512,10 @@ void main() {
         ),
       );
       final client = ConformanceHttpClient(
-        maxAttempts: 3,
+        retryBudget: const Duration(minutes: 1),
         retryDelay: Duration.zero,
         log: (_) {},
-        innerFactory: () => inner,
+        innerFactory: (_) => inner,
       );
 
       await expectLater(
@@ -360,10 +528,10 @@ void main() {
     test('an HTTP error response is returned, not retried', () async {
       final inners = <_FakeInner>[];
       final client = ConformanceHttpClient(
-        maxAttempts: 3,
+        retryBudget: const Duration(minutes: 1),
         retryDelay: Duration.zero,
         log: (_) {},
-        innerFactory: () {
+        innerFactory: (_) {
           final inner = _FakeInner(
             (request) async => http.StreamedResponse(
               Stream.value(utf8.encode('down')),
@@ -385,10 +553,10 @@ void main() {
     test('an error that is not a transport failure is not retried', () async {
       final inner = _FakeInner((_) async => throw StateError('bug'));
       final client = ConformanceHttpClient(
-        maxAttempts: 3,
+        retryBudget: const Duration(minutes: 1),
         retryDelay: Duration.zero,
         log: (_) {},
-        innerFactory: () => inner,
+        innerFactory: (_) => inner,
       );
 
       await expectLater(client.get(url), throwsA(isA<StateError>()));
@@ -396,7 +564,9 @@ void main() {
     });
   });
 
-  testWidgets('conformance managers retry their GETs', (tester) async {
+  testWidgets('conformance managers retry their GETs on a time budget', (
+    tester,
+  ) async {
     final manager = conformanceManager(
       'https://www.certification.openid.net/test/abc/',
       clientId: 'client',
@@ -404,7 +574,8 @@ void main() {
       redirectUri: Uri.parse('com.example.app:/oauthredirect'),
     );
     final client = manager.httpClient! as ConformanceHttpClient;
-    expect(client.maxAttempts, conformanceManagerRequestAttempts);
-    expect(conformanceManagerRequestAttempts, 3);
+    expect(client.retryableTimeout, const Duration(seconds: 20));
+    expect(client.retryBudget, const Duration(minutes: 5));
+    expect(client.timeout, conformanceRequestTimeout);
   });
 }
