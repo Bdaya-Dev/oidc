@@ -77,6 +77,23 @@ void main() {
       expect(() => e.details['x'] = 1, throwsUnsupportedError);
     });
 
+    test("oidc_darwin's sheetSeen keeps its class and via", () {
+      final w = OidcNativeBrowserEvent.fromMap(const {
+        'type': 'warning',
+        'flowId': '3',
+        'timestampMs': 0,
+        'code': 'sheetSeen',
+        'class': 'SFAuthenticationViewController',
+        'via': 'retire',
+      })! as OidcBrowserNativeWarningEvent;
+      expect(w.code, 'sheetSeen');
+      expect(w.flowId, '3');
+      expect(w.details, {
+        'class': 'SFAuthenticationViewController',
+        'via': 'retire',
+      });
+    });
+
     test('a plain warning keeps its extra payload too', () {
       final w = OidcNativeBrowserEvent.fromMap(const {
         'type': 'warning',

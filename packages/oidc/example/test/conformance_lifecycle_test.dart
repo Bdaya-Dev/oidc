@@ -308,4 +308,96 @@ void main() {
       expect(lines[7], '+1330ms 7:settled(waitedMs=1166 capped=false)');
     });
   });
+  group('a flow that ends with its sheet unseen', () {
+    Map<String, Object?> w(
+      String flow,
+      String code, [
+      Map<String, Object?> more = const {},
+    ]) => {'type': 'warning', 'flowId': flow, 'code': code, ...more};
+    Map<String, Object?> ev(String flow, String type) => {
+      'type': type,
+      'flowId': flow,
+    };
+    Map<String, Object?> summary(
+      List<Map<String, Object?>> trace, {
+      bool aTimedOut = true,
+      bool bSignedIn = true,
+      int presentedAfter = 0,
+    }) => sheetSeenAtRetireSummary(
+      trace,
+      aTimedOut: aTimedOut,
+      bSignedIn: bSignedIn,
+      presentedAfter: presentedAfter,
+      bError: bSignedIn ? null : 'TimeoutException',
+    );
+
+    test('passes when the extra look at retire saw the sheet', () {
+      final s = summary([
+        ev('3', 'opening'),
+        ev('3', 'opened'),
+        ev('3', 'timeout'),
+        w('3', 'sheetSeen', {'via': 'retire'}),
+        w('3', 'settled', {'waitedMs': 1100, 'capped': false}),
+        ev('4', 'opening'),
+        ev('4', 'opened'),
+        w('4', 'sheetSeen'),
+      ]);
+      expect(s['a_flow'], '3');
+      expect(s['b_flow'], '4');
+      expect(s['a_seen_by_poll'], isFalse);
+      expect(s['a_seen_at_retire_after_timeout'], isTrue);
+      expect(s['b_sheet_seen'], isTrue);
+      expect(sheetSeenAtRetireProblems(s), isEmpty);
+    });
+
+    test('fails when the look missed the sheet and B lost its own', () {
+      // What a retire without the extra look produces: the settle tick sees
+      // the dismissing sheet, A is stale-risk, and B's sheet is taken for A's.
+      final s = summary([
+        ev('3', 'opened'),
+        ev('3', 'timeout'),
+        w('3', 'sheetSeen'),
+        w('3', 'settled', {'waitedMs': 1100, 'capped': false}),
+        ev('4', 'opened'),
+        w('3', 'staleSheetSeen'),
+      ]);
+      expect(s['a_seen_by_poll'], isFalse);
+      expect(sheetSeenAtRetireProblems(s), [
+        "the extra look when A retired did not see A's sheet",
+        'a sheet was taken for a stale one',
+        "B's sheet was not counted as B's",
+      ]);
+    });
+
+    test(
+      'fails when the hook did not hide the sheet or A did not time out',
+      () {
+        final s = summary(
+          [
+            ev('1', 'opened'),
+            w('1', 'sheetSeen'),
+            ev('1', 'cancelled'),
+            ev('2', 'opened'),
+            w('2', 'sheetSeen'),
+          ],
+          aTimedOut: false,
+          bSignedIn: false,
+          presentedAfter: 1,
+        );
+        expect(sheetSeenAtRetireProblems(s), [
+          "the poll saw A's sheet: the hook did not hide it",
+          "A's flow timeout did not end A",
+          "the extra look when A retired did not see A's sheet",
+          'B did not sign in (TimeoutException)',
+          '1 controllers were still presented after B finished',
+        ]);
+      },
+    );
+
+    test('stops at a run where A never opened', () {
+      expect(sheetSeenAtRetireProblems(summary(const [])), [
+        "A's browser never opened",
+      ]);
+    });
+  });
 }
