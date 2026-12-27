@@ -7,11 +7,12 @@ Scans every regular file under APP_DIR (symlinks are skipped: they point at
 files the walk reaches anyway, or outside the bundle) for STRING as UTF-8
 bytes. --absent exits 1 naming each file that holds it; --present exits 1
 when none does. Exits 2 on bad usage, a missing APP_DIR, a bundle with no
-files, or a read error, so a gate never passes on an empty or wrong path.
+files, or a file or directory it cannot read, so a gate never passes on an
+empty, wrong or partly read path.
 
-The ios and darwin-cocoapods jobs use it to prove that the DEBUG-only
-dev.bdaya.oidc_darwin/test_hooks channel is compiled into debug builds and
-left out of release builds.
+The darwin-cocoapods job uses it to prove that the DEBUG-only
+dev.bdaya.oidc_darwin/test_hooks channel is compiled into the debug builds
+and left out of the release builds.
 """
 
 import os
@@ -35,8 +36,14 @@ def file_contains(path, needle):
             tail = data[-keep:] if keep else b""
 
 
+def _raise(e):
+    raise e
+
+
 def files_under(root):
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    # By default os.walk skips a directory it cannot list; raise instead, so
+    # main exits 2 rather than passing on part of the bundle.
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=_raise):
         dirnames.sort()
         for name in sorted(filenames):
             path = os.path.join(dirpath, name)
