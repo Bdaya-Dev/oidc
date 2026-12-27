@@ -96,6 +96,7 @@ enum Keys {
 /// What the token endpoint does.
 enum Refresh {
   ok,
+  noIdToken,
   rotatedSigner,
   forgedSigner,
   connectionError,
@@ -110,7 +111,7 @@ enum Refresh {
 
 /// What the UserInfo endpoint does. Absent from the discovery document with
 /// [off].
-enum UserInfo { off, ok, rejectsStoredToken, rejectsEveryToken }
+enum UserInfo { off, ok, hangs, rejectsStoredToken, rejectsEveryToken }
 
 /// The stored session and the scripted provider.
 class Scenario {
@@ -124,9 +125,12 @@ class Scenario {
     this.storedSigner,
     this.storedClaims = const {},
     this.storedKeys = false,
+    this.storedKeyDocument,
     this.offlineAuth = false,
     this.shouldRemoveInvalidToken,
     this.keyStore,
+    this.hooks,
+    this.getIdToken,
   });
 
   Keys keys;
@@ -145,11 +149,17 @@ class Scenario {
   /// Whether a copy of the key set is stored.
   final bool storedKeys;
 
+  /// What is stored as that copy, in place of the key set.
+  final String? storedKeyDocument;
+
   final bool offlineAuth;
   final OidcShouldRemoveInvalidTokenCallback? shouldRemoveInvalidToken;
 
   /// The app's own key store.
   final JsonWebKeyStore? keyStore;
+
+  final OidcUserManagerHooks? hooks;
+  final Future<String?> Function(OidcToken token)? getIdToken;
 }
 
 var _issuerCount = 0;
@@ -175,11 +185,20 @@ class Harness {
   /// Whether the revocation endpoint is unreachable.
   bool revocationFails = false;
 
+  /// While set, a revocation request waits for it.
+  Completer<void>? revocationGate;
+
   /// The tokens sent to the revocation endpoint.
   final List<String> revoked = [];
 
   /// While set, a refresh request waits for it.
   Completer<void>? refreshGate;
+
+  /// While set, a key set request waits for it.
+  Completer<void>? keysGate;
+
+  /// The refresh tokens sent to the token endpoint.
+  final List<String> sentRefreshTokens = [];
 
   /// What a password sign-in's id_token holds.
   String signInSubject = 'user-2';
@@ -233,6 +252,7 @@ class Harness {
 
     switch (request.url.path) {
       case '/jwks':
+        await keysGate?.future;
         return switch (scenario.keys) {
           Keys.ok => http.Response(jwks(signingKey), 200),
           Keys.rotated => http.Response(jwks(rotatedKey), 200),
@@ -245,6 +265,7 @@ class Harness {
         };
       case '/revoke':
         revoked.add(request.bodyFields['token']!);
+        await revocationGate?.future;
         if (revocationFails) down();
         return http.Response('', 200);
       case '/token':
@@ -261,6 +282,7 @@ class Harness {
             ),
           });
         }
+        sentRefreshTokens.add(request.bodyFields['refresh_token']!);
         await refreshGate?.future;
         http.Response tokens(JsonWebKey signer) => json({
           'access_token': 'at-2',
@@ -271,6 +293,12 @@ class Harness {
         });
         return switch (scenario.refresh) {
           Refresh.ok => tokens(signingKey),
+          Refresh.noIdToken => json({
+            'access_token': 'at-2',
+            'token_type': 'Bearer',
+            'expires_in': 3600,
+            'refresh_token': 'rt-2',
+          }),
           Refresh.rotatedSigner => tokens(rotatedKey),
           Refresh.forgedSigner => tokens(forgedKey),
           Refresh.connectionError => down(),
@@ -284,8 +312,11 @@ class Harness {
         };
       case '/userinfo':
         final old = (request.headers['authorization'] ?? '').endsWith(' at');
+        if (scenario.userInfo == UserInfo.hangs) {
+          await Completer<void>().future;
+        }
         final rejects = switch (scenario.userInfo) {
-          UserInfo.off || UserInfo.ok => false,
+          UserInfo.off || UserInfo.ok || UserInfo.hangs => false,
           UserInfo.rejectsStoredToken => old,
           UserInfo.rejectsEveryToken => true,
         };
@@ -335,7 +366,9 @@ class Harness {
           }),
           '$wellKnown::oidc_discovery_fetched_at': now,
           if (scenario.storedKeys) jwksUri: jwks(signingKey),
-          if (scenario.storedKeys) '$jwksUri::oidc_jwks_fetched_at': now,
+          jwksUri: ?scenario.storedKeyDocument,
+          if (scenario.storedKeys || scenario.storedKeyDocument != null)
+            '$jwksUri::oidc_jwks_fetched_at': now,
         },
       );
     }
@@ -376,6 +409,8 @@ class Harness {
         supportOfflineAuth: scenario.offlineAuth,
         httpTimeout: const Duration(seconds: 5),
         shouldRemoveInvalidToken: scenario.shouldRemoveInvalidToken,
+        hooks: scenario.hooks,
+        getIdToken: scenario.getIdToken,
       ),
     );
     manager.events().listen(events.add);
