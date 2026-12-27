@@ -130,6 +130,7 @@ def check_steps(label: str, steps: list) -> list[str]:
             problems.append(f"{where}: the Flutter SDK is cached only on macOS")
         if uses.startswith("gradle/actions/setup-gradle@") and \
                 options.get("cache-disabled") is not True and \
+                options.get("cache-read-only") is not True and \
                 "default_branch" not in str(options.get("cache-read-only", "")):
             problems.append(f"{where}: set cache-read-only off the default branch")
         if step.get("continue-on-error") and options.get("run-bootstrap"):
