@@ -145,6 +145,9 @@ EphemeralPortRange _checked(int first, int last, {required String source}) {
 /// The connect only finds listeners. A socket that is bound to the port but
 /// not listening refuses the connection too (and Linux does not list it in
 /// `/proc/net/tcp`), so such a port can be returned and the bind then fails.
+///
+/// On macOS, reading the ephemeral range starts `sysctl` once per isolate, so
+/// there the helpers themselves leave a very small window for another suite.
 Future<int> freeLoopbackPort() async {
   final range = await ephemeralPortRange();
   for (final port in _candidates(range)) {
@@ -218,7 +221,8 @@ Future<bool> _refused(int port) async {
     );
     socket.destroy();
     return false;
-  } on SocketException {
-    return true;
+  } on SocketException catch (e) {
+    // A timeout has no OS error: something holds the port and did not answer.
+    return e.osError != null;
   }
 }

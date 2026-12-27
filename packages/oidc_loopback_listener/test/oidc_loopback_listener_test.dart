@@ -8,7 +8,6 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
-import 'package:oidc_test_support/oidc_test_support.dart';
 import 'package:test/test.dart';
 
 Uri getTargetUriFromPort({
@@ -317,57 +316,36 @@ void main() {
       );
     });
 
-    test(
-      'releases the listening socket on timeout (port re-bindable)',
-      () async {
-        // Not port 0: once released, the OS could hand that port to another
-        // suite before the re-bind below.
-        final listener = OidcLoopbackListener(port: await freeLoopbackPort());
-        final serverCompleter = Completer<HttpServer>();
-        final future = listener.listenForSingleResponse(
-          serverCompleter: serverCompleter,
-          timeout: const Duration(milliseconds: 200),
-        );
-        final port = (await serverCompleter.future).port;
-        await expectLater(future, throwsA(isA<TimeoutException>()));
-        // The `finally` closed the bound socket, so the port re-binds.
-        final rebound = await HttpServer.bind(
-          InternetAddress.loopbackIPv4,
-          port,
-        );
-        await rebound.close(force: true);
-      },
-    );
+    // Both ask the server object whether it is closed: a released port-0 port
+    // can be handed out again at once, so probing its number says nothing.
+    test('closes its port-0 server on timeout', () async {
+      final listener = OidcLoopbackListener();
+      final serverCompleter = Completer<HttpServer>();
+      final future = listener.listenForSingleResponse(
+        serverCompleter: serverCompleter,
+        timeout: const Duration(milliseconds: 200),
+      );
+      final server = await serverCompleter.future;
+      await expectLater(future, throwsA(isA<TimeoutException>()));
+      expect(() => server.port, throwsA(isA<HttpException>()));
+    });
 
-    test(
-      'releases the listening socket on success (port re-bindable)',
-      () async {
-        final listener = OidcLoopbackListener(
-          port: await freeLoopbackPort(),
-          successfulPageResponse: 'good',
-        );
-        final serverCompleter = Completer<HttpServer>();
-        final future = listener.listenForSingleResponse(
-          serverCompleter: serverCompleter,
-        );
-        final port = (await serverCompleter.future).port;
-        final targetUri = getTargetUriFromPort(
-          port: port,
-          queryParameters: {'code': '123456'},
-        );
-        final resp = await http.get(targetUri);
-        expect(resp.statusCode, HttpStatus.ok);
-        final receivedUri = await future;
-        expect(receivedUri, isNotNull);
-        // Re-bind the same port to prove the finally released the socket on the
-        // happy path, not just on timeout.
-        final rebound = await HttpServer.bind(
-          InternetAddress.loopbackIPv4,
-          port,
-        );
-        await rebound.close(force: true);
-      },
-    );
+    test('closes its port-0 server on success', () async {
+      final listener = OidcLoopbackListener(successfulPageResponse: 'good');
+      final serverCompleter = Completer<HttpServer>();
+      final future = listener.listenForSingleResponse(
+        serverCompleter: serverCompleter,
+      );
+      final server = await serverCompleter.future;
+      final targetUri = getTargetUriFromPort(
+        port: server.port,
+        queryParameters: {'code': '123456'},
+      );
+      final resp = await http.get(targetUri);
+      expect(resp.statusCode, HttpStatus.ok);
+      expect(await future, isNotNull);
+      expect(() => server.port, throwsA(isA<HttpException>()));
+    });
 
     test(
       'a valid GET before a generous timeout returns the Uri (no throw)',
