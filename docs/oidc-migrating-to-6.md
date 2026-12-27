@@ -94,10 +94,11 @@ With the cache-first start, `refreshToken()` now waits for the check of the stor
 `getAccessToken()` and `signInSilent()` already did. It returns `null` when nobody is signed in once the check is over.
 The wait lasts as long as the check's requests, so set `httpTimeout` to bound it.
 
-Called from a hook or callback that the start-up check runs, `refreshToken()`, `signInSilent()` and
-`getAccessToken()` return `null` without sending a request. `getAccessToken()` still returns a token that is fresh, and
-`refreshToken()` still sends an `overrideRefreshToken` other than the stored one. `restoreSession()` returns the current
-user.
+`init()`, the start-up check and `restoreSession()` run your hooks and settings callbacks. While one of them is running,
+`refreshToken()`, `signInSilent()` and `getAccessToken()` called from such a hook or callback, or from a timer or
+unawaited call it started, return `null` without sending a request. `getAccessToken()` still returns a token that is
+fresh, and `refreshToken()` still sends an `overrideRefreshToken` other than the stored one. `restoreSession()` called
+from there returns the current user at once.
 
 A string or other value that isn't an error object, thrown from a refresh hook, now reaches the caller wrapped in an
 `OidcException`, in `internalException`.

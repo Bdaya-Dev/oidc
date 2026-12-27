@@ -3175,9 +3175,11 @@ abstract class OidcUserManagerBase {
   /// meanwhile. The wait lasts as long as the check's requests, so set
   /// [OidcUserManagerSettings.httpTimeout] to bound it.
   ///
-  /// Returns `null` without sending a request when called from a hook or
-  /// callback that the start-up check runs. An [overrideRefreshToken] other
-  /// than the stored refresh token is sent as usual.
+  /// Called from a hook or callback that [init], the start-up check or
+  /// [restoreSession] runs, or from a timer or unawaited call started there
+  /// while that work is running, it returns `null` without sending a request.
+  /// An [overrideRefreshToken] other than the stored refresh token is still
+  /// sent.
   Future<OidcUser?> refreshToken({
     String? overrideRefreshToken,
     OidcProviderMetadata? discoveryDocumentOverride,
@@ -3239,13 +3241,15 @@ abstract class OidcUserManagerBase {
   ///
   /// * Returns `null` when there is no signed-in user — this is a state, not an
   ///   error, so it does not throw.
-  /// * Returns `null` without sending a request when called from a hook or
-  ///   callback that the start-up check runs, although a user may be signed
-  ///   in. A token that is still fresh is returned, unless [forceRefresh] is
-  ///   set.
+  /// * Called from a hook or callback that [init], the start-up check or
+  ///   [restoreSession] runs, or from a timer or unawaited call started there
+  ///   while that work is running, returns `null` without sending a request,
+  ///   even if a user is signed in. It still returns a token that is fresh,
+  ///   unless [forceRefresh] is set.
   /// * Throws [OidcException] (like every other flow) when `init()` has not
   ///   been called, is still running, or failed without a usable discovery
-  ///   document (e.g. an issuer mismatch).
+  ///   document (e.g. an issuer mismatch). A hook or callback that [init]
+  ///   runs gets `null` instead while nobody is signed in.
   /// * Returns the current access token unchanged when the token carries no
   ///   `expires_in` (the library cannot know how much time is left; the same
   ///   assumption that disables the expiry timers) and [forceRefresh] is false.
@@ -7548,8 +7552,9 @@ abstract class OidcUserManagerBase {
   /// flow out-of-band (a full-page redirect hands the result to
   /// `init()` instead) or when the manager was disposed mid-flight.
   ///
-  /// Returns `null` without sending a request when called from a hook or
-  /// callback that the start-up check runs.
+  /// Called from a hook or callback that [init], the start-up check or
+  /// [restoreSession] runs, or from a timer or unawaited call started there
+  /// while that work is running, it returns `null` without sending a request.
   ///
   /// Throws [OidcSilentSignInUnavailableException] on a non-web platform with
   /// no refresh token (see above).
