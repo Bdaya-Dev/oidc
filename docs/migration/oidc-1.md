@@ -49,7 +49,7 @@ OidcUserManagerSettings(
 If a login now fails on verification:
 
 - Key rotation needs no setting. An unknown `kid` triggers one rate-limited JWKS refetch before the token is rejected.
-- Providers that sign id_tokens with `HS256` (Auth0 does for confidential clients by default) need the client secret so the manager can register it as the verification key. Pass it through `OidcClientAuthentication`, for example `OidcClientAuthentication.clientSecretBasic(clientId: ..., clientSecret: ...)`.
+- Providers that sign id_tokens with `HS256` (Auth0 does for confidential clients by default) need the client secret so the manager can register it as the verification key. Pass it through `OidcClientAuthentication`, for example `OidcClientAuthentication.clientSecretBasic(clientId: ..., clientSecret: ...)`. This is for confidential clients such as a CLI or a server. A mobile, desktop or web app can't keep a secret, so for those have the provider sign with `RS256` or `ES256` and register the app as a public client.
 - A provider with a missing or wrong `jwks_uri`, or an unsupported algorithm, has to be fixed on the provider side.
 
 ## Other validation is stricter
@@ -159,6 +159,6 @@ Only code that subclasses `OidcUserManagerBase` notices more. The protected `use
 ## Other changes worth knowing
 
 - `jose_plus`, `crypto_keys_plus` and `x509_plus` now live in this repository and are versioned 1.0.0. `oidc` and `oidc_core` depend on `jose_plus: ^1.0.0`. This only matters if your app imports `jose_plus` directly, in which case raise its constraint. They require Dart 3.5 or newer.
-- The web store encrypts the `secureTokens` namespace with WebCrypto. Existing plaintext values are read and re-encrypted on their next write, so nobody is logged out.
+- `OidcWebStore` from `oidc_web_core` encrypts the `secureTokens` namespace with WebCrypto. Existing plaintext values are read and re-encrypted on their next write, so nobody is logged out. `OidcDefaultStore`, which Flutter web apps use, is not covered: without a `secureStorageInstance` it keeps tokens in `localStorage` in plaintext.
 - Native browser events (opened, redirect received, cancelled, failed) reach the app through `manager.events()`.
 - Newly supported: DPoP, pushed authorization requests, JAR and JARM, token introspection, token exchange and dynamic client registration helpers in `oidc_core`.

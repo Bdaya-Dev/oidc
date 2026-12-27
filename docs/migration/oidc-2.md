@@ -27,9 +27,9 @@ Before 2.0, `init()` fetched the discovery document, re-verified the cached toke
 
 What your app will notice:
 
-- `init()` returns faster, and works offline.
+- `init()` returns faster, because it no longer waits for the network when there is a cached session.
 - `userChanges()` emits twice on a cold start. The first value is the restored user, whose id_token is not yet verified. The second is the user rebuilt after revalidation, with a verified id_token (`parsedIdToken.isVerified`) or a refreshed token. On an offline cold start the verified value never comes. If you need `init()` to finish with a verified user, use `OidcInitMode.blockingValidate` (below).
-- Background failures arrive on `events()`, and a restored session that fails revalidation is signed out again.
+- Background failures arrive on `events()`, and a restored session that fails revalidation is signed out again. This includes being offline: with the default settings, if the background check needs the provider (to refresh an expired access token, or to fetch keys from `jwks_uri`) and can't reach it, `userChanges()` emits `null` and the stored tokens are deleted. Set `supportOfflineAuth: true` to keep the stored tokens. With a `jwks_uri` provider that has no UserInfo endpoint, `userChanges()` still emits `null`.
 - When there is no cached user or no cached discovery document, `init()` still takes the blocking network path.
 
 To keep `init()` blocking until the cached session is fully verified:
