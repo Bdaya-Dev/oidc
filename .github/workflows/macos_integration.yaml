@@ -18,6 +18,7 @@
 #
 # Not sharded: see the history in tests.yaml's `macos` job.
 name: macOS integration
+run-name: macos for run ${{ inputs.parent_run || github.run_id }}
 
 on:
   workflow_call:
@@ -26,6 +27,19 @@ on:
         description: JSON for runs-on, e.g. '"macos-latest"' or a label array.
         type: string
         required: true
+  # The merge queue's waiter (tool/ci/apple_queue.py) dispatches one run per
+  # copy, so it can cancel the one that loses.
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Which Mac to ask for; the guard job decides whether it is granted.
+        type: choice
+        options: [hosted, self-hosted]
+        required: true
+      parent_run:
+        description: The run that dispatched this one.
+        type: string
+        required: false
 
 env:
   # Chrome for Testing pinned for the self-hosted Mac; bump both together on
@@ -35,12 +49,50 @@ env:
   CFT_SHA256: "5e17989f49537c43cc79c976d395f59fdae24d3e5c819922fd7ead662d9ad743"
   CFT_DEVTOOLS_PORT: "9333"
 
+permissions:
+  contents: read
+
 jobs:
+  # A dispatched run is judged here, not by its inputs: the runner it asks for
+  # is granted only to a merge queue ref of main whose group main's copy of
+  # tool/ci/apple_runner.py allows (docs/maintainers/ci.md).
+  guard:
+    if: ${{ inputs.runs_on == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      runs_on: ${{ steps.pick.outputs.runs_on }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Decide the runner
+        id: pick
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          MG_HEAD: ${{ github.sha }}
+          JOB: macos
+          REQUESTED: ${{ inputs.runner }}
+          QUEUE_RUNNER: ${{ vars.OIDC_QUEUE_APPLE_RUNNER }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git show origin/main:tool/ci/apple_runner.py > "$RUNNER_TEMP/apple_runner.py"
+          python3 "$RUNNER_TEMP/apple_runner.py"
+
   macos:
-    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    needs: guard
+    if: ${{ !cancelled() && (needs.guard.result == 'success' || (needs.guard.result == 'skipped' && inputs.runs_on != '')) }}
+    runs-on: ${{ fromJSON(inputs.runs_on || needs.guard.outputs.runs_on) }}
     # The self-hosted Mac's job can wait up to an hour for another
     # repository's job (see tests.yaml's darwin-coordinator).
-    timeout-minutes: ${{ contains(inputs.runs_on, 'self-hosted') && 120 || 60 }}
+    timeout-minutes: ${{ contains(inputs.runs_on || needs.guard.outputs.runs_on, 'self-hosted') && 120 || 60 }}
     defaults:
       run:
         # Non-login (`bash --noprofile --norc -eo pipefail`): on the
