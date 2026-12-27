@@ -2,10 +2,10 @@
 
 ## Where the Apple jobs run
 
-`ios` and `macos` run on a hosted image or on the
+`ios`, `macos` and `darwin-cocoapods` run on a hosted image or on the
 maintainers' self-hosted Mac. `tool/ci/apple_runner.py` decides, in the
-`apple-runner` job. `darwin-coordinator` needs no Apple runner: it runs on
-Linux.
+`apple-runner` job; `darwin-cocoapods` follows `ios`. `darwin-coordinator`
+needs no Apple runner: it runs on Linux.
 
 | Run | `ios` | `macos` |
 | --- | --- | --- |
