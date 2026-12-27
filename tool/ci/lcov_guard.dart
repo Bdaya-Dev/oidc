@@ -153,7 +153,10 @@ String normalizeSourcePath(String sourceFile, String repoRoot) {
   var p = sourceFile.replaceAll(r'\', '/');
   var root = repoRoot.replaceAll(r'\', '/');
   // A relative root (`.`) must still match the absolute paths a runner writes.
-  if (!root.startsWith('/') && !Directory(repoRoot).isAbsolute) {
+  // A drive-letter root is absolute too, though Linux doesn't think so.
+  if (!root.startsWith('/') &&
+      !root.startsWith(RegExp('[A-Za-z]:/')) &&
+      !Directory(repoRoot).isAbsolute) {
     root = Directory(
       repoRoot,
     ).absolute.uri.normalizePath().toFilePath().replaceAll(r'\', '/');

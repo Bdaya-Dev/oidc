@@ -97,8 +97,12 @@ class AndroidPatrolWatchdogTest(unittest.TestCase):
         self.assertEqual(self.calls(), "")
 
     def test_a_hung_command_is_named_recorded_and_killed(self):
-        late = self.path("late")
-        r = self.run_script(f"(sleep 6; touch '{late}') & wait", limit="2")
+        pid_file = self.path("child.pid")
+        # The child outlives the test unless it is killed, and keeps no pipe
+        # open, so a survivor shows as a live PID however slow the probes are.
+        r = self.run_script(
+            f"sleep 600 > /dev/null 2>&1 & echo $! > '{pid_file}'; wait",
+            limit="2")
         self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
         self.assertIn("::error title=android-test-hang::", r.stdout)
         self.assertEqual(self.event(r), {
@@ -112,8 +116,27 @@ class AndroidPatrolWatchdogTest(unittest.TestCase):
         self.assertIn("dumpsys activity processes",
                       self.read("dumpsys-activity.txt"))
         self.assertIn("trace", self.read("anr/anr_1"))
-        time.sleep(6)
-        self.assertFalse(os.path.exists(late), "a child of the command survived")
+        with open(pid_file) as f:
+            child = int(f.read())
+        deadline = time.monotonic() + 10
+        while self.alive(child) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        survived = self.alive(child)
+        if survived:
+            subprocess.run([BASH, "-c", f"kill -KILL {child}"], timeout=30)
+        self.assertFalse(survived, "a child of the command survived")
+
+    def alive(self, pid):
+        """Whether the shell's process [pid] still runs. A zombie does not."""
+        probe = subprocess.run([BASH, "-c", f"kill -0 {pid}"],
+                               capture_output=True, timeout=30)
+        if probe.returncode != 0:
+            return False
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return True
 
     def test_an_unanswered_probe_is_bounded_and_reported(self):
         self.hang("shell pm list packages")
