@@ -1,0 +1,59 @@
+# The iOS integration job's own workflow. So far only its guard: the job still
+# lives in tests.yaml. A workflow must be on main before it can be dispatched.
+name: iOS integration
+run-name: ios ${{ inputs.shard }} for run ${{ inputs.parent_run || github.run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Which Mac to ask for; the guard job decides whether it is granted.
+        type: choice
+        options: [hosted, self-hosted]
+        required: true
+      parent_run:
+        description: The run that dispatched this one.
+        type: string
+        required: false
+      shard:
+        type: choice
+        options: [heavy, light]
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  # A dispatched run is judged here, not by its inputs: the runner it asks for
+  # is granted only to the head of a live merge queue entry of main whose group
+  # main's copy of tool/ci/apple_runner.py allows (docs/maintainers/ci.md).
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      runs_on: ${{ steps.pick.outputs.runs_on }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          filter: blob:none
+      - name: Decide the runner
+        id: pick
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          MG_HEAD: ${{ github.sha }}
+          JOB: ios
+          REQUESTED: ${{ inputs.runner }}
+          QUEUE_RUNNER: ${{ vars.OIDC_QUEUE_APPLE_RUNNER }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Full ref names, and no tags: git reads a tag named origin/main
+          # ahead of the branch.
+          git fetch --no-tags --unshallow origin +refs/heads/main:refs/guard/main "$MG_HEAD"
+          git show refs/guard/main:tool/ci/apple_runner.py > "$RUNNER_TEMP/apple_runner.py"
+          python3 "$RUNNER_TEMP/apple_runner.py"

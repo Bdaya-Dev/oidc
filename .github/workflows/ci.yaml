@@ -58,7 +58,7 @@ jobs:
         # lag behind a main that the PR branch has already merged.
         run: |
           git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
-          python3 tool/ci/check_changelog_commits.py "origin/$BASE_REF" "$HEAD_SHA" --title "$PR_TITLE"
+          python3 tool/ci/check_changelog_commits.py "refs/remotes/origin/$BASE_REF" "$HEAD_SHA" --title "$PR_TITLE"
   # spellcheck:
   #   runs-on: 'ubuntu-latest'
   #   steps:
