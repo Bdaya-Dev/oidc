@@ -109,15 +109,16 @@ class KeyPair {
 
   /// Generates a random Ed25519 (OKP) [KeyPair] (RFC 8037).
   factory KeyPair.generateEd25519() {
-    final pair = ed.generateKey();
+    // Seed from Random.secure() (pinenacl's TweetNaCl.randombytes).
+    final signingKey = nacl.SigningKey.generate();
     return KeyPair(
       publicKey: OkpPublicKey(
-        rawBytes: Uint8List.fromList(pair.publicKey.bytes),
+        rawBytes: Uint8List.fromList(signingKey.verifyKey.asTypedList),
         curve: curves.ed25519,
       ),
       privateKey: OkpPrivateKey(
         // RFC 8037 `d` is the RFC 8032 seed, not the expanded private key.
-        rawBytes: ed.seed(pair.privateKey),
+        rawBytes: Uint8List.fromList(signingKey.seed.asTypedList),
         curve: curves.ed25519,
       ),
     );
