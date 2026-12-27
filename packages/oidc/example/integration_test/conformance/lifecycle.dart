@@ -345,9 +345,9 @@ String? _nativeEventDetail(OidcNativeBrowserEvent e) => switch (e) {
   _ => null,
 };
 
-/// The structured line the lifecycle suite prints for every native browser
-/// event, so a failed scenario's log shows what the platform's flow queue
-/// did. One short line: the iOS unified log keeps a message only up to about
+/// The structured line for one native browser event. The lifecycle suite
+/// prints them for a scenario that failed or left a run open, so its log
+/// shows what the platform's flow queue did. One short line: the iOS unified log keeps a message only up to about
 /// 1 KB.
 String lifecycleNativeEventLine(
   OidcNativeBrowserEvent e, {
@@ -356,6 +356,19 @@ String lifecycleNativeEventLine(
   final detail = _nativeEventDetail(e);
   return '$lifecycleEventMarker ${jsonEncode({'schema': 'oidc.e2e_event/1', 'type': 'native_browser_event', 'scenario': scenario, 'event': _nativeEventName(e), 'flow_id': e.flowId, 'owner_id': e.ownerId, 'at_ms': e.at.millisecondsSinceEpoch, if (e is OidcBrowserNativeWarningEvent) 'code': detail, if (e is OidcBrowserFlowFailedEvent) 'error': detail, if (e is OidcBrowserOpenedEvent) 'session_type': e.sessionType.name})}';
 }
+
+/// The structured line for a failed sign-in: whether its authorization
+/// request reached the conformance instance, null when that could not be
+/// read.
+Map<String, Object?> lifecycleSuiteRequestRecord({
+  required String scenario,
+  required bool? reached,
+}) => {
+  'schema': 'oidc.e2e_event/1',
+  'type': 'sign_in_reached_suite',
+  'scenario': scenario,
+  'reached_suite': reached,
+};
 
 /// The native events of one scenario in order, for its failure message:
 /// `+<ms since the scenario's first event> <event>[:<code>]#<flow>`. Only the

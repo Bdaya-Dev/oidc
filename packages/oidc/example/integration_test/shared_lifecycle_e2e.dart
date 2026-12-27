@@ -182,19 +182,37 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
 
   // Every native browser event, whichever manager owns it. A disposed
   // manager's own events() stream ends, but the platform keeps working on its
-  // flow, and that is what a failed scenario's message has to show.
+  // flow, and that is what a failed scenario's message has to show. The
+  // lines are printed only for a scenario that failed or left a run open.
   var currentScenario = 'setup';
+  var keepEvents = false;
   final scenarioEvents = <OidcNativeBrowserEvent>[];
-  final nativeSub = OidcPlatform.instance.nativeBrowserEvents().listen((e) {
-    scenarioEvents.add(e);
-    print(lifecycleNativeEventLine(e, scenario: currentScenario));
-  });
+  final nativeSub = OidcPlatform.instance.nativeBrowserEvents().listen(
+    scenarioEvents.add,
+  );
 
   // Whether an authorization request reached the instance; null when its log
   // can't be read.
   Future<bool?> reachedSuite(String instanceId) async {
     final log = await fetchTestLogs(dio: dio, instanceId: instanceId);
     return log.isEmpty ? null : suiteLogShowsAuthorizationRequest(log);
+  }
+
+  // For a sign-in that failed: says in the log and in the returned note
+  // whether its authorization request reached the instance.
+  Future<String> suiteNote(String instanceId) async {
+    bool? reached;
+    try {
+      reached = await reachedSuite(instanceId);
+    } on Object catch (e) {
+      print('[lifecycle] could not read the log of $instanceId: $e');
+    }
+    final record = lifecycleSuiteRequestRecord(
+      scenario: currentScenario,
+      reached: reached,
+    );
+    print('OIDC_E2E_EVENT ${jsonEncode(record)}');
+    return 'authorization request at the suite: ${reached ?? 'unknown'}';
   }
 
   final outcomes = <LifecycleOutcome>[];
@@ -205,11 +223,17 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     print('[lifecycle] $name ...');
     currentScenario = name;
     scenarioEvents.clear();
+    keepEvents = false;
     LifecycleOutcome outcome;
     try {
       outcome = await body();
     } on Object catch (e, st) {
       outcome = LifecycleOutcome.failed(name, 'threw $e\n$st');
+    }
+    if (keepEvents || !outcome.passed) {
+      for (final e in scenarioEvents) {
+        print(lifecycleNativeEventLine(e, scenario: name));
+      }
     }
     if (!outcome.passed) {
       outcome = LifecycleOutcome.failed(
@@ -508,9 +532,16 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
         if (viaDispose && problems.isEmpty) {
           final next = await readyInstance();
           final n = await newManager('lifecycle-after-dispose', next.issuer);
-          final nextUser = await n.loginAuthorizationCodeFlow().timeout(
-            _flowBound,
-          );
+          final OidcUser? nextUser;
+          try {
+            nextUser = await n.loginAuthorizationCodeFlow().timeout(_flowBound);
+          } on Object catch (e, st) {
+            return LifecycleOutcome.failed(
+              name,
+              'the next manager threw $e; ${await suiteNote(next.id)}\n$st',
+            );
+          }
+          if (nextUser == null) problems.add(await suiteNote(next.id));
           // The logout module only finishes once it saw the end-session call.
           if (plan.logsOut && nextUser != null) {
             await n.logout().timeout(_flowBound);
@@ -571,7 +602,11 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       } on Object catch (e) {
         problems.add('B did not proceed after A was cancelled: $e');
       }
-      if (bUser == null) problems.add('B got no user');
+      if (bUser == null) {
+        problems
+          ..add('B got no user')
+          ..add(await suiteNote(live.id));
+      }
       if (plan.logsOut && bUser != null) {
         await b.logout().timeout(_flowBound);
       }
@@ -721,6 +756,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
             summary: summary,
           );
           print('OIDC_E2E_EVENT ${jsonEncode(record)}');
+          keepEvents |= record['b_needs_launch_proof'] == true;
           final text = coordinatorTraceText(trace);
           for (var k = 0; k < text.length; k += 10) {
             final part = text.skip(k).take(10).join(', ');
@@ -891,6 +927,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
             summary: summary,
           );
           print('OIDC_E2E_EVENT ${jsonEncode(record)}');
+          keepEvents |= record['b_needs_launch_proof'] == true;
           final text = coordinatorTraceText(trace);
           for (var k = 0; k < text.length; k += 10) {
             final part = text.skip(k).take(10).join(', ');

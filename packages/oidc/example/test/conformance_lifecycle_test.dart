@@ -229,6 +229,17 @@ void main() {
       });
     });
 
+    test('a failed sign-in says whether its request reached the suite', () {
+      for (final reached in [true, false, null]) {
+        expect(lifecycleSuiteRequestRecord(scenario: 's', reached: reached), {
+          'schema': 'oidc.e2e_event/1',
+          'type': 'sign_in_reached_suite',
+          'scenario': 's',
+          'reached_suite': reached,
+        });
+      }
+    });
+
     test('opened records the session type', () {
       final json = decode(
         lifecycleNativeEventLine(
@@ -992,10 +1003,10 @@ void main() {
       final trace = [
         ev('3', 'opened'),
         ev('3', 'timeout'),
-        w('3', 'sheetSeen', {'via': 'retire'}),
+        w('3', 'sheetSeen', {'via': 'retire', ...auth}),
         w('3', 'settled', {'waitedMs': 1360, 'capped': false}),
         ev('4', 'opened'),
-        w('4', 'sheetSeen'),
+        w('4', 'sheetSeen', auth),
         ev('4', 'timeout'),
       ];
       final s = summary(trace, bSignedIn: false);
