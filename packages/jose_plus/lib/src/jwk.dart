@@ -592,12 +592,35 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
           return v.value;
         }
         var r = await _httpClient.get(uri);
+        // A non-2xx response is an error, never a key set (RFC 7517 section 5
+        // describes a JWK Set as a JSON object with a "keys" array; an HTTP
+        // error page is not one). Neither it nor a 2xx body that is not a JWK
+        // Set may be cached, or a transient failure would be served as the
+        // key set for the whole cache window.
+        if (r.statusCode < 200 || r.statusCode >= 300) {
+          throw JoseException(
+              'Could not read the key set from $uri (HTTP ${r.statusCode}).');
+        }
+        _checkIsKeySet(uri, r.body);
         _cache[uri] = MapEntry(_localExpire(r), r.body);
         return r.body;
       default:
         throw UnsupportedError(
           'Uri\'s with scheme ${uri.scheme} not supported',
         );
+    }
+  }
+
+  static void _checkIsKeySet(Uri uri, String body) {
+    Object? decoded;
+    try {
+      decoded = convert.json.decode(body);
+    } on FormatException {
+      throw JoseException('The response from $uri is not valid JSON.');
+    }
+    if (decoded is! Map || decoded['keys'] is! List) {
+      throw JoseException(
+          'The response from $uri is not a JWK Set (no "keys" array).');
     }
   }
 

@@ -105,6 +105,16 @@ void main() {
   });
 
   group('normalizeSourcePath', () {
+    test('resolves a relative root before matching absolute paths', () {
+      final here = Directory.current.path.replaceAll(r'\', '/');
+      for (final root in ['.', './']) {
+        expect(
+          normalizeSourcePath('$here/packages/oidc/lib/oidc.dart', root),
+          'packages/oidc/lib/oidc.dart',
+        );
+      }
+    });
+
     test('strips the leading slash combine_coverage writes', () {
       expect(
         normalizeSourcePath('/packages/oidc/lib/oidc.dart', '/work/oidc'),

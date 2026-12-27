@@ -152,6 +152,12 @@ LcovFile parseLcov(String path, String content) {
 String normalizeSourcePath(String sourceFile, String repoRoot) {
   var p = sourceFile.replaceAll(r'\', '/');
   var root = repoRoot.replaceAll(r'\', '/');
+  // A relative root (`.`) must still match the absolute paths a runner writes.
+  if (!root.startsWith('/') && !Directory(repoRoot).isAbsolute) {
+    root = Directory(
+      repoRoot,
+    ).absolute.uri.normalizePath().toFilePath().replaceAll(r'\', '/');
+  }
   if (!root.endsWith('/')) {
     root = '$root/';
   }
