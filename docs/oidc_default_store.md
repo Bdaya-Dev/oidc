@@ -138,12 +138,12 @@ The tokens are encrypted with a key that the Android Keystore protects. The Keys
 
 - A call that fails is tried once more after a short wait.
 - If the file still can't be opened, reads and removals throw an `OidcException`. Nothing is deleted, so the session is there again once the Keystore works.
-- If a write can't open the file because the key doesn't work, the store deletes the file, creates a new key and then writes the value. Without that, nobody could sign in again after the key is lost. All managers share the file, so their sessions are deleted too.
+- If a write can't open the file because the key doesn't work, the store deletes the file, creates a new key and then writes the value. Without that, nobody could sign in again after the key is lost. All managers share the file, so their sessions are deleted too. A sign-in writes before it opens the browser, so the old session is gone even if the user then cancels.
 - If the file opens but one value in it is damaged, only that value reads as missing.
 
 A few cases remain:
 
-- An app with dynamic client registration also writes at start-up, when it can't read its stored registration. If the Keystore error lasts until that write, the stored session is lost.
+- An app with dynamic client registration also writes at start-up: when it can't read its stored registration, it registers again. If the Keystore error lasts until that write, the stored session is lost and the new registration replaces the old one.
 - If Android briefly reports the key as missing, `flutter_secure_storage` replaces it, and every value in the file is lost. No option prevents that ([issue 1298](https://github.com/juliansteenbakker/flutter_secure_storage/issues/1298)).
 - `createHardenedSecureStorage()` keeps the file it used in 2.x, which is the default file of `flutter_secure_storage`. If your app also uses a plain `FlutterSecureStorage()`, both share it: a write that starts the file over deletes your app's values, and your app's storage can delete the tokens, because `resetOnError` is on there. `OidcDefaultStore()` without a storage has its own file and doesn't have this problem.
 - If you pass a storage with other Android options, those options apply and the store does none of the above.

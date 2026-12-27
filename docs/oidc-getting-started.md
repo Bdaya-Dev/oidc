@@ -132,10 +132,10 @@ Android can back up app data, and restoring it on another device leaves you with
     ```xml
     <?xml version="1.0" encoding="utf-8"?>
     <full-backup-content>
-        <exclude domain="sharedpref" path="FlutterSecureStorage"/>
-        <exclude domain="sharedpref" path="FlutterSecureKeyStorage"/>
-        <exclude domain="sharedpref" path="oidc_default_store"/>
-        <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store"/>
+        <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml"/>
+        <exclude domain="sharedpref" path="oidc_default_store.xml"/>
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store.xml"/>
     </full-backup-content>
     ```
 
@@ -145,16 +145,16 @@ Android can back up app data, and restoring it on another device leaves you with
     <?xml version="1.0" encoding="utf-8"?>
     <data-extraction-rules>
         <cloud-backup>
-            <exclude domain="sharedpref" path="FlutterSecureStorage"/>
-            <exclude domain="sharedpref" path="FlutterSecureKeyStorage"/>
-            <exclude domain="sharedpref" path="oidc_default_store"/>
-            <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store"/>
+            <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml"/>
+            <exclude domain="sharedpref" path="oidc_default_store.xml"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store.xml"/>
         </cloud-backup>
         <device-transfer>
-            <exclude domain="sharedpref" path="FlutterSecureStorage"/>
-            <exclude domain="sharedpref" path="FlutterSecureKeyStorage"/>
-            <exclude domain="sharedpref" path="oidc_default_store"/>
-            <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store"/>
+            <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml"/>
+            <exclude domain="sharedpref" path="oidc_default_store.xml"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store.xml"/>
         </device-transfer>
     </data-extraction-rules>
     ```
