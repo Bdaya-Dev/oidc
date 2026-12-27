@@ -318,7 +318,7 @@ void main(List<String> args) {
         1,
         report,
         'the logs are missing attempt lines, so stalls cannot be counted. '
-        "Holes in the request numbers: "
+        'Holes in the request numbers: '
         "${jsonEncode(report['missing_requests'])}; in attempt numbers: "
         "${jsonEncode(report['missing_attempts'])}.",
       );
