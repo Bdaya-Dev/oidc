@@ -5,6 +5,7 @@ import 'package:args/command_runner.dart';
 import 'package:cli_completion/cli_completion.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:oidc_cli/src/commands/commands.dart';
+import 'package:oidc_cli/src/error_report.dart';
 import 'package:oidc_cli/src/logger_status.dart';
 import 'package:oidc_cli/src/version.dart';
 import 'package:pub_updater/pub_updater.dart';
@@ -74,8 +75,9 @@ class OidcCliCommandRunner extends CompletionCommandRunner<int> {
 
   @override
   Future<int> run(Iterable<String> args) async {
+    ArgResults? results;
     try {
-      final topLevelResults = parse(args);
+      final topLevelResults = results = parse(args);
       if (topLevelResults['verbose'] == true) {
         _logger.level = Level.verbose;
       }
@@ -83,9 +85,11 @@ class OidcCliCommandRunner extends CompletionCommandRunner<int> {
     } on FormatException catch (e, stackTrace) {
       // On format errors, show the commands error message, root usage and
       // exit with an error code
+      _logger.err(e.message);
+      if (results?['verbose'] == true) {
+        _logger.err('$stackTrace');
+      }
       _logger
-        ..err(e.message)
-        ..err('$stackTrace')
         ..info('')
         ..info(usage);
       return ExitCode.usage.code;
@@ -97,6 +101,20 @@ class OidcCliCommandRunner extends CompletionCommandRunner<int> {
         ..info('')
         ..info(e.usage);
       return ExitCode.usage.code;
+    } on Exception catch (e, stackTrace) {
+      // Whatever a command did not handle itself: a request that failed, a
+      // store that cannot be read.
+      final names = [executableName];
+      for (var c = results?.command; c != null; c = c.command) {
+        names.add(c.name!);
+      }
+      return reportError(
+        _logger,
+        '`${names.join(' ')}` failed',
+        e,
+        stackTrace,
+        verbose: results?['verbose'] == true,
+      );
     }
   }
 

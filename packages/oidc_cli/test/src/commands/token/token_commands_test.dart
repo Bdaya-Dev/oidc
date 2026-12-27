@@ -151,7 +151,7 @@ void main() {
           'get',
         ]);
 
-        expect(result, ExitCode.software.code);
+        expect(result, ExitCode.unavailable.code);
         expect(
           errMessages.any((m) => m.startsWith('Error retrieving token: ')),
           isTrue,
@@ -198,7 +198,7 @@ void main() {
           'refresh',
         ]);
 
-        expect(result, ExitCode.software.code);
+        expect(result, ExitCode.unavailable.code);
         expect(
           errMessages.any((m) => m.startsWith('Error refreshing token: ')),
           isTrue,

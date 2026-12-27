@@ -220,6 +220,21 @@ The proxy uses the stored session's token, the same one `oidc token get` prints,
     - `oidc token get`, `oidc token refresh`, and `oidc login device` print the raw token.
     - `oidc login interactive` and `oidc login password` print `Access Token: ...`.
 
+## Errors and exit codes
+
+A command that fails writes one line to stderr, saying what failed and why. Add `--verbose` before the command to print the stack trace too.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Success. |
+| `64` | Wrong or missing arguments. |
+| `69` | The provider could not be reached, timed out or answered with a server error. |
+| `70` | Any other failure. |
+| `74` | A file, such as the store, could not be read or written. |
+| `77` | The provider refused the request, or you need to log in again. |
+
+`oidc dart pub` and `oidc flutter pub` return the exit code of `dart` or `flutter` once they start it.
+
 ## Store format and security
 
 !!! warning "Treat the store like a password"

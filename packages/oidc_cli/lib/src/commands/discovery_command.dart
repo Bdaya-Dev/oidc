@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:mason_logger/mason_logger.dart' show ExitCode;
 import 'package:oidc_cli/src/commands/oidc_base_command.dart';
+import 'package:oidc_cli/src/error_report.dart';
 import 'package:oidc_core/oidc_core.dart';
 
 /// Fetches and prints the OIDC discovery document (provider metadata).
@@ -61,11 +62,14 @@ class DiscoveryCommand extends OidcBaseCommand {
       final metadata = await OidcEndpoints.getProviderMetadata(wellKnownUri);
       logger.info(const JsonEncoder.withIndent('  ').convert(metadata.src));
       return ExitCode.success.code;
-    } on Exception catch (e) {
-      logger.err(
-        'Error fetching discovery document: ${OidcInternalUtilities.errorForLog(e)}',
+    } on Exception catch (e, stackTrace) {
+      return reportError(
+        logger,
+        'Error fetching discovery document',
+        e,
+        stackTrace,
+        verbose: globalResults?['verbose'] == true,
       );
-      return ExitCode.software.code;
     }
   }
 }

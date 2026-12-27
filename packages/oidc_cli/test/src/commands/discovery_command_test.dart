@@ -159,7 +159,7 @@ void main() {
         'http://127.0.0.1:$deadPort',
       ]);
 
-      expect(result, ExitCode.software.code);
+      expect(result, ExitCode.unavailable.code);
       expect(
         errMessages.any(
           (m) => m.startsWith('Error fetching discovery document: '),
