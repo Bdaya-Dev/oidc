@@ -318,7 +318,7 @@ void main() {
       });
 
       test(
-        'shouldRemoveInvalidToken returning true still removes it',
+        'does not ask shouldRemoveInvalidToken about keys it could not load',
         () async {
           var asked = 0;
           final outcome = await _start(
@@ -331,9 +331,9 @@ void main() {
               return true;
             },
           );
-          expect(asked, 1);
+          expect(asked, 0);
           expect(outcome.signedIn, isFalse);
-          expect(outcome.tokensKept, isFalse);
+          expect(outcome.tokensKept, isTrue);
         },
       );
     });

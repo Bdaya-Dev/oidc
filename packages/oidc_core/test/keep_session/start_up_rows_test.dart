@@ -81,7 +81,7 @@ void main() {
               expected,
             );
             expect(kept.map((e) => e.reason), [
-              if (expected.kept case final reason?) reason,
+              ?expected.kept,
             ]);
             // Pre-logout means the app may wipe its data: only before a delete.
             expect(

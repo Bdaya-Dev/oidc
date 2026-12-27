@@ -9,8 +9,10 @@ import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
 
+import '../models/key_verdict.dart';
 import '../utils/retry_http_client.dart';
 import '../utils/timeout_http_client.dart';
+import '../utils/unverified_identity.dart';
 
 final _logger = Logger('OidcUserManagerBase');
 
@@ -782,7 +784,74 @@ abstract class OidcUserManagerBase {
 
   /// The stored session that the last start-up or retry kept without signing
   /// anybody in, or null when there is none.
-  OidcStoredSessionKeptEvent? get keptSession => null;
+  OidcStoredSessionKeptEvent? get keptSession => _keptSession;
+  OidcStoredSessionKeptEvent? _keptSession;
+
+  /// The errors that came from a refresh request, as opposed to the checks
+  /// around it.
+  final Expando<bool> _refreshRequestErrors = Expando<bool>();
+
+  /// Whether [error] says why a session could not be used, as opposed to
+  /// finding something wrong with it.
+  bool _isKeyOrRefreshFailure(Object error) =>
+      error is OidcKeySetUnavailableException ||
+      (oidcKeysNotCurrent[error] ?? false) ||
+      (_refreshRequestErrors[error] ?? false);
+
+  /// The reason to keep a stored session that failed with [error], or null when
+  /// [error] is a definite answer that removes it.
+  OidcStoredSessionKeptEvent? _reasonToKeep(Object error) {
+    if (!_isKeyOrRefreshFailure(error)) {
+      return null;
+    }
+    final status = error is OidcException
+        ? error.rawResponse?.statusCode
+        : null;
+    final code = error is OidcException ? error.errorResponse?.error : null;
+    final OidcStoredSessionKeptReason reason;
+    if (error is OidcKeySetUnavailableException) {
+      reason = OidcStoredSessionKeptReason.keysUnavailable;
+    } else if (oidcKeysNotCurrent[error] ?? false) {
+      reason = OidcStoredSessionKeptReason.keysNotCurrent;
+    } else if (status != null && status >= 500) {
+      reason = OidcStoredSessionKeptReason.refreshUnavailable;
+    } else if (code == 'invalid_grant') {
+      return null;
+    } else if (code != null || (status != null && status >= 400)) {
+      reason = OidcStoredSessionKeptReason.refreshRefused;
+    } else {
+      reason = OidcStoredSessionKeptReason.refreshUnavailable;
+    }
+    return OidcStoredSessionKeptEvent.now(
+      reason: reason,
+      oauthErrorCode: code,
+      httpStatusCode: status,
+    );
+  }
+
+  /// Raises the pre-logout event and then deletes the stored session.
+  Future<void> _removeStoredSession({
+    required Set<String> keys,
+    required OidcUser? user,
+    required String rawToken,
+  }) async {
+    final unverified = user == null
+        ? oidcUnverifiedIdentity(rawToken)
+        : (subject: null, issuer: null);
+    emitEvent(
+      OidcPreLogoutEvent.now(
+        currentUser: user,
+        unverifiedSubject: unverified.subject,
+        unverifiedIssuer: unverified.issuer,
+      ),
+    );
+    _keptSession = null;
+    await store.removeMany(
+      OidcStoreNamespace.secureTokens,
+      keys: keys,
+      managerId: id,
+    );
+  }
 
   /// Logs [message] at severe level and throws it as an [OidcException].
   ///
@@ -1613,6 +1682,7 @@ abstract class OidcUserManagerBase {
   /// any logout flows.
   Future<void> forgetUser() async {
     _cancelOfflineRetry();
+    _keptSession = null;
     await cleanUpStore(
       toDelete: {
         OidcStoreNamespace.secureTokens,
@@ -2536,6 +2606,7 @@ abstract class OidcUserManagerBase {
   /// tokens namespace of the [store].
   @protected
   Future<void> saveUser(OidcUser user) async {
+    _keptSession = null;
     await store.setMany(
       OidcStoreNamespace.secureTokens,
       values: {
@@ -2966,41 +3037,47 @@ abstract class OidcUserManagerBase {
     }
     try {
       final credentials = clientCredentials;
-      final tokenResponse = await (settings.hooks?.token).execute(
-        request: OidcTokenHookRequest(
-          metadata: discoveryDocument,
-          tokenEndpoint: resolveEndpoint(
-            discoveryDocument,
-            OidcConstants_ProviderMetadata.tokenEndpoint,
-          )!,
-          // clientSecret is intentionally NOT passed here: `credentials`
-          // below is the single source of client authentication (RFC 6749
-          // §2.3). Also setting it on the request would duplicate it into
-          // the body even when `credentials` already authenticates via the
-          // Basic header (see OidcEndpoints.token).
-          request: OidcTokenRequest.refreshToken(
-            refreshToken: refreshToken,
-            clientId: credentials.clientId,
-            extra: {...?settings.extraTokenParameters, ...?extraBodyFields},
-            scope: effectiveScope,
-            resource: settings.resource,
+      final OidcTokenResponse tokenResponse;
+      try {
+        tokenResponse = await (settings.hooks?.token).execute(
+          request: OidcTokenHookRequest(
+            metadata: discoveryDocument,
+            tokenEndpoint: resolveEndpoint(
+              discoveryDocument,
+              OidcConstants_ProviderMetadata.tokenEndpoint,
+            )!,
+            // clientSecret is intentionally NOT passed here: `credentials`
+            // below is the single source of client authentication (RFC 6749
+            // §2.3). Also setting it on the request would duplicate it into
+            // the body even when `credentials` already authenticates via the
+            // Basic header (see OidcEndpoints.token).
+            request: OidcTokenRequest.refreshToken(
+              refreshToken: refreshToken,
+              clientId: credentials.clientId,
+              extra: {...?settings.extraTokenParameters, ...?extraBodyFields},
+              scope: effectiveScope,
+              resource: settings.resource,
+            ),
+            credentials: credentials,
+            headers: settings.extraTokenHeaders,
+            client: requestClient,
+            options: settings.options,
           ),
-          credentials: credentials,
-          headers: settings.extraTokenHeaders,
-          client: requestClient,
-          options: settings.options,
-        ),
-        defaultExecution: (tokenHookRequest) async {
-          return OidcEndpoints.token(
-            tokenEndpoint: tokenHookRequest.tokenEndpoint,
-            credentials: tokenHookRequest.credentials,
-            client: tokenHookRequest.client,
-            headers: tokenHookRequest.headers,
-            dpopManager: dpopManager,
-            request: tokenHookRequest.request,
-          );
-        },
-      );
+          defaultExecution: (tokenHookRequest) async {
+            return OidcEndpoints.token(
+              tokenEndpoint: tokenHookRequest.tokenEndpoint,
+              credentials: tokenHookRequest.credentials,
+              client: tokenHookRequest.client,
+              headers: tokenHookRequest.headers,
+              dpopManager: dpopManager,
+              request: tokenHookRequest.request,
+            );
+          },
+        );
+      } on Object catch (e) {
+        _refreshRequestErrors[e] = true;
+        rethrow;
+      }
       final token = OidcToken.fromResponse(
         tokenResponse,
         overrideExpiresIn: settings.getExpiresIn?.call(tokenResponse),
@@ -4192,7 +4269,13 @@ abstract class OidcUserManagerBase {
                 recovered = await _refreshToken(
                   currentUserOverride: actualUser,
                 );
-              } on Object {
+              } on Object catch (error) {
+                // With offline auth off, why the refresh failed decides what
+                // happens to the stored session, so the caller needs it.
+                if (!settings.supportOfflineAuth &&
+                    _isKeyOrRefreshFailure(error)) {
+                  rethrow;
+                }
                 // The refresh failed; #120 already surfaced the terminal
                 // OidcTokenRefreshFailedEvent. Fall through to emit the
                 // UserInfo failure and retain the cached user.
@@ -5965,9 +6048,12 @@ abstract class OidcUserManagerBase {
     final rawToken = tokens[OidcConstants_Store.currentToken];
     final rawUserInfo = tokens[OidcConstants_Store.currentUserInfo];
     final rawAttributes = tokens[OidcConstants_Store.currentUserAttributes];
+    _keptSession = null;
     if (rawToken == null) {
       return;
     }
+    // The user whose session this is: none, or the one cache-first restored.
+    final userAtStart = currentUser;
 
     // Captured (when available) so the discard branch can consult
     // [OidcUserManagerSettings.shouldRemoveInvalidToken] with the same user +
@@ -6074,42 +6160,45 @@ abstract class OidcUserManagerBase {
         );
       }
     } on Object catch (error) {
-      // Keys that could not be loaded say nothing about the token, so the
-      // default keeps the session for a later start to verify.
-      final removeByDefault =
-          !settings.supportOfflineAuth &&
-          error is! OidcKeySetUnavailableException;
+      final keep = _reasonToKeep(error);
+      // Only a definite answer removes the session, and offline auth keeps it
+      // even then.
+      final removeByDefault = !settings.supportOfflineAuth && keep == null;
       // Developer control (#205): let callers override the keep/discard
-      // decision. `null` (default) removes the tokens unless offline auth is
-      // enabled — the current behavior, preserved exactly.
-      final shouldRemove = policyUser == null
-          ? removeByDefault
-          : (settings.shouldRemoveInvalidToken?.call(
-                  policyUser,
-                  policyErrors,
-                ) ??
-                removeByDefault);
-      if (shouldRemove) {
-        // remove invalid tokens, so that they don't get used again.
-        await store.removeMany(
-          OidcStoreNamespace.secureTokens,
+      // decision. `null` keeps the default. A session whose keys could not be
+      // checked is not put to the callback.
+      final keysUnchecked =
+          error is OidcKeySetUnavailableException ||
+          (oidcKeysNotCurrent[error] ?? false);
+      final answer = policyUser == null || keysUnchecked
+          ? null
+          : settings.shouldRemoveInvalidToken?.call(policyUser, policyErrors);
+      // A user some other flow signed in meanwhile is not this session.
+      final ownsUser =
+          currentUser == null ||
+          identical(currentUser, userAtStart) ||
+          identical(currentUser, publishedByRefresh);
+      if (answer ?? removeByDefault) {
+        await _removeStoredSession(
           keys: usedKeys,
-          managerId: id,
+          user: ownsUser ? currentUser : null,
+          rawToken: rawToken,
         );
+      } else if (ownsUser) {
+        final kept = answer == false || keep == null
+            ? OidcStoredSessionKeptEvent.now(
+                reason: OidcStoredSessionKeptReason.rejectedByPolicy,
+              )
+            : keep;
+        _keptSession = kept;
+        emitEvent(kept);
       }
       // #468: the stored session failed revalidation, so no user may stay
-      // signed in with it, whether the policy removed it from the store or
-      // kept it there (#201/#205 reject-but-keep: the same as when no refresh
-      // ran, and as _scheduleBackgroundRevalidation does for the user
-      // cache-first restored). This path owns that decision (validateAndSaveUser
-      // never touches the session), so it retracts the user a refresh above
-      // published before the session failed revalidation. Only that exact
-      // object: a user some other flow signed in meanwhile is not this
-      // session. Mirrors forgetUser()'s event-then-null contract, without its
-      // store cleanup.
-      final staleUser = currentUser;
-      if (staleUser != null && identical(staleUser, publishedByRefresh)) {
-        emitEvent(OidcPreLogoutEvent.now(currentUser: staleUser));
+      // signed in with it, removed or kept. This path owns that decision
+      // (validateAndSaveUser never touches the session), so it retracts the
+      // user a refresh above published. Only that exact object.
+      if (publishedByRefresh != null &&
+          identical(currentUser, publishedByRefresh)) {
         userSubject.add(null);
       }
     }
@@ -6736,7 +6825,8 @@ abstract class OidcUserManagerBase {
       // user logged in — matching blockingValidate, which keeps the disk tokens
       // yet surfaces no user under identical settings.
       if (!_isDisposed && identical(currentUser, restoredUser)) {
-        emitEvent(OidcPreLogoutEvent.now(currentUser: restoredUser));
+        // No pre-logout here: loadCachedTokens raised it if it removed the
+        // session, and a kept session must not raise it.
         // Surface null WITHOUT clearing the store: `forgetUser()` would delete
         // the secureTokens namespace and defeat a reject-but-keep policy. The
         // null userChange also unloads the token-events timers (via the
