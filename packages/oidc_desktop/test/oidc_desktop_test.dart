@@ -557,6 +557,60 @@ void main() {
     );
 
     test(
+      'a hybrid flow with response_mode=jwt runs the fragment relay, so the '
+      'JARM response is not lost on the first request',
+      () async {
+        // JARM `jwt` on a non-code type means `fragment.jwt`: the `response`
+        // JWT arrives in the fragment, which the browser never sends. Without
+        // the relay the listener completed on the first request, which
+        // carried nothing at all.
+        String? firstPage;
+        late final MockDesktopImpl oidc;
+        oidc = MockDesktopImpl(
+          launchUrl: (uri) async {
+            final redirectUri = Uri.parse(uri.queryParameters['redirect_uri']!);
+            final client = HttpClient();
+            try {
+              final first = await (await client.getUrl(redirectUri)).close();
+              firstPage = await first.transform(utf8.decoder).join();
+            } finally {
+              client.close(force: true);
+            }
+            // No browser runs the relay script here; end the flow.
+            await oidc.cancelAllInteractions();
+            return true;
+          },
+        );
+
+        final response = await oidc.getAuthorizationResponse(
+          OidcProviderMetadata.fromJson({
+            'issuer': 'https://op.example.com',
+            'authorization_endpoint': 'https://op.example.com/authorize',
+          }),
+          OidcAuthorizeRequest(
+            responseType: const ['code', 'id_token'],
+            responseMode: 'jwt',
+            clientId: 'client-1',
+            redirectUri: Uri(
+              scheme: 'http',
+              host: '127.0.0.1',
+              port: 0,
+              path: '/callback',
+            ),
+            scope: const ['openid'],
+            state: 'state-jarm',
+            nonce: 'nonce-jarm',
+          ),
+          const OidcPlatformSpecificOptions(),
+          const {},
+        );
+
+        expect(firstPage, contains(kOidcFragmentRelayMarker));
+        expect(response, isNull);
+      },
+    );
+
+    test(
       'the loopback listener responds 405 with the configured mismatch '
       'body to an unsupported method, then still completes the flow on a '
       'subsequent matching GET',
