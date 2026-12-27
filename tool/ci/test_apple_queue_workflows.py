@@ -96,6 +96,7 @@ class QueueJobsTest(unittest.TestCase):
                 step = next(s for s in queue["steps"] if s.get("id") == "race")
                 env = step["env"]
                 self.assertEqual(env["WORKFLOW"], name)
+                self.assertEqual(env["REF"], "${{ github.ref }}")
                 self.assertEqual(env["JOB_NAME"], job)
                 self.assertEqual(env["WAIT_MINUTES"],
                                  "${{ vars.OIDC_APPLE_HOSTED_WAIT_MINUTES }}")

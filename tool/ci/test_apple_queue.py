@@ -5,8 +5,12 @@ Run: python3 -m unittest tool/ci/test_apple_queue.py
 
 import json
 import os
+import signal
+import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import apple_queue  # noqa: E402
@@ -114,6 +118,19 @@ class VerdictTest(unittest.TestCase):
     def test_a_failed_winner_fails(self):
         self.assert_fails(Fake(hosted=[at(5, RUNNING), at(30, FAILED)]))
         self.assert_fails(Fake(hosted=[], mac=[at(1, RUNNING), at(9, FAILED)]))
+
+    def test_a_failing_winner_finishes_and_only_the_loser_is_cancelled(self):
+        # Its later steps report what went wrong; cancelling would skip them.
+        failing = State(started=True, started_at=RUNNING.started_at,
+                        failed_step=True)
+        fake = Fake(hosted=[], mac=[at(1, failing), at(9, FAILED)])
+        self.assertFalse(fake.race().ok)
+        self.assertEqual(fake.cancelled, ["hosted"])
+
+    def test_a_failed_step_fails_even_a_successful_conclusion(self):
+        end = State(started=True, completed=True, conclusion="success",
+                    failed_step=True)
+        self.assert_fails(Fake(hosted=[at(5, RUNNING), at(9, end)]))
 
     def test_cancelled_or_skipped_winner_fails(self):
         for conclusion in ("cancelled", "timed_out", "skipped", "neutral", None):
@@ -244,9 +261,10 @@ class ApiTest(unittest.TestCase):
                 raise reply
             return reply
 
+        self.slept = []
         return apple_queue.Api(gh, "o/r", "w.yaml", "gh-readonly-queue/main/x",
-                               "ios (light)", {"shard": "light"},
-                               sleep=lambda s: None)
+                               "ios", {"shard": "light"}, sha="abc",
+                               sleep=self.slept.append)
 
     def test_dispatch_returns_the_run_id(self):
         api = self.api('{"workflow_run_id": 7}')
@@ -267,12 +285,48 @@ class ApiTest(unittest.TestCase):
             self.api(OSError("502")).dispatch("hosted")
         self.assertEqual(len(self.calls), 1)
 
+    def jobs(self, name="ios", sha="abc", status="queued"):
+        return json.dumps({"jobs": [{"name": name, "status": status,
+                                     "head_sha": sha, "steps": []}]})
+
+    def test_a_poll_is_one_request(self):
+        self.assertFalse(self.api(self.jobs()).state(7).completed)
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("/runs/7/jobs", self.calls[0][0])
+
+    def test_the_run_is_read_only_while_the_job_is_missing(self):
+        run = '{"status": "completed", "head_sha": "abc"}'
+        state = self.api(self.jobs("guard"), run).state(7)
+        self.assertEqual((state.completed, state.conclusion),
+                         (True, "missing"))
+
+    def test_a_run_of_another_commit_is_refused(self):
+        # A ref that moved, or the wrong ref: its green says nothing here.
+        for replies in ([self.jobs(sha="def")],
+                        [self.jobs("guard", sha="def"),
+                         '{"status": "queued", "head_sha": "def"}'],
+                        ['{"jobs": []}', '{"status": "queued"}']):
+            with self.subTest(replies=replies):
+                with self.assertRaises(OSError):
+                    self.api(*replies).state(7)
+
     def test_reads_are_retried_then_fail(self):
-        run = '{"status": "completed", "conclusion": "success"}'
-        api = self.api(OSError("502"), run, '{"jobs": []}')
-        self.assertTrue(api.state(7).completed)
+        self.api(OSError("502"), self.jobs()).state(7)
         with self.assertRaises(OSError):
             self.api(*[OSError("502")] * 5).state(7)
+
+    def test_a_rate_limit_is_waited_out(self):
+        limited = apple_queue.GhError("rate limit", wait=900)
+        self.api(limited, self.jobs()).state(7)
+        self.assertEqual(self.slept, [900])
+        self.api(limited, "").cancel(7)
+        self.assertEqual(self.slept, [900])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_the_poll_stays_inside_the_token_limit(self):
+        # 1,000 requests an hour for the repository; three waiters with two
+        # children each must leave most of it for everything else.
+        self.assertLessEqual(3 * 2 * 3600 / apple_queue.POLL_S, 400)
 
     def test_cancelling_a_finished_run_is_not_an_error(self):
         self.api(OSError("409"), '{"status": "completed"}').cancel(7)
@@ -281,6 +335,83 @@ class ApiTest(unittest.TestCase):
         api = self.api(OSError("500"), '{"status": "queued"}')
         with self.assertRaises(OSError):
             api.cancel(7)
+
+
+class GhTest(unittest.TestCase):
+    def gh(self, stdout, code=0, stderr=""):
+        done = subprocess.CompletedProcess([], code, stdout, stderr)
+        with mock.patch.object(apple_queue.subprocess, "run",
+                               return_value=done) as run, \
+                mock.patch.object(apple_queue.time, "time", return_value=1000):
+            try:
+                return apple_queue.gh(["x"])
+            finally:
+                self.args = run.call_args.args[0]
+
+    def wait(self, status, headers="", stderr="gh: no"):
+        with self.assertRaises(apple_queue.GhError) as raised:
+            self.gh(f"HTTP/2.0 {status}\r\n{headers}\r\n{{}}", 1, stderr)
+        return raised.exception.wait
+
+    def test_returns_the_body_without_the_headers(self):
+        out = self.gh('HTTP/2.0 200 OK\r\nA: b\r\n\r\n{"a": 1}')
+        self.assertEqual(json.loads(out), {"a": 1})
+        self.assertIn("--include", self.args)
+
+    def test_rate_limits_say_how_long_to_wait(self):
+        self.assertEqual(self.wait("429 x", "Retry-After: 30\r\n"), 30)
+        self.assertEqual(self.wait(
+            "403 x", "X-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 1600\r\n"),
+            600)
+        self.assertEqual(self.wait(
+            "403 x", stderr="gh: You have exceeded a secondary rate limit"), 60)
+        self.assertEqual(self.wait("429 x", "Retry-After: 99999\r\n"), 3600)
+
+    def test_other_failures_do_not(self):
+        self.assertIsNone(self.wait(
+            "403 x", "X-Ratelimit-Remaining: 900\r\nX-Ratelimit-Reset: 1600\r\n"))
+        self.assertIsNone(self.wait("502 x"))
+
+
+class MainTest(unittest.TestCase):
+    def main(self, result, **over):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "out")
+            env = {"REPO": "o/r", "WORKFLOW": "w.yaml", "JOB_NAME": "ios",
+                   "REF": "refs/heads/gh-readonly-queue/main/x",
+                   "GITHUB_SHA": "abc", "GITHUB_OUTPUT": out,
+                   "GITHUB_STEP_SUMMARY": os.path.join(d, "summary"),
+                   "WAIT_MINUTES": "45", "MAC_ALLOWED": "true",
+                   "QUEUE_RUNNER": "", **over}
+            before = signal.getsignal(signal.SIGTERM)
+            try:
+                with mock.patch.dict(os.environ, env), mock.patch.object(
+                        apple_queue, "race", return_value=result) as race:
+                    apple_queue.main()
+            finally:
+                self.handler = signal.getsignal(signal.SIGTERM)
+                signal.signal(signal.SIGTERM, before)
+                self.call = race.call_args
+                self.out = open(out).read() if os.path.exists(out) else ""
+
+    def test_passes_the_switches_and_the_commit_on(self):
+        self.main(apple_queue.Result(True, "hosted", "ok", 7))
+        kwargs, api = self.call.kwargs, self.call.args[0]
+        self.assertEqual((kwargs["wait_s"], kwargs["mac_allowed"],
+                          kwargs["mac_only"]), (45 * 60, True, False))
+        self.assertEqual((api.sha, api.ref), ("abc", "gh-readonly-queue/main/x"))
+        self.assertEqual(self.out, "run_id=7\n")
+
+    def test_a_cancelled_job_reaches_the_cleanup(self):
+        self.main(apple_queue.Result(True, "hosted", "ok", 7))
+        with self.assertRaises(SystemExit):
+            self.handler(signal.SIGTERM, None)
+
+    def test_a_failed_race_fails_the_step(self):
+        with self.assertRaises(SystemExit) as stopped:
+            self.main(apple_queue.Result(False, None, "no"))
+        self.assertNotIn(stopped.exception.code, (0, None))
+        self.assertEqual(self.out, "")
 
 
 class StateTest(unittest.TestCase):

@@ -30,7 +30,9 @@ The repository variable `OIDC_APPLE_HOSTED_WAIT_MINUTES` changes the 20 minutes;
 an empty or invalid value means 20. Each waiter logs one JSON line, also in the
 job summary, with how long the hosted copy waited, which copy won and why.
 
-The waiter holds `actions: write`, to dispatch and cancel runs.
+The waiter holds `actions: write`, to dispatch and cancel runs. GitHub grants
+that for the whole repository, release workflows included, so what the waiter
+runs is reviewed like any other change to CI.
 
 ## Dispatched runs
 
