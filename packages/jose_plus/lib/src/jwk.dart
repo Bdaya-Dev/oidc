@@ -593,8 +593,8 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
   /// Up to 5 redirects are followed. Each target must use `https`; an `http`
   /// loopback URL may also redirect to an `http` loopback URL. Outside a browser
   /// the loader follows redirects itself and checks each one before sending to
-  /// it. A browser follows them on its own, so only the URL the response came
-  /// from is checked, after the requests were made.
+  /// it. A browser follows them on its own, up to its own limit, so only the URL
+  /// the response came from is checked, after the requests were made.
   DefaultJsonWebKeySetLoader({
     http.Client? httpClient,
     Duration cacheExpiry = const Duration(minutes: 5),

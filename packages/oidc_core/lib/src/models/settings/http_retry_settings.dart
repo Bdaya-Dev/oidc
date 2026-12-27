@@ -1,7 +1,7 @@
 import 'package:oidc_core/oidc_core.dart';
 
-/// How the manager retries a discovery or JWKS fetch that failed before any
-/// response arrived. Set it as [OidcUserManagerSettings.httpRetry].
+/// How the manager retries a discovery or JWKS fetch that failed before the
+/// whole response had arrived. Set it as [OidcUserManagerSettings.httpRetry].
 ///
 /// Only two kinds of request are retried, and both are `GET`s: the discovery
 /// document and the JWKS (the provider's signing keys, fetched to verify ID
@@ -21,8 +21,12 @@ import 'package:oidc_core/oidc_core.dart';
 ///   clients report a transport failure. A `RequestAbortedException` (the
 ///   request was aborted on purpose) is not retried.
 ///
-/// An HTTP response is never retried, whatever its status, 5xx included: the
-/// provider was reached and answered.
+/// A complete HTTP response is never retried, whatever its status, 5xx
+/// included: the provider was reached and answered. A response that breaks off
+/// partway, or that a timeout cuts off, counts as a failed request and is
+/// retried. The one exception is a discovery fetch through your own
+/// `httpClient` without [OidcUserManagerSettings.httpTimeout]: if its response
+/// breaks off, it fails at once.
 ///
 /// Whether a TLS failure (for example a certificate the platform rejects) is
 /// retried depends on the client, because the retry only sees the error type:
@@ -52,7 +56,10 @@ import 'package:oidc_core/oidc_core.dart';
 /// it, each JWKS request still ends after 10 seconds, but a stalled discovery
 /// request is never retried; only its connection failures are. The worst case
 /// for one fetch is `maxAttempts * httpTimeout` plus the delays between
-/// attempts.
+/// attempts. Outside a browser, each redirect of a JWKS fetch (up to 5) is a
+/// request of its own with the same limit, so the whole fetch can take six
+/// times as long. In a browser, a request and its redirects share one
+/// `httpTimeout`.
 class OidcHttpRetrySettings {
   /// Creates retry settings. The defaults send a failed request once more,
   /// after a wait of 250 to 500 ms.

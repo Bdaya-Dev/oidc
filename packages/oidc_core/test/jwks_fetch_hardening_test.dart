@@ -368,6 +368,29 @@ void main() {
       expect(jwks.count, 1);
     });
 
+    test('bounds each redirect, not the whole fetch', () async {
+      final jwks = _Jwks([
+        () async {
+          await Future<void>.delayed(const Duration(seconds: 5));
+          return http.StreamedResponse(
+            const Stream.empty(),
+            302,
+            headers: {'location': '$_issuer/moved'},
+          );
+        },
+        _answer(_jwksOf(_newKey), after: const Duration(seconds: 5)),
+      ]);
+      final took = await _inFakeTime(() async {
+        final client = OidcTimeoutHttpClient(
+          timeout: const Duration(seconds: 6),
+          inner: jwks,
+        );
+        expect((await _jarm(_retry(client, maxAttempts: 1))).code, 'c1');
+      });
+      expect(took, const Duration(seconds: 10));
+      expect(jwks.count, 2);
+    });
+
     test('a shorter httpTimeout applies to each attempt', () async {
       final jwks = _Jwks([_stall, _answer(_jwksOf(_newKey))]);
       final took = await _inFakeTime(() async {

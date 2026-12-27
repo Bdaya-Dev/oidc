@@ -243,12 +243,12 @@ class OidcUserManagerSettings {
   /// this setting each one is given 10 seconds.
   final Duration? httpTimeout;
 
-  /// Retries the discovery and JWKS fetches when they fail before any
-  /// response arrives: a timeout or a failed connection.
+  /// Retries the discovery and JWKS fetches when they fail before the whole
+  /// response has arrived: a timeout or a failed connection.
   ///
   /// Only those two `GET` requests are retried. They are safe to send again
   /// (RFC 9110 §9.2.2). Every other request, the token request and the other
-  /// `POST`s included, is sent once. An HTTP response is never retried,
+  /// `POST`s included, is sent once. A complete HTTP response is never retried,
   /// whatever its status. See [OidcHttpRetrySettings] for the errors that
   /// count, the backoff between attempts and the jitter.
   ///

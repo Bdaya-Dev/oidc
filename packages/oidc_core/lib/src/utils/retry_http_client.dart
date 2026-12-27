@@ -95,7 +95,7 @@ class OidcRetryHttpClient extends http.BaseClient {
     }
   }
 
-  /// Whether [error], thrown before any response reached this client, is a
+  /// Whether [error], thrown before a whole response reached this client, is a
   /// timeout or a connection failure.
   static bool _isRetryable(Object error) {
     if (error is OidcHttpTimeoutException || error is TimeoutException) {

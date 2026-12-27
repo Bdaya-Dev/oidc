@@ -144,7 +144,7 @@ A JWT can only have one signing recipient.
 `JsonWebKeyStore.addKeySetUrl` downloads the key set when it needs a key. The default loader, `DefaultJsonWebKeySetLoader`:
 
 * requires `https`. `http` is accepted only for a loopback host (`localhost`, `127.0.0.0/8` or `::1`). `data:` URLs work as before.
-* follows up to 5 redirects, each of which must use `https` (an `http` loopback URL may redirect to another). In a browser, which follows redirects itself, only the URL the key set came from is checked.
+* follows up to 5 redirects, each of which must use `https` (an `http` loopback URL may redirect to another). A browser follows redirects itself, up to its own limit, so there only the URL the key set came from is checked.
 * gives a fetch, redirects included, 10 seconds. Change it with `timeout`, or pass `null` if your `http.Client` already limits its requests.
 * refuses a body larger than 1 MiB. Change it with `maxBytes`.
 

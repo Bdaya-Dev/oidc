@@ -148,6 +148,28 @@ void main() {
     );
   });
 
+  test('keys stored by an earlier fetch are used when a redirect is '
+      'refused', () async {
+    final (origin, _) = await _serve('http://jwks.invalid/jwks');
+    final store = OidcMemoryStore();
+    await store.init();
+    await store.setMany(
+      OidcStoreNamespace.discoveryDocument,
+      values: {
+        '${jwksOn(origin)}': _jwks,
+        '${jwksOn(origin)}::oidc_jwks_fetched_at':
+            '${clock.now().toUtc().millisecondsSinceEpoch}',
+      },
+    );
+    final user = await _verify(
+      jwksOn(origin),
+      _retry(client),
+      cacheStore: store,
+    );
+    expect(user.claims.subject, 'user-1');
+    expect(elsewhereRequests, isEmpty);
+  });
+
   test('a redirect between loopback hosts verifies', () async {
     final (origin, _) = await _serve('${jwksOn(elsewhere)}-moved');
     final user = await _verify(jwksOn(origin), _retry(client));

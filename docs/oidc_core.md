@@ -235,20 +235,20 @@ Behavior changes:
 The keys at `jwks_uri` decide which signatures are trusted, so these limits apply to every fetch `oidc_core` makes:
 
 - The URL must use `https`, as OpenID Connect Discovery 1.0 §3 requires. `http` is accepted only for a loopback host (`localhost`, `127.0.0.0/8` or `::1`), for a test provider on your own machine. A refused URL gets no request, and a copy of its keys already in the store isn't used either.
-- Up to 5 redirects are followed, and each target must use `https`. Only an `http` loopback URL may redirect to an `http` loopback URL. A refused redirect isn't retried. Outside a browser, nothing is sent to a refused target. A browser follows redirects itself, so there only the URL the keys came from is checked, after the requests were made; browsers also block `http` requests from an `https` page as mixed content.
-- Each request is given 10 seconds. If you set `OidcUserManagerSettings.httpTimeout`, that value applies instead. Each redirect is a request of its own, and with `httpRetry` so is every attempt.
+- Up to 5 redirects are followed (a browser applies its own limit), and each target must use `https`. Only an `http` loopback URL may redirect to an `http` loopback URL. A refused redirect isn't retried. Outside a browser, nothing is sent to a refused target. A browser follows redirects itself, so there only the URL the keys came from is checked, after the requests were made; browsers also block `http` requests from an `https` page as mixed content.
+- Each request is given 10 seconds. If you set `OidcUserManagerSettings.httpTimeout`, that value applies instead. With `httpRetry`, every attempt is a request of its own. So is every redirect, except in a browser, where a request and its redirects share the time.
 - A response larger than 1 MiB is refused and isn't retried.
 
 The manager takes keys from the `jwks_uri` of the discovery document it is using now. When a provider moves its keys to a new URL, the old URL is no longer read, and its keys are no longer trusted. Keys you add to your own `keyStore` stay.
 
 ### Upgrading
 
-Earlier versions fetched an `http` `jwks_uri` from any host, and followed a redirect to one. Now sign-in fails when the key set is on an `http` URL that isn't loopback, or when an `https` `jwks_uri` redirects to `http`. Point the redirect at an `https` URL. The first rule mostly affects test setups:
+Earlier versions fetched an `http` `jwks_uri` from any host, and followed a redirect to one. Now a `jwks_uri` with an `http` URL that isn't loopback is refused, and sign-in fails. The fetch also fails when an `https` `jwks_uri` redirects to `http`. Keys stored by an earlier fetch are then used until they are older than `jwksCacheMaxAge`; without them, sign-in fails. Point the redirect at an `https` URL. The first rule mostly affects test setups:
 
 - A provider in a container or on your network, such as `http://keycloak:8080` or `http://192.168.1.10`: serve it over `https`.
 - A provider on your computer reached from the Android emulator as `http://10.0.2.2:8080`: run `adb reverse tcp:8080 tcp:8080`, use `http://localhost:8080` and set the provider's issuer to match, or serve it over `https`.
 
-A provider whose key set takes more than 10 seconds to answer now fails too. Set `httpTimeout` to the longer time you need.
+A fetch from a provider that takes more than 10 seconds to answer now fails too, with the same use of stored keys. Set `httpTimeout` to the longer time you need.
 
 The manager also no longer adds the discovery `jwks_uri` to a `keyStore` you pass to it. If your app verifies its own JWTs with that object, use `manager.keyStore`, which reads the current `jwks_uri`, or add the URL to your store yourself.
 
