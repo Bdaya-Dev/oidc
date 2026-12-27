@@ -191,8 +191,9 @@ class OidcInternalUtilities {
 
   /// Reads the entry [p2] of [p1] as a whole number of seconds.
   ///
-  /// Returns an int as is, and parses a string holding an integer. Returns null for
-  /// anything else, including a missing entry or a double such as `3600.0`. Use
+  /// Returns an int as is, and parses a string holding an integer. Returns null
+  /// for anything else, including a missing entry or a double. On the web, a
+  /// double with no fraction, such as `3600.0`, is an int and is returned. Use
   /// it as a `readValue` for json fields such as `expires_in`.
   static Object? readDurationSeconds(Map<dynamic, dynamic> p1, String p2) {
     final res = p1[p2];
@@ -209,7 +210,8 @@ class OidcInternalUtilities {
   /// [Duration].
   ///
   /// Returns an int as is, and parses a string holding an integer. Returns null
-  /// for anything else, including null or a double such as `3600.0`.
+  /// for anything else, including null or a double. On the web, a double with
+  /// no fraction, such as `3600.0`, is an int and is returned.
   static Duration? durationFromJson(dynamic json) {
     if (json == null) {
       return null;

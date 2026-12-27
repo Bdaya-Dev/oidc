@@ -10,6 +10,8 @@ analyzer:
     # invalid_dependency: ignore
 
     depend_on_referenced_packages: error
+    # The lint alone reports an info, which doesn't fail `dart analyze`.
+    public_member_api_docs: error
 linter:
   rules:
     document_ignores: false

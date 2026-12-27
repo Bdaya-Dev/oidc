@@ -559,18 +559,18 @@ class OidcPlatformSpecificOptions_Native {
   /// What to return if a different path is used.
   final String? notFoundResponse;
 
-  /// Replaces the function that opens the authorization URL in a browser,
-  /// mainly for tests.
+  /// Replaces the function that opens the authorization and end-session URLs
+  /// in a browser, mainly for tests.
   ///
   /// When null, `oidc_desktop` opens the URL with `package:url_launcher`.
   /// Return `true` once the URL is opened. Returning `false` means the browser
   /// could not be opened: unless a redirect or a cancel already ended the
-  /// flow, the sign-in fails at once with an
+  /// flow, the sign-in or sign-out fails at once with an
   /// `OidcBrowserLaunchException` instead of waiting for a redirect or
   /// `flowTimeoutSeconds`. A thrown error arrives as that exception too, with
   /// the original in `internalException`, after the loopback listener is closed
-  /// and its port freed. It is excluded from
-  /// JSON, since a callback can't be serialized.
+  /// and its port freed. It is excluded from JSON, since a callback can't be
+  /// serialized.
   @JsonKey(includeFromJson: false, includeToJson: false)
   final Future<bool> Function(Uri url)? launchUrl;
 
