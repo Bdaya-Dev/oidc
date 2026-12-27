@@ -2687,6 +2687,24 @@ jobs:
             --policy tool/conformance_http_policy.json --platform ios \
             --json-out "$RUNNER_TEMP/simlog/conformance-http.json" \
             "$RUNNER_TEMP/simlog/runner.log.gz"
+      # In the two lifecycle scenarios about unusual sheet endings, one run's
+      # second sign-in may time out under its own sheet. The app can't tell why
+      # the page never loaded, so this reads it from the simulator's log: the
+      # job fails unless the simulator had not started a web process for it.
+      - name: Check iOS sheet scenario timeouts
+        if: ${{ !cancelled() && matrix.shard == 'light' && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        env:
+          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+        run: |
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then
+            echo "No conformance token: the scenarios did not run, so there is nothing to check."
+            exit 0
+          fi
+          dart run tool/ios_sheet_runs.dart \
+            --runner-log "$RUNNER_TEMP/simlog/runner.log.gz" \
+            --launch-log "$RUNNER_TEMP/simlog/launches.log.gz" \
+            --json-out "$RUNNER_TEMP/simlog/ios-sheet-runs.json"
       # Per-shard name: this job is sharded 2 ways (see the job comment
       # above), and actions/upload-artifact requires unique artifact names
       # within one workflow run.
@@ -2702,6 +2720,7 @@ jobs:
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/host-probe.jsonl
             ${{ runner.temp }}/simlog/conformance-http.json
+            ${{ runner.temp }}/simlog/ios-sheet-runs.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
             ${{ runner.temp }}/simlog/xcresult-tally.json
@@ -2715,6 +2734,7 @@ jobs:
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/host-probe.jsonl
             ${{ runner.temp }}/simlog/conformance-http.json
+            ${{ runner.temp }}/simlog/ios-sheet-runs.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
             ${{ runner.temp }}/simlog/xcresult-tally.json
