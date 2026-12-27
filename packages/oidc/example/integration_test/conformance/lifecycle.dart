@@ -117,15 +117,19 @@ const lifecyclePlatforms = [
   'Web',
 ];
 
-/// The scenarios the lifecycle test runs on a platform, and the ones it may
-/// skip there, with why. Null for a platform with no list.
+/// The scenarios the lifecycle test runs on a platform with [browser], and
+/// the ones it may skip there, with why. Null for a platform with no list.
 ///
 /// This is the policy, written out rather than derived from the scenarios'
 /// own skip conditions: a scenario that starts skipping where it should run,
-/// or one that is deleted, fails the test instead of passing quietly. It is
-/// for the default conformance browser, which every CI leg uses.
+/// or one that is deleted, fails the test instead of passing quietly. macOS
+/// with the CI-owned browser signs in through the loopback listener, so it
+/// gets the linux and windows list.
 ({List<String> scenarios, Map<String, String> allowedSkips})?
-lifecycleExpectedFor(String platform) {
+lifecycleExpectedFor(
+  String platform, {
+  ConformanceBrowser browser = ConformanceBrowser.native,
+}) {
   const sheetsOnlyIos = 'only iOS observes sheets';
   const noQueue =
       'only the native browser queue has a flow waiting behind '
@@ -145,6 +149,16 @@ lifecycleExpectedFor(String platform) {
     LifecycleScenario.cancelBeforeSheet,
     LifecycleScenario.unseenSheet,
   ];
+  if (usesLoopbackRedirect(platform, browser: browser)) {
+    return (
+      scenarios: const [...common, ...tail],
+      allowedSkips: const {
+        LifecycleScenario.handOver: noQueue,
+        LifecycleScenario.cancelBeforeSheet: sheetsOnlyIos,
+        LifecycleScenario.unseenSheet: sheetsOnlyIos,
+      },
+    );
+  }
   switch (platform) {
     case 'ios':
       return (
@@ -156,15 +170,6 @@ lifecycleExpectedFor(String platform) {
         scenarios: const [...common, ...tail],
         allowedSkips: const {
           LifecycleScenario.logoutThree: hostless,
-          LifecycleScenario.cancelBeforeSheet: sheetsOnlyIos,
-          LifecycleScenario.unseenSheet: sheetsOnlyIos,
-        },
-      );
-    case 'linux' || 'windows':
-      return (
-        scenarios: const [...common, ...tail],
-        allowedSkips: const {
-          LifecycleScenario.handOver: noQueue,
           LifecycleScenario.cancelBeforeSheet: sheetsOnlyIos,
           LifecycleScenario.unseenSheet: sheetsOnlyIos,
         },
@@ -195,9 +200,10 @@ lifecycleExpectedFor(String platform) {
 /// empty list means the run matches.
 List<String> lifecycleOutcomeProblems(
   String platform,
-  List<LifecycleOutcome> outcomes,
-) {
-  final expected = lifecycleExpectedFor(platform);
+  List<LifecycleOutcome> outcomes, {
+  ConformanceBrowser browser = ConformanceBrowser.native,
+}) {
+  final expected = lifecycleExpectedFor(platform, browser: browser);
   if (expected == null) {
     return ['no lifecycle scenario list for $platform'];
   }
@@ -237,14 +243,13 @@ List<String> lifecycleOutcomeProblems(
 /// `lifecycle_check` record with the verdict of [lifecycleOutcomeProblems].
 /// The problem texts stay out of the records, so each printed line stays
 /// short: platform logs cut long lines, and a cut marker line fails the job.
-/// [checked] is false when the run used a non-default conformance browser,
-/// which the lists don't cover.
+/// The check record names [browser] as `native` or `devtools`.
 List<Map<String, Object?>> lifecycleRecords(
   String platform,
   List<LifecycleOutcome> outcomes, {
-  bool checked = true,
+  ConformanceBrowser browser = ConformanceBrowser.native,
 }) {
-  final expected = lifecycleExpectedFor(platform);
+  final expected = lifecycleExpectedFor(platform, browser: browser);
   Map<String, Object?> record(String type, Map<String, Object?> fields) => {
     'schema': 'oidc.e2e_event/1',
     'type': type,
@@ -264,12 +269,14 @@ List<Map<String, Object?>> lifecycleRecords(
         'detail': firstLine(o.detail),
       }),
     record('lifecycle_check', {
-      'checked': checked,
+      'browser': browser.usesDevtools ? 'devtools' : 'native',
       'expected': expected?.scenarios.length ?? 0,
       'ran': outcomes.length,
-      'problems': checked
-          ? lifecycleOutcomeProblems(platform, outcomes).length
-          : 0,
+      'problems': lifecycleOutcomeProblems(
+        platform,
+        outcomes,
+        browser: browser,
+      ).length,
       'stale_allowed_skips': [
         for (final o in outcomes)
           if (!o.skipped &&

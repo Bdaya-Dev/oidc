@@ -8,6 +8,7 @@ import 'package:oidc/oidc.dart';
 
 import '../integration_test/conformance/api.dart'
     show LogoutStateOutcome, expectedLogoutStateOutcome;
+import '../integration_test/conformance/browser.dart' show ConformanceBrowser;
 import '../integration_test/conformance/lifecycle.dart';
 import '../integration_test/conformance/manager.dart';
 import '../integration_test/desktop_shared_port_e2e.dart'
@@ -491,7 +492,7 @@ void main() {
         'schema': 'oidc.e2e_event/1',
         'type': 'lifecycle_check',
         'platform': 'ios',
-        'checked': true,
+        'browser': 'native',
         'expected': 10,
         'ran': 9,
         'problems': 1,
@@ -499,10 +500,65 @@ void main() {
       });
     });
 
-    test('a run under another browser is recorded as not checked', () {
-      final check = lifecycleRecords('ios', const [], checked: false).single;
-      expect(check['checked'], isFalse);
-      expect(check['problems'], 0);
+    final devtools = ConformanceBrowser.parse(
+      'devtools:http://127.0.0.1:9333',
+      platform: 'macos',
+      ci: true,
+    );
+
+    test('macOS with the CI-owned browser checks the loopback list', () {
+      // The self-hosted Mac signs in through the loopback listener: the
+      // redirect URI has a host, so the logout scenario runs, and no native
+      // queue holds a second flow, so the hand-over skips.
+      final expected = lifecycleExpectedFor('macos', browser: devtools)!;
+      expect(expected.allowedSkips.keys.toSet(), {
+        LifecycleScenario.handOver,
+        LifecycleScenario.cancelBeforeSheet,
+        LifecycleScenario.unseenSheet,
+      });
+      expect(
+        lifecycleExpectedFor('macos')!.allowedSkips.keys.toSet(),
+        lifecycleExpectedFor('android')!.allowedSkips.keys.toSet(),
+      );
+    });
+
+    test('every browser a CI leg uses is checked', () {
+      // macos_integration.yaml always sets CONFORMANCE_BROWSER: "native" on
+      // hosted runners, "devtools:<url>" on the self-hosted Mac. Neither may
+      // turn the check off.
+      final legs = [
+        for (final platform in lifecyclePlatforms)
+          (platform, ConformanceBrowser.native),
+        ('macos', devtools),
+      ];
+      for (final (platform, browser) in legs) {
+        final expected = lifecycleExpectedFor(platform, browser: browser)!;
+        final mustRun = expected.scenarios.firstWhere(
+          (n) => !expected.allowedSkips.containsKey(n),
+        );
+        final outcomes = expected.scenarios
+            .map(
+              (n) => expected.allowedSkips.containsKey(n) || n == mustRun
+                  ? skip(n)
+                  : pass(n),
+            )
+            .toList();
+        final reason = '$platform with $browser';
+        expect(lifecycleOutcomeProblems(platform, outcomes, browser: browser), [
+          '"$mustRun" skipped on $platform, where it must run: not here',
+        ], reason: reason);
+        final check = lifecycleRecords(
+          platform,
+          outcomes,
+          browser: browser,
+        ).last;
+        expect(check['problems'], 1, reason: reason);
+        expect(
+          check['browser'],
+          browser.usesDevtools ? 'devtools' : 'native',
+          reason: reason,
+        );
+      }
     });
   });
 

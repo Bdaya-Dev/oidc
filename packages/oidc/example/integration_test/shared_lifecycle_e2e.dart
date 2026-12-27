@@ -27,7 +27,7 @@ import 'package:oidc/oidc.dart';
 import 'package:oidc_example/app_state.dart' as app_state;
 
 import 'conformance/api.dart';
-import 'conformance/browser.dart' show conformanceBrowserDefine;
+import 'conformance/browser.dart' show conformanceBrowser;
 import 'conformance/lifecycle.dart';
 import 'conformance/manager.dart';
 import 'helpers.dart';
@@ -885,21 +885,21 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
   for (final o in outcomes) {
     print('[lifecycle]   $o');
   }
-  // The per-platform list holds for the default conformance browser only.
-  final checked = conformanceBrowserDefine.isEmpty;
-  for (final r in lifecycleRecords(platform, outcomes, checked: checked)) {
+  for (final r in lifecycleRecords(
+    platform,
+    outcomes,
+    browser: conformanceBrowser,
+  )) {
     print('OIDC_E2E_EVENT ${jsonEncode(r)}');
-  }
-  if (!checked) {
-    print(
-      '[lifecycle] CONFORMANCE_BROWSER=$conformanceBrowserDefine: the '
-      'scenario list for $platform is not checked',
-    );
   }
   final problems = [
     for (final o in outcomes)
       if (!o.passed) '$o',
-    if (checked) ...lifecycleOutcomeProblems(platform, outcomes),
+    ...lifecycleOutcomeProblems(
+      platform,
+      outcomes,
+      browser: conformanceBrowser,
+    ),
   ];
   expect(
     problems,
