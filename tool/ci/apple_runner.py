@@ -109,6 +109,23 @@ def decide(env, subjects, pull, changed):
         return False, False, "the merge group could not be checked"
 
 
+QUEUE_REF = "refs/heads/gh-readonly-queue/main/"
+JOBS = {"ios": 0, "macos": 1}
+
+
+def guard(env, job, subjects, pull, changed):
+    """Returns (allowed, reason): whether a dispatched run may put [job] on the
+    Mac. It is judged as the merge group it claims to be, whatever the run's
+    inputs ask for."""
+    if not env.get("REF", "").startswith(QUEUE_REF):
+        return False, f"{env.get('REF')!r} is not a merge queue ref of main"
+    if job not in JOBS:
+        return False, f"unknown job {job!r}"
+    *allowed, reason = decide(dict(env, EVENT_NAME="merge_group"), subjects,
+                              pull, changed)
+    return allowed[JOBS[job]], reason
+
+
 def output(*args):
     return subprocess.run(args, check=True, capture_output=True,
                           encoding="utf-8").stdout
