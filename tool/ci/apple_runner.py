@@ -114,7 +114,16 @@ QUEUE_REF = "refs/heads/gh-readonly-queue/main/"
 JOBS = {"ios": 0, "macos": 1}
 
 
-def guard(env, job, subjects, pull, changed):
+QUEUE_QUERY = """query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    mergeQueue(branch: "main") {
+      entries(first: 100) { nodes { headCommit { oid } } }
+    }
+  }
+}"""
+
+
+def guard(env, job, subjects, pull, changed, queue_heads):
     """Returns (allowed, reason): whether a dispatched run may put [job] on the
     Mac. It is judged as the merge group it claims to be, whatever the run's
     inputs ask for."""
@@ -122,6 +131,15 @@ def guard(env, job, subjects, pull, changed):
         return False, f"{env.get('REF')!r} is not a merge queue ref of main"
     if job not in JOBS:
         return False, f"unknown job {job!r}"
+    # The ref's name proves nothing: anything that can create a branch picks it,
+    # and writes the commit subjects too. Only GitHub makes queue entries.
+    try:
+        heads = queue_heads()
+    except (OSError, subprocess.CalledProcessError, KeyError, ValueError,
+            TypeError) as e:
+        return False, f"could not read the merge queue: {e!r}"
+    if not env.get("MG_HEAD") or env["MG_HEAD"] not in heads:
+        return False, "the commit is not the head of a merge queue entry"
     *allowed, reason = decide(dict(env, EVENT_NAME="merge_group"), subjects,
                               pull, changed)
     return allowed[JOBS[job]], reason
@@ -162,6 +180,14 @@ def main():
     def pull(number):
         return json.loads(output("gh", "api", f"repos/{env['REPO']}/pulls/{number}"))
 
+    def queue_heads():
+        owner, name = env["REPO"].split("/")
+        data = json.loads(output(
+            "gh", "api", "graphql", "-f", f"query={QUEUE_QUERY}",
+            "-f", f"owner={owner}", "-f", f"name={name}"))
+        entries = data["data"]["repository"]["mergeQueue"]["entries"]["nodes"]
+        return [e["headCommit"]["oid"] for e in entries if e["headCommit"]]
+
     if env.get("JOB"):
         # Guard mode, inside a dispatched run: the runner is chosen here, not
         # taken from an input.
@@ -169,7 +195,8 @@ def main():
         if requested == "hosted":
             runs_on = HOSTED[job]
         elif requested == "self-hosted":
-            allowed, reason = guard(env, job, subjects, pull, changed)
+            allowed, reason = guard(env, job, subjects, pull, changed,
+                                    queue_heads)
             if not allowed:
                 sys.exit(f"::error::refusing the Mac: {reason}")
             runs_on = MAC_LABELS

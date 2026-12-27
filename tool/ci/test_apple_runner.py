@@ -246,13 +246,14 @@ class NativeMacosTest(unittest.TestCase):
 
 
 def dispatched(job="ios", ref="refs/heads/gh-readonly-queue/main/pr-1-abc",
-               pulls=None, files=OTHER, **over):
+               pulls=None, files=OTHER, heads=("abc",), **over):
     """Whether a dispatched run may use the Mac."""
     env = {"EVENT_NAME": "workflow_dispatch", "REPO": REPO, "REF": ref,
-           "QUEUE_RUNNER": "", **over}
+           "QUEUE_RUNNER": "", "MG_HEAD": "abc", **over}
     pulls = {1: pull()} if pulls is None else pulls
     return apple_runner.guard(env, job, lambda: ["a (#1)"],
-                              pulls.__getitem__, lambda: list(files))[0]
+                              pulls.__getitem__, lambda: list(files),
+                              lambda: list(heads))[0]
 
 
 class DispatchGuardTest(unittest.TestCase):
@@ -267,6 +268,23 @@ class DispatchGuardTest(unittest.TestCase):
                     "refs/heads/x/gh-readonly-queue/main/pr-1-abc", ""]:
             with self.subTest(ref=ref):
                 self.assertFalse(dispatched(ref=ref))
+
+    def test_a_branch_merely_named_like_a_queue_ref_is_refused(self):
+        # Anything that can create a branch can choose its name and its commit
+        # subjects; only GitHub makes queue entries.
+        self.assertFalse(dispatched(heads=()))
+        self.assertFalse(dispatched(heads=("other",)))
+        self.assertFalse(dispatched(MG_HEAD=""))
+
+    def test_an_unreadable_queue_is_refused(self):
+        def fail():
+            raise OSError("api down")
+
+        env = {"REPO": REPO, "REF": "refs/heads/gh-readonly-queue/main/x",
+               "MG_HEAD": "abc"}
+        self.assertFalse(apple_runner.guard(
+            env, "ios", lambda: ["a (#1)"], {1: pull()}.__getitem__,
+            lambda: list(OTHER), fail)[0])
 
     def test_fork_and_dependabot_are_refused(self):
         self.assertFalse(dispatched(pulls={1: pull(head="someone/oidc")}))
