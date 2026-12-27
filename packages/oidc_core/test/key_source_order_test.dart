@@ -74,6 +74,16 @@ class _Manager extends OidcUserManagerBase {
 
 var _n = 0;
 
+const _marker = 'SECRET-MARKER';
+
+final Uri _deadUrl = Uri.parse('https://dead.example.com/keys');
+
+void _expectNoMarker(List<LogRecord> records) {
+  for (final r in records) {
+    expect('${r.message} ${r.error}', isNot(contains(_marker)));
+  }
+}
+
 /// What one key URL does.
 enum _Url { providerKey, appKey, down }
 
@@ -118,6 +128,7 @@ Future<_Setup> _setup({
   JsonWebKey? addedKey,
   String? providerUrl,
   String appUrl = 'https://app.example.com/keys',
+  bool deadUrlFirst = false,
 }) async {
   // A new issuer per setup: the refetch rate limit is static, per issuer.
   final issuer = 'https://op-${_n++}.example.com';
@@ -126,6 +137,9 @@ Future<_Setup> _setup({
   final appUri = Uri.parse(appUrl);
   final client = MockClient((request) async {
     requested.add(request.url);
+    if (request.url.host == _deadUrl.host) {
+      throw http.ClientException('down: ${request.url}', request.url);
+    }
     final answer = request.url.host == appUri.host ? before ?? after : provider;
     final key = switch (answer!) {
       _Url.providerKey => _providerKey,
@@ -143,6 +157,7 @@ Future<_Setup> _setup({
     );
   });
   final keyStore = JsonWebKeyStore();
+  if (deadUrlFirst) keyStore.addKeySetUrl(_deadUrl);
   if (before != null) keyStore.addKeySetUrl(appUri);
   if (addedKey != null) keyStore.addKey(addedKey);
   final store = OidcMemoryStore();
@@ -239,6 +254,31 @@ void main() {
     },
   );
 
+  test('inside the app store: the first key URL is down and the second has '
+      'the key', () async {
+    final s = await _setup(
+      provider: _Url.down,
+      before: _Url.appKey,
+      deadUrlFirst: true,
+    );
+    await s.verify(_appKey);
+  });
+
+  test(
+    'inside the app store: a URL is down and no loaded key matches',
+    () async {
+      final s = await _setup(
+        provider: _Url.providerKey,
+        before: _Url.appKey,
+        deadUrlFirst: true,
+      );
+      await expectLater(
+        s.verify(_wrongKey),
+        _loadFailureOf('dead.example.com'),
+      );
+    },
+  );
+
   test('a refused http jwks_uri is not requested and stays refused', () async {
     final s = await _setup(
       provider: _Url.providerKey,
@@ -248,6 +288,31 @@ void main() {
     expect(s.requested, isEmpty);
   });
 
+  test('the log names the failed source without its query', () async {
+    final records = <LogRecord>[];
+    final sub = Logger.root.onRecord.listen(records.add);
+    addTearDown(sub.cancel);
+    final s = await _setup(
+      provider: _Url.providerKey,
+      after: _Url.down,
+      appUrl: 'https://app.example.com/keys?token=$_marker#$_marker',
+    );
+
+    await s.verify(_providerKey);
+
+    final warnings = records.where((r) => r.level >= Level.WARNING).toList();
+    expect(
+      warnings.map((r) => r.message),
+      contains(
+        allOf(
+          contains('https://app.example.com/keys'),
+          contains('ClientException'),
+        ),
+      ),
+    );
+    _expectNoMarker(records);
+  });
+
   test('a refused http app URL is not requested, and is logged', () async {
     final records = <LogRecord>[];
     final sub = Logger.root.onRecord.listen(records.add);
@@ -255,18 +320,28 @@ void main() {
     final s = await _setup(
       provider: _Url.providerKey,
       before: _Url.appKey,
-      appUrl: 'http://app.example.com/keys',
+      appUrl: 'http://app.example.com/keys?token=$_marker',
     );
 
     await s.verify(_providerKey);
-    await expectLater(s.verify(_appKey), _refusedHttp);
+    await expectLater(
+      s.verify(_appKey),
+      throwsA(
+        isA<JoseException>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('must use https'), isNot(contains(_marker))),
+        ),
+      ),
+    );
 
     expect(s.requested.where((u) => u.scheme == 'http'), isEmpty);
     expect(
       records.where(
-        (r) => r.level >= Level.WARNING && '${r.error}'.contains('use https'),
+        (r) => r.level >= Level.WARNING && r.message.contains('use https'),
       ),
       isNotEmpty,
     );
+    _expectNoMarker(records);
   });
 }

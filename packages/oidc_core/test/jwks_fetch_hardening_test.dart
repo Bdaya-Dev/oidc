@@ -578,7 +578,9 @@ void main() {
 
       final record = logs.single;
       expect(record.level, greaterThanOrEqualTo(Level.WARNING));
-      expect(record.error, isA<StateError>());
+      // The type only: a store's error can print the key it was given.
+      expect(record.error, isNull);
+      expect(record.message, contains('StateError'));
       // It names the write as what failed, not the fetch.
       expect(
         record.message.toLowerCase(),

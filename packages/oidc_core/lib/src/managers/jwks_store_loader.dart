@@ -84,6 +84,14 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
   /// `jwks_uri` / discovery-URL key.
   static const _fetchedAtSuffix = '::oidc_jwks_fetched_at';
 
+  /// [url] with only scheme, host, port and path, for log lines.
+  static String _printable(Uri url) => Uri(
+    scheme: url.scheme,
+    host: url.host,
+    port: url.hasPort ? url.port : null,
+    path: url.path,
+  ).toString();
+
   @override
   Future<String> readAsString(Uri uri) async {
     final key = uri.toString();
@@ -127,9 +135,10 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
         rethrow;
       }
       // Report the failed fetch even though the cached copy is served.
+      // The type only: the error can print the whole URL.
       _logger.warning(
-        'Fetching the JWKS from $uri failed; using the stored copy.',
-        e,
+        'Fetching the JWKS from ${_printable(uri)} failed '
+        '(${e.runtimeType}); using the stored copy.',
       );
       return cached;
     }
@@ -150,9 +159,9 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
       );
     } on Object catch (e, st) {
       _logger.warning(
-        'Writing the JWKS from $uri to the store failed; using the keys just '
-        'fetched.',
-        e,
+        'Writing the JWKS from ${_printable(uri)} to the store failed '
+        '(${e.runtimeType}); using the keys just fetched.',
+        null,
         st,
       );
     }

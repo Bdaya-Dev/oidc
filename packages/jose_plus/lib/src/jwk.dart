@@ -476,6 +476,10 @@ class JsonWebKeyStore {
 
   /// Find [JsonWebKey]s for a [JoseObject] with header [header].
   ///
+  /// A key set URL that cannot be loaded does not stop the URLs added after it
+  /// from being tried. The stream ends with the first such error, after every
+  /// matching key, so a caller that stops at a key it can use never sees it.
+  ///
   /// See also [https://tools.ietf.org/html/rfc7515#appendix-D]
   Stream<JsonWebKey?> findJsonWebKeys(JoseHeader header, String operation) {
     if (header.algorithm == 'none') return Stream.fromIterable([null]);
@@ -494,8 +498,20 @@ class JsonWebKeyStore {
     }
 
     // The keys added with `addKeySetUrl`
+    Object? failure;
+    StackTrace? failureStackTrace;
     for (var url in _keySetUrls) {
-      yield* _keysFromSet(url).where((v) => v != null).cast();
+      try {
+        await for (final key in _keysFromSet(url)) {
+          if (key != null) yield key;
+        }
+      } catch (e, st) {
+        failure ??= e;
+        failureStackTrace ??= st;
+      }
+    }
+    if (failure != null) {
+      Error.throwWithStackTrace(failure, failureStackTrace!);
     }
   }
 
@@ -616,7 +632,8 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
   void checkKeySetUri(Uri uri) {
     if (uri.scheme == 'http' && !_isLoopback(uri.host)) {
       throw JoseException(
-          'The key set URL $uri must use https. http is only accepted for a '
+          'The key set URL ${_printable(uri)} must use https. http is only '
+          'accepted for a '
           'loopback host.');
     }
   }
@@ -675,14 +692,16 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
       await response.stream.listen(null).cancel();
       if (redirects >= _maxRedirects) {
         throw JoseException(
-            'The key set URL $uri redirected more than $_maxRedirects times.');
+            'The key set URL ${_printable(uri)} redirected more than '
+            '$_maxRedirects times.');
       }
       final Uri next;
       try {
         next = current.resolve(location);
       } on FormatException {
         throw JoseException(
-            'The key set URL $current redirected to an invalid URL.');
+            'The key set URL ${_printable(current)} redirected to an invalid '
+            'URL.');
       }
       _checkRedirect(current, next);
       current = next;
@@ -696,7 +715,8 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
     checkKeySetUri(to);
     if (to.scheme != 'https' &&
         (to.scheme != 'http' || from.scheme != 'http')) {
-      throw JoseException('The key set URL $from must not redirect from '
+      throw JoseException(
+          'The key set URL ${_printable(from)} must not redirect from '
           '${from.scheme} to ${to.scheme}; use https.');
     }
   }
@@ -707,7 +727,8 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
       body.add(chunk);
       if (body.length > maxBytes) {
         throw JoseException(
-            'The key set from $uri is larger than $maxBytes bytes.');
+            'The key set from ${_printable(uri)} is larger than $maxBytes '
+            'bytes.');
       }
     }
     return http.Response.bytes(body.takeBytes(), response.statusCode,
@@ -731,7 +752,8 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
             ? await _get(uri)
             : await _get(uri).timeout(limit,
                 onTimeout: () => throw JoseException(
-                    'Reading the key set from $uri took longer than $limit.'));
+                    'Reading the key set from ${_printable(uri)} took longer than '
+                    '$limit.'));
         // A non-2xx response is an error, never a key set (RFC 7517 section 5
         // describes a JWK Set as a JSON object with a "keys" array; an HTTP
         // error page is not one). Neither it nor a 2xx body that is not a JWK
@@ -739,7 +761,8 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
         // key set for the whole cache window.
         if (r.statusCode < 200 || r.statusCode >= 300) {
           throw JoseException(
-              'Could not read the key set from $uri (HTTP ${r.statusCode}).');
+              'Could not read the key set from ${_printable(uri)} '
+              '(HTTP ${r.statusCode}).');
         }
         _checkIsKeySet(uri, r.body);
         _cache[uri] = MapEntry(_localExpire(r), r.body);
@@ -751,16 +774,26 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
     }
   }
 
+  /// [url] with only scheme, host, port and path, for messages.
+  static String _printable(Uri url) => Uri(
+        scheme: url.scheme,
+        host: url.host,
+        port: url.hasPort ? url.port : null,
+        path: url.path,
+      ).toString();
+
   static void _checkIsKeySet(Uri uri, String body) {
     Object? decoded;
     try {
       decoded = convert.json.decode(body);
     } on FormatException {
-      throw JoseException('The response from $uri is not valid JSON.');
+      throw JoseException(
+          'The response from ${_printable(uri)} is not valid JSON.');
     }
     if (decoded is! Map || decoded['keys'] is! List) {
       throw JoseException(
-          'The response from $uri is not a JWK Set (no "keys" array).');
+          'The response from ${_printable(uri)} is not a JWK Set '
+          '(no "keys" array).');
     }
   }
 

@@ -141,7 +141,16 @@ class _OidcClientSecretKeyStore extends JsonWebKeyStore {
           yield key;
         }
       } on Object catch (e, st) {
-        _logger.warning('A key source could not be loaded.', e, st);
+        // Not the error itself: it can print the whole URL.
+        final name = identical(source, inner)
+            ? 'your keyStore'
+            : 'the jwks_uri ${_printableUrl(jwksUri!)}';
+        _logger.warning(
+          'A key source could not be loaded: $name '
+          '(${_describeKeyError(e)}).',
+          null,
+          st,
+        );
         failure ??= e;
         failureStackTrace ??= st;
       }
@@ -149,6 +158,32 @@ class _OidcClientSecretKeyStore extends JsonWebKeyStore {
     if (failure != null) {
       Error.throwWithStackTrace(failure, failureStackTrace!);
     }
+  }
+
+  /// [url] with only scheme, host, port and path.
+  static Uri _printableUrl(Uri url) => Uri(
+    scheme: url.scheme,
+    host: url.host,
+    port: url.hasPort ? url.port : null,
+    path: url.path,
+  );
+
+  /// The type of [error] and, where it says which URL failed, that URL
+  /// without its query, fragment or user info.
+  static String _describeKeyError(Object error) {
+    final url = switch (error) {
+      http.ClientException(:final uri) => uri,
+      OidcHttpTimeoutException(:final uri) => uri,
+      _ => null,
+    };
+    final detail = switch (error) {
+      _ when url != null => ' from ${_printableUrl(url)}',
+      // The loader's messages name the URL; cut any query or fragment.
+      JoseException(:final message) =>
+        ': ${message.replaceAll(RegExp(r'[?#]\S*'), '')}',
+      _ => '',
+    };
+    return '${error.runtimeType}$detail';
   }
 
   JsonWebKeyStore _keyStoreFor(String secret) {

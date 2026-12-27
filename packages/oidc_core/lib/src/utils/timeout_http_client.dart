@@ -41,6 +41,14 @@ class OidcTimeoutHttpClient extends http.BaseClient {
   /// client does not retry.
   final int? maxResponseBytes;
 
+  /// [url] with only scheme, host, port and path, for messages.
+  static String _printable(Uri url) => Uri(
+    scheme: url.scheme,
+    host: url.host,
+    port: url.hasPort ? url.port : null,
+    path: url.path,
+  ).toString();
+
   Future<List<int>> _readBody(http.StreamedResponse response, Uri uri) async {
     final limit = maxResponseBytes;
     if (limit == null) {
@@ -51,7 +59,8 @@ class OidcTimeoutHttpClient extends http.BaseClient {
       body.add(chunk);
       if (body.length > limit) {
         throw JoseException(
-          'The response from $uri is larger than $limit bytes.',
+          'The response from ${_printable(uri)} is larger than $limit '
+          'bytes.',
         );
       }
     }
