@@ -5682,28 +5682,56 @@ abstract class OidcUserManagerBase {
   /// returns true if there was a logout request.
   @protected
   Future<bool> loadLogoutRequests() async {
-    final request = await store.getCurrentFrontChannelLogoutRequest();
-    if (request == null) {
+    final parsedRequest = await _readStoredLogoutRequest();
+    if (parsedRequest == null) {
       return false;
     }
-    final requestUri = Uri.tryParse(request);
-    if (requestUri == null) {
-      return false;
-    }
-    final requestType =
-        requestUri.queryParameters[OidcConstants_Store.requestType];
-    if (requestType != OidcConstants_Store.frontChannelLogout) {
-      return false;
-    }
-    final parsedRequest = OidcFrontChannelLogoutIncomingRequest.fromJson(
-      requestUri.queryParameters,
-    );
     if (parsedRequest.managerId != id) {
       //this request is not for this manager.
       return false;
     }
     await handleFrontChannelLogoutRequest(parsedRequest);
     return true;
+  }
+
+  /// The stored front-channel logout request, or null when there is none.
+  ///
+  /// One that no manager could handle, because it can't be parsed or is not a
+  /// front-channel logout request, is removed and counts as none.
+  Future<OidcFrontChannelLogoutIncomingRequest?>
+  _readStoredLogoutRequest() async {
+    final request = await store.getCurrentFrontChannelLogoutRequest();
+    if (request == null) {
+      return null;
+    }
+    Object? errorType;
+    StackTrace? stackTrace;
+    try {
+      final query = Uri.parse(request).queryParameters;
+      if (query[OidcConstants_Store.requestType] ==
+          OidcConstants_Store.frontChannelLogout) {
+        return OidcFrontChannelLogoutIncomingRequest.fromJson(query);
+      }
+    } on Object catch (e, st) {
+      // Only the error type is logged: the message may quote the request.
+      errorType = e.runtimeType;
+      stackTrace = st;
+    }
+    logger.warning(
+      'Removing an unusable stored front-channel logout request.',
+      errorType,
+      stackTrace,
+    );
+    try {
+      await store.setCurrentFrontChannelLogoutRequest(null);
+    } on Object catch (e, st) {
+      logger.warning(
+        'Failed to remove the unusable stored front-channel logout request.',
+        e.runtimeType,
+        st,
+      );
+    }
+    return null;
   }
 
   /// true if [init] has been called with no exceptions.
@@ -5933,7 +5961,7 @@ abstract class OidcUserManagerBase {
     if ((await store.getStatesWithResponses()).isNotEmpty) {
       return false;
     }
-    if (await store.getCurrentFrontChannelLogoutRequest() != null) {
+    if (await _readStoredLogoutRequest() != null) {
       return false;
     }
     // Need a locally-available discovery document (no network) to build the
