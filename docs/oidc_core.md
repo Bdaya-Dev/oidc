@@ -60,7 +60,14 @@ The base class for all events. Its `at` property records when the event occurred
 
 ### OidcPreLogoutEvent
 
-Occurs before a user is forgotten, either via `forgetUser()` or via `logout()`.
+Occurs right before a stored session is deleted, for example by `forgetUser()` or `logout()`. It is not raised when a
+session is kept. `currentUser` is null for a session that never signed anybody in; `unverifiedSubject` and
+`unverifiedIssuer` then say whose local data to remove.
+
+### OidcStoredSessionKeptEvent
+
+Occurs when a stored session couldn't be used at start-up, or by `restoreSession()`, and was kept with nobody signed in.
+`keptSession` holds the same value.
 
 ### OidcEndSessionConfirmationEvent
 
@@ -185,16 +192,17 @@ compares a hash the kept id_token carries, as before.
 `validateAndSaveUser` returns `null` and clears the pending nonce. It does not touch the stored session or `currentUser`, so
 a login or refresh response that fails validation leaves an already signed-in session in place.
 
-A stored session that fails revalidation during `init()` is handled by the cached-token loader. It calls
-`OidcUserManagerSettings.shouldRemoveInvalidToken` (by default the session is removed unless `supportOfflineAuth` is on). If
-the policy keeps it, the token stays in the store. Either way no user is signed in with it: if `init()` had already signed a
-user in with that session (by refreshing it, or by cache-first restoring it), that user is signed out again.
+A stored session that can't be used during `init()` is handled by the cached-token loader. With
+`supportOfflineAuth` off it is deleted only on a definite answer, such as `invalid_grant`, a wrong signature or claim, or
+an expired ID token with no refresh token. When the keys can't be loaded or the refresh fails for another reason, the
+session stays in the store, no user is signed in, and `keptSession` and `OidcStoredSessionKeptEvent` say why. With
+`supportOfflineAuth` on, the session stays in the store in all of these cases.
+`OidcUserManagerSettings.shouldRemoveInvalidToken` can override the choice; it isn't asked when the keys couldn't be
+checked. [Migrating to 6.0](oidc-migrating-to-6.md) lists each case. Either way, if `init()` had already signed a user in
+with that session (by refreshing it, or by cache-first restoring it), that user is signed out again.
 
-If the provider's key set can't be loaded (a timeout, a connection error or an error status, with no usable stored copy),
-the id_token is not verified at all. The default then keeps the session, so a later start can verify it, and no user is
-signed in meanwhile. The error is an `OidcKeySetUnavailableException`, whose `internalException` is what the fetch failed
-with. `shouldRemoveInvalidToken` is only asked when the loader had already built the user from the stored session, for
-example when the keys fail after a refresh; returning `true` then removes it.
+A key set that can't be loaded (a timeout, a connection error or an error status, with no usable stored copy) is reported
+as an `OidcKeySetUnavailableException`, whose `internalException` is what the fetch failed with.
 
 ### Migrating from 3.x
 

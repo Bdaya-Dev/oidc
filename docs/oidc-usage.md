@@ -501,7 +501,8 @@ For example, to make an API call before the user is logged out:
 manager.events().listen((event) {
   switch (event) {
     case OidcPreLogoutEvent(:final currentUser):
-      // make an api call with the currentUser.
+      // make an api call with the currentUser. It is null when the session
+      // being deleted never signed anybody in.
       break;
     default:
   }
