@@ -100,14 +100,19 @@ class OidcNativeError {
       kind: _errorKind(map['kind'] as String?),
       nativeDomain: map['nativeDomain'] as String?,
       nativeCode: (map['nativeCode'] as num?)?.toInt(),
-      message: map['message'] as String?,
+      message: _redacted(map['message'] as String?),
       raw: (map['raw'] as Map?)?.cast<String, Object?>() ?? const {},
     );
   }
 
   @override
   String toString() => 'OidcNativeError(${kind.name}, domain: $nativeDomain, '
-      'code: $nativeCode, message: $message)';
+      'code: $nativeCode, message: ${_redacted(message)})';
+
+  static String? _redacted(String? text) => text == null
+      ? null
+      // ignore: invalid_use_of_internal_member
+      : OidcInternalUtilities.redactUrlsInText(text);
 }
 
 /// Base type for native browser-layer events. An [OidcEvent], so it flows
