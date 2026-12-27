@@ -21,7 +21,7 @@ class TokenRefreshCommand extends OidcBaseCommand {
 
     if (manager == null) {
       logger.err('No active session. Please login first.');
-      return ExitCode.software.code;
+      return ExitCode.noPerm.code;
     }
 
     try {
@@ -30,7 +30,7 @@ class TokenRefreshCommand extends OidcBaseCommand {
 
       if (user == null) {
         logger.err('No active session. Please login first.');
-        return ExitCode.software.code;
+        return ExitCode.noPerm.code;
       }
 
       logger.status('Refreshing token...');
@@ -38,7 +38,7 @@ class TokenRefreshCommand extends OidcBaseCommand {
 
       if (refreshedUser?.token.accessToken == null) {
         logger.err('No access token available.');
-        return ExitCode.software.code;
+        return ExitCode.noPerm.code;
       }
 
       // The token is the only thing on stdout, so `$(oidc token refresh)` works.

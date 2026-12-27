@@ -111,7 +111,7 @@ void main() {
           'list',
         ]);
 
-        expect(result, ExitCode.software.code);
+        expect(result, ExitCode.noPerm.code);
         expect(
           errMessages,
           contains(
@@ -152,7 +152,7 @@ void main() {
           'list',
         ]);
 
-        expect(result, ExitCode.software.code);
+        expect(result, ExitCode.noPerm.code);
         expect(
           errMessages,
           contains(
@@ -207,7 +207,7 @@ void main() {
           'list',
         ]);
 
-        expect(result, ExitCode.software.code);
+        expect(result, ExitCode.noPerm.code);
         expect(
           errMessages,
           contains(

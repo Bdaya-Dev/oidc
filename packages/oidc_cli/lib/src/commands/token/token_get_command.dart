@@ -29,7 +29,7 @@ class TokenGetCommand extends OidcBaseCommand {
 
     if (manager == null) {
       logger.err('No active session. Please login first.');
-      return ExitCode.software.code;
+      return ExitCode.noPerm.code;
     }
 
     try {
@@ -38,7 +38,7 @@ class TokenGetCommand extends OidcBaseCommand {
 
       if (user == null) {
         logger.err('No active session. Please login first.');
-        return ExitCode.software.code;
+        return ExitCode.noPerm.code;
       }
 
       if (autoRefresh) {
@@ -54,7 +54,7 @@ class TokenGetCommand extends OidcBaseCommand {
 
       if (user?.token.accessToken == null) {
         logger.err('No access token available.');
-        return ExitCode.software.code;
+        return ExitCode.noPerm.code;
       }
 
       // The token is the only thing on stdout, so `$(oidc token get)` works.

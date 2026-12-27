@@ -74,7 +74,7 @@ void main() {
     test('get: no config at all -> no active session', () async {
       final result = await runner.run(['--store', storePath, 'token', 'get']);
 
-      expect(result, ExitCode.software.code);
+      expect(result, ExitCode.noPerm.code);
       expect(
         errMessages,
         contains('No active session. Please login first.'),
@@ -89,7 +89,7 @@ void main() {
         'refresh',
       ]);
 
-      expect(result, ExitCode.software.code);
+      expect(result, ExitCode.noPerm.code);
       expect(
         errMessages,
         contains('No active session. Please login first.'),
@@ -121,7 +121,7 @@ void main() {
           'get',
         ]);
 
-        expect(result, ExitCode.software.code);
+        expect(result, ExitCode.noPerm.code);
         expect(
           errMessages,
           contains('No active session. Please login first.'),
@@ -339,7 +339,7 @@ void main() {
           'refresh',
         ]);
 
-        expect(result, ExitCode.software.code);
+        expect(result, ExitCode.noPerm.code);
         expect(
           errMessages,
           contains('No active session. Please login first.'),
@@ -392,7 +392,7 @@ void main() {
             'get',
           ]);
 
-          expect(result, ExitCode.software.code);
+          expect(result, ExitCode.noPerm.code);
           expect(
             statusMessages,
             contains('Token expired or expiring soon. Refreshing...'),
@@ -413,7 +413,7 @@ void main() {
             'refresh',
           ]);
 
-          expect(result, ExitCode.software.code);
+          expect(result, ExitCode.noPerm.code);
           expect(errMessages, contains('No access token available.'));
         },
       );
