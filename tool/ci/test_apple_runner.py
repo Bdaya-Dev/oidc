@@ -581,7 +581,7 @@ class QueueRepo:
 class GuardGrantTest(unittest.TestCase):
     """main() in guard mode, against a real repository."""
 
-    def guard(self, fork_head):
+    def guard(self, fork_head, queued=None, job_env=None):
         with tempfile.TemporaryDirectory() as d:
             repo = QueueRepo(d)
             work = os.path.join(d, "work")
@@ -594,7 +594,7 @@ class GuardGrantTest(unittest.TestCase):
                 if args[0] == "git":
                     return real("git", "-C", work, *args[1:])
                 if args[1:3] == ("api", "graphql"):
-                    entries = [{"headCommit": {"oid": repo.head}}]
+                    entries = [{"headCommit": {"oid": queued or repo.head}}]
                     return json.dumps({"data": {"repository": {"mergeQueue": {
                         "entries": {"nodes": entries}}}}})
                 number = int(args[-1].rsplit("/", 1)[1])
@@ -605,6 +605,12 @@ class GuardGrantTest(unittest.TestCase):
                    "REF": "refs/heads/gh-readonly-queue/main/pr-2-abc",
                    "MG_HEAD": repo.head, "JOB": "ios", "QUEUE_RUNNER": "",
                    "REQUESTED": "self-hosted", "GITHUB_OUTPUT": out}
+            if job_env is not None:
+                # apple-runner's own mode: a merge_group run of tests.yaml.
+                env = {**job_env, "REPO": REPO, "MG_HEAD": repo.head,
+                       "JOB": "", "GITHUB_OUTPUT": out}
+                git(work, "fetch", "-q", "origin",
+                    "+refs/heads/main:refs/remotes/origin/main")
             with mock.patch.dict(os.environ, env), \
                     mock.patch.object(apple_runner, "output", output), \
                     mock.patch("builtins.print"):
@@ -616,6 +622,17 @@ class GuardGrantTest(unittest.TestCase):
         self.assertEqual(
             self.guard(REPO),
             f"runs_on={json.dumps(apple_runner.MAC_LABELS)}\n")
+
+    def test_a_queue_listing_another_head_is_refused(self):
+        with self.assertRaises(SystemExit):
+            self.guard(REPO, queued="0" * 40)
+
+    def test_a_tag_cannot_hide_a_forks_commit_from_a_merge_group_run(self):
+        env = {"EVENT_NAME": "merge_group", "MG_BASE_REF": "refs/heads/main",
+               "QUEUE_RUNNER": ""}
+        self.assertIn("self_hosted=true", self.guard(REPO, job_env=env))
+        self.assertIn("self_hosted=false",
+                      self.guard("someone/oidc", job_env=env))
 
     def test_a_tag_cannot_hide_a_forks_commit(self):
         with self.assertRaises(SystemExit):

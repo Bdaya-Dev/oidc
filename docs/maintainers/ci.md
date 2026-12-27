@@ -30,7 +30,9 @@ grants `self-hosted` only when all of these hold:
 "Re-run failed jobs" keeps the `guard` job's earlier answer. So the Mac job's
 first step asks the queue again, and stops if the commit is no longer a live
 entry or `OIDC_QUEUE_APPLE_RUNNER` has since been set to `hosted`. To move such
-a run to a hosted Mac, re-run all jobs.
+a run to a hosted Mac, re-run all jobs. The check is made once, as the job
+starts: an entry that leaves the queue, or a variable set, after that does not
+stop a running job; cancel the run.
 
 ### Who can put a job on the self-hosted Mac
 
