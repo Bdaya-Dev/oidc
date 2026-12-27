@@ -58,6 +58,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: "3.50.4"
           cache: false
           pub-cache: "false"
           dry-run: true
@@ -88,6 +89,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: "3.50.4"
           cache: false
           pub-cache: "false"
 

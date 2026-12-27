@@ -28,11 +28,6 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
-# Reusable workflows with no callers, which #545 deletes; not worth a fix that
-# would conflict with that deletion.
-EXEMPT = {"dart_package.yaml", "flutter_package.yaml"}
-
-
 # Bash variables whose value comes from bash, not the environment
 # (bash(1), "Shell Variables").
 BASH_OWNED = {
@@ -105,8 +100,6 @@ def check(doc: dict, label: str) -> list[str]:
 def check_files() -> list[str]:
     errors: list[str] = []
     for path in sorted(list(WORKFLOWS.glob("*.yaml")) + list(WORKFLOWS.glob("*.yml"))):
-        if path.name in EXEMPT:
-            continue
         errors += check(yaml.safe_load(path.read_text(encoding="utf-8")), path.name)
     return errors
 

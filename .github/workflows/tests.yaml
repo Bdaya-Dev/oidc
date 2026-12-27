@@ -473,6 +473,15 @@ jobs:
             echo "::error::unit_core groups are out of date: add the new/removed package to the matrix and ALL_VM_GROUPS"
             exit 1
           fi
+      - name: "[Verify step] One stable Flutter version everywhere"
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: python3 tool/ci/check_flutter_pin.py
+      # Applies 24 regressions to a copy (a stale pin, a new .yml without a
+      # version, a default set back to 3.47.6, ...) and requires the guard to
+      # fail on each, so the guard cannot quietly stop guarding.
+      - name: "[Verify step] Flutter pin guard mutation check"
+        if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
+        run: python3 tool/ci/mutation_check_flutter_pin.py
       # The Gradle init script's tests run on the version the app builds with.
       - name: Read the app's Gradle version
         id: gradle-version
@@ -1509,9 +1518,8 @@ jobs:
             || fail "CMake $CMAKE_VERSION is incomplete: bin/cmake is missing"
           echo "NDK $NDK_VERSION: $(du -sm "$NDK_DIR" | cut -f1) MB unpacked; CMake $CMAKE_VERSION: $(du -sm "$CMAKE_DIR" | cut -f1) MB unpacked"
       # Saved right after the check, on main by the basic leg only (like the
-      # other Android caches), so a later test failure does not lose it. The
-      # repo cache is over its 10 GB limit until #545 frees the 3.47.6 SDK
-      # entries; eviction is least-recently-used. The restore step logs the
+      # other Android caches), so a later test failure does not lose it.
+      # Eviction is least-recently-used. The restore step logs the
       # entry's compressed size ("Cache Size") on every later run.
       - name: Save the NDK and CMake
         if: steps.ndk-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
