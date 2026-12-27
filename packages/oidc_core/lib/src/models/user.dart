@@ -260,13 +260,15 @@ class OidcUser {
 
     JsonWebToken webToken;
     if (idToken != this.idToken) {
-      webToken = await _getWebToken(
-        keystore,
-        idToken,
-        allowedAlgorithms,
-        cacheStore,
-        jwksCacheMaxAge,
-        httpClient,
+      webToken = await OidcInternalUtilities.readingJwt(
+        () => _getWebToken(
+          keystore,
+          idToken,
+          allowedAlgorithms,
+          cacheStore,
+          jwksCacheMaxAge,
+          httpClient,
+        ),
       );
     } else {
       webToken = parsedIdToken;

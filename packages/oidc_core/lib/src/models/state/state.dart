@@ -31,24 +31,23 @@ class OidcState {
 
   ///
   factory OidcState.fromStorageString(String storageString) {
-    final Map<String, dynamic> src;
     try {
-      src = jsonDecode(storageString) as Map<String, dynamic>;
+      final src = jsonDecode(storageString) as Map<String, dynamic>;
+      switch (src[OidcConstants_Store.operationDiscriminator]) {
+        case OidcConstants_OperationDiscriminators.authorize:
+          return OidcAuthorizeState.fromJson(src);
+        case OidcConstants_OperationDiscriminators.endSession:
+          return OidcEndSessionState.fromJson(src);
+        default:
+          throw const OidcException('unknown state type.');
+      }
     } on FormatException catch (e, st) {
-      // Its own text would quote the stored state and nonce.
+      // Its own text would quote the stored state, nonce or a URL.
       throw OidcException(
-        'The stored state is not valid JSON.',
+        'The stored state could not be decoded.',
         internalException: e,
         internalStackTrace: st,
       );
-    }
-    switch (src[OidcConstants_Store.operationDiscriminator]) {
-      case OidcConstants_OperationDiscriminators.authorize:
-        return OidcAuthorizeState.fromJson(src);
-      case OidcConstants_OperationDiscriminators.endSession:
-        return OidcEndSessionState.fromJson(src);
-      default:
-        throw const OidcException('unknown state type.');
     }
   }
 

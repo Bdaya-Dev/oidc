@@ -42,7 +42,7 @@ class OidcInternalUtilities {
 
   // Only whitespace ends a URL: quotes, brackets and the like reach a query
   // unencoded, so cutting there would leave the rest of it behind.
-  static final _userInfo = RegExp(r'://[^ \t\r\n/?#]+@');
+  static final _userInfo = RegExp(r'//[^ \t\r\n/?#]+@');
 
   static final _word = RegExp(r'[^ \t\r\n]+');
   static final RegExp _queryStart = RegExp('[?#]');
@@ -103,7 +103,7 @@ class OidcInternalUtilities {
     try {
       final clean = text
           .replaceAll(_browserJsonError, 'SyntaxError (text left out)')
-          .replaceAll(_userInfo, '://')
+          .replaceAll(_userInfo, '//')
           .replaceAllMapped(_word, (match) => _withoutQuery(match[0]!))
           .replaceAllMapped(
             _leading,

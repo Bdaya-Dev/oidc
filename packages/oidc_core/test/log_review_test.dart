@@ -251,9 +251,43 @@ void main() {
       });
     }
 
+    for (final MapEntry(key: name, value: broken) in _brokenTokens.entries) {
+      test('a replacement ID token, $name', () async {
+        final user = await OidcUser.fromIdToken(
+          token: OidcToken(
+            creationTime: clock.now(),
+            // {"alg":"none"} . {"sub":"user-1"}
+            idToken: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTEifQ.',
+          ),
+        );
+
+        await expectLater(
+          user.replaceToken(
+            OidcToken(creationTime: clock.now(), idToken: broken),
+          ),
+          _failsWithoutSecret(false),
+        );
+      });
+    }
+
     test('a stored state that is cut off', () {
       expect(
         () => OidcState.fromStorageString('{"nonce": "$_secret'),
+        _oidcExceptionWithoutSecret,
+      );
+    });
+
+    test('a stored state with a field that cannot be read', () {
+      final stored = jsonEncode({
+        OidcConstants_Store.operationDiscriminator:
+            OidcConstants_OperationDiscriminators.endSession,
+        'id': 'state-1',
+        'created_at': 0,
+        'post_logout_redirect_uri': 'https://app.example:bad/cb?state=$_secret',
+      });
+
+      expect(
+        () => OidcState.fromStorageString(stored),
         _oidcExceptionWithoutSecret,
       );
     });

@@ -28,6 +28,15 @@ void main() {
       );
     });
 
+    test('drops user info from a URL without a scheme', () {
+      expect(
+        OidcInternalUtilities.redactUrlsInText(
+          'failed: //alice:$_secret@op.example.com/cb',
+        ),
+        'failed: //op.example.com/cb',
+      );
+    });
+
     test('leaves ordinary text alone', () {
       const text = 'Why? Because: the state #1 is at https://op.example.com/a.';
       expect(OidcInternalUtilities.redactUrlsInText(text), text);
