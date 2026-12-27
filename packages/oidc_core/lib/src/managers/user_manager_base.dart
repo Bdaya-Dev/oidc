@@ -5956,12 +5956,14 @@ abstract class OidcUserManagerBase {
     if (rawToken == null) {
       return false;
     }
-    // A pending redirect result or front-channel logout is the interactive
-    // path (it needs the network); defer to the blocking path.
+    // A pending redirect result, or a front-channel logout for this manager, is
+    // the interactive path (it needs the network); defer to the blocking path.
     if ((await store.getStatesWithResponses()).isNotEmpty) {
       return false;
     }
-    if (await _readStoredLogoutRequest() != null) {
+    // A request for another manager stays stored for that manager.
+    final logoutRequest = await _readStoredLogoutRequest();
+    if (logoutRequest != null && logoutRequest.managerId == id) {
       return false;
     }
     // Need a locally-available discovery document (no network) to build the
