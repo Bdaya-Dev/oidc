@@ -8,6 +8,7 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
+import 'package:oidc_test_support/oidc_test_support.dart';
 import 'package:test/test.dart';
 
 Uri getTargetUriFromPort({
@@ -319,7 +320,9 @@ void main() {
     test(
       'releases the listening socket on timeout (port re-bindable)',
       () async {
-        final listener = OidcLoopbackListener();
+        // Not port 0: once released, the OS could hand that port to another
+        // suite before the re-bind below.
+        final listener = OidcLoopbackListener(port: await freeLoopbackPort());
         final serverCompleter = Completer<HttpServer>();
         final future = listener.listenForSingleResponse(
           serverCompleter: serverCompleter,
@@ -339,7 +342,10 @@ void main() {
     test(
       'releases the listening socket on success (port re-bindable)',
       () async {
-        final listener = OidcLoopbackListener(successfulPageResponse: 'good');
+        final listener = OidcLoopbackListener(
+          port: await freeLoopbackPort(),
+          successfulPageResponse: 'good',
+        );
         final serverCompleter = Completer<HttpServer>();
         final future = listener.listenForSingleResponse(
           serverCompleter: serverCompleter,
