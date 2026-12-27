@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
@@ -21,6 +22,10 @@ class OidcTokenEventsManager {
   /// The logger used by this class, exposed for tests.
   @visibleForTesting
   static final logger = Logger('Oidc.TokenEventsManager');
+
+  // A browser timer holds at most 2^31-1 ms, about 24.8 days. A longer delay
+  // overflows and can fire at once.
+  static const _maxTimerDelay = Duration(days: 24);
 
   Timer? _expiringTimer;
   Timer? _expiredTimer;
@@ -99,7 +104,7 @@ class OidcTokenEventsManager {
         'started a timer that will raise the expiring event '
         'after: $expiringDelay',
       );
-      _expiringTimer = Timer(expiringDelay, () {
+      _startTimer(expiringDelay, (timer) => _expiringTimer = timer, () {
         logger.finest('raising expiring event.');
         if (!_expiringController.isClosed) {
           _expiringController.add(token);
@@ -119,13 +124,35 @@ class OidcTokenEventsManager {
         'started a timer that will raise the expired event '
         'after: $expiresInFromNow',
       );
-      _expiredTimer = Timer(expiresInFromNow, () {
+      _startTimer(expiresInFromNow, (timer) => _expiredTimer = timer, () {
         logger.finest('raising expired event.');
         if (!_expiredController.isClosed) {
           _expiredController.add(token);
         }
       });
     }
+  }
+
+  /// Calls [onDone] after [delay], in steps of at most [_maxTimerDelay].
+  ///
+  /// [keep] receives the timer of each step, so that [unload] can cancel it.
+  /// The time left is read from the clock at every step.
+  void _startTimer(
+    Duration delay,
+    void Function(Timer timer) keep,
+    void Function() onDone,
+  ) {
+    if (delay <= _maxTimerDelay) {
+      keep(Timer(delay, onDone));
+      return;
+    }
+    final due = clock.now().add(delay);
+    keep(
+      Timer(
+        _maxTimerDelay,
+        () => _startTimer(due.difference(clock.now()), keep, onDone),
+      ),
+    );
   }
 
   /// Cancels the pending timers without closing the streams.
