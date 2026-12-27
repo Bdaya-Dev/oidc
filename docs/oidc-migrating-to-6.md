@@ -13,6 +13,7 @@ on a definite answer. Otherwise nobody is signed in, the session stays in the st
 | The refresh fails on the network, times out, gets a 5xx or an answer that isn't a token response | kept | `refreshUnavailable` | yes |
 | The refresh is refused with something other than `invalid_grant` | kept | `refreshRefused` | no |
 | The refresh is refused with `invalid_grant` | deleted | | |
+| With the cache-first start, the check itself ends with an error, such as a store that can't be read | kept | `checkFailed` | yes |
 | The ID token's signature is wrong | deleted | | |
 | A claim such as `iss` or `aud` is wrong, or the stored data can't be read | deleted | | |
 | The ID token has expired and there is no refresh token | deleted | | |

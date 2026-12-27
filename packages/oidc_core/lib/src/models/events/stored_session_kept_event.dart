@@ -20,6 +20,11 @@ enum OidcStoredSessionKeptReason {
 
   /// `shouldRemoveInvalidToken` returned `false`.
   rejectedByPolicy,
+
+  /// The check of the stored session ended with an error of its own, such as a
+  /// store that couldn't be read or a callback that threw. Nobody is signed in,
+  /// and [OidcUserManagerBase.restoreSession] can try again.
+  checkFailed,
 }
 
 /// An event raised when a stored session could not be used and was kept.
@@ -57,7 +62,8 @@ class OidcStoredSessionKeptEvent extends OidcEvent {
   bool get retryMayHelp => switch (reason) {
     OidcStoredSessionKeptReason.keysUnavailable ||
     OidcStoredSessionKeptReason.keysNotCurrent ||
-    OidcStoredSessionKeptReason.refreshUnavailable => true,
+    OidcStoredSessionKeptReason.refreshUnavailable ||
+    OidcStoredSessionKeptReason.checkFailed => true,
     OidcStoredSessionKeptReason.refreshRefused ||
     OidcStoredSessionKeptReason.keyUrlRefused ||
     OidcStoredSessionKeptReason.rejectedByPolicy => false,

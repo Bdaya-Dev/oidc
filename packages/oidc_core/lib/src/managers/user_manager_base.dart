@@ -7140,6 +7140,26 @@ abstract class OidcUserManagerBase {
     }
   }
 
+  /// Signs out, in memory only, a user without keys: the one the cache-first
+  /// check restored, or a copy of it. Returns whether there was one.
+  bool _retractUnverifiedUser() {
+    final unverified = currentUser;
+    if (_isDisposed ||
+        _overtaken ||
+        unverified == null ||
+        unverified.keystore != null) {
+      return false;
+    }
+    // No pre-logout here: loadCachedTokens raised it if it removed the
+    // session, and a kept session must not raise it.
+    // Surface null WITHOUT clearing the store: `forgetUser()` would delete
+    // the secureTokens namespace and defeat a reject-but-keep policy. The
+    // null userChange also unloads the token-events timers (via the
+    // userSubject listener), retiring the stale expired token's timers.
+    userSubject.add(null);
+    return true;
+  }
+
   /// Runs the cache-first background revalidation after `init()` has completed.
   ///
   /// Refreshes the discovery document if it is stale, then re-runs the full
@@ -7148,6 +7168,9 @@ abstract class OidcUserManagerBase {
   /// token is discarded as invalid (and offline auth is not keeping it), the
   /// stale restored user is forgotten.
   Future<void> _scheduleBackgroundRevalidation(OidcUser restoredUser) async {
+    // A failed init() has reported its error itself, and leaves the restored
+    // user in place.
+    var initialized = false;
     try {
       // Wait until init() has fully returned (didInit == true) before
       // touching init-guarded getters. Deliberately INSIDE this try: if
@@ -7164,6 +7187,7 @@ abstract class OidcUserManagerBase {
       // suppressing the on-expiry auto-refresh gated on it in
       // [handleTokenExpiring]/[handleTokenExpired].
       await initFuture;
+      initialized = true;
       await _refreshDiscoveryInBackgroundIfStale();
       await loadCachedTokens(forceRebuild: true);
       // Reconcile the optimistically-surfaced restore with the authoritative
@@ -7184,26 +7208,22 @@ abstract class OidcUserManagerBase {
       // rejected token on disk (reject-but-keep) must not leave that rejected
       // user logged in — matching blockingValidate, which keeps the disk tokens
       // yet surfaces no user under identical settings.
-      // A user without keys is the restored one, or a copy of it.
-      final unverified = currentUser;
-      if (!_isDisposed &&
-          !_overtaken &&
-          unverified != null &&
-          unverified.keystore == null) {
-        // No pre-logout here: loadCachedTokens raised it if it removed the
-        // session, and a kept session must not raise it.
-        // Surface null WITHOUT clearing the store: `forgetUser()` would delete
-        // the secureTokens namespace and defeat a reject-but-keep policy. The
-        // null userChange also unloads the token-events timers (via the
-        // userSubject listener), retiring the stale expired token's timers.
-        userSubject.add(null);
-      }
+      _retractUnverifiedUser();
     } on Object catch (e, st) {
+      // Only the type: a store's error can quote what is stored.
       logger.warning(
-        'cache-first init: background revalidation failed.',
-        e,
+        'cache-first init: background revalidation failed '
+        '(${e.runtimeType}).',
+        null,
         st,
       );
+      if (initialized && _retractUnverifiedUser()) {
+        final kept = OidcStoredSessionKeptEvent.now(
+          reason: OidcStoredSessionKeptReason.checkFailed,
+        );
+        _keptSession = kept;
+        emitEvent(kept);
+      }
     } finally {
       // Re-arm normal on-expiry auto-refresh now that the background pass has
       // settled. On success the winning token already re-armed the timers; on
