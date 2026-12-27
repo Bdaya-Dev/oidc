@@ -13,15 +13,6 @@ name: Screenshots
 
 on:
   workflow_dispatch:
-  # TEMPORARY while this workflow is being brought up: a workflow_dispatch
-  # workflow can only be dispatched once it is on the default branch, so the PR
-  # runs it on itself. Removed before merge.
-  pull_request:
-    paths:
-      - ".github/workflows/screenshots.yaml"
-      - "packages/oidc/example/tool/*screenshot*"
-      - "packages/oidc/example/tool/web_screenshots.cjs"
-      - "packages/oidc/example/screenshots/**"
 
 permissions:
   contents: read
@@ -42,6 +33,7 @@ jobs:
     defaults:
       run:
         working-directory: packages/oidc/example
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/integration_test_base
@@ -77,6 +69,7 @@ jobs:
     defaults:
       run:
         working-directory: packages/oidc/example
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/integration_test_base
@@ -86,7 +79,7 @@ jobs:
           sudo apt-get install -y xvfb libsecret-1-dev libgtk-3-dev libx11-dev pkg-config cmake ninja-build libblkid-dev liblzma-dev xdg-utils libvulkan1 fonts-liberation libatspi2.0-dev xdotool imagemagick
       - run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Make a visible Chrome the default browser
         # The conformance jobs use a headless one; a screenshot needs a window.
         run: |
@@ -131,7 +124,7 @@ jobs:
       - uses: ./.github/actions/integration_test_base
       - run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Take the screenshots
         run: |
           export PATH="$PATH:$HOME/AppData/Local/Pub/Cache/bin:$HOME/.pub-cache/bin"
@@ -151,6 +144,7 @@ jobs:
     defaults:
       run:
         working-directory: packages/oidc/example
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/integration_test_base
@@ -168,7 +162,7 @@ jobs:
           cache-read-only: true
       - run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Write the emulator script
         run: |
           cat > android_shots.sh <<'EOF'
@@ -178,9 +172,7 @@ jobs:
           adb wait-for-device
           EMU_ID="$(adb devices | while read -r serial state _; do if [ "$state" = "device" ]; then echo "$serial"; break; fi; done)"
           # Chrome's first-run screens would sit in the shots.
-          adb -s "$EMU_ID" root
-          sleep 3
-          adb -s "$EMU_ID" wait-for-device
+          "$GITHUB_WORKSPACE/tool/ci/adb_wait_after_root.sh" "$EMU_ID"
           # The app and Chrome reach the provider on the runner through this.
           # It comes after `adb root`, which restarts adbd and drops forwards.
           adb -s "$EMU_ID" reverse tcp:8765 tcp:8765
@@ -219,6 +211,7 @@ jobs:
     defaults:
       run:
         working-directory: packages/oidc/example
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - name: Select Xcode
@@ -239,7 +232,7 @@ jobs:
           echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
       - run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Take the screenshots
         run: |
           export PATH="$PATH:${PUB_CACHE:-$HOME/.pub-cache}/bin"
