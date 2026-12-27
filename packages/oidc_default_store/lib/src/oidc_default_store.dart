@@ -293,13 +293,12 @@ class OidcDefaultStore implements OidcStore {
       }
       await async.setBool(migrationMarkerKey, true);
     } catch (e) {
-      // coverage:ignore-start
       _logger.warning(
         'OidcDefaultStore: failed to migrate legacy shared_preferences data to '
         'SharedPreferencesAsync; existing values under "$prefix" may need to be '
-        're-established. Error: $e',
+        // ignore: invalid_use_of_internal_member
+        're-established. Error: ${OidcInternalUtilities.errorForLog(e)}',
       );
-      // coverage:ignore-end
     }
   }
 

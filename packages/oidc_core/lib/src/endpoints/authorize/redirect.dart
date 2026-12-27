@@ -194,7 +194,11 @@ final class OidcAuthorizeRedirectUri extends OidcAuthorizeRedirect {
     try {
       callback(error);
     } on Object catch (e, st) {
-      _logger.warning('onProcessed of an authorization redirect threw', e, st);
+      _logger.warning(
+        'onProcessed of an authorization redirect threw',
+        OidcInternalUtilities.errorForLog(e),
+        st,
+      );
     }
   }
 }

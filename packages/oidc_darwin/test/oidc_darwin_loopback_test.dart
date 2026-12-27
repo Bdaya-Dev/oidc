@@ -656,8 +656,8 @@ void main() {
 
       tearDown(OidcLoopbackListener.cancelAll);
 
-      test('launchUrl throwing rethrows the original error and frees the '
-          'port', () async {
+      test('launchUrl throwing raises OidcBrowserLaunchException with the '
+          'original error and frees the port', () async {
         final port = await freeLoopbackPort();
         final original = StateError('no browser');
         final caught = await run(
@@ -665,7 +665,14 @@ void main() {
           requestOn(port),
         );
 
-        expect(caught, same(original));
+        expect(
+          caught,
+          isA<OidcBrowserLaunchException>().having(
+            (e) => e.internalException,
+            'internalException',
+            same(original),
+          ),
+        );
         await expectPortFree(port);
       });
 
