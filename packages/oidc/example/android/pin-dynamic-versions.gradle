@@ -1,0 +1,15 @@
+// Flutter's integration_test plugin asks for androidx.test "1.2+" and "3.3+".
+// Gradle has to list a repository's versions to answer a "+", so a build with
+// every jar cached still goes to the network. This asks for the first release
+// of the same line instead, which is what "1.2+" resolves to today: 1.2.0 is
+// the only 1.2 release. A plugin that needs a newer one still wins.
+allprojects {
+    configurations.configureEach {
+        resolutionStrategy.eachDependency { dependency ->
+            def version = dependency.requested.version
+            if (dependency.requested.group.startsWith('androidx.test') && version?.endsWith('+')) {
+                dependency.useVersion(version[0..-2] + '.0')
+            }
+        }
+    }
+}

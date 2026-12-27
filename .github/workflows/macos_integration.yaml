@@ -11,8 +11,8 @@
 #   its sheet to the default browser, so the native sheet never runs there.
 #   Headless Chrome also doesn't need an unlocked screen; the native sheet
 #   timed out on every login once the screen locked (run 51112676229).
-# * Hosted runners (the default: pushes, workflow_dispatch and every PR
-#   without the ci:self-hosted-mac label): ASWebAuthenticationSession, the
+# * Hosted runners (see tests.yaml's `apple-runner` job for which runs get
+#   which): ASWebAuthenticationSession, the
 #   macOS default (CONFORMANCE_BROWSER=native). Safari is the default browser
 #   there.
 #
@@ -38,7 +38,9 @@ env:
 jobs:
   macos:
     runs-on: ${{ fromJSON(inputs.runs_on) }}
-    timeout-minutes: 60
+    # The self-hosted Mac's job can wait up to an hour for another
+    # repository's job (see tests.yaml's apple-runner).
+    timeout-minutes: ${{ contains(inputs.runs_on, 'self-hosted') && 120 || 60 }}
     defaults:
       run:
         # Non-login (`bash --noprofile --norc -eo pipefail`): on the
@@ -87,6 +89,13 @@ jobs:
             echo "CONFORMANCE_BROWSER=native" >> "$GITHUB_ENV"
             exit 0
           fi
+          # The runner hooks live on the Mac, outside the repo; warn when they
+          # differ from the reviewed copy in tool/ci/self_hosted_mac/.
+          for hook in lib.sh job-started.sh job-completed.sh; do
+            if ! cmp -s "$HOME/actions-runners/hooks/$hook" "$GITHUB_WORKSPACE/tool/ci/self_hosted_mac/$hook"; then
+              echo "::warning::runner hook $hook on this Mac differs from the reviewed copy in the repo"
+            fi
+          done
           # The app under test is a GUI app: it needs the runner in the
           # logged-in user's GUI (Aqua) session.
           session="$(launchctl managername)"
@@ -105,7 +114,10 @@ jobs:
             mv "$zip.part" "$zip"
           fi
           if ! echo "$CFT_SHA256  $zip" | shasum -a 256 -c --status; then
-            echo "::error::Chrome for Testing zip at $zip does not match the pinned SHA-256; refusing to run it."
+            # Removed so the next job downloads it again instead of failing on
+            # the same bad copy forever.
+            rm -f "$zip"
+            echo "::error::Chrome for Testing zip did not match the pinned SHA-256; removed it and refusing to run it."
             exit 1
           fi
           cft_dir="$RUNNER_TEMP/cft"
@@ -157,6 +169,7 @@ jobs:
           echo "CONFORMANCE_BROWSER=devtools:$endpoint" >> "$GITHUB_ENV"
 
       - name: Integration Tests
+        id: integration
         run: |
           # tool/run_tallied.sh fails the step unless each file's run provably
           # completed. `flutter test` exits 0 when it is killed, so its status
@@ -206,6 +219,24 @@ jobs:
             "${DEFINES[@]}" -r expanded
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+
+      # A manager's GET that stalls is sent again (ConformanceHttpClient), and
+      # each attempt is one OIDC_E2E_EVENT line. This annotates every request
+      # that failed in transport and fails the job past
+      # max_stalled_requests_per_job (tool/conformance_http_policy.json).
+      - name: Check conformance HTTP attempts
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        env:
+          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+        run: |
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then
+            echo "No conformance token: no plan ran, so there is nothing to check."
+            exit 0
+          fi
+          dart run tool/conformance_http.dart \
+            --policy tool/conformance_http_policy.json --platform macos \
+            --json-out build/test-reports/conformance-http.json \
+            build/test-reports/macos-app.json
 
       - name: Stop the CI-owned browser and drop its profile
         if: always() && runner.environment == 'self-hosted'
@@ -263,6 +294,13 @@ jobs:
             fi
           fi
 
+      - name: "[Coverage] Make source paths repository-relative"
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          "$(command -v python3 || command -v python)" "$GITHUB_WORKSPACE/tool/ci/relativize_lcov.py" \
+            --workspace "$GITHUB_WORKSPACE" --base packages/oidc/example \
+            packages/oidc/example/coverage/macos-*-coverage.info
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_7
         uses: ./.github/actions/scrub_artifacts
