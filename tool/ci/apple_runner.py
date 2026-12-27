@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Decides whether a run's Apple jobs go to the self-hosted Mac.
 
-Writes `self_hosted=true|false` (darwin-coordinator, ios) and
+Writes `self_hosted=true|false` (ios) and
 `macos_self_hosted=true|false` (macos) to $GITHUB_OUTPUT. The answer is hosted
 unless one of these holds:
 
@@ -138,7 +138,7 @@ def main():
 
     self_hosted, macos, reason = decide(env, subjects, pull, changed)
     where = {True: "self-hosted", False: "hosted"}
-    print(f"darwin-coordinator and ios: {where[self_hosted]}; "
+    print(f"ios: {where[self_hosted]}; "
           f"macos: {where[macos]} ({reason})")
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
         f.write(f"self_hosted={'true' if self_hosted else 'false'}\n")

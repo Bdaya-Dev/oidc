@@ -2,11 +2,12 @@
 
 ## Where the Apple jobs run
 
-`darwin-coordinator`, `ios` and `macos` run on a hosted image or on the
+`ios` and `macos` run on a hosted image or on the
 maintainers' self-hosted Mac. `tool/ci/apple_runner.py` decides, in the
-`apple-runner` job.
+`apple-runner` job. `darwin-coordinator` needs no Apple runner: it runs on
+Linux.
 
-| Run | `darwin-coordinator`, `ios` | `macos` |
+| Run | `ios` | `macos` |
 | --- | --- | --- |
 | Merge queue, every PR from a branch of this repo | self-hosted | self-hosted |
 | The same, changing the native macOS sign-in path | self-hosted | hosted |

@@ -27,6 +27,9 @@ on:
         type: string
         required: true
 
+permissions:
+  contents: read
+
 env:
   # Chrome for Testing pinned for the self-hosted Mac; bump both together on
   # purpose. The SHA-256 is of the mac-arm64 zip, checked on download and on
@@ -39,7 +42,7 @@ jobs:
   macos:
     runs-on: ${{ fromJSON(inputs.runs_on) }}
     # The self-hosted Mac's job can wait up to an hour for another
-    # repository's job (see tests.yaml's darwin-coordinator).
+    # repository's job (see tests.yaml's apple-runner).
     timeout-minutes: ${{ contains(inputs.runs_on, 'self-hosted') && 120 || 60 }}
     defaults:
       run:
@@ -294,6 +297,13 @@ jobs:
             fi
           fi
 
+      - name: "[Coverage] Make source paths repository-relative"
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          "$(command -v python3 || command -v python)" "$GITHUB_WORKSPACE/tool/ci/relativize_lcov.py" \
+            --workspace "$GITHUB_WORKSPACE" --base packages/oidc/example \
+            packages/oidc/example/coverage/macos-*-coverage.info
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_7
         uses: ./.github/actions/scrub_artifacts
