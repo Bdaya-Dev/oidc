@@ -32,6 +32,14 @@ import job_select  # noqa: E402
 
 FIXTURE = os.path.join(HERE, "job_select_fixture.json")
 ALL = sorted(job_select.GROUPS)
+
+
+class Fallback(list):
+    """A case's expected groups when the selection must give up: every group,
+    with `unclear` set. A plain list means it must answer by its rules."""
+
+
+FALLBACK = Fallback(ALL)
 GUARD = "packages/oidc/example/integration_test/conformance/macos_browser_guard.dart"
 PATROL_APP = "packages/oidc/example/patrol_test/app_test.dart"
 MANAGER = "packages/oidc/example/integration_test/conformance/manager.dart"
@@ -310,7 +318,7 @@ def adversarial_cases(scratch):
         tip = head
         for changes in prs:
             tip = s.commit(tip, changes)
-        cases.append((cid, head, tip, sorted(expected), None))
+        cases.append((cid, head, tip, expected if isinstance(expected, Fallback) else sorted(expected), None))
     group("merge group: oidc_android lib, then oidc_web lib",
           [{android_lib: edit(s, head, android_lib)}, {web_lib: edit(s, head, web_lib)}],
           ["android", "web"])
@@ -322,14 +330,14 @@ def adversarial_cases(scratch):
           ["android", "apple"])
     group("merge group: oidc_linux lib, then a PR that reverts it",
           [{linux_lib: edit(s, head, linux_lib)}, {linux_lib: s.read(head, linux_lib)}],
-          ALL)
+          FALLBACK)
     group("merge group: oidc_cli, then the example's ios runner",
           [{cli_lib: edit(s, head, cli_lib)}, {"packages/oidc/example/ios/zz.txt": "x\n"}],
           ["apple"])
     # Unclear inputs.
-    cases.append(("empty diff", head, head, ALL, None))
-    cases.append(("all-zero base", "0" * 40, head, ALL, None))
-    cases.append(("unknown revision", "0123456789abcdef0123456789abcdef01234567", head, ALL, None))
+    cases.append(("empty diff", head, head, FALLBACK, None))
+    cases.append(("all-zero base", "0" * 40, head, FALLBACK, None))
+    cases.append(("unknown revision", "0123456789abcdef0123456789abcdef01234567", head, FALLBACK, None))
     return cases
 
 
@@ -378,7 +386,7 @@ def pr_cases(scratch):
     case("pr: a helper the android job runs", {"tool/ci/sdk_package_revision.py": None}, ["android"])
     case("pr: a composite action", {".github/actions/integration_test_base/action.yaml": None}, ALL)
     case("pr: the selection itself", {"tool/ci/job_select.py": None}, ALL)
-    cases.append(("pr: unknown revision", "0123456789abcdef0123456789abcdef01234567", head, ALL, None))
+    cases.append(("pr: unknown revision", "0123456789abcdef0123456789abcdef01234567", head, FALLBACK, None))
     return cases
 
 
@@ -414,7 +422,8 @@ def run_fixture(module, cases, env=None, key="groups"):
     for cid, base, head, expected, policy in cases:
         result = module.select(repo, base, head, policy=policy)
         actual = sorted(g for g, v in result[key].items() if v)
-        if actual != expected:
+        fell_back = result["unclear"] is not None
+        if actual != expected or fell_back != isinstance(expected, Fallback):
             wrong.append((cid, expected, actual, result["unclear"]))
     return wrong
 
