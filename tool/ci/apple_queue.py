@@ -9,7 +9,7 @@ job-started hook (disk floor, one job at a time).
 
 A hosted copy that ends without starting (GitHub gave up on it) is dispatched
 once more, and an eligible group gets its Mac copy at the same time. The second
-time, the job fails unless a Mac copy is still waiting.
+time, the job fails unless the Mac copy is running.
 
 The verdict passes only on a clear success of the copy that ran, on this run's
 own commit. A test that ran and failed is never replaced by the other copy.
@@ -184,18 +184,15 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
                     del runs["hosted"], states["hosted"]
                     gave_up += 1
                     log(f"hosted: ended without running ({gave_up} of 2)")
-                    if gave_up == 1:
-                        if not mac_tried and mac_allowed:
-                            add_mac("hosted gave up")
-                        try:
-                            dispatch("hosted")
-                        except OSError as e:
-                            if "mac" not in runs:
-                                raise
-                            log(f"::warning::no second hosted copy: {e}")
+                    # A running Mac copy was made the winner above; one still
+                    # waiting may be on an offline Mac, so it is cancelled.
+                    if gave_up == 2:
+                        return fail("the hosted copy ended without running, twice")
+                    if not mac_tried and mac_allowed:
+                        add_mac("hosted gave up")
+                    dispatch("hosted")
                 if not runs:
-                    return fail("the hosted copy ended without running" if gave_up
-                                else "the Mac refused and there is no hosted copy")
+                    return fail("the Mac refused and there is no hosted copy")
                 if not mac_tried and mac_allowed and clock() - start >= wait_s:
                     add_mac("hosted has not started after "
                             f"{wait_s // 60} minutes")

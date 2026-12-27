@@ -160,24 +160,22 @@ class GiveUpTest(unittest.TestCase):
         self.assertEqual(fake.now, 104 * 60)
         self.assertEqual(fake.cancelled, [])
 
-    def test_the_second_leaves_a_waiting_mac_copy_to_run(self):
-        fake = Fake(hosted=[at(27, GAVE_UP)],
-                    mac=[at(60, RUNNING), at(90, PASSED)])
-        result = fake.race()
-        self.assertEqual((result.ok, result.winner), (True, "mac"))
-        self.assertEqual(list(fake.dispatched), ["hosted", "mac", "hosted2"])
-        self.assertEqual(fake.cancelled, [])
-
-    def test_a_mac_that_then_refuses_fails(self):
-        fake = Fake(hosted=[at(27, GAVE_UP)], mac=[at(60, REFUSED)])
-        self.assertFalse(fake.race().ok)
-        self.assertEqual(fake.now, 80 * 60)
-
-    def test_an_offline_mac_is_cancelled_at_the_waiters_limit(self):
+    def test_the_second_cancels_a_mac_copy_still_waiting(self):
+        # An offline Mac must not hold the queue.
         fake = Fake(hosted=[at(27, GAVE_UP)])
         self.assertFalse(fake.race().ok)
-        self.assertEqual(fake.now, 350 * 60)
+        self.assertEqual(list(fake.dispatched), ["hosted", "mac", "hosted2"])
+        self.assertEqual(fake.now, 54 * 60)
         self.assertEqual(fake.cancelled, ["mac"])
+
+    def test_the_second_keeps_a_mac_copy_that_is_running(self):
+        # It starts in the same minute as the second give-up.
+        fake = Fake(hosted=[at(27, GAVE_UP)],
+                    mac=[at(34, RUNNING), at(60, PASSED)])
+        result = fake.race()
+        self.assertEqual((result.ok, result.winner), (True, "mac"))
+        # The hosted run was already over, so nothing is left to cancel.
+        self.assertEqual(fake.cancelled, [])
 
     def test_the_mac_refusing_as_hosted_gives_up_still_repeats_hosted(self):
         fake = Fake(hosted=[at(27, GAVE_UP)], mac=[at(7, REFUSED)],
@@ -190,7 +188,8 @@ class GiveUpTest(unittest.TestCase):
         self.assertTrue(fake.race(wait_min=45).ok)
         self.assertEqual(fake.dispatched["mac"], 27 * 60)
 
-    def fail_the_repeat(self, fake):
+    def test_a_failed_repeat_fails_and_cancels_a_waiting_mac_copy(self):
+        fake = Fake(hosted=[at(27, GAVE_UP)])
         dispatch = fake.dispatch
 
         def flaky(runner):
@@ -199,17 +198,9 @@ class GiveUpTest(unittest.TestCase):
             return dispatch(runner)
 
         fake.dispatch = flaky
-        return fake
-
-    def test_a_failed_repeat_keeps_a_waiting_mac_copy(self):
-        fake = self.fail_the_repeat(Fake(
-            hosted=[at(27, GAVE_UP)], mac=[at(30, RUNNING), at(50, PASSED)]))
-        self.assertTrue(fake.race().ok)
-
-    def test_a_failed_repeat_without_a_mac_copy_fails(self):
-        fake = self.fail_the_repeat(Fake(hosted=[at(27, GAVE_UP)]))
-        self.assertFalse(fake.race(mac_allowed=False).ok)
+        self.assertFalse(fake.race().ok)
         self.assertEqual(fake.now, 27 * 60)
+        self.assertEqual(fake.cancelled, ["mac"])
 
     def test_a_test_that_ran_and_failed_is_not_repeated(self):
         fake = Fake(hosted=[at(5, RUNNING), at(9, FAILED)])
