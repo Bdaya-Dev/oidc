@@ -59,6 +59,7 @@ class LegExpectations {
     required this.tests,
     this.allowedSkips = const {},
     this.allowedExpectedFailures = const {},
+    this.requiredTests = const [],
   });
 
   /// Reads leg [leg] of the JSON in [json] (tool/ios_expected_tests.json).
@@ -87,10 +88,20 @@ class LegExpectations {
       return value.cast<String, String>();
     }
 
+    final required = entry['required_tests'] ?? <Object?>[];
+    if (required is! List ||
+        required.any((t) => t is! String || t.trim().isEmpty) ||
+        required.toSet().length != required.length) {
+      throw FormatException(
+        'leg "$leg": "required_tests" must list distinct test identifiers',
+      );
+    }
+
     return LegExpectations(
       tests: tests,
       allowedSkips: reasons('allowed_skips'),
       allowedExpectedFailures: reasons('allowed_expected_failures'),
+      requiredTests: required.cast<String>(),
     );
   }
 
@@ -102,6 +113,10 @@ class LegExpectations {
 
   /// Test identifier -> why it may end as an expected failure.
   final Map<String, String> allowedExpectedFailures;
+
+  /// Test identifiers that must be in the bundle and pass. The count can't
+  /// tell a lost test from a placeholder that stands in for it.
+  final List<String> requiredTests;
 }
 
 /// One test case from the `tests` tree.
@@ -165,6 +180,7 @@ class XcresultTallyResult {
     'expected_tests': expectations.tests,
     'allowed_skips': expectations.allowedSkips.length,
     'allowed_expected_failures': expectations.allowedExpectedFailures.length,
+    'required_tests': expectations.requiredTests.length,
     'stale_allowed_skip': staleAllowedSkips,
     'stale_allowed_expected_failure': staleAllowedExpectedFailures,
     'cases': [for (final c in cases) c.toJson()],
@@ -316,6 +332,19 @@ XcresultTallyResult reconcileXcresult(
         'summary counts $total.',
       );
     }
+  }
+
+  final resultOf = {for (final c in cases) c.name: c.result};
+  final unmetRequired = [
+    for (final name in expectations.requiredTests)
+      if (resultOf[name] != _passed)
+        '$name (${resultOf.containsKey(name) ? resultOf[name] ?? 'no result' : 'not in the bundle'})',
+  ];
+  if (unmetRequired.isNotEmpty) {
+    errors.add(
+      '${unmetRequired.length} required test(s) did not pass:\n  '
+      '${unmetRequired.join('\n  ')}',
+    );
   }
 
   if (cases.length != expectations.tests) {

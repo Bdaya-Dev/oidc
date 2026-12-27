@@ -1,22 +1,38 @@
 {
   "schema": "oidc.ios_expected_tests/1",
-  "comment": "What each leg of the ios job in .github/workflows/tests.yaml must leave in its .xcresult bundle, checked by tool/xcresult_tally.dart. tests: the exact number of XCTest cases (one per Dart test). allowed_skips and allowed_expected_failures map a test identifier, as the bundle names it (RunnerUITests/<file> <test name>), to the reason it may end that way; any other skip or expected failure fails the job. Update the count in the same change that adds or removes a test.",
+  "comment": "What each leg of the ios job in .github/workflows/tests.yaml must leave in its .xcresult bundle, checked by tool/xcresult_tally.dart. tests: the exact number of XCTest cases (one per Dart test). required_tests lists test identifiers, as the bundle names them (RunnerUITests/<file> <test name>), that must be in the bundle and pass. allowed_skips and allowed_expected_failures map a test identifier to the reason it may end that way; any other skip or expected failure fails the job. Update the count in the same change that adds or removes a test.",
   "legs": {
     "light": {
-      "comment": "CONFORMANCE_SHARD=basic,rest: 11 conformance plans + the lifecycle test, the desktop shared-port placeholder, 3 offline-mode tests.",
-      "tests": 16,
+      "comment": "CONFORMANCE_SHARD=basic,rest and CHAIN_503=true: 11 conformance plans + the lifecycle test, the desktop shared-port placeholder, 3 offline-mode tests, the 3 #503 chain tests. The chain tests are required by name: if CHAIN_503 were lost, chain_503_test.dart would register one placeholder instead.",
+      "tests": 19,
+      "required_tests": [
+        "RunnerUITests/chain_503_test ephemeral: end-session then authorize chain completes (#503)",
+        "RunnerUITests/chain_503_test ephemeral: two managers, concurrent and chained flows all complete (#503)",
+        "RunnerUITests/chain_503_test non-ephemeral: consent alert is never cancelled by the plugin (#503)"
+      ],
       "allowed_skips": {},
       "allowed_expected_failures": {}
     },
     "heavy": {
-      "comment": "CONFORMANCE_SHARD=hybrid,implicit: Hybrid RP and Implicit RP, the desktop shared-port placeholder, 3 offline-mode tests.",
-      "tests": 6,
+      "comment": "CONFORMANCE_SHARD=hybrid,implicit and CHAIN_503=false: Hybrid RP and Implicit RP, the desktop shared-port placeholder, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 7,
       "allowed_skips": {},
       "allowed_expected_failures": {}
     },
-    "no-token": {
-      "comment": "Either shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the desktop shared-port placeholder, 3 offline-mode tests.",
-      "tests": 5,
+    "no-token-light": {
+      "comment": "The light shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the desktop shared-port placeholder, 3 offline-mode tests, the 3 #503 chain tests (they need no conformance server).",
+      "tests": 8,
+      "required_tests": [
+        "RunnerUITests/chain_503_test ephemeral: end-session then authorize chain completes (#503)",
+        "RunnerUITests/chain_503_test ephemeral: two managers, concurrent and chained flows all complete (#503)",
+        "RunnerUITests/chain_503_test non-ephemeral: consent alert is never cancelled by the plugin (#503)"
+      ],
+      "allowed_skips": {},
+      "allowed_expected_failures": {}
+    },
+    "no-token-heavy": {
+      "comment": "The heavy shard without OIDC_CONFORMANCE_TOKEN: the manager smoke test, the desktop shared-port placeholder, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 6,
       "allowed_skips": {},
       "allowed_expected_failures": {}
     }
