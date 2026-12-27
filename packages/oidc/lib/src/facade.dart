@@ -72,6 +72,39 @@ class OidcFlutter {
     }
   }
 
+  /// starts the authorization flow, and returns the raw redirect the browser
+  /// came back with (see [OidcAuthorizeRedirect]), or `null` if it was
+  /// cancelled.
+  ///
+  /// Unlike [getPlatformAuthorizationResponse] this does not parse the
+  /// response, so a JARM `response` JWT stays intact for the caller to verify
+  /// (`OidcUserManager` does, with the provider keys).
+  ///
+  /// NOTE: this DOES NOT do token exchange.
+  static Future<OidcAuthorizeRedirect?> getPlatformAuthorizationRedirect({
+    required OidcProviderMetadata metadata,
+    required OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options = const OidcPlatformSpecificOptions(),
+    Map<String, dynamic> preparationResult = const {},
+  }) async {
+    try {
+      return await _platform.getAuthorizationRedirect(
+        metadata,
+        request,
+        options,
+        preparationResult,
+      );
+    } on OidcException {
+      rethrow;
+    } catch (e, st) {
+      throw OidcException(
+        'Failed to authorize user',
+        internalException: e,
+        internalStackTrace: st,
+      );
+    }
+  }
+
   /// starts the end session flow, and returns the response.
   ///
   /// consider using [OidcEndpoints.getProviderMetadata] to get the [metadata] parameter if you don't have it.

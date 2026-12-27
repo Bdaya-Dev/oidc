@@ -1,4 +1,4 @@
-library impl.srp_server;
+library;
 
 import 'package:pointycastle_plus/api.dart';
 import 'package:pointycastle_plus/srp/srp6_standard_groups.dart';

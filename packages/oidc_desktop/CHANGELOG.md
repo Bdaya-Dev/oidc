@@ -1,3 +1,7 @@
+## 1.1.2
+
+ - **FIX**(oidc_desktop): the log lines about opening the browser no longer include the sign-out link's ID token or other query values. ([ae483683](https://github.com/Bdaya-Dev/oidc/commit/ae48368308f43666c0dfbc2eddffec41adae2a43))
+
 ## 1.1.1
 
  - Update a dependency to the latest release.

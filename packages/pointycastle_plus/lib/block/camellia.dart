@@ -1,6 +1,6 @@
 // See file LICENSE for more information.
 
-library impl.block_cipher.camellia;
+library;
 
 import 'dart:typed_data';
 
@@ -11,7 +11,7 @@ import 'package:pointycastle_plus/src/impl/base_block_cipher.dart';
 import 'package:pointycastle_plus/src/registry/registry.dart';
 
 /// Camellia - based on RFC 3713.
-/// Author Nguyen Van Nguyen <nguyennv1981@gmail.com>
+/// Author Nguyen Van Nguyen `<nguyennv1981@gmail.com>`
 class CamelliaEngine extends BaseBlockCipher {
   static final FactoryConfig factoryConfig = StaticFactoryConfig(
     BlockCipher,

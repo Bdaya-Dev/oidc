@@ -1,5 +1,7 @@
 # oidc_windows
 
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
+
 The Windows implementation of [`oidc`](https://pub.dev/packages/oidc). You normally depend on `oidc`, not on this package. It is endorsed, so Flutter adds it to your Windows build automatically.
 
 It opens the authorization URL in the user's default browser and catches the redirect on a local HTTP listener bound to the loopback interface. The shared loopback logic lives in the internal `oidc_desktop` package, which this package pulls in for you. Linux works the same way through `oidc_linux`.
