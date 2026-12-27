@@ -1024,18 +1024,27 @@ final _incomingAuthorizeRequest = RegExp(
 bool suiteLogShowsAuthorizationRequest(List<Map<String, dynamic>> suiteLog) =>
     suiteLog.any(_isAuthorizationArrival);
 
-/// The suite's clock (epoch ms) when the first authorization request reached
-/// it, from the same entries [suiteLogShowsAuthorizationRequest] counts.
-/// `null` when none did, or none of them has a time.
-int? suiteAuthorizationArrivedAtMs(List<Map<String, dynamic>> suiteLog) {
-  int? first;
-  for (final entry in suiteLog.where(_isAuthorizationArrival)) {
-    final time = (entry['time'] as num?)?.toInt();
-    if (time != null && (first == null || time < first)) {
-      first = time;
-    }
-  }
-  return first;
+/// The suite's clock (epoch ms) when each authorization request reached it,
+/// in log order: one entry per request, `null` for one whose entry has no
+/// numeric time. The dispatcher writes one "Incoming HTTP request to
+/// …/authorize" line per request, so those count when there are any;
+/// otherwise each "Authorization endpoint" block counts (see
+/// [suiteLogShowsAuthorizationRequest]).
+List<int?> suiteAuthorizationRequestsMs(List<Map<String, dynamic>> suiteLog) {
+  final arrivals = [
+    for (final entry in suiteLog)
+      if (_incomingAuthorizeRequest.hasMatch('${entry['msg']}')) entry,
+  ];
+  final requests = arrivals.isNotEmpty
+      ? arrivals
+      : suiteLog.where(_isAuthorizationArrival);
+  return [
+    for (final entry in requests)
+      switch (entry['time']) {
+        final num time => time.toInt(),
+        _ => null,
+      },
+  ];
 }
 
 bool _isAuthorizationArrival(Map<String, dynamic> entry) {

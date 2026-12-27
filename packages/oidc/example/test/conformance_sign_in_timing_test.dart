@@ -13,47 +13,49 @@ import '../integration_test/conformance/sign_in_timing.dart';
 // into the part before the authorization request reached the suite and the
 // part after it, from the suite's own log instead of from printed text.
 void main() {
-  group('suiteAuthorizationArrivedAtMs', () {
-    test('is the earliest authorization arrival in the suite log', () {
+  group('suiteAuthorizationRequestsMs', () {
+    test('has one time per authorization request, in log order', () {
       expect(
-        suiteAuthorizationArrivedAtMs([
+        suiteAuthorizationRequestsMs([
           {'msg': 'Test instance abc created', 'time': 100},
           {'msg': 'Incoming HTTP request to /test/abc/jwks', 'time': 150},
-          {'msg': 'Authorization endpoint', 'startBlock': true, 'time': 260},
           {'msg': 'Incoming HTTP request to /test/abc/authorize', 'time': 250},
+          {'msg': 'Authorization endpoint', 'startBlock': true, 'time': 260},
           {'msg': 'Incoming HTTP request to /test/abc/authorize', 'time': 900},
+          {'msg': 'Authorization endpoint', 'startBlock': true, 'time': 910},
         ]),
-        250,
+        [250, 900],
       );
     });
 
-    test('counts the authorization block when the arrival line is missing', () {
+    test('counts the authorization blocks when no arrival line is there', () {
       expect(
-        suiteAuthorizationArrivedAtMs([
+        suiteAuthorizationRequestsMs([
           {'msg': 'Authorization endpoint', 'startBlock': true, 'time': 260},
         ]),
-        260,
+        [260],
       );
     });
 
-    test('is null when no authorization request arrived', () {
+    test('is empty when no authorization request arrived', () {
       expect(
-        suiteAuthorizationArrivedAtMs([
+        suiteAuthorizationRequestsMs([
           {'msg': 'Incoming HTTP request to /test/abc/jwks', 'time': 150},
           {'msg': 'Authorization endpoint response params', 'time': 160},
         ]),
-        isNull,
+        isEmpty,
       );
-      expect(suiteAuthorizationArrivedAtMs(const []), isNull);
+      expect(suiteAuthorizationRequestsMs(const []), isEmpty);
     });
 
-    test('skips an arrival entry without a time', () {
+    test('keeps a request whose time is missing or not a number', () {
       expect(
-        suiteAuthorizationArrivedAtMs([
+        suiteAuthorizationRequestsMs([
           {'msg': 'Incoming HTTP request to /test/abc/authorize'},
+          {'msg': 'Incoming HTTP request to /test/abc/authorize', 'time': 'x'},
           {'msg': 'Incoming HTTP request to /test/abc/authorize', 'time': 40},
         ]),
-        40,
+        [null, null, 40],
       );
     });
   });
@@ -109,10 +111,12 @@ void main() {
       ],
       String outcome = 'no_user',
       String module = 'oidcc-client-test-invalid-iss',
+      int signIn = 1,
     }) => signInTimingRecord(
       platform: 'ios',
       module: module,
       attempt: 1,
+      signIn: signIn,
       outcome: outcome,
       clientMs: 41329,
       startedAtMs: startedAtMs,
@@ -127,6 +131,7 @@ void main() {
         'platform': 'ios',
         'module': 'oidcc-client-test-invalid-iss',
         'attempt': 1,
+        'sign_in': 1,
         'outcome': 'no_user',
         'client_ms': 41329,
         'browser': [
@@ -137,8 +142,30 @@ void main() {
         ],
         'browser_dropped': 0,
         'suite_log': 'read',
+        'suite_authorize_requests': 1,
         'suite_authorize_ms': 40270,
       });
+    });
+
+    test("takes the suite's request with the sign-in's own number", () {
+      const suiteLog = [
+        {
+          'msg': 'Incoming HTTP request to /test/abc/authorize',
+          'time': startedAtMs - 50000,
+        },
+        {
+          'msg': 'Incoming HTTP request to /test/abc/authorize',
+          'time': startedAtMs + 700,
+        },
+      ];
+      final second = record(suiteLog: suiteLog, signIn: 2);
+      expect(second['sign_in'], 2);
+      expect(second['suite_authorize_requests'], 2);
+      expect(second['suite_authorize_ms'], 700);
+      expect(
+        record(suiteLog: suiteLog, signIn: 3)['suite_authorize_ms'],
+        isNull,
+      );
     });
 
     test('says when the suite log shows no authorization request', () {
@@ -196,6 +223,112 @@ void main() {
         ((r['browser']! as List).single as List).first,
         hasLength(maxSignInTimingKindLength),
       );
+    });
+  });
+
+  group('SignInTimings', () {
+    final t0 = DateTime.utc(2026, 12, 27, 10);
+    DateTime at(int ms) => t0.add(Duration(milliseconds: ms));
+    List<Map<String, Object?>> records(
+      SignInTimings timings, {
+      List<Map<String, dynamic>> suiteLog = const [],
+      bool rerun = false,
+    }) => timings.records(
+      platform: 'ios',
+      module: 'oidcc-client-test-signing-key-rotation',
+      attempt: 1,
+      suiteLog: suiteLog,
+      rerun: rerun,
+    );
+
+    test('keeps each sign-in of a module apart', () {
+      // The signing-key-rotation module signs in twice on one instance.
+      final timings = SignInTimings()
+        ..start(t0)
+        ..add(OidcBrowserOpeningEvent(at: at(10), flowId: 'f1'))
+        ..add(OidcBrowserRedirectReceivedEvent(at: at(3000), flowId: 'f1'))
+        ..end(clientMs: 3200, loggedIn: true)
+        ..start(at(5000))
+        ..add(OidcBrowserOpeningEvent(at: at(5020), flowId: 'f2'))
+        ..add(OidcBrowserRedirectReceivedEvent(at: at(6000), flowId: 'f2'))
+        ..end(clientMs: 1100, loggedIn: false);
+      final rs = records(
+        timings,
+        suiteLog: [
+          {
+            'msg': 'Incoming HTTP request to /test/abc/authorize',
+            'time': t0.millisecondsSinceEpoch + 1500,
+          },
+          {
+            'msg': 'Incoming HTTP request to /test/abc/authorize',
+            'time': t0.millisecondsSinceEpoch + 5600,
+          },
+        ],
+      );
+      expect(rs, hasLength(2));
+      expect(
+        [
+          for (final r in rs)
+            [
+              r['sign_in'],
+              r['outcome'],
+              r['client_ms'],
+              r['browser'],
+              r['suite_authorize_ms'],
+            ],
+        ],
+        [
+          [
+            1,
+            'logged_in',
+            3200,
+            [
+              ['opening', 10],
+              ['redirectReceived', 3000],
+            ],
+            1500,
+          ],
+          [
+            2,
+            'no_user',
+            1100,
+            [
+              ['opening', 20],
+              ['redirectReceived', 1000],
+            ],
+            600,
+          ],
+        ],
+      );
+    });
+
+    test("keeps a sign-in's late event and drops a later logout's", () {
+      final timings = SignInTimings()
+        ..start(t0)
+        ..add(OidcBrowserOpeningEvent(at: at(10), flowId: 'f1'))
+        ..end(clientMs: 2000, loggedIn: true)
+        // The final event of the sign-in's flow, after its Future completed.
+        ..add(OidcBrowserRedirectReceivedEvent(at: at(1990), flowId: 'f1'))
+        // The logout's own browser flow.
+        ..add(OidcBrowserOpeningEvent(at: at(2500), flowId: 'logout'))
+        ..add(OidcBrowserNativeWarningEvent(at: at(2600), code: 'sheetSeen'));
+      expect(records(timings).single['browser'], [
+        ['opening', 10],
+        ['redirectReceived', 1990],
+      ]);
+    });
+
+    test('marks a discarded attempt as a rerun', () {
+      final timings = SignInTimings()
+        ..start(t0)
+        ..end(clientMs: 90000, loggedIn: false);
+      expect(records(timings, rerun: true).single['outcome'], 'rerun');
+      expect(records(timings).single['outcome'], 'no_user');
+    });
+
+    test('prints nothing for a sign-in that never ended', () {
+      expect(records(SignInTimings()..start(t0)), isEmpty);
+      expect(records(SignInTimings()), isEmpty);
     });
   });
 }
