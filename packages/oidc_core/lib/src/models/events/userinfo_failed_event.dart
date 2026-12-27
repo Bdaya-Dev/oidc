@@ -49,8 +49,9 @@ import 'package:oidc_core/oidc_core.dart';
 /// [OidcStoredSessionKeptEvent].
 ///
 /// The manager deliberately does **not** call `forgetUser` in reaction to this
-/// event: the cached session is retained and the decision — sign the user out, launch an
-/// RFC 9470 step-up, or ignore a transient blip — is left to the application.
+/// event: the cached session is retained and the decision — sign the user out,
+/// launch an RFC 9470 step-up, or ignore a transient blip — is left to the
+/// application.
 ///
 /// ### Recommended application recipe
 ///

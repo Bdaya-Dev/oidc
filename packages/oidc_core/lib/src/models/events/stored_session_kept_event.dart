@@ -15,7 +15,8 @@ enum OidcStoredSessionKeptReason {
   /// `invalid_grant`.
   refreshRefused,
 
-  /// `shouldRemoveInvalidToken` returned `false`.
+  /// `shouldRemoveInvalidToken` returned `false`, or the session was refused
+  /// for good and `supportOfflineAuth` is on.
   rejectedByPolicy,
 
   /// The check of the stored session ended with an error of its own: the store

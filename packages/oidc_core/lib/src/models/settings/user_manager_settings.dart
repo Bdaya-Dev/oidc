@@ -658,8 +658,7 @@ class OidcUserManagerSettings {
   /// Optional developer control over whether a loaded-but-invalid token is
   /// removed from the store. See [OidcShouldRemoveInvalidTokenCallback].
   ///
-  /// Defaults to `null`: removed unless [supportOfflineAuth] is enabled or the
-  /// provider's key set could not be loaded.
+  /// Defaults to `null`, which applies the default policy described there.
   final OidcShouldRemoveInvalidTokenCallback? shouldRemoveInvalidToken;
 
   /// Settings related to the session management spec.

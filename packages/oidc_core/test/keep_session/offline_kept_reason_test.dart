@@ -1,0 +1,36 @@
+// With supportOfflineAuth on, a session that start-up keeps without signing
+// anybody in is reported like with it off.
+
+import 'package:oidc_core/oidc_core.dart';
+import 'package:test/test.dart';
+
+import 'harness.dart';
+
+const Map<String, OidcStoredSessionKeptReason> _reasons = {
+  'keys: connection error': OidcStoredSessionKeptReason.keysUnavailable,
+  'refresh: invalid_grant': OidcStoredSessionKeptReason.rejectedByPolicy,
+  'refresh: invalid_client': OidcStoredSessionKeptReason.refreshRefused,
+  'wrong claim': OidcStoredSessionKeptReason.rejectedByPolicy,
+};
+
+void main() {
+  for (final MapEntry(key: row, value: reason) in _reasons.entries) {
+    for (final mode in OidcInitMode.values) {
+      test('$row (${mode.name})', () async {
+        final scenario = startUpRows(offlineAuth: true)[row]!;
+        await withStarted(scenario(), mode, (h) async {
+          expect(h.signedIn, isFalse);
+          expect(await h.sessionKept, isTrue);
+          expect(h.manager.keptSession?.reason, reason);
+          expect(
+            h.events.whereType<OidcStoredSessionKeptEvent>().map(
+              (e) => e.reason,
+            ),
+            [reason],
+          );
+          expect(h.events.whereType<OidcPreLogoutEvent>(), isEmpty);
+        });
+      });
+    }
+  }
+}

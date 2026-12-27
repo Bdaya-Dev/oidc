@@ -359,6 +359,9 @@ void main() {
         final user = await signIn(manager);
         expect(user?.claims['marker'], 'new');
         expect(manager.currentUser, same(user));
+        // Nothing of the restored user is taken over.
+        expect(user?.attributes, isEmpty);
+        expect(user?.userInfo, isNot(contains('name')));
         expect(await _storedToken(manager), contains('at-new'));
         await _close(manager, provider);
       });

@@ -32,6 +32,10 @@ if (manager.currentUser == null && (manager.keptSession?.retryMayHelp ?? false))
 }
 ```
 
+With `supportOfflineAuth` on, start-up keeps and signs in as before. When it keeps a session without signing anybody in,
+it now raises the same event. The reason is `rejectedByPolicy` when the session was refused for good, for example with
+`invalid_grant`.
+
 `logout()` now works on a kept session: it deletes it, revokes its tokens and ends the session at the provider. It also
 clears the store after an `init()` that failed, for example without a discovery document.
 
@@ -105,6 +109,11 @@ A string or other value that isn't an error object, thrown from a refresh hook, 
 
 A refresh of a user restored from the store now needs the provider's keys, also when the answer has no new ID token.
 
+## A sign-in during the start-up check starts afresh
+
+With the cache-first start, a sign-in made while the stored session is still being checked no longer builds on the
+restored user. Their refresh token, attributes and UserInfo aren't taken over, and somebody else can sign in.
+
 ## Signing out wins over work that is still running
 
 A sign-in that is still running when you call `logout()` or `forgetUser()` now returns `null` and stores nothing. A
@@ -116,4 +125,3 @@ refresh or a start-up check that finishes after a sign-in or a sign-out no longe
 - `OidcStoredSessionKeptEvent`, with `OidcStoredSessionKeptReason` and `retryMayHelp`.
 - `OidcKeySetUnavailableException`.
 - `OidcPreLogoutEvent.unverifiedSubject` and `unverifiedIssuer`; `currentUser` is nullable.
-- `OidcJwksStoreLoader` takes `onStoredCopyUsed`.
