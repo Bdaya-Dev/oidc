@@ -371,7 +371,7 @@ MIIIHzCCB8WgAwIBAgIJf35N0O0if7S5MAoGCCqGSM49BAMCMIGwMT8wPQYDVQQDDDZFQURUcnVzdCBF
   group('PolicyInformation', () {
     var subject = ASN1Sequence.fromBytes(Uint8List.fromList([
       0x30,
-      0x3b,
+      0x41,
       0x6,
       0xb,
       0x2a,
@@ -386,9 +386,9 @@ MIIIHzCCB8WgAwIBAgIJf35N0O0if7S5MAoGCCqGSM49BAMCMIGwMT8wPQYDVQQDDDZFQURUcnVzdCBF
       0x3,
       0x1e,
       0x30,
-      0x2c,
+      0x32,
       0x30,
-      0x2a,
+      0x30,
       0x6,
       0x8,
       0x2b,
