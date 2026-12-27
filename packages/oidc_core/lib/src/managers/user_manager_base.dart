@@ -6228,10 +6228,26 @@ abstract class OidcUserManagerBase {
           );
           return true;
         case OidcEndSessionState():
-          final resp = OidcEndSessionResponse.fromJson(
-            stateResponseUrl.queryParameters,
+          // The redirect page stores a response only under a state this app
+          // stored, so the key already says which sign-out came back. The URL
+          // is not read: nothing in it may stop the sign-out from completing.
+          await handleEndSessionResponse(
+            result: OidcEndSessionResponse.fromJson({
+              OidcConstants_AuthParameters.state: entry.key,
+            }),
           );
-          await handleEndSessionResponse(result: resp);
+          // Waited for, so that it can't overwrite what a sign-in started
+          // right after init() stores. Bounded like the error path above.
+          await _removeStoredState(
+            entry.key,
+            reason: 'completed sign-out',
+          ).timeout(
+            _storedStateCleanupBound,
+            onTimeout: () => logger.warning(
+              'Cleaning up after a completed sign-out is taking too long; '
+              'continuing in the background.',
+            ),
+          );
           return true;
         default:
           return false;
