@@ -109,4 +109,23 @@ Anzahl der Ports: 5000
       );
     }
   });
+
+  // A listening socket opened to probe a port can be copied into a process
+  // that another isolate forks, and keep holding the port after it is closed.
+  // Whether that happens is down to timing, so this checks the cause.
+  // A listening socket opened to probe a port can be copied into a process
+  // that another isolate forks, and keep holding the port after it is closed.
+  // Whether that happens is down to timing, so this checks the cause.
+  test('the port helpers never listen on a port to probe it', () async {
+    await IOOverrides.runZoned(
+      () async {
+        await freeLoopbackPort();
+        await deadLoopbackPort();
+      },
+      // An Error, so the helpers do not take it for a port that is in use.
+      serverSocketBind:
+          (address, port, {backlog = 0, v6Only = false, shared = false}) =>
+              throw StateError('a probe listened on port $port'),
+    );
+  }, testOn: '!windows');
 }

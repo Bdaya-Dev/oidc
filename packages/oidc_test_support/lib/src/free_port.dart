@@ -127,16 +127,28 @@ EphemeralPortRange _checked(int first, int last, {required String source}) {
 /// A loopback port that is free right now and that the OS never hands out on
 /// its own. Use it for a test that has to bind a port by number.
 ///
-/// Binding port 0 and closing the socket to learn a free port leaves a gap
-/// before the test binds that port again, and the port came from the
-/// ephemeral range. Other suites share the `dart test` process, and any
-/// `bind(0)` or outgoing connection there can get the same port in the gap;
-/// the test's bind then fails. A port outside the ephemeral range is only
-/// taken by someone who asks for that number.
+/// Two things can take a port between this call and the test's own bind:
+///
+/// * Another socket. A port from `bind(0)` comes from the ephemeral range, so
+///   any other `bind(0)` or outgoing connection in the `dart test` process can
+///   get it. This helper only returns ports outside that range, which are
+///   taken only by someone who asks for the number.
+/// * The probe itself. Where processes are started with `fork`, the child has
+///   a copy of every open socket until it execs, and suites share one process
+///   (`FileOidcStore` starts `chmod` on every write). A listening socket that
+///   was opened here to test the port, and then closed, can still be holding
+///   it. So, except on Windows, the port is checked by connecting to it and
+///   **must not** be checked by listening on it. For the same reason a test
+///   that itself closes a server and binds the port again can fail while
+///   another suite in the process is starting processes.
+///
+/// The connect only finds listeners. A socket that is bound to the port but
+/// not listening refuses the connection too (and Linux does not list it in
+/// `/proc/net/tcp`), so such a port can be returned and the bind then fails.
 Future<int> freeLoopbackPort() async {
   final range = await ephemeralPortRange();
   for (final port in _candidates(range)) {
-    if (await _bindable(port)) return port;
+    if (await _unused(port)) return port;
   }
   throw StateError('No free loopback port outside the ephemeral range $range.');
 }
@@ -151,8 +163,7 @@ Future<int> freeLoopbackPort() async {
 Future<int> deadLoopbackPort() async {
   final range = await ephemeralPortRange();
   for (final port in _candidates(range)) {
-    if (!await _bindable(port)) continue;
-    if (await _refused(port)) return port;
+    if (await _unused(port) && await _refused(port)) return port;
   }
   throw StateError('No dead loopback port outside the ephemeral range $range.');
 }
@@ -177,6 +188,14 @@ Iterable<int> _candidates(EphemeralPortRange range) sync* {
     yield ports[(start + i) % ports.length];
   }
 }
+
+/// Whether nothing holds [port] on the IPv4 loopback address.
+///
+/// Windows does not fork, and it reserves port ranges that refuse connections
+/// but cannot be bound, so it is checked with a bind there. Elsewhere the
+/// check must not open a listening socket: see [freeLoopbackPort].
+Future<bool> _unused(int port) =>
+    Platform.isWindows ? _bindable(port) : _refused(port);
 
 Future<bool> _bindable(int port) async {
   final ServerSocket socket;
