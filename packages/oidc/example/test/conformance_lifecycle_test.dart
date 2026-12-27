@@ -176,9 +176,24 @@ void main() {
         LogoutStateOutcome.returnsAtOnce,
       );
     }
+  });
+
+  test('the base RP-initiated logout module must log out on every '
+      'platform', () {
+    for (final p in ['Web', 'linux', 'windows', 'android', 'ios', 'macos']) {
+      expect(
+        expectedLogoutStateOutcome(
+          'oidcc-client-test-rp-init-logout',
+          platform: p,
+        ),
+        LogoutStateOutcome.succeeds,
+        reason: p,
+      );
+    }
+    // Modules that are not about the end-session response stay unconstrained.
     expect(
       expectedLogoutStateOutcome(
-        'oidcc-client-test-rp-init-logout',
+        'oidcc-client-test-session-management',
         platform: 'linux',
       ),
       LogoutStateOutcome.unconstrained,

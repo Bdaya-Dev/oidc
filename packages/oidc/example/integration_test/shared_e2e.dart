@@ -1279,10 +1279,11 @@ Future<void> runOidcConformanceTest(
         // on the plan request, which is exactly why this looked wired.
         if (isLogoutConformancePlan(planName)) {
           logger.info('Logout profile: initiating RP-initiated logout...');
-          // The `-other-state` and `-no-state` modules send an end-session
-          // response whose state is foreign or missing. What a correct client
-          // does with it depends on whether it can tell whose response it is;
-          // see [expectedLogoutStateOutcome].
+          // The base module sends a valid end-session response, so logout
+          // must succeed. The `-other-state` and `-no-state` modules send one
+          // whose state is foreign or missing. What a correct client does with
+          // it depends on whether it can tell whose response it is; see
+          // [expectedLogoutStateOutcome].
           final expected = expectedLogoutStateOutcome(
             moduleName,
             platform: getPlatformName(),
@@ -1335,6 +1336,10 @@ Future<void> runOidcConformanceTest(
               case LogoutStateOutcome.returnsAtOnce:
                 moduleFailures.add(
                   '$moduleName: expected logout to return at once, got $e',
+                );
+              case LogoutStateOutcome.succeeds:
+                moduleFailures.add(
+                  '$moduleName: expected logout to succeed, got $e',
                 );
               case LogoutStateOutcome.unconstrained:
                 break;

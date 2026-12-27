@@ -1280,11 +1280,15 @@ Stream<List<Map<String, dynamic>>> monitorTestLogs({
   return controller.stream;
 }
 
-/// What a correct client does with an end-session response whose `state` is
-/// foreign (`...-other-state`) or missing (`...-no-state`).
+/// What a correct client does with the end-session response of a logout
+/// module: a valid one (the base `oidcc-client-test-rp-init-logout`), or one
+/// whose `state` is foreign (`...-other-state`) or missing (`...-no-state`).
 enum LogoutStateOutcome {
-  /// Any outcome: not one of those two modules.
+  /// Any outcome: not one of those three modules.
   unconstrained,
+
+  /// The response is valid, so logout must return without an error.
+  succeeds,
 
   /// The waiting flow cannot attribute the response (a web popup), so it
   /// ignores it and ends at `flowTimeoutSeconds` with an
