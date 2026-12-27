@@ -137,12 +137,12 @@ void main() {
       test('$name: a $status without an error body ends with noPerm', () async {
         final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         addTearDown(() => server.close(force: true));
-        server.listen((request) {
+        server.listen((request) async {
           request.response
             ..statusCode = status
             ..headers.contentType = ContentType.json
-            ..write('{}')
-            ..close();
+            ..write('{}');
+          await request.response.close();
         });
         issuer = 'http://127.0.0.1:${server.port}';
         await saveConfig();
