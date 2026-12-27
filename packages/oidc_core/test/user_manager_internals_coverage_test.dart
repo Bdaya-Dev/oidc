@@ -425,7 +425,11 @@ void main() {
         manager.refreshToken(),
         throwsA(
           predicate(
-            (e) => e is OidcException && e.toString().contains('account swap'),
+            (e) =>
+                e is OidcException &&
+                e.toString().contains('account swap') &&
+                !e.toString().contains('attacker') &&
+                !e.toString().contains('user-1'),
           ),
         ),
       );
@@ -1775,7 +1779,10 @@ void main() {
         throwsA(
           predicate(
             (e) =>
-                e is OidcException && e.toString().contains('does not match'),
+                e is OidcException &&
+                e.toString().contains('does not match') &&
+                !e.toString().contains('evil.example.com') &&
+                !e.toString().contains(_issuer),
           ),
         ),
       );
