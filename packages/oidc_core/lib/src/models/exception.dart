@@ -477,8 +477,9 @@ class OidcJarmResponseMissingException extends OidcException {
 /// that is not a key set) and no stored copy could be used. It says nothing
 /// about the token, so a session restored during `init()` is kept in the store.
 ///
-/// [internalException] is the error the fetch failed with. [kind] is
-/// [OidcTokenRefreshFailureKind.transient].
+/// The message shows the URL without its query, fragment or user info; [uri]
+/// keeps the full URL. [internalException] is the error the fetch failed with.
+/// [kind] is [OidcTokenRefreshFailureKind.transient].
 class OidcKeySetUnavailableException extends OidcException {
   /// Wraps [cause], the error that stopped the key set at [uri] from loading.
   OidcKeySetUnavailableException({
@@ -486,7 +487,8 @@ class OidcKeySetUnavailableException extends OidcException {
     required Object cause,
     StackTrace? causeStackTrace,
   }) : super(
-         "Couldn't load the key set from $uri",
+         "Couldn't load the key set from "
+         '${OidcInternalUtilities.redactUriForLog(uri)}',
          internalException: cause,
          internalStackTrace: causeStackTrace,
          // Says nothing about a token; a refresh then rethrows this unchanged.

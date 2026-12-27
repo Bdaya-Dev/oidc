@@ -65,7 +65,7 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
   /// The persisted copy under [OidcStoreNamespace.discoveryDocument] is
   /// consulted ONLY when the live `jwks_uri` fetch fails; if its stored
   /// fetched-at timestamp is older than this, the cached key set is NOT served
-  /// and the fetch error is rethrown (fail-closed). This bounds how long a
+  /// and the read throws (fail-closed). This bounds how long a
   /// rotated/compromised signing key can be trusted offline (OpenID Connect
   /// Core 1.0 §10.1.1 Rotation of Asymmetric Signing Keys).
   ///
@@ -116,8 +116,8 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
       final cached = await _usableStoredCopy(key, sidecarKey);
       if (cached == null) {
         _logger.warning(
-          'Fetching the JWKS from $uri failed and no stored copy can be used.',
-          e,
+          'Fetching the JWKS from ${OidcInternalUtilities.redactUriForLog(uri)} failed and no stored copy can be used.',
+          OidcInternalUtilities.errorForLog(e),
           st,
         );
         Error.throwWithStackTrace(
@@ -149,7 +149,8 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
         keys: {key, sidecarKey},
       );
     } on Object catch (e, st) {
-      _logger.warning('Reading the stored JWKS for $key failed.', e, st);
+      // A store error can quote the key, a URL, so only its type is logged.
+      _logger.warning('Reading the stored JWKS failed.', e.runtimeType, st);
       return null;
     }
     final fetchedAtStr = values[sidecarKey];
