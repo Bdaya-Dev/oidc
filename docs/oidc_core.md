@@ -76,7 +76,7 @@ try {
 If you relied on `reAuthorizeUser()` returning `null` and forgetting the user, catch both kinds together:
 
 ```dart
-User? user;
+OidcUser? user;
 try {
   user = await signInSilent();
 } on OidcException catch (e) {
