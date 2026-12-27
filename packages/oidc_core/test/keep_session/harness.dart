@@ -395,6 +395,18 @@ class Harness {
         ),
       },
     );
+    _build(mode, target);
+  }
+
+  /// Starts a new manager over the store as the last one left it.
+  Future<void> restart(OidcInitMode mode) async {
+    await manager.dispose();
+    _build(mode, store);
+    await manager.init();
+    await settle();
+  }
+
+  void _build(OidcInitMode mode, OidcStore target) {
     manager = TestManager.lazy(
       discoveryDocumentUri: wellKnown,
       clientCredentials: const OidcClientAuthentication.none(
@@ -430,6 +442,16 @@ class Harness {
     if (raw == null) return null;
     final token = jsonDecode(raw) as Map<String, dynamic>;
     return token['refresh_token'] as String? ?? '';
+  }
+
+  /// The stored id_token.
+  Future<String?> storedIdToken() async {
+    final raw = await store.get(
+      OidcStoreNamespace.secureTokens,
+      key: OidcConstants_Store.currentToken,
+    );
+    if (raw == null) return null;
+    return (jsonDecode(raw) as Map<String, dynamic>)['id_token'] as String?;
   }
 
   Future<bool> get sessionKept async => await storedRefreshToken() != null;
