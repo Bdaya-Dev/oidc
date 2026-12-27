@@ -3,6 +3,7 @@
 
 import 'dart:async';
 
+import 'package:jose_plus/jose.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
 
@@ -20,6 +21,23 @@ class _GatedStore extends OidcMemoryStore {
   }) async {
     if (namespace == OidcStoreNamespace.secureTokens) {
       await gate?.future;
+    }
+    await super.setMany(namespace, values: values, managerId: managerId);
+  }
+}
+
+/// Refuses to write the session while [broken] is set.
+class _BrokenStore extends OidcMemoryStore {
+  bool broken = false;
+
+  @override
+  Future<void> setMany(
+    OidcStoreNamespace namespace, {
+    required Map<String, String> values,
+    String? managerId,
+  }) async {
+    if (broken && namespace == OidcStoreNamespace.secureTokens) {
+      throw StateError('write');
     }
     await super.setMany(namespace, values: values, managerId: managerId);
   }
@@ -165,6 +183,122 @@ void main() {
         ),
         isNull,
       );
+      await h.manager.dispose();
+    });
+  });
+
+  test("a write that fails leaves the refresh's own error", () async {
+    await inFakeTime(() async {
+      final store = _BrokenStore();
+      final h = Harness(Scenario(storedKeys: true));
+      await h.prepare(OidcInitMode.blockingValidate, secureStore: store);
+      await h.manager.init();
+      _loseKeys(h);
+      store.broken = true;
+
+      await expectLater(
+        h.manager.refreshToken(),
+        throwsA(isA<JoseException>()),
+      );
+      await h.settle();
+
+      expect(h.events.whereType<OidcTokenRefreshFailedEvent>(), hasLength(1));
+      await h.manager.dispose();
+    });
+  });
+
+  for (final mode in OidcInitMode.values) {
+    test(
+      '${mode.name}: a write that fails at start-up keeps the session',
+      () async {
+        await inFakeTime(() async {
+          final store = _BrokenStore();
+          final h = Harness(_atStart(offlineAuth: false));
+          await h.prepare(mode, secureStore: store);
+          store.broken = true;
+          await h.manager.init();
+          await h.settle();
+
+          expect(
+            h.manager.keptSession?.reason,
+            OidcStoredSessionKeptReason.keysNotCurrent,
+          );
+          expect(h.events.whereType<OidcPreLogoutEvent>(), isEmpty);
+          expect(
+            await store.get(
+              OidcStoreNamespace.secureTokens,
+              key: OidcConstants_Store.currentToken,
+              managerId: h.manager.id,
+            ),
+            isNotNull,
+          );
+          await h.manager.dispose();
+        });
+      },
+    );
+  }
+
+  test(
+    'a sign-in made after a sign-out, while the write is held, stays stored',
+    () async {
+      await inFakeTime(() async {
+        final store = _GatedStore();
+        final h = Harness(Scenario(storedKeys: true));
+        await h.prepare(OidcInitMode.blockingValidate, secureStore: store);
+        await h.manager.init();
+        _loseKeys(h);
+        store.gate = Completer();
+        final refreshed = h.manager.refreshToken().then(
+          (_) {},
+          onError: (Object _) {},
+        );
+        await Future<void>.delayed(const Duration(seconds: 1));
+        await h.manager.forgetUser();
+        _recoverKeys(h);
+        final signingIn = h.signInAsOther();
+        await Future<void>.delayed(const Duration(seconds: 1));
+        store.gate!.complete();
+        await refreshed;
+        await signingIn;
+        await h.settle();
+
+        expect(h.manager.currentUser?.uid, 'user-2');
+        final stored = await store.get(
+          OidcStoreNamespace.secureTokens,
+          key: OidcConstants_Store.currentToken,
+          managerId: h.manager.id,
+        );
+        expect(stored, contains('rt-pw'));
+        await h.manager.dispose();
+      });
+    },
+  );
+
+  test('revokeRefreshToken() revokes the saved token', () async {
+    await inFakeTime(() async {
+      final h = Harness(Scenario(storedKeys: true));
+      await h.start(OidcInitMode.blockingValidate);
+      _loseKeys(h);
+      await expectLater(h.manager.refreshToken(), throwsA(anything));
+
+      await h.manager.revokeRefreshToken(forgetUser: false);
+
+      expect(h.revoked, ['rt-2']);
+      await h.manager.dispose();
+    });
+  });
+
+  test("another refresh token's answer is not saved", () async {
+    await inFakeTime(() async {
+      final h = Harness(Scenario(storedKeys: true));
+      await h.start(OidcInitMode.blockingValidate);
+      _loseKeys(h);
+      await expectLater(
+        h.manager.refreshToken(overrideRefreshToken: 'mine'),
+        throwsA(anything),
+      );
+
+      expect(await h.storedRefreshToken(), 'rt');
       await h.manager.dispose();
     });
   });
