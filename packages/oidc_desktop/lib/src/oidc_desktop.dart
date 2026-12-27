@@ -111,14 +111,20 @@ mixin OidcDesktop on OidcPlatform {
         logRequestDesc: logRequestDesc,
         platformOpts: platformOpts,
       );
-    } on Object {
-      // Free the port, then let the original error (and its stack) escape.
+    } on Object catch (e, st) {
+      // Free the port first.
       await _abandonFlow(listener, responseUriFuture, logRequestDesc);
-      rethrow;
+      // `url_launcher` errors can quote the URL they were given.
+      throw OidcBrowserLaunchException(
+        message: 'The browser could not be opened for the $logRequestDesc '
+            'request.',
+        internalException: e,
+        internalStackTrace: st,
+      );
     }
     if (!didLaunch) {
       logger.warning(
-        'Failed to launch the $logRequestDesc request url: $uri',
+        'Failed to launch the $logRequestDesc request url: ${_forLog(uri)}',
       );
       // Some launchers report false after the browser did open, so a redirect
       // or a cancel that already ended the flow keeps its result.
@@ -138,7 +144,8 @@ mixin OidcDesktop on OidcPlatform {
       logger.warning(
         'The $logRequestDesc flow timed out after $ts seconds without '
         'receiving a redirect on the loopback listener.',
-        e,
+        // ignore: invalid_use_of_internal_member
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       throw OidcFlowTimeoutException(
@@ -185,7 +192,8 @@ mixin OidcDesktop on OidcPlatform {
       logger.info(
         'The $logRequestDesc flow had already ended with an error when its '
         'browser launch failed.',
-        e,
+        // ignore: invalid_use_of_internal_member
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
     }
@@ -201,6 +209,10 @@ mixin OidcDesktop on OidcPlatform {
     OidcLoopbackListener.cancelAll();
   }
 
+  String _forLog(Uri url) =>
+      // ignore: invalid_use_of_internal_member
+      OidcInternalUtilities.redactUriForLog(url);
+
   /// launches the auth url.
   Future<bool> launchAuthUrl(
     Uri uri, {
@@ -212,7 +224,7 @@ mixin OidcDesktop on OidcPlatform {
     }
     if (!await canLaunchUrl(uri)) {
       logger.warning(
-        'Might not be able to launch the $logRequestDesc request url: $uri',
+        'Might not be able to launch the $logRequestDesc request url: ${_forLog(uri)}',
       );
     }
     // launch the uri
@@ -221,10 +233,10 @@ mixin OidcDesktop on OidcPlatform {
     );
     if (!launchRes) {
       logger.severe(
-        'Failed to launch the $logRequestDesc request url: $uri',
+        'Failed to launch the $logRequestDesc request url: ${_forLog(uri)}',
       );
     } else {
-      logger.info('Launched the $logRequestDesc request url: $uri');
+      logger.info('Launched the $logRequestDesc request url: ${_forLog(uri)}');
     }
     return launchRes;
   }

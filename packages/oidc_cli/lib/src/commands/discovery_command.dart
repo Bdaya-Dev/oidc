@@ -62,7 +62,9 @@ class DiscoveryCommand extends OidcBaseCommand {
       logger.info(const JsonEncoder.withIndent('  ').convert(metadata.src));
       return ExitCode.success.code;
     } on Exception catch (e) {
-      logger.err('Error fetching discovery document: $e');
+      logger.err(
+        'Error fetching discovery document: ${OidcInternalUtilities.errorForLog(e)}',
+      );
       return ExitCode.software.code;
     }
   }
