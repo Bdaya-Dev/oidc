@@ -90,16 +90,16 @@ class OidcCliCommandRunner extends CompletionCommandRunner<int> {
         _logger.err('$stackTrace');
       }
       _logger
-        ..info('')
-        ..info(usage);
+        ..status('')
+        ..status(usage);
       return ExitCode.usage.code;
     } on UsageException catch (e) {
       // On usage errors, show the commands usage message and
       // exit with an error code
       _logger
         ..err(e.message)
-        ..info('')
-        ..info(e.usage);
+        ..status('')
+        ..status(e.usage);
       return ExitCode.usage.code;
     } on Exception catch (e, stackTrace) {
       // Whatever a command did not handle itself: a request that failed, a

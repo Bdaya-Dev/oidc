@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:mason_logger/mason_logger.dart' show ExitCode;
 import 'package:oidc_cli/src/commands/oidc_base_command.dart';
 import 'package:oidc_cli/src/error_report.dart';
+import 'package:oidc_cli/src/logger_status.dart';
 import 'package:oidc_core/oidc_core.dart';
 
 /// Fetches and prints the OIDC discovery document (provider metadata).
@@ -51,7 +52,7 @@ class DiscoveryCommand extends OidcBaseCommand {
       if (issuer == null || issuer.trim().isEmpty) {
         logger
           ..err('Error: --issuer (or --well-known) is required.')
-          ..info(argParser.usage);
+          ..status(argParser.usage);
         return ExitCode.usage.code;
       }
 
