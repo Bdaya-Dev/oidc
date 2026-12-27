@@ -21,7 +21,7 @@ Each place that routes a redirect to the app matches on the scheme alone:
 - macOS: the same session API, and `CFBundleURLSchemes` in `macos/Runner/Info.plist` lists the scheme.
 - Android: `oidc_android`'s redirect activity filters on `android:scheme` only, supplied by the `oidcRedirectScheme` manifest placeholder. When the flow's redirect URI has a host, the plugin also checks that the incoming redirect has the same host.
 
-`test/redirect_scheme_registration_test.dart` fails if any of these starts matching on a host or path.
+`test/redirect_scheme_registration_test.dart` reads the declared registrations (the macOS `Info.plist`, the Android Gradle placeholder and `oidc_android`'s manifest) and fails if one of them starts naming a host or path, or if the iOS app starts registering a URL scheme. It does not check what each platform does at run time; the conformance runs do.
 
 ## What stays skipped
 

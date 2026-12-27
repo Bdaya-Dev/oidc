@@ -161,7 +161,10 @@ void main() {
           needsSessionState: true,
         );
         expect(logout, Uri.parse(withAuthority), reason: p);
-        // The app registers, and the native session matches, the scheme only.
+        // Same scheme and path, so the redirect still reaches the app: each
+        // platform's capture matches the scheme, and Android also checks the
+        // host the flow's redirect URI names. The declared registrations are
+        // checked in redirect_scheme_registration_test.dart.
         expect(logout.scheme, plain.scheme, reason: p);
         expect(logout.path, plain.path, reason: p);
         expect(plain.host, isEmpty, reason: p);
