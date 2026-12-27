@@ -23,6 +23,8 @@ FAILED = State(started=True, completed=True, conclusion="failure",
                failed_step=True)
 # Refused by the job-started hook (or the workflow's guard): over, nothing ran.
 REFUSED = State(completed=True, conclusion="failure")
+# GitHub's answer for a job no hosted Mac ever took: over, nothing ran.
+GAVE_UP = State(completed=True, conclusion="cancelled")
 
 
 def at(minute, state):
@@ -32,15 +34,19 @@ def at(minute, state):
 class Fake:
     """Each copy follows a timeline of (seconds after its dispatch, State)."""
 
-    def __init__(self, hosted, mac=()):
+    def __init__(self, hosted, mac=(), again=None):
+        """[again] is the second hosted run's timeline, by default the first's."""
         self.lines = {"hosted": [at(0, QUEUED), *hosted],
+                      "hosted2": [at(0, QUEUED),
+                                  *(hosted if again is None else again)],
                       "mac": [at(0, QUEUED), *mac]}
         self.now = 0
         self.dispatched, self.cancelled, self.log_lines = {}, [], []
 
     def dispatch(self, runner):
-        self.dispatched[runner] = self.now
-        return runner
+        run = runner + "2" if runner in self.dispatched else runner
+        self.dispatched[run] = self.now
+        return run
 
     def state(self, run):
         if run in self.cancelled:
@@ -60,11 +66,11 @@ class Fake:
     def sleep(self, seconds):
         self.now += seconds
 
-    def race(self, mac_allowed=True, mac_only=False):
+    def race(self, mac_allowed=True, mac_only=False, wait_min=20):
         self.states = {}
         return apple_queue.race(
             self, clock=lambda: self.now, sleep=self.sleep,
-            log=self.log_lines.append, wait_s=20 * 60, timeout_s=350 * 60,
+            log=self.log_lines.append, wait_s=wait_min * 60, timeout_s=350 * 60,
             mac_allowed=mac_allowed, mac_only=mac_only)
 
 
@@ -109,6 +115,107 @@ class RaceTest(unittest.TestCase):
         fake = Fake(hosted=[], mac=[at(1, RUNNING), at(20, PASSED)])
         self.assertTrue(fake.race(mac_only=True).ok)
         self.assertEqual(list(fake.dispatched), ["mac"])
+
+
+class GiveUpTest(unittest.TestCase):
+    """GitHub ends a hosted job that no Mac took, long before the waiter's limit."""
+
+    def test_before_the_mac_was_asked_asks_it_and_repeats_hosted(self):
+        fake = Fake(hosted=[at(10, GAVE_UP)], again=[],
+                    mac=[at(15, RUNNING), at(30, PASSED)])
+        result = fake.race()
+        self.assertEqual((result.ok, result.winner), (True, "mac"))
+        self.assertEqual(fake.dispatched,
+                         {"hosted": 0, "mac": 10 * 60, "hosted2": 10 * 60})
+        self.assertEqual(fake.cancelled, ["hosted2"])
+
+    def test_after_the_mac_was_asked_keeps_its_copy(self):
+        fake = Fake(hosted=[at(27, GAVE_UP)], again=[],
+                    mac=[at(20, RUNNING), at(30, PASSED)])
+        result = fake.race()
+        self.assertEqual((result.ok, result.winner), (True, "mac"))
+        self.assertEqual(fake.dispatched,
+                         {"hosted": 0, "mac": 20 * 60, "hosted2": 27 * 60})
+        self.assertEqual(fake.cancelled, ["hosted2"])
+
+    def test_the_repeated_hosted_job_can_win(self):
+        fake = Fake(hosted=[at(27, GAVE_UP)],
+                    again=[at(5, RUNNING), at(30, PASSED)])  # Mac offline
+        result = fake.race()
+        self.assertEqual((result.ok, result.run_id), (True, "hosted2"))
+        self.assertEqual(fake.cancelled, ["mac"])
+
+    def test_without_the_mac_hosted_is_repeated_once(self):
+        # A Dependabot or fork group, whatever the variable says.
+        for mac_only in (False, True):
+            fake = Fake(hosted=[at(52, GAVE_UP)],
+                        again=[at(5, RUNNING), at(30, PASSED)])
+            self.assertTrue(fake.race(mac_allowed=False, mac_only=mac_only).ok)
+            self.assertEqual(list(fake.dispatched), ["hosted", "hosted2"])
+
+    def test_the_second_fails_when_there_is_no_mac_copy(self):
+        fake = Fake(hosted=[at(52, GAVE_UP)])
+        self.assertFalse(fake.race(mac_allowed=False).ok)
+        self.assertEqual(list(fake.dispatched), ["hosted", "hosted2"])
+        self.assertEqual(fake.now, 104 * 60)
+        self.assertEqual(fake.cancelled, [])
+
+    def test_the_second_leaves_a_waiting_mac_copy_to_run(self):
+        fake = Fake(hosted=[at(27, GAVE_UP)],
+                    mac=[at(60, RUNNING), at(90, PASSED)])
+        result = fake.race()
+        self.assertEqual((result.ok, result.winner), (True, "mac"))
+        self.assertEqual(list(fake.dispatched), ["hosted", "mac", "hosted2"])
+        self.assertEqual(fake.cancelled, [])
+
+    def test_a_mac_that_then_refuses_fails(self):
+        fake = Fake(hosted=[at(27, GAVE_UP)], mac=[at(60, REFUSED)])
+        self.assertFalse(fake.race().ok)
+        self.assertEqual(fake.now, 80 * 60)
+
+    def test_an_offline_mac_is_cancelled_at_the_waiters_limit(self):
+        fake = Fake(hosted=[at(27, GAVE_UP)])
+        self.assertFalse(fake.race().ok)
+        self.assertEqual(fake.now, 350 * 60)
+        self.assertEqual(fake.cancelled, ["mac"])
+
+    def test_the_mac_refusing_as_hosted_gives_up_still_repeats_hosted(self):
+        fake = Fake(hosted=[at(27, GAVE_UP)], mac=[at(7, REFUSED)],
+                    again=[at(5, RUNNING), at(30, PASSED)])
+        self.assertTrue(fake.race().ok)
+
+    def test_a_wait_longer_than_githubs_asks_the_mac_at_the_give_up(self):
+        fake = Fake(hosted=[at(27, GAVE_UP)], again=[],
+                    mac=[at(1, RUNNING), at(9, PASSED)])
+        self.assertTrue(fake.race(wait_min=45).ok)
+        self.assertEqual(fake.dispatched["mac"], 27 * 60)
+
+    def fail_the_repeat(self, fake):
+        dispatch = fake.dispatch
+
+        def flaky(runner):
+            if runner == "hosted" and fake.dispatched:
+                raise OSError("api down")
+            return dispatch(runner)
+
+        fake.dispatch = flaky
+        return fake
+
+    def test_a_failed_repeat_keeps_a_waiting_mac_copy(self):
+        fake = self.fail_the_repeat(Fake(
+            hosted=[at(27, GAVE_UP)], mac=[at(30, RUNNING), at(50, PASSED)]))
+        self.assertTrue(fake.race().ok)
+
+    def test_a_failed_repeat_without_a_mac_copy_fails(self):
+        fake = self.fail_the_repeat(Fake(hosted=[at(27, GAVE_UP)]))
+        self.assertFalse(fake.race(mac_allowed=False).ok)
+        self.assertEqual(fake.now, 27 * 60)
+
+    def test_a_test_that_ran_and_failed_is_not_repeated(self):
+        fake = Fake(hosted=[at(5, RUNNING), at(9, FAILED)])
+        self.assertFalse(fake.race().ok)
+        self.assertEqual(list(fake.dispatched), ["hosted"])
+        self.assertEqual(fake.now, 9 * 60)
 
 
 class VerdictTest(unittest.TestCase):

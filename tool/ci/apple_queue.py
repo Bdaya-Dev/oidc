@@ -7,6 +7,10 @@ whichever starts first is the verdict and the other is cancelled. A copy has
 started once its checkout step began, which on the Mac is after the runner's
 job-started hook (disk floor, one job at a time).
 
+A hosted copy that ends without starting (GitHub gave up on it) is dispatched
+once more, and an eligible group gets its Mac copy at the same time. The second
+time, the job fails unless a Mac copy is still waiting.
+
 The verdict passes only on a clear success of the copy that ran, on this run's
 own commit. A test that ran and failed is never replaced by the other copy.
 """
@@ -127,6 +131,16 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
         mac_tried = first == "mac"
         mac_at = start if mac_tried else None
         noticed = False
+        gave_up = 0
+
+        def add_mac(why):
+            nonlocal mac_tried, mac_at
+            mac_tried, mac_at = True, clock()
+            log(f"{why}; adding a copy on the Mac")
+            try:
+                dispatch("mac")
+            except OSError as e:
+                log(f"::warning::no Mac copy, staying on hosted: {e}")
 
         def decides(runner, why):
             record["why"] = why
@@ -140,6 +154,7 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
         while True:
             for runner, run_id in runs.items():
                 states[runner] = api.state(run_id)
+            # From the first dispatch, a repeated one included.
             if "hosted" in runs and not record["hosted_started"]:
                 record["hosted_wait_s"] = round(clock() - start)
                 record["hosted_started"] = states["hosted"].started
@@ -158,23 +173,32 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
                     log(f"{winner}: started first, it decides")
                     decides(winner, f"{winner} started first")
                     continue
-                if "hosted" in runs and states.get("hosted", State()).completed:
-                    return fail("the hosted copy ended without running")
-                if "mac" in runs and states.get("mac", State()).completed:
+                refused = "mac" in runs and states["mac"].completed
+                if refused:
                     log("mac: refused the job before it ran (runner hook or "
                         "guard); not using the Mac")
                     del runs["mac"], states["mac"]
-                    if not runs:
-                        return fail("the Mac refused and there is no hosted copy")
-                elif (not mac_tried and mac_allowed
-                        and clock() - start >= wait_s):
-                    mac_tried, mac_at = True, clock()
-                    log(f"hosted has not started after {wait_s // 60} minutes; "
-                        "adding a copy on the Mac")
-                    try:
-                        dispatch("mac")
-                    except OSError as e:
-                        log(f"::warning::no Mac copy, staying on hosted: {e}")
+                # GitHub ends a job no hosted Mac takes well before the
+                # waiter's limit: ask the Mac now and hosted once more.
+                if "hosted" in runs and states["hosted"].completed:
+                    del runs["hosted"], states["hosted"]
+                    gave_up += 1
+                    log(f"hosted: ended without running ({gave_up} of 2)")
+                    if gave_up == 1:
+                        if not mac_tried and mac_allowed:
+                            add_mac("hosted gave up")
+                        try:
+                            dispatch("hosted")
+                        except OSError as e:
+                            if "mac" not in runs:
+                                raise
+                            log(f"::warning::no second hosted copy: {e}")
+                if not runs:
+                    return fail("the hosted copy ended without running" if gave_up
+                                else "the Mac refused and there is no hosted copy")
+                if not mac_tried and mac_allowed and clock() - start >= wait_s:
+                    add_mac("hosted has not started after "
+                            f"{wait_s // 60} minutes")
                 if ("mac" in runs and not noticed
                         and clock() - mac_at >= MAC_NOTICE_S):
                     noticed = True

@@ -77,6 +77,11 @@ and the other is cancelled. A test that ran and failed stays failed. A Mac that
 is offline never starts its copy, and one that refuses it (the disk floor) is
 ignored, so both cases stay on the hosted copy.
 
+When GitHub ends a hosted job that no hosted Mac took, the waiter dispatches it
+once more, and an eligible group gets its Mac copy at that moment if it has none.
+The second time it fails the group, unless a Mac copy is still waiting; an
+offline Mac can then hold the entry until the waiter's 345 minutes are up.
+
 The repository variable `OIDC_APPLE_HOSTED_WAIT_MINUTES` changes the 20 minutes;
 an empty or invalid value means 20. Each waiter logs one JSON line, also in the
 job summary, with how long the hosted copy waited, which copy won and why.
