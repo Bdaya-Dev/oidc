@@ -8,6 +8,7 @@ import 'package:oidc/oidc.dart';
 
 import '../integration_test/conformance/api.dart'
     show LogoutStateOutcome, expectedLogoutStateOutcome;
+import '../integration_test/conformance/browser.dart';
 import '../integration_test/conformance/lifecycle.dart';
 import '../integration_test/conformance/manager.dart';
 import '../integration_test/desktop_shared_port_e2e.dart'
@@ -36,6 +37,25 @@ void main() {
       expect(plan.planName, 'oidcc-client-basic-certification-test-plan');
       expect(plan.moduleName, 'oidcc-client-test');
       expect(plan.logsOut, isFalse);
+    });
+
+    test('the redirect the lifecycle suite uses on android, ios and macOS '
+        'can log out', () {
+      for (final p in ['android', 'ios', 'macos']) {
+        final redirect = nativeConformanceRedirectUri(
+          p,
+          browser: ConformanceBrowser.native,
+          needsSessionState: true,
+        );
+        expect(canGenerateSessionState(redirect), isTrue, reason: p);
+        expect(
+          lifecyclePlanFor(
+            canGenerateSessionState: canGenerateSessionState(redirect),
+          ).logsOut,
+          isTrue,
+          reason: p,
+        );
+      }
     });
 
     test('desktop loopback redirects can log out', () {
@@ -144,7 +164,11 @@ void main() {
       expectedLogoutStateOutcome(none, platform: 'Web'),
       LogoutStateOutcome.timeout,
     );
-    for (final p in ['linux', 'windows']) {
+    // Every non-web platform has one flow waiting, and its redirect capture
+    // (loopback listener, ASWebAuthenticationSession, the Custom Tabs
+    // redirect activity) hands it the response; the manager then checks the
+    // state.
+    for (final p in ['linux', 'windows', 'android', 'ios', 'macos']) {
       expect(
         expectedLogoutStateOutcome(other, platform: p),
         LogoutStateOutcome.stateMismatch,
@@ -159,10 +183,6 @@ void main() {
         'oidcc-client-test-rp-init-logout',
         platform: 'linux',
       ),
-      LogoutStateOutcome.unconstrained,
-    );
-    expect(
-      expectedLogoutStateOutcome(other, platform: 'macos'),
       LogoutStateOutcome.unconstrained,
     );
   });
@@ -486,6 +506,264 @@ void main() {
       expect(lines[7], '+1330ms 7:settled(waitedMs=1166 capped=false)');
     });
   });
+  group('lifecycle scenarios per platform', () {
+    LifecycleOutcome pass(String name) => LifecycleOutcome.passed(name);
+    LifecycleOutcome skip(String name) =>
+        LifecycleOutcome.skipped(name, 'not here');
+    List<LifecycleOutcome> run(String platform) {
+      final expected = lifecycleExpectedFor(platform)!;
+      return expected.scenarios
+          .map((n) => expected.allowedSkips.containsKey(n) ? skip(n) : pass(n))
+          .toList();
+    }
+
+    List<LifecycleOutcome> withOutcome(
+      List<LifecycleOutcome> outcomes,
+      String name,
+      LifecycleOutcome replacement,
+    ) => outcomes.map((o) => o.name == name ? replacement : o).toList();
+
+    test('names every scenario once, and every allowed skip is one', () {
+      for (final platform in lifecyclePlatforms) {
+        final expected = lifecycleExpectedFor(platform)!;
+        expect(
+          expected.scenarios.toSet(),
+          hasLength(expected.scenarios.length),
+        );
+        expect(expected.scenarios, containsAll(expected.allowedSkips.keys));
+        expect(
+          expected.allowedSkips.values.every((r) => r.trim().isNotEmpty),
+          isTrue,
+        );
+      }
+    });
+
+    test('iOS may skip no scenario', () {
+      expect(lifecycleExpectedFor('ios')!.allowedSkips, isEmpty);
+      expect(
+        lifecycleExpectedFor('ios')!.scenarios,
+        containsAll([
+          LifecycleScenario.cancelBeforeSheet,
+          LifecycleScenario.unseenSheet,
+        ]),
+      );
+    });
+
+    test('matches what each CI platform ran (main run 52018479338)', () {
+      // The summaries printed on main, plus L10, which skips off iOS. The
+      // three-manager logout skipped on the native platforms in that run; their
+      // redirect URI has a host now, so it must run.
+      expect(lifecycleExpectedFor('android')!.allowedSkips.keys.toSet(), {
+        LifecycleScenario.cancelBeforeSheet,
+        LifecycleScenario.unseenSheet,
+      });
+      expect(
+        lifecycleExpectedFor('macos')!.allowedSkips.keys.toSet(),
+        lifecycleExpectedFor('android')!.allowedSkips.keys.toSet(),
+      );
+      for (final desktop in ['linux', 'windows']) {
+        expect(lifecycleExpectedFor(desktop)!.allowedSkips.keys.toSet(), {
+          LifecycleScenario.handOver,
+          LifecycleScenario.cancelBeforeSheet,
+          LifecycleScenario.unseenSheet,
+        });
+      }
+      final web = lifecycleExpectedFor('Web')!;
+      expect(web.allowedSkips.keys.toSet(), {
+        LifecycleScenario.silentNoRefresh,
+        LifecycleScenario.handOver,
+        LifecycleScenario.cancelBeforeSheet,
+        LifecycleScenario.unseenSheet,
+      });
+      expect(
+        web.scenarios,
+        containsAll([
+          '${LifecycleScenario.cancelMidFlow} (popup)',
+          '${LifecycleScenario.disposeMidFlow} (popup)',
+        ]),
+      );
+      expect(lifecycleExpectedFor('ios')!.scenarios, hasLength(10));
+      expect(web.scenarios, hasLength(12));
+    });
+
+    test('passes a run of exactly the expected scenarios', () {
+      for (final platform in lifecyclePlatforms) {
+        expect(
+          lifecycleOutcomeProblems(platform, run(platform)),
+          isEmpty,
+          reason: platform,
+        );
+      }
+    });
+
+    test('fails a scenario that skipped where it must run', () {
+      final outcomes = withOutcome(
+        run('ios'),
+        LifecycleScenario.unseenSheet,
+        const LifecycleOutcome.skipped(
+          LifecycleScenario.unseenSheet,
+          'only iOS observes sheets',
+        ),
+      );
+      const problem =
+          '"${LifecycleScenario.unseenSheet}" skipped on ios, where it must '
+          'run: only iOS observes sheets';
+      expect(lifecycleOutcomeProblems('ios', outcomes), [problem]);
+    });
+
+    test('fails a scenario that never ran, or ran twice', () {
+      final outcomes =
+          run('ios')
+              .where((o) => o.name != LifecycleScenario.cancelBeforeSheet)
+              .toList()
+            ..add(pass(LifecycleScenario.backToBack));
+      expect(lifecycleOutcomeProblems('ios', outcomes), [
+        '"${LifecycleScenario.backToBack}" ran 2 times on ios',
+        '"${LifecycleScenario.cancelBeforeSheet}" did not run on ios',
+      ]);
+    });
+
+    test('fails a scenario the list does not name', () {
+      final outcomes = [...run('linux'), pass('something new')];
+      expect(lifecycleOutcomeProblems('linux', outcomes), [
+        '"something new" ran on linux but is not in its list',
+      ]);
+    });
+
+    test('fails a platform with no list', () {
+      expect(lifecycleOutcomeProblems('fuchsia', const []), [
+        'no lifecycle scenario list for fuchsia',
+      ]);
+    });
+
+    test('a failed scenario is reported by the failure check, not twice', () {
+      final outcomes = withOutcome(
+        run('ios'),
+        LifecycleScenario.unseenSheet,
+        const LifecycleOutcome.failed(LifecycleScenario.unseenSheet, 'boom'),
+      );
+      expect(lifecycleOutcomeProblems('ios', outcomes), isEmpty);
+    });
+
+    test('one short record per scenario, then the check', () {
+      final outcomes = withOutcome(
+        run('ios'),
+        LifecycleScenario.flowTimeout,
+        LifecycleOutcome.failed(
+          LifecycleScenario.flowTimeout,
+          'line one ${'x' * 400}\nline two',
+        ),
+      );
+      final records = lifecycleRecords(
+        'ios',
+        outcomes.where((o) => o.name != LifecycleScenario.handOver).toList(),
+      );
+      expect(records, hasLength(10));
+      for (final r in records) {
+        expect(r['schema'], 'oidc.e2e_event/1');
+        expect(r['platform'], 'ios');
+        expect(jsonEncode(r).length, lessThan(1000));
+      }
+      final perScenario = records.take(9).toList();
+      expect(perScenario.map((r) => r['type']).toSet(), {'lifecycle_outcomes'});
+      final timeout = perScenario.firstWhere(
+        (r) => r['name'] == LifecycleScenario.flowTimeout,
+      );
+      expect(timeout['status'], 'failed');
+      expect(timeout['detail'], hasLength(maxDetail));
+      expect(timeout['detail'], startsWith('line one x'));
+      expect(
+        perScenario.firstWhere(
+          (r) => r['name'] == LifecycleScenario.backToBack,
+        )['detail'],
+        '',
+      );
+      expect(records.last, {
+        'schema': 'oidc.e2e_event/1',
+        'type': 'lifecycle_check',
+        'platform': 'ios',
+        'browser': 'native',
+        'expected': 10,
+        'ran': 9,
+        'problems': 1,
+        'stale_allowed_skips': <String>[],
+      });
+    });
+
+    test('the check record names an allowed skip that ran', () {
+      final outcomes = withOutcome(
+        run('android'),
+        LifecycleScenario.unseenSheet,
+        pass(LifecycleScenario.unseenSheet),
+      );
+      expect(
+        lifecycleRecords('android', outcomes).last['stale_allowed_skips'],
+        [LifecycleScenario.unseenSheet],
+      );
+    });
+
+    final devtools = ConformanceBrowser.parse(
+      'devtools:http://127.0.0.1:9333',
+      platform: 'macos',
+      ci: true,
+    );
+
+    test('macOS with the CI-owned browser checks the loopback list', () {
+      // The self-hosted Mac signs in through the loopback listener: the
+      // redirect URI has a host, so the logout scenario runs, and no native
+      // queue holds a second flow, so the hand-over skips.
+      final expected = lifecycleExpectedFor('macos', browser: devtools)!;
+      expect(expected.allowedSkips.keys.toSet(), {
+        LifecycleScenario.handOver,
+        LifecycleScenario.cancelBeforeSheet,
+        LifecycleScenario.unseenSheet,
+      });
+      expect(
+        lifecycleExpectedFor('macos')!.allowedSkips.keys.toSet(),
+        lifecycleExpectedFor('android')!.allowedSkips.keys.toSet(),
+      );
+    });
+
+    test('every browser a CI leg uses is checked', () {
+      // macos_integration.yaml always sets CONFORMANCE_BROWSER: "native" on
+      // hosted runners, "devtools:<url>" on the self-hosted Mac. Neither may
+      // turn the check off.
+      final legs = [
+        for (final platform in lifecyclePlatforms)
+          (platform, ConformanceBrowser.native),
+        ('macos', devtools),
+      ];
+      for (final (platform, browser) in legs) {
+        final expected = lifecycleExpectedFor(platform, browser: browser)!;
+        final mustRun = expected.scenarios.firstWhere(
+          (n) => !expected.allowedSkips.containsKey(n),
+        );
+        final outcomes = expected.scenarios
+            .map(
+              (n) => expected.allowedSkips.containsKey(n) || n == mustRun
+                  ? skip(n)
+                  : pass(n),
+            )
+            .toList();
+        final reason = '$platform with $browser';
+        expect(lifecycleOutcomeProblems(platform, outcomes, browser: browser), [
+          '"$mustRun" skipped on $platform, where it must run: not here',
+        ], reason: reason);
+        final check = lifecycleRecords(
+          platform,
+          outcomes,
+          browser: browser,
+        ).last;
+        expect(check['problems'], 1, reason: reason);
+        expect(
+          check['browser'],
+          browser.usesDevtools ? 'devtools' : 'native',
+          reason: reason,
+        );
+      }
+    });
+  });
+
   group('a flow that ends with its sheet unseen', () {
     Map<String, Object?> w(
       String flow,
@@ -509,23 +787,57 @@ void main() {
       bError: bSignedIn ? null : 'TimeoutException',
     );
 
+    const auth = {'class': 'SFAuthenticationViewController'};
     test('passes when the extra look at retire saw the sheet', () {
       final s = summary([
         ev('3', 'opening'),
         ev('3', 'opened'),
         ev('3', 'timeout'),
-        w('3', 'sheetSeen', {'via': 'retire'}),
+        w('3', 'sheetSeen', {...auth, 'via': 'retire'}),
         w('3', 'settled', {'waitedMs': 1100, 'capped': false}),
         ev('4', 'opening'),
         ev('4', 'opened'),
-        w('4', 'sheetSeen'),
+        w('4', 'sheetSeen', auth),
       ]);
       expect(s['a_flow'], '3');
       expect(s['b_flow'], '4');
       expect(s['a_seen_by_poll'], isFalse);
       expect(s['a_seen_at_retire_after_timeout'], isTrue);
       expect(s['b_sheet_seen'], isTrue);
+      expect(s['a_sheet_class'], 'SFAuthenticationViewController');
+      expect(s['b_sheet_class'], 'SFAuthenticationViewController');
       expect(sheetSeenAtRetireProblems(s), isEmpty);
+    });
+
+    test("fails when B's sheet is not the kind of sheet A showed", () {
+      // Run 51873223372 (lookOnceMore stubbed out): B's poll took a child
+      // controller of B's sheet, because the stale risk had claimed B's
+      // SFAuthenticationViewController.
+      final s = summary([
+        ev('17', 'opened'),
+        ev('17', 'timeout'),
+        w('17', 'sheetSeen', {...auth, 'via': 'retire'}),
+        w('17', 'settled', {'waitedMs': 1159, 'capped': false}),
+        ev('18', 'opened'),
+        w('18', 'sheetSeen', {'class': 'SFBrowserRemoteViewController'}),
+      ]);
+      const problem =
+          "B's sheet was a SFBrowserRemoteViewController, not the "
+          'SFAuthenticationViewController A showed';
+      expect(sheetSeenAtRetireProblems(s), [problem]);
+    });
+
+    test("fails when a sheet's class is missing", () {
+      final s = summary([
+        ev('3', 'opened'),
+        ev('3', 'timeout'),
+        w('3', 'sheetSeen', {'via': 'retire'}),
+        ev('4', 'opened'),
+        w('4', 'sheetSeen', auth),
+      ]);
+      expect(sheetSeenAtRetireProblems(s), [
+        "the class of A's sheet is unknown, so B's can't be compared with it",
+      ]);
     });
 
     test('fails when the look missed the sheet and B lost its own', () {
@@ -553,10 +865,10 @@ void main() {
         final s = summary(
           [
             ev('1', 'opened'),
-            w('1', 'sheetSeen'),
+            w('1', 'sheetSeen', auth),
             ev('1', 'cancelled'),
             ev('2', 'opened'),
-            w('2', 'sheetSeen'),
+            w('2', 'sheetSeen', auth),
           ],
           aTimedOut: false,
           bSignedIn: false,

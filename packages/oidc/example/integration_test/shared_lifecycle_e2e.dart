@@ -27,6 +27,7 @@ import 'package:oidc/oidc.dart';
 import 'package:oidc_example/app_state.dart' as app_state;
 
 import 'conformance/api.dart';
+import 'conformance/browser.dart' show conformanceBrowser;
 import 'conformance/lifecycle.dart';
 import 'conformance/manager.dart';
 import 'helpers.dart';
@@ -49,7 +50,10 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
   await launchApp();
   final dio = createConformanceDio();
   final platform = getPlatformName();
-  final redirectUri = getPlatformRedirectUri();
+  // The redirect the logout plan can compute session_state from; on android,
+  // ios and macOS that is the scheme with an authority. See
+  // nativeConformanceRedirectUri.
+  final redirectUri = getPlatformRedirectUri(needsSessionState: true);
   final plan = lifecyclePlanFor(
     canGenerateSessionState: canGenerateSessionState(redirectUri),
   );
@@ -74,7 +78,9 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       if (plan.clientAuthType != null) 'client_auth_type': plan.clientAuthType!,
     },
     postLogoutRedirectUri: redirectUri.toString(),
-    frontChannelLogoutUri: getPlatformFrontChannelLogoutUri().toString(),
+    frontChannelLogoutUri: getPlatformFrontChannelLogoutUri(
+      suiteBase: Uri.parse(conformanceBaseUrl),
+    ).toString(),
   );
   final planResponse = await dio.post<Map<String, dynamic>>(path, data: body);
   final planId = planResponse.data!['id'] as String;
@@ -250,7 +256,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
   try {
     // L1: two managers, one after the other. The first manager is not the
     // newest one, which is exactly what the conformance plans never test.
-    await scenario('two managers back to back', () async {
+    await scenario(LifecycleScenario.backToBack, () async {
       final ia = await readyInstance();
       final ib = await readyInstance();
       final a = await newManager('lifecycle-a', ia.issuer);
@@ -275,16 +281,16 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           eventsDetail(a, b),
       ];
       return problems.isEmpty
-          ? LifecycleOutcome.passed('two managers back to back', 'a=$va b=$vb')
+          ? LifecycleOutcome.passed(LifecycleScenario.backToBack, 'a=$va b=$vb')
           : LifecycleOutcome.failed(
-              'two managers back to back',
+              LifecycleScenario.backToBack,
               problems.join('; '),
             );
     });
 
     // L2: two managers at once. On native the second waits for the first in
     // the queue; neither is cancelled.
-    await scenario('two managers concurrently', () async {
+    await scenario(LifecycleScenario.concurrent, () async {
       final ic = await readyInstance();
       final id = await readyInstance();
       final c = await newManager('lifecycle-c', ic.issuer);
@@ -310,22 +316,24 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           eventsDetail(c, d),
       ];
       return problems.isEmpty
-          ? LifecycleOutcome.passed('two managers concurrently', 'c=$vc d=$vd')
+          ? LifecycleOutcome.passed(LifecycleScenario.concurrent, 'c=$vc d=$vd')
           : LifecycleOutcome.failed(
-              'two managers concurrently',
+              LifecycleScenario.concurrent,
               problems.join('; '),
             );
     });
 
     // L3: Future.wait logout of three managers; the OP must see every
     // end-session (each instance only passes once it received one).
-    await scenario('Future.wait logout of three managers', () async {
+    await scenario(LifecycleScenario.logoutThree, () async {
       if (!plan.logsOut) {
-        return const LifecycleOutcome.skipped(
-          'Future.wait logout of three managers',
-          'the logout plan cannot run with a host-less redirect URI; the '
-              'native queue is covered by the oidc_android/oidc_darwin unit '
-              'tests (3-manager logout)',
+        // Every platform the harness runs on registers a redirect with a host
+        // here (getPlatformRedirectUri(needsSessionState: true)), so this is
+        // a harness defect, never a reason to skip.
+        return LifecycleOutcome.failed(
+          LifecycleScenario.logoutThree,
+          'the logout plan cannot run: $redirectUri has no host for the '
+          'suite to compute session_state from',
         );
       }
       final instances = [for (var i = 0; i < 3; i++) await readyInstance()];
@@ -347,18 +355,18 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       ];
       return problems.isEmpty
           ? LifecycleOutcome.passed(
-              'Future.wait logout of three managers',
+              LifecycleScenario.logoutThree,
               verdicts.join(', '),
             )
           : LifecycleOutcome.failed(
-              'Future.wait logout of three managers',
+              LifecycleScenario.logoutThree,
               problems.join('; '),
             );
     });
 
     // L4: flowTimeoutSeconds against a flow that never redirects must throw
     // the distinct timeout, not return null like a closed browser.
-    await scenario('flowTimeoutSeconds is a distinct error', () async {
+    await scenario(LifecycleScenario.flowTimeout, () async {
       final (m, override) = await holdOpenManager(
         'lifecycle-timeout',
         options: conformanceOptionsWithFlowTimeout(lifecycleTimeoutSeconds),
@@ -374,23 +382,20 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       }
       await disposeManager(m);
       return isDistinctFlowTimeout(error)
-          ? LifecycleOutcome.passed(
-              'flowTimeoutSeconds is a distinct error',
-              '$error',
-            )
+          ? LifecycleOutcome.passed(LifecycleScenario.flowTimeout, '$error')
           : LifecycleOutcome.failed(
-              'flowTimeoutSeconds is a distinct error',
+              LifecycleScenario.flowTimeout,
               'expected OidcFlowTimeoutException, got '
-                  '${error ?? 'result $user'}',
+              '${error ?? 'result $user'}',
             );
     });
 
     // L5: signInSilent with no refresh token opens no browser on native and
     // desktop: it throws, and the OP sees zero authorization requests.
-    await scenario('signInSilent without a refresh token', () async {
+    await scenario(LifecycleScenario.silentNoRefresh, () async {
       if (!silentSignInMustOpenNoBrowser(isWeb: kIsWeb)) {
         return const LifecycleOutcome.skipped(
-          'signInSilent without a refresh token',
+          LifecycleScenario.silentNoRefresh,
           'the web renews with a hidden iframe instead',
         );
       }
@@ -414,12 +419,12 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       ];
       return problems.isEmpty
           ? const LifecycleOutcome.passed(
-              'signInSilent without a refresh token',
+              LifecycleScenario.silentNoRefresh,
               'threw OidcSilentSignInUnavailableException, 0 authorize '
-                  'requests',
+              'requests',
             )
           : LifecycleOutcome.failed(
-              'signInSilent without a refresh token',
+              LifecycleScenario.silentNoRefresh,
               problems.join('; '),
             );
     });
@@ -435,8 +440,8 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     ]) {
       final name =
           (viaDispose
-              ? 'dispose() mid-flow, then another manager signs in'
-              : 'cancelInteraction() mid-flow') +
+              ? LifecycleScenario.disposeMidFlow
+              : LifecycleScenario.cancelMidFlow) +
           (popup ? ' (popup)' : '');
       await scenario(name, () async {
         if (!cancelsFlow) {
@@ -521,8 +526,8 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     // behind it, with nobody closing a stale tab. On Android the cancelled
     // Custom Tab or Auth Tab must be dismissed for the app to resume; the
     // queued flow waits for that resume before it opens its own browser.
-    await scenario('cancelInteraction() hands over to a queued flow', () async {
-      const name = 'cancelInteraction() hands over to a queued flow';
+    await scenario(LifecycleScenario.handOver, () async {
+      const name = LifecycleScenario.handOver;
       if (!nativeQueue) {
         return const LifecycleOutcome.skipped(
           name,
@@ -578,8 +583,8 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     // waited for the sheet, A settled before B started, B signed in, and
     // nothing is left on screen. At least one run must have reached the
     // cancel-before-the-sheet path.
-    await scenario('cancel before the sheet waits for it', () async {
-      const name = 'cancel before the sheet waits for it';
+    await scenario(LifecycleScenario.cancelBeforeSheet, () async {
+      const name = LifecycleScenario.cancelBeforeSheet;
       if (platform != 'ios') {
         return const LifecycleOutcome.skipped(
           name,
@@ -744,8 +749,8 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     // extra look A takes as it retires must still see the dismissing sheet,
     // so A is not left stale-risk and B's sheet counts as B's. Three runs,
     // each checked from one ordered trace of native events.
-    await scenario('a flow that ends with its sheet unseen', () async {
-      const name = 'a flow that ends with its sheet unseen';
+    await scenario(LifecycleScenario.unseenSheet, () async {
+      const name = LifecycleScenario.unseenSheet;
       if (platform != 'ios') {
         return const LifecycleOutcome.skipped(name, 'only iOS observes sheets');
       }
@@ -906,10 +911,25 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
   for (final o in outcomes) {
     print('[lifecycle]   $o');
   }
-  final failures = outcomes.where((o) => !o.passed).toList();
+  for (final r in lifecycleRecords(
+    platform,
+    outcomes,
+    browser: conformanceBrowser,
+  )) {
+    print('OIDC_E2E_EVENT ${jsonEncode(r)}');
+  }
+  final problems = [
+    for (final o in outcomes)
+      if (!o.passed) '$o',
+    ...lifecycleOutcomeProblems(
+      platform,
+      outcomes,
+      browser: conformanceBrowser,
+    ),
+  ];
   expect(
-    failures,
+    problems,
     isEmpty,
-    reason: 'lifecycle scenarios failed on $platform:\n${failures.join('\n')}',
+    reason: 'lifecycle scenarios failed on $platform:\n${problems.join('\n')}',
   );
 }
