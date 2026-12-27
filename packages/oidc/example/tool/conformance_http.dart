@@ -15,7 +15,8 @@
 // unified log (iOS) or package:test's JSON reporter (macOS). A log with no attempt at all fails as
 // no_app_output: every conformance plan fetches a discovery document, so
 // either the log does not hold the app's output or the run failed before that.
-// A hole in the request numbers fails as events_lost.
+// A hole in the request numbers, or in one request's attempt numbers, fails
+// as events_lost.
 //
 // Usage (CI):
 //   dart run tool/conformance_http.dart \
@@ -123,6 +124,27 @@ List<Map<String, dynamic>> missingRequests(Iterable<Object?> requests) {
   return holes;
 }
 
+/// The attempt numbers missing from [requests]. A request's attempts are
+/// numbered 1, 2, and so on. A lost last attempt leaves no hole, but the
+/// request then ends in a transport failure and counts as stalled.
+List<Map<String, dynamic>> missingAttempts(
+  Map<Object?, List<Map<String, dynamic>>> requests,
+) {
+  final holes = <Map<String, dynamic>>[];
+  for (final MapEntry(:key, :value) in requests.entries) {
+    final seen = {for (final t in value) t['attempt']};
+    final last = seen.whereType<int>().fold(0, (a, b) => a > b ? a : b);
+    final missing = [
+      for (var n = 1; n < last; n++)
+        if (!seen.contains(n)) n,
+    ];
+    if (missing.isNotEmpty) {
+      holes.add({'request': key, 'attempts': missing});
+    }
+  }
+  return holes;
+}
+
 /// The JSON report for the [attempts] of one job held to [maxStalled].
 Map<String, dynamic> checkConformanceHttp(
   List<Map<String, dynamic>> attempts,
@@ -154,11 +176,12 @@ Map<String, dynamic> checkConformanceHttp(
         },
   ];
   final missing = missingRequests(requests.keys);
+  final lostAttempts = missingAttempts(requests);
   return {
     'schema': reportSchema,
     'result': attempts.isEmpty
         ? 'no_app_output'
-        : missing.isNotEmpty
+        : missing.isNotEmpty || lostAttempts.isNotEmpty
         ? 'events_lost'
         : stalled.length > maxStalled
         ? 'stall_budget_exceeded'
@@ -169,6 +192,7 @@ Map<String, dynamic> checkConformanceHttp(
     'max_stalled_requests_per_job': maxStalled,
     'stalled': stalled,
     'missing_requests': missing,
+    'missing_attempts': lostAttempts,
   };
 }
 
@@ -293,9 +317,10 @@ void main(List<String> args) {
       stop(
         1,
         report,
-        'the logs are missing attempt lines (request numbers have holes: '
-        "${jsonEncode(report['missing_requests'])}), so stalls cannot be "
-        'counted.',
+        'the logs are missing attempt lines, so stalls cannot be counted. '
+        "Holes in the request numbers: "
+        "${jsonEncode(report['missing_requests'])}; in attempt numbers: "
+        "${jsonEncode(report['missing_attempts'])}.",
       );
     case 'stall_budget_exceeded':
       stop(
