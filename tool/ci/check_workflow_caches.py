@@ -15,6 +15,8 @@ In every workflow and composite action:
   * AVD caches are under ~/.android, their key holds a version and the system
     image revision, and the snapshot is checked before a save;
   * a save after a continue-on-error bootstrap requires its success;
+  * a .android path is saved before any step that runs tests on the emulator,
+    local actions included;
   * a job copies ci-repositories.init.gradle before it first runs Gradle.
 
 Exit status: 0 nothing flagged, 1 something flagged.
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import shlex
 import sys
 
 import yaml
@@ -31,7 +34,78 @@ import yaml
 MAIN = "github.ref == 'refs/heads/main'"
 INIT_SCRIPT = "ci-repositories.init.gradle"
 SNAPSHOT = ".android/avd/test.avd/snapshots/default_boot"
+RUNS_TESTS = re.compile(r"patrol(_plus)?(\.bat)?(\s+-\S+)*\s+(test|develop)\b"
+                        r"|connected(\w*AndroidTest|Check)\b"
+                        r"|\badb(\.exe)?(\s+-s\s+\S+|\s+-\S+)*\s+install"
+                        r"|\bflutter(\.bat)?(\s+-\S+)*\s+(drive\b|test\b[^\n;&|]*\bintegration_test)")
 RUNS_GRADLE = re.compile(r"gradlew|flutter build (apk|appbundle)")
+
+
+def code(script: str) -> str:
+    """A shell script without its comments, continuation lines joined."""
+    script = re.sub(r"(?m)^[ \t]*#.*$", "", script)
+    script = re.sub(r"(?m)[ \t]#[^'\"\n]*$", "", script)
+    return re.sub(r"\\\r?\n\s*", " ", script)
+
+
+def does_nothing(script: str) -> bool:
+    """Whether every command is echo, true or `:`. Anything else, or anything
+    this cannot tell (an operator, a substitution, bad quoting), is not."""
+    commands = 0
+    for line in code(script).splitlines():
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            words = list(lexer)
+        except ValueError:
+            return False
+        if not words:
+            continue
+        commands += 1
+        if words[0] not in ("echo", "true", ":") or "$(" in line or "`" in line \
+                or any(set(word) <= set("();<>|&") for word in words if word):
+            return False
+    return commands > 0
+
+
+def runs_tests(step: dict) -> bool:
+    """Whether the step may run the app on the emulator."""
+    options = step.get("with") or {}
+    if str(step.get("uses", "")).startswith("reactivecircus/android-emulator-runner@"):
+        # The step that makes the snapshot boots the emulator and nothing else.
+        return options.get("force-avd-creation") is not True \
+            or not does_nothing(str(options.get("script", "")))
+    return bool(RUNS_TESTS.search(code(str(step.get("run", "")))))
+
+
+def local_steps(root: pathlib.Path, label: str, steps: list, problems: list, depth=0):
+    """Yields (label, step), with the steps of local actions in place."""
+    for index, step in enumerate(steps):
+        where = f"{label}, step {step.get('name', index)!r}"
+        uses = str(step.get("uses", ""))
+        if not uses.startswith("./"):
+            yield where, step
+            continue
+        found = [root / uses / name for name in ("action.yaml", "action.yml")
+                 if (root / uses / name).is_file()]
+        if not found or depth > 5:
+            problems.append(f"{where}: cannot follow the local action {uses}")
+            continue
+        action = yaml.safe_load(found[0].read_text(encoding="utf-8"))
+        yield from local_steps(root, f"{where} ({uses})",
+                               action["runs"].get("steps") or [], problems, depth + 1)
+
+
+def check_order(root: pathlib.Path, label: str, steps: list) -> list[str]:
+    problems = []
+    used = False
+    for where, step in local_steps(root, label, steps, problems):
+        paths = str((step.get("with") or {}).get("path", "")).splitlines()
+        android = any(".android" in re.split(r"[\\/]+", path.strip()) for path in paths)
+        if str(step.get("uses", "")).startswith("actions/cache/save@") and android and used:
+            problems.append(f"{where}: save the AVD before the tests use it")
+        used = used or runs_tests(step)
+    return problems
 
 
 def check_steps(label: str, steps: list) -> list[str]:
@@ -44,7 +118,7 @@ def check_steps(label: str, steps: list) -> list[str]:
         uses = str(step.get("uses", ""))
         condition = str(step.get("if", ""))
         options = step.get("with") or {}
-        script = str(step.get("run", ""))
+        script = code(str(step.get("run", "")))
         if uses.startswith("actions/cache@"):
             problems.append(f"{where}: actions/cache saves on every ref; "
                             "use actions/cache/restore and actions/cache/save")
@@ -101,7 +175,9 @@ def check(root) -> list[str]:
         if "runs" in document:
             jobs["action"] = document["runs"]
         for job, body in jobs.items():
-            problems.extend(check_steps(f"{name}:{job}", body.get("steps") or []))
+            steps = body.get("steps") or []
+            problems.extend(check_steps(f"{name}:{job}", steps))
+            problems.extend(check_order(root, f"{name}:{job}", steps))
     return problems
 
 
