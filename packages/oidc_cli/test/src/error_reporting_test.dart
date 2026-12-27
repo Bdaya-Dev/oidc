@@ -131,6 +131,29 @@ void main() {
     });
   });
 
+  for (final status in [401, 403]) {
+    // `discovery` gets the exception itself, `status` one that wraps it.
+    for (final name in ['discovery', 'status']) {
+      test('$name: a $status without an error body ends with noPerm', () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((request) {
+          request.response
+            ..statusCode = status
+            ..headers.contentType = ContentType.json
+            ..write('{}')
+            ..close();
+        });
+        issuer = 'http://127.0.0.1:${server.port}';
+        await saveConfig();
+
+        expect(await run(commands[name]!()), ExitCode.noPerm.code);
+
+        expectOneLine();
+      });
+    }
+  }
+
   test('a failed update check for `update` is one line', () async {
     final progress = _MockProgress();
     when(() => logger.progress(any())).thenReturn(progress);

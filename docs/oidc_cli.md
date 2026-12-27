@@ -235,6 +235,8 @@ A command that fails writes one line to stderr, saying what failed and why. Add 
 | `74` | A file, such as the store, could not be read or written. |
 | `77` | The provider refused the request, or you need to log in again. |
 
+A store that exists but can't be read or parsed is reported on stderr and then treated as empty, so `token get` ends with `77`, not `74`. `logout` ends with `74`, since it can't tell whether a session is still in the file.
+
 `oidc dart pub` and `oidc flutter pub` return the exit code of `dart` or `flutter` once they start it.
 
 ## Store format and security

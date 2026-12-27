@@ -48,6 +48,8 @@ ExitCode _exitCodeFor(Object error) => switch (error) {
   OidcException(rawResponse: http.Response(statusCode: >= 500)) =>
     ExitCode.unavailable,
   // The server answered and refused the request.
+  OidcException(rawResponse: http.Response(statusCode: 401 || 403)) =>
+    ExitCode.noPerm,
   OidcException(errorResponse: _?) => ExitCode.noPerm,
   OidcException(internalException: final cause?) => _exitCodeFor(cause),
   SocketException() ||
