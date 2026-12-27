@@ -430,9 +430,39 @@ class ApiTest(unittest.TestCase):
         self.api(OSError("409"), '{"status": "completed"}').cancel(7)
 
     def test_a_cancel_that_leaves_the_run_going_is_reported(self):
-        api = self.api(OSError("500"), '{"status": "queued"}')
+        api = self.api(*[OSError("500"), '{"status": "queued"}'] * 5)
         with self.assertRaises(OSError):
             api.cancel(7)
+        self.assertEqual(len(self.calls), 10)
+
+    def test_a_failed_cancel_is_tried_again(self):
+        self.api(OSError("502"), '{"status": "queued"}', "").cancel(7)
+        self.assertEqual(self.slept, [5])
+        self.assertIn("/runs/7/cancel", self.calls[-1][-1])
+
+    def test_a_hanging_call_and_a_5xx_are_retried(self):
+        def done(status, body, code):
+            return subprocess.CompletedProcess(
+                [], code, f"HTTP/2.0 {status}\r\n\r\n{body}", "gh: no")
+
+        replies = [subprocess.TimeoutExpired("gh", 60), done("502 x", "", 1),
+                   done("503 x", "", 1), done("200 OK", self.jobs(), 0)]
+        api = apple_queue.Api(apple_queue.gh, "o/r", "w.yaml", "x", "ios", {},
+                              sha="abc", sleep=lambda seconds: None)
+        with mock.patch.object(apple_queue.subprocess, "run",
+                               side_effect=replies) as run:
+            self.assertFalse(api.state(7).completed)
+        self.assertEqual(run.call_count, 4)
+
+    def test_a_hanging_dispatch_fails_like_any_other_and_is_not_retried(self):
+        api = apple_queue.Api(apple_queue.gh, "o/r", "w.yaml", "x", "ios", {},
+                              sha="abc")
+        with mock.patch.object(
+                apple_queue.subprocess, "run",
+                side_effect=subprocess.TimeoutExpired("gh", 60)) as run:
+            with self.assertRaises(OSError):
+                api.dispatch("hosted")
+        self.assertEqual(run.call_count, 1)
 
 
 class GhTest(unittest.TestCase):

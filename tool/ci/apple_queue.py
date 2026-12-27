@@ -296,13 +296,15 @@ class Api:
                 return
             except OSError as e:
                 wait = getattr(e, "wait", None)
-                if wait and attempt < 5:
-                    self.sleep(wait)
-                    continue
-                # A finished run refuses the cancel.
-                if self.read(url).get("status") != "completed":
+                if not wait:
+                    # A finished run refuses the cancel.
+                    if self.read(url).get("status") == "completed":
+                        return
+                if attempt == 5:
+                    if wait and self.read(url).get("status") == "completed":
+                        return
                     raise
-                return
+                self.sleep(wait or 5 * attempt)
 
 
 def backoff(headers, message):
@@ -323,8 +325,12 @@ def backoff(headers, message):
 
 
 def gh(args):
-    r = subprocess.run(["gh", "api", "--include", *args], capture_output=True,
-                       encoding="utf-8", timeout=60)
+    try:
+        r = subprocess.run(["gh", "api", "--include", *args],
+                           capture_output=True, encoding="utf-8", timeout=60)
+    except subprocess.TimeoutExpired as e:
+        # A hung call is a failed call, so the retries apply to it.
+        raise GhError(f"gh api gave no answer in {e.timeout} s") from e
     headers, *body = re.split(r"\r?\n\r?\n", r.stdout, maxsplit=1)
     if r.returncode:
         raise GhError(r.stderr.strip(), backoff(headers, r.stderr))

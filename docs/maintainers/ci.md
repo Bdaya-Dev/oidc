@@ -85,6 +85,12 @@ waiting is cancelled, so an offline Mac does not hold the queue.
 One limit: the waiter stops after 345 minutes, so a job that started very late
 is cancelled and fails the group even while its tests are running.
 
+Two more limits. A Mac job still waiting in the runner's job-started hook (up to
+an hour, for another repository's job) counts as waiting, so the second give-up
+cancels it. Failed reads and cancels are retried, but a dispatch never is,
+because a lost reply could leave a second run behind: if the hosted dispatch
+fails, the group fails.
+
 The repository variable `OIDC_APPLE_HOSTED_WAIT_MINUTES` changes the 20 minutes;
 an empty or invalid value means 20. Each waiter logs one JSON line, also in the
 job summary, with how long the hosted copy waited, which copy won and why.
