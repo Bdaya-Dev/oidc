@@ -3,6 +3,7 @@
 Run: python3 -m unittest tool/ci/test_apple_queue.py
 """
 
+import json
 import os
 import sys
 import unittest
@@ -190,6 +191,96 @@ class VerdictTest(unittest.TestCase):
 
         fake.dispatch = flaky
         self.assertTrue(fake.race().ok)
+
+
+class WaitTest(unittest.TestCase):
+    def test_default_and_override(self):
+        self.assertEqual(apple_queue.wait_minutes("45"), 45)
+        self.assertEqual(apple_queue.wait_minutes(" 30 "), 30)
+
+    def test_empty_or_invalid_is_20(self):
+        for value in [None, "", " ", "0", "-5", "2.5", "20m", "abc", "\u0662", "301",
+                      "99999999999"]:
+            with self.subTest(value=value):
+                self.assertEqual(apple_queue.wait_minutes(value), 20)
+
+
+class RecordTest(unittest.TestCase):
+    def record(self, fake, **kw):
+        fake.race(**kw)
+        lines = [json.loads(line) for line in fake.log_lines
+                 if line.startswith("{")]
+        self.assertEqual(len(lines), 1)
+        return lines[0]
+
+    def test_hosted_in_time(self):
+        r = self.record(Fake(hosted=[at(5, RUNNING), at(30, PASSED)]))
+        self.assertEqual(
+            (r["event"], r["hosted_wait_s"], r["hosted_started"],
+             r["mac_dispatched"], r["winner"], r["ok"]),
+            ("apple_queue", 300, True, False, "hosted", True))
+        self.assertIn("started first", r["why"])
+
+    def test_handover(self):
+        r = self.record(Fake(hosted=[], mac=[at(1, RUNNING), at(9, PASSED)]))
+        self.assertEqual(
+            (r["hosted_wait_s"], r["hosted_started"], r["winner"]),
+            (21 * 60, False, "mac"))
+
+    def test_a_failure_is_recorded_too(self):
+        r = self.record(Fake(hosted=[at(5, RUNNING), at(30, FAILED)]))
+        self.assertFalse(r["ok"])
+        self.assertIn("failed", r["why"])
+
+
+class ApiTest(unittest.TestCase):
+    def api(self, *replies):
+        self.calls, replies = [], list(replies)
+
+        def gh(args):
+            self.calls.append(args)
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        return apple_queue.Api(gh, "o/r", "w.yaml", "gh-readonly-queue/main/x",
+                               "ios (light)", {"shard": "light"},
+                               sleep=lambda s: None)
+
+    def test_dispatch_returns_the_run_id(self):
+        api = self.api('{"workflow_run_id": 7}')
+        self.assertEqual(api.dispatch("mac"), 7)
+        args = " ".join(self.calls[0])
+        for want in ["repos/o/r/actions/workflows/w.yaml/dispatches",
+                     "ref=gh-readonly-queue/main/x", "inputs[runner]=self-hosted",
+                     "inputs[shard]=light", "return_run_details=true"]:
+            self.assertIn(want, args)
+
+    def test_dispatch_without_a_run_id(self):
+        for reply in ["", "{}", "not json"]:
+            with self.subTest(reply=reply):
+                self.assertIsNone(self.api(reply).dispatch("hosted"))
+
+    def test_a_dispatch_is_never_retried(self):
+        with self.assertRaises(OSError):
+            self.api(OSError("502")).dispatch("hosted")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_reads_are_retried_then_fail(self):
+        run = '{"status": "completed", "conclusion": "success"}'
+        api = self.api(OSError("502"), run, '{"jobs": []}')
+        self.assertTrue(api.state(7).completed)
+        with self.assertRaises(OSError):
+            self.api(*[OSError("502")] * 5).state(7)
+
+    def test_cancelling_a_finished_run_is_not_an_error(self):
+        self.api(OSError("409"), '{"status": "completed"}').cancel(7)
+
+    def test_a_cancel_that_leaves_the_run_going_is_reported(self):
+        api = self.api(OSError("500"), '{"status": "queued"}')
+        with self.assertRaises(OSError):
+            api.cancel(7)
 
 
 class StateTest(unittest.TestCase):

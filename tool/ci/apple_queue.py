@@ -11,9 +11,24 @@ The verdict passes only on a clear success of the copy that ran. A test that ran
 and failed is never replaced by the other copy.
 """
 
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
 from typing import NamedTuple
 
 POLL_S = 20
+# How long the hosted copy may wait before the Mac gets one, unless the repo
+# variable OIDC_APPLE_HOSTED_WAIT_MINUTES says otherwise. 300 and more would
+# outlast the waiter, so those count as invalid.
+WAIT_MINUTES = 20
+MAX_WAIT_MINUTES = 300
+# Below the waiter job's own limit, so it can still cancel its runs.
+TIMEOUT_S = 345 * 60
+# The dispatched workflow's `runner` input.
+RUNNERS = {"hosted": "hosted", "mac": "self-hosted"}
 # When to say in the log that the Mac copy has not been picked up.
 MAC_NOTICE_S = 5 * 60
 CHECKOUT = "Checkout Code"
@@ -31,6 +46,17 @@ class Result(NamedTuple):
     ok: bool
     winner: str | None
     reason: str
+    run_id: int | None = None
+
+
+def wait_minutes(value):
+    text = (value or "").strip()
+    if text.isascii() and text.isdigit() and 0 < int(text) <= MAX_WAIT_MINUTES:
+        return int(text)
+    if text:
+        print(f"::warning::OIDC_APPLE_HOSTED_WAIT_MINUTES is {value!a}; "
+              f"using {WAIT_MINUTES}")
+    return WAIT_MINUTES
 
 
 def state_of(run, jobs, job_name):
@@ -61,6 +87,8 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
     state(run_id) -> State and cancel(run_id)."""
     runs = {}
     states = {}
+    record = {"event": "apple_queue", "hosted_wait_s": None,
+              "hosted_started": False, "mac_dispatched": False}
 
     def fail(reason):
         return Result(False, None, reason)
@@ -70,6 +98,8 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
         if not run:
             raise OSError(f"dispatching the {runner} copy returned no run id")
         runs[runner] = run
+        if runner == "mac":
+            record["mac_dispatched"] = True
         log(f"{runner}: dispatched run {run}")
 
     def cancel(runner):
@@ -87,6 +117,9 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
         while True:
             for runner, run_id in runs.items():
                 states[runner] = api.state(run_id)
+            if "hosted" in runs and not record["hosted_started"]:
+                record["hosted_wait_s"] = round(clock() - start)
+                record["hosted_started"] = states["hosted"].started
             for runner, s in states.items():
                 if s.started and (s.failed_step or (
                         s.completed and s.conclusion not in
@@ -97,6 +130,7 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
                                  key=lambda r: states[r].started_at)
                 if started:
                     winner = started[0]
+                    record["why"] = f"{winner} started first"
                     log(f"{winner}: started first, it decides")
                     # The loser is not read again: what a cancelled job's
                     # cleanup steps do says nothing about the tests.
@@ -132,16 +166,115 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
                 if s.completed:
                     ok = s.conclusion == "success"
                     return Result(ok, winner,
-                                  f"{winner} concluded {s.conclusion}")
+                                  f"{winner} concluded {s.conclusion}",
+                                  runs[winner])
             if clock() - start >= timeout_s:
                 return fail("timed out")
             sleep(POLL_S)
 
+    result = fail("the waiter was interrupted")
     try:
-        return run()
+        result = run()
+        return result
     except OSError as e:
-        return fail(f"could not run the job: {e}")
+        result = fail(f"could not run the job: {e}")
+        return result
     finally:
+        why = result.reason
+        if "why" in record:
+            why = f"{record['why']}; {why}"
+        record.update(winner=result.winner, ok=result.ok, why=why)
+        log(json.dumps(record))
         for runner in runs:
             if not states.get(runner, State()).completed:
-                cancel(runner)
+                try:
+                    cancel(runner)
+                except OSError as e:
+                    log(f"::error::{runner}: could not cancel run "
+                        f"{runs[runner]}: {e}")
+
+
+class Api:
+    """The child runs of one Apple job, through `gh api`. [gh] takes the
+    arguments and returns stdout, raising OSError when the call fails."""
+
+    def __init__(self, gh, repo, workflow, ref, job_name, inputs,
+                 sleep=time.sleep):
+        self.gh, self.repo, self.workflow = gh, repo, workflow
+        self.ref, self.job_name, self.inputs = ref, job_name, inputs
+        self.sleep = sleep
+
+    def dispatch(self, runner):
+        # Never retried: a lost reply could leave a second run behind.
+        args = ["-X", "POST",
+                f"repos/{self.repo}/actions/workflows/{self.workflow}/dispatches",
+                "-f", f"ref={self.ref}", "-F", "return_run_details=true",
+                "-f", f"inputs[runner]={RUNNERS[runner]}"]
+        for name, value in self.inputs.items():
+            args += ["-f", f"inputs[{name}]={value}"]
+        try:
+            return json.loads(self.gh(args)).get("workflow_run_id")
+        except ValueError:
+            return None
+
+    def read(self, path):
+        for attempt in range(1, 6):
+            try:
+                return json.loads(self.gh([path]))
+            except (OSError, ValueError) as e:
+                if attempt == 5:
+                    raise OSError(f"reading {path}: {e}") from e
+                self.sleep(5 * attempt)
+
+    def state(self, run_id):
+        run = self.read(f"repos/{self.repo}/actions/runs/{run_id}")
+        jobs = self.read(
+            f"repos/{self.repo}/actions/runs/{run_id}/jobs?per_page=100")
+        return state_of(run, jobs["jobs"], self.job_name)
+
+    def cancel(self, run_id):
+        try:
+            self.gh(["-X", "POST",
+                     f"repos/{self.repo}/actions/runs/{run_id}/cancel"])
+        except OSError:
+            run = self.read(f"repos/{self.repo}/actions/runs/{run_id}")
+            if run.get("status") != "completed":
+                raise
+
+
+def gh(args):
+    r = subprocess.run(["gh", "api", *args], capture_output=True,
+                       encoding="utf-8", timeout=60)
+    if r.returncode:
+        raise OSError(r.stderr.strip())
+    return r.stdout
+
+
+def main():
+    env = os.environ
+    # A cancelled job gets SIGINT then SIGTERM; both must reach the cleanup.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    api = Api(gh, env["REPO"], env["WORKFLOW"],
+              env["REF"].removeprefix("refs/heads/"), env["JOB_NAME"],
+              json.loads(env.get("INPUTS") or "{}"))
+    switch = env.get("QUEUE_RUNNER", "")
+
+    def log(line):
+        print(line, flush=True)
+        if line.startswith("{"):
+            with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                f.write(f"```json\n{line}\n```\n")
+
+    result = race(
+        api, clock=time.monotonic, sleep=time.sleep, log=log,
+        wait_s=wait_minutes(env.get("WAIT_MINUTES")) * 60, timeout_s=TIMEOUT_S,
+        mac_allowed=env.get("MAC_ALLOWED") == "true",
+        mac_only=switch == "self-hosted")
+    if not result.ok:
+        sys.exit(f"::error::{result.reason}")
+    with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+        f.write(f"run_id={result.run_id}\n")
+
+
+if __name__ == "__main__":
+    main()

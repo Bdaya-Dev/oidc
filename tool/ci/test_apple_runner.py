@@ -283,6 +283,37 @@ class DispatchGuardTest(unittest.TestCase):
         self.assertFalse(dispatched("android"))
 
 
+class GuardMainTest(unittest.TestCase):
+    """The guard as the dispatched workflow runs it."""
+
+    def run_guard(self, requested, job="ios", **over):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "out")
+            env = {**os.environ, "EVENT_NAME": "workflow_dispatch",
+                   "REPO": REPO, "REF": "refs/heads/main", "JOB": job,
+                   "REQUESTED": requested, "GITHUB_OUTPUT": out, **over}
+            r = subprocess.run(
+                [sys.executable, os.path.join(HERE, "apple_runner.py")],
+                env=env, capture_output=True, encoding="utf-8")
+            if not os.path.exists(out):
+                return r.returncode, ""
+            with open(out) as f:
+                return r.returncode, f.read()
+
+    def test_hosted_needs_no_permission(self):
+        self.assertEqual(self.run_guard("hosted"),
+                         (0, 'runs_on="macos-26"\n'))
+        self.assertEqual(self.run_guard("hosted", "macos"),
+                         (0, 'runs_on="macos-latest"\n'))
+
+    def test_a_refused_mac_request_fails_and_picks_no_runner(self):
+        for requested in ["self-hosted", "[\"self-hosted\"]", ""]:
+            with self.subTest(requested=requested):
+                code, out = self.run_guard(requested)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(out, "")
+
+
 class OtherEventTest(unittest.TestCase):
     def test_push_and_dispatch_are_hosted(self):
         for event in ["push", "workflow_dispatch", "pull_request_target"]:

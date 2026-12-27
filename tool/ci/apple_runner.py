@@ -21,6 +21,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 
 LABEL = "ci:self-hosted-mac"
 DEPENDABOT = "dependabot[bot]"
@@ -126,6 +127,10 @@ def guard(env, job, subjects, pull, changed):
     return allowed[JOBS[job]], reason
 
 
+MAC_LABELS = ["self-hosted", "macOS", "ARM64", "bdaya-mac"]
+HOSTED = {"ios": "macos-26", "macos": "macos-latest"}
+
+
 def output(*args):
     return subprocess.run(args, check=True, capture_output=True,
                           encoding="utf-8").stdout
@@ -137,6 +142,10 @@ def main():
     # Everything not yet on the base branch: with queue entries ahead of this
     # one, the group's own base_sha would leave their PRs out.
     def group():
+        if env.get("JOB"):
+            # A dispatched run has no merge_group payload; the guard only
+            # accepts queue refs of main.
+            return "origin/main", env["MG_HEAD"]
         base = env["MG_BASE_REF"].removeprefix("refs/heads/")
         return f"origin/{base}", env["MG_HEAD"]
 
@@ -152,6 +161,24 @@ def main():
 
     def pull(number):
         return json.loads(output("gh", "api", f"repos/{env['REPO']}/pulls/{number}"))
+
+    if env.get("JOB"):
+        # Guard mode, inside a dispatched run: the runner is chosen here, not
+        # taken from an input.
+        job, requested = env["JOB"], env.get("REQUESTED")
+        if requested == "hosted":
+            runs_on = HOSTED[job]
+        elif requested == "self-hosted":
+            allowed, reason = guard(env, job, subjects, pull, changed)
+            if not allowed:
+                sys.exit(f"::error::refusing the Mac: {reason}")
+            runs_on = MAC_LABELS
+        else:
+            sys.exit(f"::error::unknown runner request {requested!a}")
+        print(f"{job}: {requested}")
+        with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write(f"runs_on={json.dumps(runs_on)}\n")
+        return
 
     self_hosted, macos, reason = decide(env, subjects, pull, changed)
     where = {True: "self-hosted", False: "hosted"}
