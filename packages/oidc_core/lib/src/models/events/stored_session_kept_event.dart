@@ -21,9 +21,10 @@ enum OidcStoredSessionKeptReason {
   /// `shouldRemoveInvalidToken` returned `false`.
   rejectedByPolicy,
 
-  /// The check of the stored session ended with an error of its own, such as a
-  /// store that couldn't be read or a callback that threw. Nobody is signed in,
-  /// and [OidcUserManagerBase.restoreSession] can try again.
+  /// The check of the stored session ended with an error of its own: the store
+  /// itself threw, or
+  /// [OidcUserManagerSettings.shouldRemoveInvalidToken] did. Nobody is signed
+  /// in, and [OidcUserManagerBase.restoreSession] can try again.
   checkFailed,
 }
 

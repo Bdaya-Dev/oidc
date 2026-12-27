@@ -13,9 +13,9 @@ on a definite answer. Otherwise nobody is signed in, the session stays in the st
 | The refresh fails on the network, times out, gets a 5xx or an answer that isn't a token response | kept | `refreshUnavailable` | yes |
 | The refresh is refused with something other than `invalid_grant` | kept | `refreshRefused` | no |
 | The refresh is refused with `invalid_grant` | deleted | | |
-| With the cache-first start, the check itself ends with an error, such as a store that can't be read | kept | `checkFailed` | yes |
+| With the cache-first start, the check itself ends with an error, because the store itself throws (a read fails) or `shouldRemoveInvalidToken` does | kept | `checkFailed` | yes |
 | The ID token's signature is wrong | deleted | | |
-| A claim such as `iss` or `aud` is wrong, or the stored data can't be read | deleted | | |
+| A claim such as `iss` or `aud` is wrong, or the stored data is malformed | deleted | | |
 | The ID token has expired and there is no refresh token | deleted | | |
 
 `OidcStoredSessionKeptEvent` carries the reason, and the OAuth error code and HTTP status when there are any.
@@ -92,8 +92,17 @@ manager.events().listen((event) {
 
 With the cache-first start, `refreshToken()` now waits for the check of the stored session that is still running, as
 `getAccessToken()` and `signInSilent()` already did. It returns `null` when nobody is signed in once the check is over.
-The wait lasts as long as the check's requests, so set `httpTimeout` to bound it. A call from a hook or a settings
-callback that the check itself runs does not wait.
+The wait lasts as long as the check's requests, so set `httpTimeout` to bound it.
+
+Called from a hook or callback that the start-up check runs, `refreshToken()`, `signInSilent()` and
+`getAccessToken()` return `null` without sending a request. `getAccessToken()` still returns a token that is fresh, and
+`refreshToken()` still sends an `overrideRefreshToken` other than the stored one. `restoreSession()` returns the current
+user.
+
+A string or other value that isn't an error object, thrown from a refresh hook, now reaches the caller wrapped in an
+`OidcException`, in `internalException`.
+
+A refresh of a user restored from the store now needs the provider's keys, also when the answer has no new ID token.
 
 ## Signing out wins over work that is still running
 
