@@ -14,6 +14,7 @@ part 'response.g.dart';
   converters: OidcInternalUtilities.commonConverters,
 )
 class OidcRevocationResponse extends JsonBasedResponse {
+  /// Creates a response from the parsed body in [src].
   const OidcRevocationResponse({
     required super.src,
   });

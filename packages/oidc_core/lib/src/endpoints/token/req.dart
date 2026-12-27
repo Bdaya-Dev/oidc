@@ -11,6 +11,10 @@ part 'req.g.dart';
   converters: OidcInternalUtilities.commonConverters,
 )
 class OidcTokenRequest extends JsonBasedRequest {
+  /// Creates a token request for any [grantType].
+  ///
+  /// Only [grantType] is required. Prefer the named constructors, which set the
+  /// fields their grant needs and leave the rest null.
   OidcTokenRequest({
     required this.grantType,
     this.clientId,
@@ -59,6 +63,11 @@ class OidcTokenRequest extends JsonBasedRequest {
        username = null,
        password = null;
 
+  /// Creates an authorization code grant request (RFC 6749, section 4.1.3).
+  ///
+  /// [code] is the code from the authorization response. Pass [codeVerifier] when
+  /// the authorization request used PKCE (RFC 7636), and [redirectUri] when the
+  /// authorization request included one.
   OidcTokenRequest.authorizationCode({
     required String this.code,
     this.redirectUri,
@@ -80,6 +89,9 @@ class OidcTokenRequest extends JsonBasedRequest {
        refreshToken = null,
        scope = null;
 
+  /// Creates a refresh token grant request (RFC 6749, section 6).
+  ///
+  /// [scope], when given, asks for a narrower scope than the original grant.
   OidcTokenRequest.refreshToken({
     required String this.refreshToken,
     this.clientId,
@@ -101,6 +113,8 @@ class OidcTokenRequest extends JsonBasedRequest {
        actorTokenType = null,
        actorToken = null;
 
+  /// Creates a resource owner password credentials grant request (RFC 6749,
+  /// section 4.3.2).
   OidcTokenRequest.password({
     required String this.username,
     required String this.password,
@@ -121,6 +135,7 @@ class OidcTokenRequest extends JsonBasedRequest {
        actorToken = null,
        refreshToken = null;
 
+  /// Creates a client credentials grant request (RFC 6749, section 4.4.2).
   OidcTokenRequest.clientCredentials({
     this.scope,
     this.clientId,
@@ -141,6 +156,9 @@ class OidcTokenRequest extends JsonBasedRequest {
        deviceCode = null,
        password = null;
 
+  /// Creates a SAML 2.0 bearer assertion grant request (RFC 7522).
+  ///
+  /// [assertion] is the SAML assertion sent in the `assertion` parameter.
   OidcTokenRequest.saml2({
     required String this.assertion,
     this.scope,
@@ -161,6 +179,9 @@ class OidcTokenRequest extends JsonBasedRequest {
        password = null,
        deviceCode = null;
 
+  /// Creates a device access token request (RFC 8628, section 3.4).
+  ///
+  /// [deviceCode] is the value from the device authorization response.
   OidcTokenRequest.deviceCode({
     required String this.deviceCode,
     this.clientId,
@@ -181,6 +202,10 @@ class OidcTokenRequest extends JsonBasedRequest {
        username = null,
        password = null;
 
+  /// The `grant_type` parameter.
+  ///
+  /// Identifies the grant being presented, for example one of the values in
+  /// [OidcConstants_GrantType].
   @JsonKey(name: OidcConstants_AuthParameters.grantType)
   String grantType;
 
@@ -206,33 +231,74 @@ class OidcTokenRequest extends JsonBasedRequest {
   @JsonKey(name: OidcConstants_AuthParameters.codeVerifier)
   String? codeVerifier;
 
+  /// The `username` parameter of the password grant (RFC 6749, section 4.3.2).
   @JsonKey(name: OidcConstants_AuthParameters.username)
   String? username;
+
+  /// The `password` parameter of the password grant (RFC 6749, section 4.3.2).
   @JsonKey(name: OidcConstants_AuthParameters.password)
   String? password;
+
+  /// The `assertion` parameter, carrying the SAML assertion for the SAML 2.0
+  /// bearer grant (RFC 7522) or the JWT for the JWT bearer grant (RFC 7523).
   @JsonKey(name: OidcConstants_AuthParameters.assertion)
   String? assertion;
 
+  /// The `audience` parameter of a token exchange request (RFC 8693, section 2.1).
+  ///
+  /// The logical name of the target service where the requested token will be
+  /// used.
   @JsonKey(name: OidcConstants_AuthParameters.audience)
   String? audience;
+
+  /// The `subject_token_type` parameter of a token exchange request (RFC 8693,
+  /// section 2.1).
+  ///
+  /// An identifier for the type of [subjectToken].
   @JsonKey(name: OidcConstants_AuthParameters.subjectTokenType)
   String? subjectTokenType;
+
+  /// The `subject_token` parameter of a token exchange request (RFC 8693,
+  /// section 2.1).
+  ///
+  /// The token that represents the party on whose behalf the request is made.
   @JsonKey(name: OidcConstants_AuthParameters.subjectToken)
   String? subjectToken;
+
+  /// The `actor_token_type` parameter of a token exchange request (RFC 8693,
+  /// section 2.1).
+  ///
+  /// An identifier for the type of [actorToken].
   @JsonKey(name: OidcConstants_AuthParameters.actorTokenType)
   String? actorTokenType;
+
+  /// The `actor_token` parameter of a token exchange request (RFC 8693,
+  /// section 2.1).
+  ///
+  /// A token that represents the acting party, used for delegation.
   @JsonKey(name: OidcConstants_AuthParameters.actorToken)
   String? actorToken;
 
+  /// The `device_code` parameter of the device authorization grant (RFC 8628,
+  /// section 3.4).
   @JsonKey(name: OidcConstants_AuthParameters.deviceCode)
   String? deviceCode;
 
+  /// The `redirect_uri` parameter (RFC 6749, section 4.1.3).
+  ///
+  /// Must match the value sent in the authorization request, if one was sent.
   @JsonKey(name: OidcConstants_AuthParameters.redirectUri)
   Uri? redirectUri;
 
+  /// The `refresh_token` parameter of the refresh token grant (RFC 6749,
+  /// section 6).
   @JsonKey(name: OidcConstants_AuthParameters.refreshToken)
   String? refreshToken;
 
+  /// The `scope` parameter (RFC 6749, section 3.3).
+  ///
+  /// Serialized as a space-delimited string. For a refresh request it asks for a
+  /// narrower scope than the original grant.
   @JsonKey(
     name: OidcConstants_AuthParameters.scope,
     toJson: OidcInternalUtilities.joinSpaceDelimitedList,

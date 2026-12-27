@@ -33,9 +33,17 @@ class OidcAuthorizeResponse extends JsonBasedResponse {
   factory OidcAuthorizeResponse.fromJson(Map<String, dynamic> src) =>
       _$OidcAuthorizeResponseFromJson(src);
 
+  /// The `state` parameter (RFC 6749, section 4.1.2).
+  ///
+  /// The value from the authorization request, passed back by the server. Null
+  /// when the response has none.
   @JsonKey(name: OidcConstants_AuthParameters.state)
   String? state;
 
+  /// The `session_state` parameter (OpenID Connect Session Management 1.0).
+  ///
+  /// Identifies the session at the OP, for use with the check session iframe.
+  /// Null when the OP did not send one.
   @JsonKey(name: OidcConstants_AuthParameters.sessionState)
   String? sessionState;
 
@@ -61,10 +69,22 @@ class OidcAuthorizeResponse extends JsonBasedResponse {
   /// The client MUST NOT use the authorization code
   @JsonKey(name: OidcConstants_AuthParameters.code)
   String? code;
+
+  /// The `nonce` parameter, when it appears in the response.
+  ///
+  /// Null when absent.
   @JsonKey(name: OidcConstants_AuthParameters.nonce)
   String? nonce;
+
+  /// The `redirect_uri` parameter, when it appears in the response.
+  ///
+  /// Null when absent.
   @JsonKey(name: OidcConstants_AuthParameters.redirectUri)
   Uri? redirectUri;
+
+  /// The `scope` parameter, split on spaces.
+  ///
+  /// An empty list when the response has none.
   @JsonKey(
     name: OidcConstants_AuthParameters.scope,
     fromJson: OidcInternalUtilities.splitSpaceDelimitedString,
