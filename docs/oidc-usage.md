@@ -273,7 +273,7 @@ Settings that control the behavior of the instance.
         - `String? successfulPageResponse`: the HTML the browser shows once the redirect is received.
         - `String? methodMismatchResponse`: what to return for a request that isn't `GET` or `POST`.
         - `String? notFoundResponse`: what to return for a request to a different path.
-        - `int? flowTimeoutSeconds`: stop waiting for the redirect after this many seconds and throw an `OidcFlowTimeoutException`. Without it, the flow waits until the redirect arrives, a new login from the same manager replaces it, or `cancelInteraction()` or `dispose()` ends it. If the browser can't be opened (the launcher throws or reports `false`), the flow doesn't wait for either: it frees the redirect port and fails at once, with an `OidcBrowserLaunchException` (code `browser_launch_failed`) or the launcher's own error.
+        - `int? flowTimeoutSeconds`: stop waiting for the redirect after this many seconds and throw an `OidcFlowTimeoutException`. Without it, the flow waits until the redirect arrives, a new login from the same manager replaces it, or `cancelInteraction()` or `dispose()` ends it. If the browser can't be opened (the launcher throws or reports `false`), the flow doesn't wait for either: it frees the redirect port and fails at once, with an `OidcBrowserLaunchException` (code `browser_launch_failed`). When the launcher threw, its error is in `internalException`.
     - Web, `OidcPlatformSpecificOptions_Web`:
         - `navigationMode`:
             - `newPage` (default, recommended): opens a new tab.

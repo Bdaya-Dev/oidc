@@ -99,13 +99,15 @@ class OidcUser {
         "Server didn't return the id_token.",
       );
     }
-    final webToken = await _getWebToken(
-      keystore,
-      idToken,
-      allowedAlgorithms,
-      cacheStore,
-      jwksCacheMaxAge,
-      httpClient,
+    final webToken = await OidcInternalUtilities.readingJwt(
+      () => _getWebToken(
+        keystore,
+        idToken,
+        allowedAlgorithms,
+        cacheStore,
+        jwksCacheMaxAge,
+        httpClient,
+      ),
     );
 
     return OidcUser._(
@@ -150,10 +152,14 @@ class OidcUser {
       Future<JsonWebToken> attemptVerify({required bool forceFreshJwks}) {
         final seen = attempt = OidcKeyAttempt();
         return JsonWebKeySetLoader.runZoned(
-          () => JsonWebToken.decodeAndVerify(
-            idToken,
-            OidcRecordingKeyStore(keystore, seen),
-            allowedArguments: algs,
+          // Wrapped here too, because the mark set below has to be on the error
+          // the caller gets.
+          () => OidcInternalUtilities.readingJwt(
+            () => JsonWebToken.decodeAndVerify(
+              idToken,
+              OidcRecordingKeyStore(keystore, seen),
+              allowedArguments: algs,
+            ),
           ),
           loader: cacheStore == null
               ? (forceFreshJwks
@@ -276,13 +282,15 @@ class OidcUser {
 
     JsonWebToken webToken;
     if (idToken != this.idToken) {
-      webToken = await _getWebToken(
-        keystore,
-        idToken,
-        allowedAlgorithms,
-        cacheStore,
-        jwksCacheMaxAge,
-        httpClient,
+      webToken = await OidcInternalUtilities.readingJwt(
+        () => _getWebToken(
+          keystore,
+          idToken,
+          allowedAlgorithms,
+          cacheStore,
+          jwksCacheMaxAge,
+          httpClient,
+        ),
       );
     } else {
       webToken = parsedIdToken;

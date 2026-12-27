@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
+import 'package:oidc_core/oidc_core.dart';
 import 'package:web/web.dart' as web;
 
 // coverage:ignore-line
@@ -155,7 +156,8 @@ class OidcWebCrypto {
         'OidcWebStore: failed to encrypt a secureTokens value even though '
         'the encryption key was available; treating as unavailable for this '
         'write.',
-        e,
+        // ignore: invalid_use_of_internal_member
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       return null;
@@ -193,7 +195,8 @@ class OidcWebCrypto {
         'OidcWebStore: failed to decrypt a secureTokens envelope (bad tag, '
         'rotated/evicted key, or corrupt data); treating it as a miss '
         'rather than throwing.',
-        e,
+        // ignore: invalid_use_of_internal_member
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       return null;
@@ -287,7 +290,8 @@ class OidcWebCrypto {
       _logger.warning(
         'OidcWebStore: WebCrypto/IndexedDB are unavailable while acquiring '
         'the secureTokens encryption key for storagePrefix "$recordKey".',
-        e,
+        // ignore: invalid_use_of_internal_member
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       return null;

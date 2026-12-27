@@ -1144,6 +1144,8 @@ void main() {
       manager.seed(await _expiredUser());
       try {
         await manager.refreshToken();
+        // Let the refresh that runs beside this one finish too.
+        await Future<void>.delayed(const Duration(seconds: 1));
       } on Object {
         // Whether the refresh fails is not the point; the request count is.
       }
