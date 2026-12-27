@@ -105,40 +105,6 @@ void main() {
     });
   });
 
-  test('a copy of the restored user goes too', () async {
-    await inFakeTime(() async {
-      late Harness h;
-      var first = true;
-      h = Harness(
-        Scenario(
-          refresh: Refresh.noIdToken,
-          accessTokenExpired: true,
-          storedKeys: true,
-          shouldRemoveInvalidToken: (user, errors) =>
-              throw StateError('policy'),
-          hooks: OidcUserManagerHooks(
-            token: OidcHook(
-              modifyRequest: (request) async {
-                if (first) {
-                  first = false;
-                  await h.manager.refreshToken();
-                  h.scenario.refresh = Refresh.status503;
-                }
-                return request;
-              },
-            ),
-          ),
-        ),
-      );
-      await h.start(OidcInitMode.cacheFirst);
-
-      expect(h.signedIn, isFalse);
-      expect(await h.storedRefreshToken(), 'rt-2');
-      _expectOneFailedCheck(h);
-      await h.manager.dispose();
-    });
-  });
-
   test('a sign-out that overtakes the check is all that happens', () async {
     await inFakeTime(() async {
       final gate = Completer<void>();

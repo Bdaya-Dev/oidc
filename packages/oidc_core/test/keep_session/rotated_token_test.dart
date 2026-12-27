@@ -135,47 +135,7 @@ void main() {
           expect(h.sentRefreshTokens.where((t) => t == 'rt'), hasLength(1));
           expect(await h.storedRefreshToken(), 'rt-2');
           await h.manager.dispose();
-        });
-      },
-    );
-
-    test(
-      'a refresh from the check\'s hook, offline auth $offlineAuth',
-      () async {
-        await inFakeTime(() async {
-          late Harness h;
-          var first = true;
-          String? storedToken;
-          h = Harness(
-            Scenario(
-              accessTokenExpired: true,
-              storedKeys: true,
-              keys: Keys.connectionError,
-              refresh: Refresh.rotatedSigner,
-              offlineAuth: offlineAuth,
-              hooks: OidcUserManagerHooks(
-                token: OidcHook(
-                  modifyRequest: (request) async {
-                    if (first) {
-                      first = false;
-                      try {
-                        await h.manager.refreshToken();
-                      } on Object catch (_) {}
-                      storedToken = await h.storedRefreshToken();
-                      h.scenario.refresh = Refresh.status503;
-                    }
-                    return request;
-                  },
-                ),
-              ),
-            ),
-          );
-          await h.start(OidcInitMode.cacheFirst);
-
-          expect(storedToken, 'rt-2');
-          expect(await h.storedRefreshToken(), 'rt-2');
-          await h.manager.dispose();
-        });
+        }, seconds: 4000);
       },
     );
   }

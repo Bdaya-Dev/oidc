@@ -38,8 +38,14 @@ class TestManager extends OidcUserManagerBase {
     super.keyStore,
   }) : super.lazy();
 
+  /// Whether this is the web.
+  bool web = false;
+
+  /// The authorization requests made.
+  int authorizations = 0;
+
   @override
-  bool get isWeb => false;
+  bool get isWeb => web;
 
   @override
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
@@ -47,7 +53,10 @@ class TestManager extends OidcUserManagerBase {
     OidcAuthorizeRequest request,
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
-  ) async => null;
+  ) async {
+    authorizations++;
+    return null;
+  }
 
   @override
   Future<OidcEndSessionResponse?> getEndSessionResponse(
@@ -61,6 +70,17 @@ class TestManager extends OidcUserManagerBase {
   }
 
   final List<OidcEndSessionRequest> endSessions = [];
+
+  /// Makes `init()` fail after the stored session was restored.
+  bool failsToAttach = false;
+
+  @override
+  void attachLifecycleListeners() {
+    if (failsToAttach) {
+      throw StateError('attach');
+    }
+    super.attachLifecycleListeners();
+  }
 
   @override
   Map<String, dynamic> prepareForRedirectFlow(
@@ -131,6 +151,7 @@ class Scenario {
     this.keyStore,
     this.hooks,
     this.getIdToken,
+    this.staleDiscovery = false,
   });
 
   Keys keys;
@@ -160,6 +181,9 @@ class Scenario {
 
   final OidcUserManagerHooks? hooks;
   final Future<String?> Function(OidcToken token)? getIdToken;
+
+  /// Whether the stored discovery document is old enough to be fetched again.
+  final bool staleDiscovery;
 }
 
 var _issuerCount = 0;
@@ -200,6 +224,11 @@ class Harness {
   /// The refresh tokens sent to the token endpoint.
   final List<String> sentRefreshTokens = [];
 
+  /// Whether each refresh token works once, and is replaced by a new one.
+  bool rotating = false;
+  var _rotations = 1;
+  final Set<String> _spent = {};
+
   /// What a password sign-in's id_token holds.
   String signInSubject = 'user-2';
   JsonWebKey signInSigner = signingKey;
@@ -208,6 +237,9 @@ class Harness {
   Completer<void>? signInGate;
   late TestManager manager;
   var _issued = 0;
+
+  /// Runs before a request is answered.
+  Future<void> Function(http.Request request)? onRequest;
 
   Uri get wellKnown => Uri.parse('$issuer/.well-known/openid-configuration');
 
@@ -238,6 +270,7 @@ class Harness {
 
   Future<http.Response> _answer(http.Request request) async {
     requests.add('${request.method} ${request.url.path}');
+    await onRequest?.call(request);
     http.Response json(Object body, [int status = 200]) => http.Response(
       jsonEncode(body),
       status,
@@ -282,13 +315,17 @@ class Harness {
             ),
           });
         }
-        sentRefreshTokens.add(request.bodyFields['refresh_token']!);
+        final sent = request.bodyFields['refresh_token']!;
+        sentRefreshTokens.add(sent);
+        final reused = rotating && !_spent.add(sent);
         await refreshGate?.future;
+        if (reused) return json({'error': 'invalid_grant'}, 400);
+        final next = rotating ? 'rt-${++_rotations}' : 'rt-2';
         http.Response tokens(JsonWebKey signer) => json({
           'access_token': 'at-2',
           'token_type': 'Bearer',
           'expires_in': 3600,
-          'refresh_token': 'rt-2',
+          'refresh_token': next,
           'id_token': idToken(signer),
         });
         return switch (scenario.refresh) {
@@ -297,7 +334,7 @@ class Harness {
             'access_token': 'at-2',
             'token_type': 'Bearer',
             'expires_in': 3600,
-            'refresh_token': 'rt-2',
+            'refresh_token': next,
           }),
           Refresh.rotatedSigner => tokens(rotatedKey),
           Refresh.forgedSigner => tokens(forgedKey),
@@ -364,7 +401,9 @@ class Harness {
               'userinfo_endpoint': '$issuer/userinfo',
             'id_token_signing_alg_values_supported': ['RS256'],
           }),
-          '$wellKnown::oidc_discovery_fetched_at': now,
+          '$wellKnown::oidc_discovery_fetched_at': scenario.staleDiscovery
+              ? '0'
+              : now,
           if (scenario.storedKeys) jwksUri: jwks(signingKey),
           jwksUri: ?scenario.storedKeyDocument,
           if (scenario.storedKeys || scenario.storedKeyDocument != null)
@@ -461,7 +500,10 @@ class Harness {
 
 /// Runs [body] in fake time. Cancelling a key stream completes on a root-zone
 /// future, so each step also yields to the real event loop.
-Future<void> inFakeTime(Future<void> Function() body) async {
+Future<void> inFakeTime(
+  Future<void> Function() body, {
+  int seconds = 600,
+}) async {
   final fake = FakeAsync();
   var done = false;
   Object? error;
@@ -486,7 +528,7 @@ Future<void> inFakeTime(Future<void> Function() body) async {
   }
 
   await drain();
-  for (var s = 0; s < 600 && !done; s++) {
+  for (var s = 0; s < seconds && !done; s++) {
     fake.elapse(const Duration(seconds: 1));
     await drain();
   }
