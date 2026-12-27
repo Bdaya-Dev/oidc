@@ -84,7 +84,7 @@ mixin OidcDesktop on OidcPlatform {
     );
     if (!didLaunch) {
       logger.warning(
-        'Failed to launch the $logRequestDesc request url: $uri',
+        'Failed to launch the $logRequestDesc request url: ${_forLog(uri)}',
       );
     }
     // wait for a response from the server listener.
@@ -116,6 +116,22 @@ mixin OidcDesktop on OidcPlatform {
     return responseUri;
   }
 
+  /// [uri] without its query, fragment and user info, which can hold the ID
+  /// token, the state and more. Never throws.
+  static String _forLog(Uri uri) {
+    try {
+      // Not `uri.origin`, which throws for anything but http and https.
+      return Uri(
+        scheme: uri.scheme,
+        host: uri.hasAuthority ? uri.host : null,
+        port: uri.hasPort ? uri.port : null,
+        path: uri.path,
+      ).toString();
+    } on Object {
+      return '<unprintable URL>';
+    }
+  }
+
   /// launches the auth url.
   Future<bool> launchAuthUrl(
     Uri uri, {
@@ -127,7 +143,7 @@ mixin OidcDesktop on OidcPlatform {
     }
     if (!await canLaunchUrl(uri)) {
       logger.warning(
-        'Might not be able to launch the $logRequestDesc request url: $uri',
+        'Might not be able to launch the $logRequestDesc request url: ${_forLog(uri)}',
       );
     }
     // launch the uri
@@ -136,10 +152,10 @@ mixin OidcDesktop on OidcPlatform {
     );
     if (!launchRes) {
       logger.severe(
-        'Failed to launch the $logRequestDesc request url: $uri',
+        'Failed to launch the $logRequestDesc request url: ${_forLog(uri)}',
       );
     } else {
-      logger.info('Launched the $logRequestDesc request url: $uri');
+      logger.info('Launched the $logRequestDesc request url: ${_forLog(uri)}');
     }
     return launchRes;
   }
