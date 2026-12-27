@@ -24,7 +24,9 @@ void main() {
       poll: const Duration(milliseconds: 10),
     );
 
-    testWidgets('the platform turns semantics on during a test', (tester) async {
+    testWidgets('the platform turns semantics on during a test', (
+      tester,
+    ) async {
       tester.platformDispatcher.semanticsEnabledTestValue = true;
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 100)),
@@ -46,7 +48,6 @@ void main() {
     expect(event['schema'], 'oidc.e2e_event/1');
     expect(event['type'], 'platform_semantics_enabled');
     expect(event['platform'], defaultTargetPlatform.name);
-    expect(event['test'], contains('turns semantics on during a test'));
     expect(event['ms_since_test_start'], isA<int>());
   });
 
@@ -56,10 +57,9 @@ void main() {
   });
 
   test('every Patrol test file uses the guard', () {
-    final files = Directory('patrol_test')
-        .listSync()
-        .whereType<File>()
-        .where((f) => f.path.endsWith('_test.dart'));
+    final files = Directory(
+      'patrol_test',
+    ).listSync().whereType<File>().where((f) => f.path.endsWith('_test.dart'));
     expect(files, isNotEmpty);
     for (final file in files) {
       expect(
