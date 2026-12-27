@@ -83,6 +83,26 @@ void main() {
     expect(report['missing_requests'], isEmpty);
   });
 
+  test("a hole in a request's attempts means lines were lost", () {
+    final report = _check([
+      _line('1000-1', 1, 'response'),
+      _line('1001-2', 2, 'response'),
+      _line('1002-3', 1, 'timeout'),
+      _line('1002-3', 3, 'response'),
+    ]);
+    expect(report['result'], 'events_lost');
+    expect(report['missing_attempts'], [
+      {
+        'request': '1001-2',
+        'attempts': [1],
+      },
+      {
+        'request': '1002-3',
+        'attempts': [2],
+      },
+    ]);
+  });
+
   test('a log without the app output does not pass', () {
     expect(_check(['flutter: something else'])['result'], 'no_app_output');
   });

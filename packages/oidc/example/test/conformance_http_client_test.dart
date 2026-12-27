@@ -577,7 +577,6 @@ void main() {
     for (var i = 0; i < 3; i++) {
       await client.get(url);
     }
-    // This client's numbers start wherever the earlier tests left them.
     // This client's numbers start wherever the earlier tests left them, so
     // only the holes between its own requests are looked at.
     final ids = extractAttempts([
