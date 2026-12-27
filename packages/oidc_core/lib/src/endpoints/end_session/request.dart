@@ -19,7 +19,7 @@ class OidcEndSessionRequest extends JsonBasedRequest {
     this.state,
     this.uiLocales,
     super.extra,
-  });
+  }) : super.constant();
 
   /// RECOMMENDED.
   ///

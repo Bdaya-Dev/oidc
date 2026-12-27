@@ -8,8 +8,15 @@ Map<dynamic, dynamic> readSrcMap(Map<dynamic, dynamic> src, String key) {
 
 /// The base class of the request models that carry extra parameters.
 abstract class JsonBasedRequest {
-  /// Creates a request with the given [extra] parameters.
-  const JsonBasedRequest({
+  /// Creates a request with a copy of the given [extra] parameters, so
+  /// parameters can be added to it and no two requests share a map.
+  JsonBasedRequest({
+    Map<String, dynamic>? extra,
+  }) : extra = {...?extra};
+
+  /// Creates a request that can be `const`. It keeps [extra] as it was given,
+  /// and can't take parameters if [extra] was left out or is `const`.
+  const JsonBasedRequest.constant({
     Map<String, dynamic>? extra,
   }) : extra = extra ?? const {};
 
@@ -21,8 +28,6 @@ abstract class JsonBasedRequest {
   final Map<String, dynamic> extra;
 
   /// Sets an extra parameter.
-  ///
-  /// Throws an [UnsupportedError] if the request was created without [extra].
   void operator []=(String key, dynamic value) => extra[key] = value;
 
   /// The parameters to send, including [extra].
