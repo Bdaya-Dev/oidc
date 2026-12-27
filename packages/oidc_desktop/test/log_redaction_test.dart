@@ -71,12 +71,17 @@ class _FakeLauncher extends UrlLauncherPlatform {
 }
 
 class _Desktop extends OidcPlatform with OidcDesktop {
+  _Desktop(this.flowTimeoutSeconds);
+
+  final int flowTimeoutSeconds;
+
   @override
   OidcPlatformSpecificOptions_Native getNativeOptions(
     OidcPlatformSpecificOptions options,
   ) =>
-      // A refused launch is only given up on through the flow timeout.
-      const OidcPlatformSpecificOptions_Native(flowTimeoutSeconds: 1);
+      OidcPlatformSpecificOptions_Native(
+        flowTimeoutSeconds: flowTimeoutSeconds,
+      );
 
   @override
   Logger get logger => Logger('Oidc.Mock');
@@ -101,8 +106,8 @@ void main() {
 
   final redirectUri = Uri.parse('http://127.0.0.1:0/cb');
 
-  Future<Object?> signIn(String endpoint) =>
-      _Desktop().getAuthorizationResponse(
+  Future<Object?> signIn(String endpoint, {int timeout = 60}) =>
+      _Desktop(timeout).getAuthorizationResponse(
         OidcProviderMetadata.fromJson({'authorization_endpoint': endpoint}),
         OidcAuthorizeRequest(
           responseType: const ['code'],
@@ -118,7 +123,8 @@ void main() {
         const {},
       );
 
-  Future<Object?> signOut(String endpoint) => _Desktop().getEndSessionResponse(
+  Future<Object?> signOut(String endpoint, {int timeout = 60}) =>
+      _Desktop(timeout).getEndSessionResponse(
         OidcProviderMetadata.fromJson({'end_session_endpoint': endpoint}),
         OidcEndSessionRequest(
           idTokenHint: _secrets[3],
@@ -155,7 +161,8 @@ void main() {
         UrlLauncherPlatform.instance = _FakeLauncher(mode);
 
         try {
-          await flow(url);
+          // Only the flow timeout ends the wait after a refused launch.
+          await flow(url, timeout: mode == _Launch.refuses ? 1 : 60);
         } on OidcException catch (_) {
           expect(mode, _Launch.refuses);
         }
@@ -185,6 +192,29 @@ void main() {
       expectNoSecrets();
     });
 
+    for (final (part, endpoint, expected) in [
+      (
+        'a user name and password',
+        'https://joe:secret-pass-41fd@op.example.com/endpoint',
+        'https://op.example.com/endpoint',
+      ),
+      (
+        'a port',
+        'https://op.example.com:8443/endpoint',
+        'https://op.example.com:8443/endpoint',
+      ),
+    ]) {
+      test('$name log line for an endpoint with $part', () async {
+        UrlLauncherPlatform.instance = _FakeLauncher(_Launch.opens);
+
+        await flow(endpoint);
+
+        expect(logged(), contains('request url: $expected'));
+        expect(logged(), isNot(contains('secret-pass-41fd')));
+        expect(logged(), isNot(contains('joe')));
+      });
+    }
+
     test('$name launches an endpoint without a host', () async {
       final launcher = _FakeLauncher(_Launch.opens);
       UrlLauncherPlatform.instance = launcher;
@@ -207,7 +237,7 @@ void main() {
       'endpoint?x=%FF',
       'a%3Ab?x=%FF',
     ]) {
-      await _Desktop().launchAuthUrl(
+      await _Desktop(60).launchAuthUrl(
         Uri.parse(url),
         logRequestDesc: 'authorization',
         platformOpts: const OidcPlatformSpecificOptions_Native(),
