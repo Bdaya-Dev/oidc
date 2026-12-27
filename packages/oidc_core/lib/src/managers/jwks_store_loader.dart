@@ -134,8 +134,8 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
       }
       // Report the failed fetch even though the cached copy is served.
       _logger.warning(
-        'Fetching the JWKS from $uri failed; using the stored copy.',
-        e,
+        'Fetching the JWKS from ${OidcInternalUtilities.redactUriForLog(uri)} failed; using the stored copy.',
+        OidcInternalUtilities.errorForLog(e),
       );
       return cached;
     }
