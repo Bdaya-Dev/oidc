@@ -35,7 +35,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: 3.x
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: mkdocs_cache
         with:
           key: mkdocs-material-${{ runner.os }}-${{ hashFiles('mkdocs.yml') }}
           path: .cache
@@ -43,6 +44,11 @@ jobs:
             mkdocs-material-${{ runner.os }}-
       - run: pip install mkdocs mkdocs-material mkdocs-llmstxt click-man
       - run: mkdocs build
+      - uses: actions/cache/save@v6
+        if: ${{ github.ref == 'refs/heads/main' && steps.mkdocs_cache.outputs.cache-hit != 'true' }}
+        with:
+          key: ${{ steps.mkdocs_cache.outputs.cache-primary-key }}
+          path: .cache
 
       - name: Copy MkDocs site for Firebase
         shell: bash
