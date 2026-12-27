@@ -414,6 +414,58 @@ class MainTest(unittest.TestCase):
         self.assertEqual(self.out, "")
 
 
+class EntryPointTest(unittest.TestCase):
+    """main() with nothing of this module replaced but GitHub and the clock."""
+
+    def mac_dispatched_after(self, variable):
+        now, sent = [0], {}
+
+        def gh(args):
+            path = next(a for a in args if a.startswith("repos/"))
+            if path.endswith("/dispatches"):
+                runner = "mac" if "inputs[runner]=self-hosted" in args else "hosted"
+                sent[runner] = now[0]
+                return json.dumps({"workflow_run_id": 1 if runner == "hosted" else 2})
+            if path.endswith("/cancel"):
+                return ""
+            # The hosted copy never starts; the Mac's passes at once.
+            mac = "/runs/2/" in path
+            step = [{"name": "Checkout Code", "status": "completed",
+                     "conclusion": "success"}] if mac else []
+            return json.dumps({"jobs": [{
+                "name": "ios", "head_sha": "abc", "steps": step,
+                "status": "completed" if mac else "queued",
+                "conclusion": "success" if mac else None}]})
+
+        with tempfile.TemporaryDirectory() as d:
+            env = {"REPO": "o/r", "WORKFLOW": "w.yaml", "JOB_NAME": "ios",
+                   "REF": "refs/heads/gh-readonly-queue/main/x",
+                   "GITHUB_SHA": "abc", "MAC_ALLOWED": "true",
+                   "QUEUE_RUNNER": "", "WAIT_MINUTES": variable,
+                   "GITHUB_OUTPUT": os.path.join(d, "out"),
+                   "GITHUB_STEP_SUMMARY": os.path.join(d, "summary")}
+
+            def sleep(seconds):
+                now[0] += seconds
+
+            before = signal.getsignal(signal.SIGTERM)
+            try:
+                with mock.patch.dict(os.environ, env), \
+                        mock.patch.object(apple_queue, "gh", gh), \
+                        mock.patch.object(apple_queue.time, "monotonic",
+                                          lambda: now[0]), \
+                        mock.patch.object(apple_queue.time, "sleep", sleep), \
+                        mock.patch("builtins.print"):
+                    apple_queue.main()
+            finally:
+                signal.signal(signal.SIGTERM, before)
+        return sent["mac"] - sent["hosted"]
+
+    def test_the_mac_is_asked_after_20_minutes_unless_the_variable_says(self):
+        self.assertEqual(self.mac_dispatched_after(""), 20 * 60)
+        self.assertEqual(self.mac_dispatched_after("45"), 45 * 60)
+
+
 class StateTest(unittest.TestCase):
     def job(self, **over):
         return {"name": "ios (light) / ios", "status": "in_progress",
