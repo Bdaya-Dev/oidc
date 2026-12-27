@@ -12,7 +12,7 @@ This repository holds `oidc`, an OpenID Connect and OAuth 2.0 client for Dart an
 
 [![OpenID Certified](https://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/certification/)
 
-oidc 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the OpenID Connect™ protocol ([listing](https://openid.net/developers/certified-openid-connect-implementations/)). Newer versions aren't certified, but CI runs every change through the OpenID conformance suite, and Basic, Config, Implicit and Hybrid RP pass on every platform. The [full comparison](https://bdaya-dev.github.io/oidc/oidc-conformance/) lists every profile and the platforms that ran it.
+oidc 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the OpenID Connect™ protocol ([listing](https://openid.net/developers/certified-openid-connect-implementations/)). Newer versions aren't certified, but CI tests them against the OpenID conformance suite, where Basic, Config, Implicit and Hybrid RP pass on every platform. The [full comparison](https://bdaya-dev.github.io/oidc/oidc-conformance/) lists every profile and the platforms that ran it.
 
 ## Install
 

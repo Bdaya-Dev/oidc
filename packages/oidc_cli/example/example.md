@@ -9,8 +9,11 @@ dart pub global activate oidc_cli
 Sign in to the public [Duende demo provider](https://demo.duendesoftware.com) with the authorization code flow. The CLI opens your browser and listens for the redirect on `http://localhost:3000`. Log in as `bob` / `bob`:
 
 ```sh
-oidc login interactive --issuer https://demo.duendesoftware.com --client-id interactive.public
+oidc login interactive --issuer https://demo.duendesoftware.com --client-id interactive.public \
+  --scopes "openid profile email offline_access api"
 ```
+
+The `api` scope is for the demo API called below.
 
 Then use the session:
 

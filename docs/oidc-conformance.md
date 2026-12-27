@@ -4,7 +4,7 @@ description: "Which OpenID Connect RP conformance profiles oidc is certified for
 
 # Certification and conformance results
 
-oidc 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the OpenID Connect™ protocol ([listing](https://openid.net/developers/certified-openid-connect-implementations/)). Newer versions aren't certified. Instead, CI runs every change to `main` through the [OpenID conformance suite](https://openid.net/certification/about-conformance-suite/) on each platform. The table compares the two.
+oidc 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the OpenID Connect™ protocol ([listing](https://openid.net/developers/certified-openid-connect-implementations/)). Newer versions aren't certified. Instead, CI tests them against the [OpenID conformance suite](https://openid.net/certification/about-conformance-suite/): a change runs the plans on the platforms it can affect before it reaches `main`, and a nightly run repeats them on all platforms. The table compares the two.
 
 ## Profile comparison
 
@@ -28,7 +28,7 @@ oidc 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the
 
 Each count is the suite's verdict for one test module. A **warning** is a result the suite flags for attention, and **review** means a person has to read the log, which an unattended CI run can't do. Certification accepts both. It rejects failed and interrupted modules, and none appear. The one skipped module, in Basic, Form Post Basic and Config, tests an unsigned ID token.
 
-The counts come from a passing CI run on `main` and are refreshed before each release. The [maintainer notes](maintainers/conformance-table.md) link that run and say how the counts are read. Newer runs are in the [list of passing runs on `main`](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain+is%3Asuccess). Linux, Windows, macOS, iOS and web report the same counts wherever a plan runs. Android's log shows only whether each plan passed, and the four plans Android runs (Basic, Config, Implicit and Hybrid) all passed.
+The counts come from a passing CI run of a commit on `main` and are refreshed before each release. The [maintainer notes](maintainers/conformance-table.md) link that run and say how the counts are read. The [nightly runs](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=event%3Aschedule) show the latest state of `main`. Linux, Windows, macOS, iOS and web report the same counts wherever a plan runs. Android's log shows only whether each plan passed, and the four plans Android runs (Basic, Config, Implicit and Hybrid) all passed.
 
 ## Why some profiles are not run
 
