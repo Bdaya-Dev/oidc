@@ -137,7 +137,10 @@ Anzahl der Ports: 5000
             if (unanswered == null) {
               unanswered = port;
               // What `Socket.connect` throws when its timeout runs out.
-              throw const SocketException('Connection timed out');
+              throw const SocketException(
+                'Connection timed out',
+                osError: OSError('Connection timed out', 110),
+              );
             }
             throw const SocketException(
               'Connection refused',

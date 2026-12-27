@@ -212,6 +212,9 @@ Future<bool> _bindable(int port) async {
   return true;
 }
 
+/// ECONNREFUSED on Linux and macOS, and Windows' two codes for it.
+const _connectionRefused = {111, 61, 1225, 10061};
+
 Future<bool> _refused(int port) async {
   try {
     final socket = await Socket.connect(
@@ -222,7 +225,8 @@ Future<bool> _refused(int port) async {
     socket.destroy();
     return false;
   } on SocketException catch (e) {
-    // A timeout has no OS error: something holds the port and did not answer.
-    return e.osError != null;
+    // Only a refusal says nothing listens. A timeout (it has an OS error too)
+    // means something holds the port and did not answer.
+    return _connectionRefused.contains(e.osError?.errorCode);
   }
 }
