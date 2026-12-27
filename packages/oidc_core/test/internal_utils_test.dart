@@ -293,4 +293,38 @@ void main() {
       expect(issuer!.hasQuery, isFalse);
     });
   });
+
+  group('OidcInternalUtilities.redactUriForLog', () {
+    String redact(String url) =>
+        OidcInternalUtilities.redactUriForLog(Uri.parse(url));
+
+    test('keeps scheme, host, port and path only', () {
+      expect(
+        redact(
+          'https://user:pass@op.example.com:8443/authorize'
+          '?state=s3cret&nonce=n0nce#code=c0de',
+        ),
+        'https://op.example.com:8443/authorize',
+      );
+    });
+
+    test('drops an empty query', () {
+      expect(
+        redact('https://op.example.com/logout?'),
+        'https://op.example.com/logout',
+      );
+    });
+
+    test('handles a custom scheme and a relative reference', () {
+      expect(redact('com.example.app:/cb?code=c0de'), 'com.example.app:/cb');
+      expect(redact('/cb?sid=s1d'), '/cb');
+    });
+
+    test('does not throw on a query that cannot be decoded', () {
+      expect(
+        redact('https://op.example.com/cb?a=%FF&b'),
+        'https://op.example.com/cb',
+      );
+    });
+  });
 }

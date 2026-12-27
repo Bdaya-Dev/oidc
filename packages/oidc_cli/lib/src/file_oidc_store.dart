@@ -44,7 +44,9 @@ class FileOidcStore implements OidcStore {
       }
       return jsonDecode(content) as Map<String, dynamic>;
     } on Exception catch (e) {
-      _logger.err('Error reading store file: $e');
+      _logger.err(
+        'Error reading store file: ${OidcInternalUtilities.errorForLog(e)}',
+      );
       return {};
     }
   }
