@@ -3,12 +3,15 @@
 Run: python3 -m unittest tool/ci/test_check_swift_tests_ran.py
 """
 
+import contextlib
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "check_swift_tests_ran.py")
@@ -213,6 +216,27 @@ class CheckSwiftTestsRanTest(unittest.TestCase):
         r = self.run_script(self.write_xunit(xunit("testA")), os.path.join(self.dir.name, "nope"))
         self.assertEqual(r.returncode, 2)
         self.assertIn("not a directory", r.stderr)
+
+    def test_unreadable_subdirectory_exit_2(self):
+        # os.walk skips a directory it cannot list unless told otherwise, so
+        # a test declared in an unreadable subtree would go unchecked.
+        self.write_swift("A.swift", "final class T: XCTestCase { func testA() {} }\n")
+        self.write_swift(os.path.join("Sub", "B.swift"), "struct H { func testHidden() {} }\n")
+        xml = self.write_xunit(xunit("testA"))
+        sub = os.path.join(self.src, "Sub")
+        real_scandir = os.scandir
+
+        def scandir(path="."):
+            if os.path.normpath(os.fspath(path)) == os.path.normpath(sub):
+                raise PermissionError(13, "Permission denied", os.fspath(path))
+            return real_scandir(path)
+
+        err = io.StringIO()
+        with mock.patch.object(os, "scandir", scandir), contextlib.redirect_stderr(err), \
+                contextlib.redirect_stdout(io.StringIO()):
+            rc = checker.main([xml, self.src])
+        self.assertEqual(rc, 2)
+        self.assertIn("PermissionError", err.getvalue())
 
     def test_usage_exit_2(self):
         r = subprocess.run([sys.executable, SCRIPT], capture_output=True, text=True)
