@@ -559,8 +559,20 @@ void main() {
       final events = <OidcEvent>[];
       final sub = manager.events().listen(events.add);
 
+      final previousLevel = Logger.root.level;
+      Logger.root.level = Level.ALL;
+      final lines = <String>[];
+      final logs = Logger.root.onRecord.listen((r) => lines.add(r.message));
+      addTearDown(() async {
+        Logger.root.level = previousLevel;
+        await logs.cancel();
+      });
+
       await manager.handleTokenExpiringTest(user.token);
 
+      final refreshed = lines.where((l) => l.startsWith('Refreshed a token'));
+      expect(refreshed, isNotEmpty);
+      expect(refreshed.join(), isNot(contains(manager.currentUser!.uid)));
       expect(events.whereType<OidcTokenExpiringEvent>(), isNotEmpty);
       expect(manager.currentUser?.token.accessToken, 'refreshed');
       await sub.cancel();

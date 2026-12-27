@@ -259,4 +259,26 @@ void main() {
       expect(resp.sub, 'user-1');
     });
   });
+
+  test('claim errors name the claim, not its value', () async {
+    for (final claims in [
+      {'iss': 'https://marker-7f3a.example'},
+      {'aud': 'marker-7f3a'},
+      {'exp': 1000000000},
+    ]) {
+      await expectLater(
+        _callUserInfo(claims: _validClaims(claims)),
+        throwsA(
+          isA<OidcException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              isNot(contains('marker-7f3a')),
+              isNot(contains('2001-09-09')),
+            ),
+          ),
+        ),
+      );
+    }
+  });
 }

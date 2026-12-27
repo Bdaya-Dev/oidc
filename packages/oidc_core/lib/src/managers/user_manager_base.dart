@@ -1401,9 +1401,8 @@ abstract class OidcUserManagerBase {
           expectedIssuer != null &&
           responseIss.toString() != expectedIssuer.toString()) {
         logAndThrow(
-          'Authorization error response `iss` ($responseIss) does not '
-          'match the provider issuer ($expectedIssuer); possible mix-up '
-          'attack (RFC 9207).',
+          'Authorization error response `iss` does not match the provider '
+          'issuer; possible mix-up attack (RFC 9207).',
         );
       }
       rethrow;
@@ -2223,8 +2222,8 @@ abstract class OidcUserManagerBase {
           expectedIssuer != null &&
           responseIss.toString() != expectedIssuer.toString()) {
         logAndThrow(
-          'Authorization response `iss` ($responseIss) does not match the '
-          'provider issuer ($expectedIssuer); possible mix-up attack (RFC 9207).',
+          'Authorization response `iss` does not match the provider issuer; '
+          'possible mix-up attack (RFC 9207).',
         );
       }
       if (grantType == OidcConstants_GrantType.implicit) {
@@ -3267,7 +3266,7 @@ abstract class OidcUserManagerBase {
 
       // Successful refresh - update last server contact and exit offline mode
       recordSuccessfulServerContact(newToken: newUser?.token);
-      logger.fine('Refreshed a token and got a new user: ${newUser?.uid}');
+      logger.fine('Refreshed a token and got a new user.');
       return (
         user: newUser,
         failureKind: null,
