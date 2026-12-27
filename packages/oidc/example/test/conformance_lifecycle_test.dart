@@ -314,16 +314,24 @@ void main() {
         LifecycleOutcome.skipped(name, 'not here');
     List<LifecycleOutcome> run(String platform) {
       final expected = lifecycleExpectedFor(platform)!;
-      return [
-        for (final name in expected.scenarios)
-          expected.allowedSkips.containsKey(name) ? skip(name) : pass(name),
-      ];
+      return expected.scenarios
+          .map((n) => expected.allowedSkips.containsKey(n) ? skip(n) : pass(n))
+          .toList();
     }
+
+    List<LifecycleOutcome> withOutcome(
+      List<LifecycleOutcome> outcomes,
+      String name,
+      LifecycleOutcome replacement,
+    ) => outcomes.map((o) => o.name == name ? replacement : o).toList();
 
     test('names every scenario once, and every allowed skip is one', () {
       for (final platform in lifecyclePlatforms) {
         final expected = lifecycleExpectedFor(platform)!;
-        expect(expected.scenarios.toSet(), hasLength(expected.scenarios.length));
+        expect(
+          expected.scenarios.toSet(),
+          hasLength(expected.scenarios.length),
+        );
         expect(expected.scenarios, containsAll(expected.allowedSkips.keys));
         expect(
           expected.allowedSkips.values.every((r) => r.trim().isNotEmpty),
@@ -392,23 +400,26 @@ void main() {
     });
 
     test('fails a scenario that skipped where it must run', () {
-      final outcomes = [
-        for (final o in run('ios'))
-          o.name == LifecycleScenario.unseenSheet
-              ? LifecycleOutcome.skipped(o.name, 'only iOS observes sheets')
-              : o,
-      ];
-      expect(lifecycleOutcomeProblems('ios', outcomes), [
-        '"${LifecycleScenario.unseenSheet}" skipped on ios, where it must '
-            'run: only iOS observes sheets',
-      ]);
+      final outcomes = withOutcome(
+        run('ios'),
+        LifecycleScenario.unseenSheet,
+        const LifecycleOutcome.skipped(
+          LifecycleScenario.unseenSheet,
+          'only iOS observes sheets',
+        ),
+      );
+      const problem =
+          '"${LifecycleScenario.unseenSheet}" skipped on ios, where it must '
+          'run: only iOS observes sheets';
+      expect(lifecycleOutcomeProblems('ios', outcomes), [problem]);
     });
 
     test('fails a scenario that never ran, or ran twice', () {
-      final outcomes = run('ios')
-          .where((o) => o.name != LifecycleScenario.cancelBeforeSheet)
-          .toList();
-      outcomes.add(pass(LifecycleScenario.backToBack));
+      final outcomes =
+          run('ios')
+              .where((o) => o.name != LifecycleScenario.cancelBeforeSheet)
+              .toList()
+            ..add(pass(LifecycleScenario.backToBack));
       expect(lifecycleOutcomeProblems('ios', outcomes), [
         '"${LifecycleScenario.backToBack}" ran 2 times on ios',
         '"${LifecycleScenario.cancelBeforeSheet}" did not run on ios',
@@ -429,24 +440,27 @@ void main() {
     });
 
     test('a failed scenario is reported by the failure check, not twice', () {
-      final outcomes = [
-        for (final o in run('ios'))
-          o.name == LifecycleScenario.unseenSheet
-              ? LifecycleOutcome.failed(o.name, 'boom')
-              : o,
-      ];
+      final outcomes = withOutcome(
+        run('ios'),
+        LifecycleScenario.unseenSheet,
+        const LifecycleOutcome.failed(LifecycleScenario.unseenSheet, 'boom'),
+      );
       expect(lifecycleOutcomeProblems('ios', outcomes), isEmpty);
     });
 
     test('the record lists each outcome, the problems and stale skips', () {
-      final outcomes = [
-        for (final o in run('ios'))
-          o.name == LifecycleScenario.logoutThree
-              ? pass(o.name)
-              : o.name == LifecycleScenario.flowTimeout
-              ? LifecycleOutcome.failed(o.name, 'line one\nline two')
-              : o,
-      ];
+      final outcomes = withOutcome(
+        withOutcome(
+          run('ios'),
+          LifecycleScenario.logoutThree,
+          pass(LifecycleScenario.logoutThree),
+        ),
+        LifecycleScenario.flowTimeout,
+        const LifecycleOutcome.failed(
+          LifecycleScenario.flowTimeout,
+          'line one\nline two',
+        ),
+      );
       final record = lifecycleOutcomesRecord('ios', outcomes);
       expect(record['schema'], 'oidc.e2e_event/1');
       expect(record['type'], 'lifecycle_outcomes');
@@ -524,10 +538,10 @@ void main() {
         ev('18', 'opened'),
         w('18', 'sheetSeen', {'class': 'SFBrowserRemoteViewController'}),
       ]);
-      expect(sheetSeenAtRetireProblems(s), [
-        "B's sheet was a SFBrowserRemoteViewController, not the "
-            'SFAuthenticationViewController A showed',
-      ]);
+      const problem =
+          "B's sheet was a SFBrowserRemoteViewController, not the "
+          'SFAuthenticationViewController A showed';
+      expect(sheetSeenAtRetireProblems(s), [problem]);
     });
 
     test("fails when a sheet's class is missing", () {
@@ -568,10 +582,10 @@ void main() {
         final s = summary(
           [
             ev('1', 'opened'),
-            w('1', 'sheetSeen'),
+            w('1', 'sheetSeen', auth),
             ev('1', 'cancelled'),
             ev('2', 'opened'),
-            w('2', 'sheetSeen'),
+            w('2', 'sheetSeen', auth),
           ],
           aTimedOut: false,
           bSignedIn: false,
