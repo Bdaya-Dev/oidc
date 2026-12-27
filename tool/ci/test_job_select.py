@@ -32,6 +32,14 @@ import job_select  # noqa: E402
 
 FIXTURE = os.path.join(HERE, "job_select_fixture.json")
 ALL = sorted(job_select.GROUPS)
+
+
+class Fallback(list):
+    """A case's expected groups when the selection must give up: every group,
+    with `unclear` set. A plain list means it must answer by its rules."""
+
+
+FALLBACK = Fallback(ALL)
 GUARD = "packages/oidc/example/integration_test/conformance/macos_browser_guard.dart"
 PATROL_APP = "packages/oidc/example/patrol_test/app_test.dart"
 MANAGER = "packages/oidc/example/integration_test/conformance/manager.dart"
@@ -310,7 +318,7 @@ def adversarial_cases(scratch):
         tip = head
         for changes in prs:
             tip = s.commit(tip, changes)
-        cases.append((cid, head, tip, sorted(expected), None))
+        cases.append((cid, head, tip, expected if isinstance(expected, Fallback) else sorted(expected), None))
     group("merge group: oidc_android lib, then oidc_web lib",
           [{android_lib: edit(s, head, android_lib)}, {web_lib: edit(s, head, web_lib)}],
           ["android", "web"])
@@ -322,14 +330,63 @@ def adversarial_cases(scratch):
           ["android", "apple"])
     group("merge group: oidc_linux lib, then a PR that reverts it",
           [{linux_lib: edit(s, head, linux_lib)}, {linux_lib: s.read(head, linux_lib)}],
-          ALL)
+          FALLBACK)
     group("merge group: oidc_cli, then the example's ios runner",
           [{cli_lib: edit(s, head, cli_lib)}, {"packages/oidc/example/ios/zz.txt": "x\n"}],
           ["apple"])
     # Unclear inputs.
-    cases.append(("empty diff", head, head, ALL, None))
-    cases.append(("all-zero base", "0" * 40, head, ALL, None))
-    cases.append(("unknown revision", "0123456789abcdef0123456789abcdef01234567", head, ALL, None))
+    cases.append(("empty diff", head, head, FALLBACK, None))
+    cases.append(("all-zero base", "0" * 40, head, FALLBACK, None))
+    cases.append(("unknown revision", "0123456789abcdef0123456789abcdef01234567", head, FALLBACK, None))
+    return cases
+
+
+def pr_cases(scratch):
+    """[(id, base, head, expected, None)] where `expected` is what a pull
+    request runs: a group only when the diff touches that platform's own code
+    or its test setup. Built on HEAD."""
+    head = git("rev-parse", "HEAD").decode().strip()
+    s = scratch
+    cases = []
+
+    def case(cid, paths, expected):
+        changes = {p: edit(s, head, p, "\n# changed\n") if text is None else text
+                   for p, text in paths.items()}
+        cases.append((cid, head, s.commit(head, changes), sorted(expected), None))
+
+    def lib(package):
+        return first(s, head, f"packages/{package}/lib/")
+
+    # Shared Dart code: the merge queue runs the device tests.
+    for package in ["oidc", "oidc_core", "oidc_platform_interface", "oidc_default_store",
+                    "x509_plus", "jose_plus", "crypto_keys_plus", "pointycastle_plus"]:
+        case(f"pr: shared {package} lib", {lib(package): None}, [])
+    # A platform's own package.
+    for package, expected in [("oidc_android", ["android"]), ("oidc_darwin", ["apple"]),
+                              ("oidc_linux", ["linux"]), ("oidc_windows", ["windows"]),
+                              ("oidc_web", ["web"]), ("oidc_web_core", ["web"]),
+                              ("oidc_desktop", ["linux", "windows"]),
+                              ("oidc_loopback_listener", ["apple", "linux", "windows"])]:
+        case(f"pr: platform {package} lib", {lib(package): None}, expected)
+    case("pr: shared and platform code", {lib("oidc_core"): None, lib("oidc_android"): None}, ["android"])
+    case("pr: a platform package's pubspec", {"packages/oidc_android/pubspec.yaml": None}, ["android"])
+    # A shared pubspec can bring in native code: unsure, so everything.
+    case("pr: a shared package's pubspec", {"packages/oidc_core/pubspec.yaml": None}, ALL)
+    case("pr: the root pubspec", {"pubspec.yaml": None}, ALL)
+    case("pr: the example's pubspec", {"packages/oidc/example/pubspec.yaml": None}, ALL)
+    case("pr: unrecognised file in a shared package", {"packages/oidc_core/zz.cfg": "x\n"}, ALL)
+    case("pr: a new package", {"packages/oidc_new/lib/a.dart": "int a = 1;\n"}, ALL)
+    case("pr: a shared package's native directory", {"packages/oidc_core/android/zz.kt": "class Z\n"}, ["android"])
+    # Test setup.
+    case("pr: the shared E2E harness", {SHARED: None}, ALL)
+    case("pr: a patrol test", {PATROL_APP: None}, ALL)
+    case("pr: the example's ios runner and oidc_core", {"packages/oidc/example/ios/zz.txt": "x\n",
+                                                        lib("oidc_core"): None}, ["apple"])
+    case("pr: the reusable macOS workflow", {".github/workflows/macos_integration.yaml": None}, ["apple"])
+    case("pr: a helper the android job runs", {"tool/ci/sdk_package_revision.py": None}, ["android"])
+    case("pr: a composite action", {".github/actions/integration_test_base/action.yaml": None}, ALL)
+    case("pr: the selection itself", {"tool/ci/job_select.py": None}, ALL)
+    cases.append(("pr: unknown revision", "0123456789abcdef0123456789abcdef01234567", head, FALLBACK, None))
     return cases
 
 
@@ -358,14 +415,15 @@ def replayed_cases():
             for c in data["replayed_prs"]]
 
 
-def run_fixture(module, cases, env=None):
+def run_fixture(module, cases, env=None, key="groups"):
     """[(case id, expected, actual, unclear)] for every case `module` gets wrong."""
     repo = module.Repo(ROOT, env=env)
     wrong = []
     for cid, base, head, expected, policy in cases:
         result = module.select(repo, base, head, policy=policy)
-        actual = sorted(g for g, v in result["groups"].items() if v)
-        if actual != expected:
+        actual = sorted(g for g, v in result[key].items() if v)
+        fell_back = result["unclear"] is not None
+        if actual != expected or fell_back != isinstance(expected, Fallback):
             wrong.append((cid, expected, actual, result["unclear"]))
     return wrong
 
@@ -387,6 +445,33 @@ class FixtureTest(unittest.TestCase):
 
     def test_adversarial_cases_select_exactly_the_expected_groups(self):
         self.assertEqual(run_fixture(job_select, self.adversarial, self.scratch.env), [])
+
+    def test_pull_requests_run_only_the_platforms_a_diff_touches(self):
+        cases = pr_cases(self.scratch)
+        self.assertEqual(run_fixture(job_select, cases, self.scratch.env, key="pr_groups"), [])
+
+    def test_a_pull_request_never_runs_a_group_the_queue_would_not(self):
+        repo = job_select.Repo(ROOT, env=self.scratch.env)
+        for cid, base, head, _, policy in self.adversarial + replayed_cases() + pr_cases(self.scratch):
+            r = job_select.select(repo, base, head, policy=policy)
+            for g in job_select.GROUPS:
+                self.assertLessEqual(r["pr_groups"][g], r["groups"][g], (cid, g))
+
+    def test_every_job_a_pull_request_skips_runs_in_the_merge_group(self):
+        # The safety argument: the same diff, asked as a merge_group, runs
+        # exactly what selection names, including what the PR left out.
+        repo = job_select.Repo(ROOT, env=self.scratch.env)
+        deferred_somewhere = set()
+        for cid, base, head, _, policy in self.adversarial + replayed_cases() + pr_cases(self.scratch):
+            with self.subTest(cid):
+                r = json.dumps(job_select.select(repo, base, head, policy=policy))
+                pr, s = job_select.decide(env(SELECT=r))
+                mg, _ = job_select.decide(env(SELECT=r, EVENT="merge_group", ACTION="checks_requested"))
+                left = json.loads(pr["selection"])["deferred"]
+                self.assertEqual(left, [g for g in job_select.GROUPS if mg[g] == "true" and pr[g] == "false"])
+                self.assertEqual({g: mg[g] == "true" for g in job_select.GROUPS}, json.loads(r)["groups"])
+                deferred_somewhere.update(left)
+        self.assertEqual(deferred_somewhere, set(job_select.GROUPS))
 
     def test_expected_sets_map_to_real_jobs(self):
         policy = job_select.load_policy()
@@ -469,14 +554,18 @@ class FailSafeTest(unittest.TestCase):
 
 def env(**kw):
     base = {"CODE": "true", "E2E": "true", "EVENT": "pull_request", "ACTION": "synchronize",
-            "REF": "refs/pull/1/merge", "REF_TYPE": "branch", "SELECT": "", "QUEUE": ""}
+            "REF": "refs/pull/1/merge", "REF_TYPE": "branch", "SELECT": "", "QUEUE": "", "PR_LABELS": "[]"}
     base.update(kw)
     return base
 
 
-def sel(*groups):
+def sel(*groups, pr=None):
+    """A `select` answer; `pr` is what the pull request itself touches
+    (default: the same groups)."""
+    pr = groups if pr is None else pr
     return json.dumps({"base": "b", "head": "h", "unclear": None,
-                       "groups": {g: g in groups for g in job_select.GROUPS}})
+                       "groups": {g: g in groups for g in job_select.GROUPS},
+                       "pr_groups": {g: g in pr for g in job_select.GROUPS}})
 
 
 class MergeQueueRangeTest(unittest.TestCase):
@@ -730,6 +819,102 @@ class DecideTest(unittest.TestCase):
         self.assertIn("::error::", r.stdout)
 
 
+class PullRequestTest(unittest.TestCase):
+    """Pull requests leave device tests for shared Dart changes to the queue."""
+
+    def answers(self, **kw):
+        outputs, summary = job_select.decide(env(**kw))
+        return outputs, json.loads(outputs["selection"]), "\n".join(summary)
+
+    def runs(self, outputs):
+        return [g for g in job_select.GROUPS if outputs[g] == "true"]
+
+    def test_only_the_touched_platforms_run_and_the_summary_names_the_rest(self):
+        out, s, summary = self.answers(SELECT=sel(*job_select.GROUPS, pr=["android"]))
+        self.assertEqual(self.runs(out), ["android"])
+        self.assertEqual((out["code"], out["e2e"], s["mode"]), ("true", "true", "pr"))
+        self.assertEqual(s["deferred"], ["apple", "linux", "windows", "web"])
+        self.assertEqual(s["would_run"], {g: True for g in job_select.GROUPS})
+        self.assertIn("Device tests left to the merge queue", summary)
+        for job in ["ios", "macos", "darwin-coordinator", "linux", "windows", "web"]:
+            self.assertIn(f"`{job}`", summary)
+        self.assertNotIn("`android`", summary)
+        self.assertIn(job_select.DEVICE_LABEL, summary)
+
+    def test_nothing_left_says_nothing(self):
+        _, s, summary = self.answers(SELECT=sel("web"))
+        self.assertEqual(s["deferred"], [])
+        self.assertNotIn("left to the merge queue", summary)
+
+    def test_the_label_runs_every_device_job(self):
+        for labels in [[job_select.DEVICE_LABEL], ["bug", job_select.DEVICE_LABEL]]:
+            out, s, _ = self.answers(SELECT=sel(), PR_LABELS=json.dumps(labels), CODE="true", E2E="false")
+            self.assertEqual(self.runs(out), list(job_select.GROUPS))
+            self.assertEqual((out["code"], out["e2e"], s["mode"]), ("true", "true", "full"))
+
+    def test_other_labels_do_not(self):
+        for labels in ["[]", json.dumps(["ci:self-hosted-mac"]), json.dumps([job_select.DEVICE_LABEL + "-not"])]:
+            out, _, _ = self.answers(SELECT=sel("web", pr=[]), PR_LABELS=labels)
+            self.assertEqual(self.runs(out), [])
+
+    def test_unreadable_labels_run_everything(self):
+        for labels in ["", "null", "{", json.dumps(job_select.DEVICE_LABEL), "[1]"]:
+            with self.subTest(labels=labels):
+                out, _, _ = self.answers(SELECT=sel("web", pr=[]), PR_LABELS=labels)
+                self.assertEqual(self.runs(out), list(job_select.GROUPS))
+
+    def test_without_a_pr_answer_the_selection_runs(self):
+        for bad in [None, {}, {"android": False}, {g: "false" for g in job_select.GROUPS}]:
+            with self.subTest(bad=bad):
+                data = json.loads(sel("web", "linux"))
+                data.pop("pr_groups")
+                if bad is not None:
+                    data["pr_groups"] = bad
+                out, s, _ = self.answers(SELECT=json.dumps(data))
+                self.assertEqual(self.runs(out), ["linux", "web"])
+                self.assertEqual(s["deferred"], [])
+
+    def test_the_queue_main_and_nightly_ignore_the_pr_answer(self):
+        none_on_pr = sel("web", "apple", pr=[])
+        for kw, expected in [
+            (dict(EVENT="merge_group", ACTION="checks_requested"), ["apple", "web"]),
+            (dict(EVENT="push", ACTION="", REF="refs/heads/main"), list(job_select.GROUPS)),
+            (dict(EVENT="schedule", ACTION=""), list(job_select.GROUPS)),
+            (dict(EVENT="workflow_dispatch", ACTION=""), list(job_select.GROUPS)),
+        ]:
+            with self.subTest(**kw):
+                out, s, summary = self.answers(SELECT=none_on_pr, PR_LABELS="null", **kw)
+                self.assertEqual(self.runs(out), expected)
+                self.assertEqual(s["deferred"], [])
+                self.assertNotIn("left to the merge queue", summary)
+
+    def test_ci_gate_passes_the_skips_and_still_fails_a_selected_job(self):
+        policy = job_select.load_policy()
+        outputs, _, _ = self.answers(SELECT=sel(*job_select.GROUPS, pr=["android"]))
+        needs = {"changes": {"result": "success", "outputs": outputs}}
+        for group, jobs in policy["groups"].items():
+            for job in jobs:
+                needs[job] = {"result": "success" if outputs[group] == "true" else "skipped"}
+
+        def gate(n):
+            return subprocess.run(
+                [shutil.which("bash") or "bash", os.path.join(HERE, "ci_gate.sh"), "results",
+                 job_select.POLICY_PATH, "pull_request"],
+                input=json.dumps(n).encode(), capture_output=True).returncode
+
+        self.assertEqual(gate(needs), 0)
+        for result in ["failure", "cancelled", "skipped"]:
+            with self.subTest(result=result):
+                self.assertEqual(gate(dict(needs, android={"result": result})), 1)
+        self.assertEqual(gate({k: v for k, v in needs.items() if k != "changes"}), 1)
+
+    def test_the_workflow_passes_the_labels(self):
+        with open(os.path.join(ROOT, job_select.WORKFLOW), encoding="utf-8") as f:
+            jobs = job_select.parse_yaml(f.read().encode())["jobs"]
+        step = next(st for st in jobs["changes"]["steps"] if st.get("id") == "decide")
+        self.assertEqual(step["env"]["PR_LABELS"], "${{ toJSON(github.event.pull_request.labels.*.name) }}")
+
+
 SHA = "a" * 40
 
 
@@ -939,6 +1124,15 @@ class CheckTest(unittest.TestCase):
         members = len(job_select.read_yaml(self.repo, "HEAD", "pubspec.yaml")["workspace"])
         self.assertEqual(len(groups), members)
         self.assertEqual(groups["oidc_darwin"], ["apple"])
+
+    def test_a_platform_package_the_workspace_lacks_fails(self):
+        old = job_select.PLATFORM_PACKAGES
+        job_select.PLATFORM_PACKAGES = dict(old, oidc_gone=frozenset({"web"}))
+        try:
+            self.assertIn("PLATFORM_PACKAGES names oidc_gone, which is not a workspace member",
+                          self.problems())
+        finally:
+            job_select.PLATFORM_PACKAGES = old
 
     def test_a_job_outside_every_group_fails(self):
         jobs = dict(self.jobs, zz={"runs-on": "x"})
