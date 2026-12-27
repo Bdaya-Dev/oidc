@@ -780,6 +780,10 @@ abstract class OidcUserManagerBase {
   /// The current authenticated user.
   OidcUser? get currentUser => userSubject.value;
 
+  /// The stored session that the last start-up or retry kept without signing
+  /// anybody in, or null when there is none.
+  OidcStoredSessionKeptEvent? get keptSession => null;
+
   /// Logs [message] at severe level and throws it as an [OidcException].
   ///
   /// [extra], [error] and [stackTrace] are attached to the exception.
