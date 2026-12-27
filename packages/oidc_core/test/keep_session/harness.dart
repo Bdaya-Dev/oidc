@@ -153,7 +153,7 @@ class Scenario {
 
 var _issuerCount = 0;
 
-/// A manager over a [Scenario]. Call [init] inside [inFakeTime].
+/// A manager over a [Scenario]. Call [start] inside [inFakeTime].
 class Harness {
   Harness(this.scenario, {String? issuer})
     : issuer = issuer ?? 'https://op-${_issuerCount++}.example.com';

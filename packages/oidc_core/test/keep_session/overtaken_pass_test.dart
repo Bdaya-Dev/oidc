@@ -106,7 +106,7 @@ void main() {
       if (signedInBefore) {
         h = await _signedIn();
       } else {
-        h = Harness(Scenario(keys: Keys.ok, storedClaims: {'aud': 'no'}));
+        h = Harness(Scenario(storedClaims: {'aud': 'no'}));
         await h.start(OidcInitMode.blockingValidate);
       }
       h.signInGate = Completer();
