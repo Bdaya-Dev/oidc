@@ -4336,6 +4336,11 @@ abstract class OidcUserManagerBase {
   /// an already-established session (e.g. resuming a cached user), never during
   /// initial login or immediately after a refresh (where the access token is
   /// freshly issued and a re-refresh would be pointless / could loop).
+  ///
+  /// With [OidcUserManagerSettings.supportOfflineAuth] off, a refresh that
+  /// fails during that reaction is rethrown, without an
+  /// [OidcUserInfoFailedEvent], so that the caller can decide between keeping
+  /// and removing the stored session.
   @protected
   Future<OidcUser?> validateAndSaveUser({
     required OidcUser user,
