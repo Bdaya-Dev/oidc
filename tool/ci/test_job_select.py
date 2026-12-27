@@ -335,22 +335,40 @@ def adversarial_cases(scratch):
     return cases
 
 
+def fetch_objects(commits):
+    """CI clones without blobs, and git then fetches each one when it is first
+    read. A failed fetch there makes the selection answer "every group", so
+    fetch what `commits` hold up front, and fail with git's own error."""
+    listed = git("rev-list", "--objects", "--missing=print", "--no-walk", *commits)
+    missing = [line[1:] for line in listed.split() if line.startswith(b"?")]
+    if not missing:
+        return
+    remote = git("config", "--name-only", "--get-regexp", r"^remote\..*\.promisor$").decode().split(".")[1]
+    r = subprocess.run(["git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", remote, "--no-tags",
+                        "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin"],
+                       cwd=ROOT, input=b"\n".join(missing) + b"\n", capture_output=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"cannot fetch {len(missing)} objects of the replayed commits: "
+                           f"{r.stderr.decode(errors='replace').strip()}")
+
+
 def replayed_cases():
     with open(FIXTURE, encoding="utf-8") as f:
         data = json.load(f)
+    fetch_objects([c[k] for c in data["replayed_prs"] for k in ("base", "head")])
     return [(f"#{c['pr']} {c['title']}", c["base"], c["head"], sorted(c["expected"]), None)
             for c in data["replayed_prs"]]
 
 
 def run_fixture(module, cases, env=None):
-    """[(case id, expected, actual)] for every case `module` gets wrong."""
+    """[(case id, expected, actual, unclear)] for every case `module` gets wrong."""
     repo = module.Repo(ROOT, env=env)
     wrong = []
     for cid, base, head, expected, policy in cases:
         result = module.select(repo, base, head, policy=policy)
         actual = sorted(g for g, v in result["groups"].items() if v)
         if actual != expected:
-            wrong.append((cid, expected, actual))
+            wrong.append((cid, expected, actual, result["unclear"]))
     return wrong
 
 
@@ -399,17 +417,40 @@ class FixtureTest(unittest.TestCase):
 class FailSafeTest(unittest.TestCase):
     """Broken inputs select everything rather than nothing."""
 
+    @classmethod
+    def setUpClass(cls):
+        # Built here, not HEAD~1..HEAD: what HEAD changes decides whether yq
+        # or the policy is consulted at all.
+        cls.s = s = Scratch()
+        cls.base = git("rev-parse", "HEAD").decode().strip()
+        workflow = s.read(cls.base, job_select.WORKFLOW)
+        android = "    if: ${{ needs.changes.outputs.android == 'true' }}\n"
+        assert workflow.count(android) == 1
+        cls.head = s.commit(cls.base, {job_select.WORKFLOW: workflow.replace(
+            android, android + "    continue-on-error: false\n")})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.cleanup()
+
+    def select(self, **kw):
+        return job_select.select(job_select.Repo(ROOT, env=self.s.env), self.base, self.head, **kw)
+
+    def test_the_unbroken_selection_is_narrow(self):
+        r = self.select()
+        self.assertIsNone(r["unclear"])
+        self.assertEqual(r["groups"], {g: g == "android" for g in job_select.GROUPS})
+
     def test_yq_failure_selects_everything(self):
-        head = git("rev-parse", "HEAD").decode().strip()
-        base = git("rev-parse", "HEAD~1").decode().strip()
         saved = job_select.parse_yaml
         try:
             def broken(*_a, **_k):
                 raise job_select.Unclear("yq is broken")
             job_select.parse_yaml = broken
-            r = job_select.select(job_select.Repo(ROOT), base, head)
+            r = self.select()
         finally:
             job_select.parse_yaml = saved
+        self.assertIn("yq is broken", r["unclear"])
         self.assertEqual(r["groups"], {g: True for g in job_select.GROUPS})
 
     def test_unexpected_status_selects_everything(self):
@@ -423,7 +464,8 @@ class FailSafeTest(unittest.TestCase):
         self.assertEqual(r["groups"], {g: True for g in job_select.GROUPS})
 
     def test_bad_policy_selects_everything(self):
-        r = job_select.select(job_select.Repo(ROOT), "HEAD~1", "HEAD", policy={"groups": {}})
+        r = self.select(policy={"groups": {}})
+        self.assertIn("no_group", r["unclear"])
         self.assertEqual(r["groups"], {g: True for g in job_select.GROUPS})
 
 
