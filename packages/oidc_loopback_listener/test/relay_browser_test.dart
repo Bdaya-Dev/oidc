@@ -61,6 +61,41 @@ void main() {
     expect(report.referer, isNull);
   });
 
+  test(
+    'the fragment relay keeps parameters named after form members',
+    () async {
+      final completer = Completer<HttpServer>();
+      final result =
+          OidcLoopbackListener(
+            path: '/cb',
+            captureFragment: true,
+            state: 'st',
+          ).listenForSingleResponse(
+            serverCompleter: completer,
+            timeout: const Duration(seconds: 45),
+          );
+      final port = (await completer.future).port;
+
+      // `submit` and `appendChild` as input names would shadow the form's own
+      // methods, and the browser rewrites a hidden input named `_charset_`.
+      final browser = await _Browser.open(
+        chrome,
+        'http://127.0.0.1:$port/cb?submit=s&appendChild=a&_charset_=original'
+        '#state=st&id_token=eyJ.a.b',
+      );
+      addTearDown(browser.close);
+
+      final uri = (await result)!;
+      expect(uri.queryParameters, {
+        'submit': 's',
+        'appendChild': 'a',
+        '_charset_': 'original',
+        'state': 'st',
+        'id_token': 'eyJ.a.b',
+      });
+    },
+  );
+
   test('the default success page removes a code response from its URL', () {
     return _defaultPageScrubs(chrome);
   });

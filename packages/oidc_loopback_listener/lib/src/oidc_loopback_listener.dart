@@ -822,13 +822,20 @@ Completing sign-in&hellip;
 <script>
 (function () {
   var form = document.getElementById('oidc-relay');
+  // Bound before any input is added: an input named `submit` or
+  // `appendChild` would otherwise shadow the form's own method.
+  var append = form.appendChild.bind(form);
+  var submit = form.submit.bind(form);
   function add(params) {
     params.forEach(function (value, name) {
       var input = document.createElement('input');
-      input.type = 'hidden';
+      // A browser replaces the value of a hidden input named `_charset_`
+      // with the form's encoding, so that one is an invisible text input.
+      input.type = name.toLowerCase() === '_charset_' ? 'text' : 'hidden';
+      input.hidden = true;
       input.name = name;
       input.value = value;
-      form.appendChild(input);
+      append(input);
     });
   }
   add(new URLSearchParams(window.location.search));
@@ -837,7 +844,7 @@ Completing sign-in&hellip;
   var path = window.location.pathname;
   window.history.replaceState(null, '', path);
   form.action = path;
-  form.submit();
+  submit();
 })();
 </script>
 </body>

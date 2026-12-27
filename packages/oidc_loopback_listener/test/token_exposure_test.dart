@@ -179,7 +179,7 @@ void main() {
         "window.history.replaceState(null, '', path);",
       );
       final action = oidcFragmentRelayHtmlPage.indexOf('form.action = path;');
-      final submit = oidcFragmentRelayHtmlPage.indexOf('form.submit();');
+      final submit = oidcFragmentRelayHtmlPage.indexOf('  submit();');
       expect(
         oidcFragmentRelayHtmlPage,
         contains('var path = window.location.pathname;'),
