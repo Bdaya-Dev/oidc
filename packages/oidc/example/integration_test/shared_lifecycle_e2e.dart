@@ -50,7 +50,10 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
   await launchApp();
   final dio = createConformanceDio();
   final platform = getPlatformName();
-  final redirectUri = getPlatformRedirectUri();
+  // The redirect the logout plan can compute session_state from; on android,
+  // ios and macOS that is the scheme with an authority. See
+  // nativeConformanceRedirectUri.
+  final redirectUri = getPlatformRedirectUri(needsSessionState: true);
   final plan = lifecyclePlanFor(
     canGenerateSessionState: canGenerateSessionState(redirectUri),
   );
@@ -75,7 +78,9 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       if (plan.clientAuthType != null) 'client_auth_type': plan.clientAuthType!,
     },
     postLogoutRedirectUri: redirectUri.toString(),
-    frontChannelLogoutUri: getPlatformFrontChannelLogoutUri().toString(),
+    frontChannelLogoutUri: getPlatformFrontChannelLogoutUri(
+      suiteBase: Uri.parse(conformanceBaseUrl),
+    ).toString(),
   );
   final planResponse = await dio.post<Map<String, dynamic>>(path, data: body);
   final planId = planResponse.data!['id'] as String;
@@ -304,11 +309,13 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     // end-session (each instance only passes once it received one).
     await scenario(LifecycleScenario.logoutThree, () async {
       if (!plan.logsOut) {
-        return const LifecycleOutcome.skipped(
+        // Every platform the harness runs on registers a redirect with a host
+        // here (getPlatformRedirectUri(needsSessionState: true)), so this is
+        // a harness defect, never a reason to skip.
+        return LifecycleOutcome.failed(
           LifecycleScenario.logoutThree,
-          'the logout plan cannot run with a host-less redirect URI; the '
-          'native queue is covered by the oidc_android/oidc_darwin unit '
-          'tests (3-manager logout)',
+          'the logout plan cannot run: $redirectUri has no host for the '
+          'suite to compute session_state from',
         );
       }
       final instances = [for (var i = 0; i < 3; i++) await readyInstance()];
