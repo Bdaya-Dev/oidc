@@ -719,6 +719,161 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
               '${lines.join('\n')}\n${problems.join('; ')}',
             );
     });
+    // L10: a flow that ends while its sheet is up but unseen. A debug-only
+    // hook hides A's sheet from the presence poll. Once A's sheet is on screen
+    // (read from the probe, not timed), a second hook fires A's flow timeout
+    // through the same path as its timer. The timeout cancels A, and the
+    // extra look A takes as it retires must still see the dismissing sheet,
+    // so A is not left stale-risk and B's sheet counts as B's. Three runs,
+    // each checked from one ordered trace of native events.
+    await scenario('a flow that ends with its sheet unseen', () async {
+      const name = 'a flow that ends with its sheet unseen';
+      if (platform != 'ios') {
+        return const LifecycleOutcome.skipped(name, 'only iOS observes sheets');
+      }
+      const hooks = MethodChannel('dev.bdaya.oidc_darwin/test_hooks');
+      Future<List<Map<String, Object?>>> take() async {
+        final raw =
+            await hooks.invokeListMethod<String>('takeCoordinatorTrace') ??
+            const <String>[];
+        return [
+          for (final s in raw) (jsonDecode(s) as Map).cast<String, Object?>(),
+        ];
+      }
+
+      Future<int> presented() async =>
+          await hooks.invokeMethod<int>('presentedControllerCount') ?? 0;
+
+      try {
+        await hooks.invokeMethod<void>('startCoordinatorTrace');
+      } on MissingPluginException {
+        return const LifecycleOutcome.failed(
+          name,
+          'test hook missing: the iOS host is not a debug build',
+        );
+      }
+      const runs = 3;
+      final problems = <String>[];
+      final lines = <String>[];
+      try {
+        for (var i = 1; i <= runs; i++) {
+          final run = 'run $i';
+          final leftBefore = await presented();
+          if (leftBefore != 0) {
+            problems.add(
+              '$run: $leftBefore controllers presented at the start',
+            );
+            break;
+          }
+          await take();
+          await hooks.invokeMethod<void>('hideNextFlowSheetFromPoll');
+          final (a, override) = await holdOpenManager(
+            'lifecycle-unseen-sheet-a$i',
+            options: conformanceOptionsWithFlowTimeout(120),
+          );
+          final live = await readyInstance();
+          final b = await newManager(
+            'lifecycle-unseen-sheet-b$i',
+            live.issuer,
+            options: conformanceOptionsWithFlowTimeout(40),
+          );
+          var aDone = false;
+          Object? aError;
+          final aLogin = a
+              .loginAuthorizationCodeFlow(discoveryDocumentOverride: override)
+              .then<void>(
+                (_) {
+                  aDone = true;
+                },
+                onError: (Object e) {
+                  aDone = true;
+                  aError = e;
+                },
+              );
+          // A's sheet on screen, as the probe sees it.
+          final sheetBy = DateTime.now().add(const Duration(seconds: 60));
+          var up = await presented();
+          while (up == 0 && !aDone && DateTime.now().isBefore(sheetBy)) {
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+            up = await presented();
+          }
+          if (up == 0) {
+            problems.add("$run: A's sheet never showed");
+          }
+          await hooks.invokeMethod<void>('fireFlowTimeoutNow');
+          try {
+            await aLogin.timeout(_promptBound);
+          } on TimeoutException {
+            problems.add("$run: A's login did not end after its timeout");
+          }
+          final aTimedOut = aError is OidcFlowTimeoutException;
+          OidcUser? bUser;
+          Object? bError;
+          try {
+            bUser = await b.loginAuthorizationCodeFlow().timeout(_flowBound);
+          } on Object catch (e) {
+            bError = e;
+          }
+          var left = await presented();
+          final leftBy = DateTime.now().add(const Duration(seconds: 5));
+          while (left != 0 && DateTime.now().isBefore(leftBy)) {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+            left = await presented();
+          }
+          final trace = await take();
+          await disposeManager(a);
+          await disposeManager(b);
+
+          final summary = sheetSeenAtRetireSummary(
+            trace,
+            aTimedOut: aTimedOut,
+            bSignedIn: bUser != null,
+            presentedAfter: left,
+            bError: bError?.toString(),
+          );
+          for (final (seq, e) in trace.indexed) {
+            final line = jsonEncode({
+              'schema': 'oidc.e2e_event/1',
+              'type': 'unseen_sheet_trace',
+              'run': run,
+              'seq': seq + 1,
+              'of': trace.length,
+              'event': e,
+            });
+            print('OIDC_E2E_EVENT $line');
+          }
+          final record = {
+            'schema': 'oidc.e2e_event/1',
+            'type': 'unseen_sheet_run',
+            'run': run,
+            ...summary,
+          };
+          print('OIDC_E2E_EVENT ${jsonEncode(record)}');
+          final text = coordinatorTraceText(trace);
+          for (var k = 0; k < text.length; k += 10) {
+            final part = text.skip(k).take(10).join(', ');
+            print('[lifecycle] L10 $run trace: $part');
+          }
+          final runProblems = sheetSeenAtRetireProblems(summary);
+          lines.add(
+            '$run: seen when A retired ${summary['a_seen_at_retire_after_timeout']}, '
+            'stale sheets ${summary['stale_sheets']}, B signed in '
+            '${bUser != null}',
+          );
+          for (final p in runProblems) {
+            problems.add('$run: $p');
+          }
+        }
+      } finally {
+        await hooks.invokeMethod<void>('stopCoordinatorTrace');
+      }
+      return problems.isEmpty
+          ? LifecycleOutcome.passed(name, lines.join('\n'))
+          : LifecycleOutcome.failed(
+              name,
+              '${lines.join('\n')}\n${problems.join('; ')}',
+            );
+    });
   } finally {
     for (final sub in eventSubs) {
       await sub.cancel();
