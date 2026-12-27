@@ -5,11 +5,12 @@ import 'package:test/test.dart';
 
 final _redirectUri = Uri.parse('https://app.example.com/cb');
 
-typedef _Build = JsonBasedRequest Function([Map<String, dynamic>? extra]);
+typedef RequestBuilder =
+    JsonBasedRequest Function([Map<String, dynamic>? extra]);
 
 /// Every public request class that can be written to, built without `extra`
 /// unless one is given.
-final _requests = <String, _Build>{
+final Map<String, RequestBuilder> _requests = {
   'authorize': ([extra]) => OidcAuthorizeRequest(
     responseType: ['code'],
     clientId: 'c',
