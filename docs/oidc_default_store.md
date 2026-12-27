@@ -55,6 +55,8 @@ OidcDefaultStore(sharedPreferencesAsync: SharedPreferencesAsync());
 
 Without `sharedPreferencesAsync`, the first `init()` copies this store's keys (the ones under `storagePrefix`) from the legacy `SharedPreferences` into `SharedPreferencesAsync`, which is where the removed parameter had written them. If you pass your own `SharedPreferencesAsync`, the store doesn't migrate anything, so copy the keys yourself first.
 
+Nothing is copied either if `storagePrefix` is `null` or `''`. Without a prefix the store can't tell whether the old data is current or belongs to a session the user has signed out of since, so it leaves the data alone. If you passed `sharedPreferences` with such a prefix, your users have to sign in again unless you copy the keys before `init()`. The names are `keys.<namespace>` (string lists) and `<namespace>.<key>` (strings), with the manager's ID and a dot in front for a manager that has one. With `''`, each name also starts with a dot.
+
 The `secureStorage` field is read-only. Pass the storage as `secureStorageInstance` instead of assigning it after construction.
 
 Web widget tests that build `OidcDefaultStore()` can hang now. On web the default store's `init()` opens IndexedDB, and its token reads and writes go through WebCrypto. Those browser callbacks arrive on the real event loop, but `testWidgets` runs its body in a fake-async zone, so an `await` on them never resumes and the test sits until it times out. In widget tests, use `OidcMemoryStore` from `oidc_core` or `OidcDefaultStore.insecure()`. If the test needs the secure store itself, run `init()` and every call that reads or writes tokens inside `tester.runAsync`:
@@ -73,11 +75,20 @@ Tests that don't build widgets can use `test()` instead, which runs on the real 
 
 ### Migrating existing plaintext tokens
 
-The default store migrates on read. If a key has no value in secure storage but a plaintext copy exists, the value is written to secure storage first, and the plaintext copy is deleted only after that write succeeds. If the write fails the plaintext stays and an `OidcException` is thrown, so an upgrade does not log users out. Every write or removal also clears a stale plaintext copy, including the one the pre-async `shared_preferences` API left under a `flutter.` prefix.
+The default store migrates on read. If a key has no value in secure storage but a plaintext copy exists, the value is written to secure storage first, and the plaintext copy is deleted only after that write succeeds. If the write fails the plaintext stays and an `OidcException` is thrown, so an upgrade does not log users out.
+
+Writes also try to delete a plaintext copy that is still there, including the one the pre-async `shared_preferences` API left under a `flutter.` prefix. If that fails, the store logs a warning and the call still succeeds, so the plaintext copy stays on the device until a later write or removal deletes it.
+
+Removals are stricter, because a copy that is left behind could be migrated by the next read and sign the user in again. If any copy can't be deleted, the removal throws an `OidcException`. The keys stay listed, so calling `forgetUser()` again removes what is left.
+
+There are two cases the store can't handle for you, both on Windows and Linux:
+
+- If you pass a `SharedPreferencesAsync` with a custom `fileName`, the `flutter.` copy sits in the default file, where the store can't reach it. Delete it yourself once you have copied your data.
+- `shared_preferences` doesn't report a failed write to its file, so the store can't tell that a plaintext copy wasn't deleted.
 
 ### Platform notes for secure storage
 
-- **Android**: needs `minSdk` 24 and a working Keystore.
+- **Android**: needs `minSdk` 24 and a working Keystore. A value that can't be decrypted any more is deleted by `flutter_secure_storage` and reads as missing (its `resetOnError` option, on by default), so the user has to sign in again.
 - **iOS**: the hardened options use `first_unlock_this_device`: the item survives a reboot but is never synced to iCloud or moved to another device.
 - **macOS**: the hardened options keep the data protection keychain, which binds items to the app's signature. It needs the Keychain Sharing entitlement and a provisioning profile. An unsigned build (CI, `flutter run` without a team) or an app that can't ship the entitlement can use the legacy keychain instead, which needs neither:
 
@@ -106,7 +117,7 @@ The default store migrates on read. If a key has no value in secure storage but 
 
 ### Web
 
-Unless you pass `secureStorageInstance`, the default store on web hands `secureTokens` to a private `OidcWebStore(encryption: OidcWebStoreEncryption.required)` from `oidc_web_core`. It encrypts with AES-GCM using a non-extractable key stored in IndexedDB, so `localStorage` only holds `oidcenc.v1.` ciphertext. Plaintext written earlier is re-written encrypted the first time it is read. If WebCrypto or IndexedDB is unavailable (plain `http` outside `localhost`, some private-browsing modes), it throws an `OidcException` on the first token write, or on the first read of a token stored in plaintext, which stays where it was. `init()` itself doesn't throw. Use `.insecure()` if you accept plaintext there.
+Unless you pass `secureStorageInstance`, the default store on web hands `secureTokens` to a private `OidcWebStore(encryption: OidcWebStoreEncryption.required)` from `oidc_web_core`. It encrypts with AES-GCM using a non-extractable key stored in IndexedDB, so `localStorage` only holds `oidcenc.v1.` ciphertext. Plaintext written earlier is re-written encrypted the first time it is read. Tabs don't wait for each other during that one rewrite: if another tab signs out at the same moment, the old token can be written back, and the next start can find the user signed in again. If WebCrypto or IndexedDB is unavailable (plain `http` outside `localhost`, some private-browsing modes), it throws an `OidcException` on the first token write, or on the first read of a token stored in plaintext, which stays where it was. `init()` itself doesn't throw. Use `.insecure()` if you accept plaintext there.
 
 This protects against disk, profile and backup scraping only. Script running in your origin can still ask the browser to decrypt, so for high-value apps prefer a backend-for-frontend with tokens in HttpOnly cookies.
 

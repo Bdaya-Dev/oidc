@@ -77,8 +77,11 @@ class OidcDefaultStore implements OidcStore {
   ///   plaintext copy deleted. If the write fails the plaintext is left intact
   ///   and an [OidcException] is thrown, so upgrading never logs users out. The
   ///   key registry (key names only, no secrets) stays in `shared_preferences`
-  ///   and needs no migration. Writes and removals also clear any stale
-  ///   plaintext copy of the key.
+  ///   and needs no migration. Reads that migrate and writes also try to delete
+  ///   any plaintext copy of the key, and only log it when that fails. A removal
+  ///   throws an [OidcException] instead, because the next read could migrate a
+  ///   copy that is left behind and bring a removed token back. Remove the keys
+  ///   again in that case: they stay in [getAllKeys] until a removal succeeds.
   ///
   /// On web, unless you pass [secureStorageInstance] explicitly, the
   /// [OidcStoreNamespace.secureTokens] namespace is encrypted at rest with
@@ -111,7 +114,7 @@ class OidcDefaultStore implements OidcStore {
   /// `_migrateLegacyPrefsToAsyncIfNeeded`). That migration is also the upgrade
   /// path for apps that passed the `sharedPreferences` parameter removed in
   /// 3.0.0: their keys live in the legacy store and are copied over on the
-  /// first [init].
+  /// first [init]. Nothing is copied when [storagePrefix] is null or empty.
   OidcDefaultStore({
     FlutterSecureStorage? secureStorageInstance,
     SharedPreferencesAsync? sharedPreferencesAsync,
@@ -273,34 +276,30 @@ class OidcDefaultStore implements OidcStore {
   FlutterSecureStorage? get secureStorage => _secureStorage;
   FlutterSecureStorage? _secureStorage;
 
-  /// The tail of the last secureTokens operation on each storage key; see
-  /// [_serializeSecureTokens].
-  final Map<String, Future<void>> _secureTokenOps = {};
+  /// The tail of the last operation on each storage key; see [_inOrder].
+  final Map<String, Future<void>> _tails = {};
 
-  /// Runs [op] after every earlier secureTokens operation that touches one of
-  /// [keys] (for [managerId]) has finished, and makes later ones wait for it.
+  /// Runs [op] after every earlier operation that touches one of [storageKeys]
+  /// has finished, and makes later ones wait for it.
   ///
-  /// A read can migrate a value (plaintext into secure storage, or plaintext
-  /// into an encrypted web entry). Without this, a write that overlaps that
-  /// migration can finish first and then be overwritten by the migrated, older
-  /// value. The tails only ever complete normally, so one caller's error never
-  /// reaches another; [op]'s own error goes to its caller.
-  Future<T> _serializeSecureTokens<T>(
-    Iterable<String> keys,
-    String? managerId,
+  /// A secureTokens read can migrate a value (plaintext into secure storage, or
+  /// plaintext into an encrypted web entry). Without this, a write that overlaps
+  /// that migration can finish first and then be overwritten by the migrated,
+  /// older value. A write that overlaps a removal could likewise end up stored
+  /// but missing from the key index. The tails only ever complete normally, so
+  /// one caller's error never reaches another; [op]'s own error goes to its
+  /// caller.
+  Future<T> _inOrder<T>(
+    Set<String> storageKeys,
     Future<T> Function() op,
   ) async {
-    final storageKeys = {
-      for (final key in keys)
-        _getKey(OidcStoreNamespace.secureTokens, key, managerId),
-    };
     final previous = <Future<void>>[
       for (final key in storageKeys)
-        if (_secureTokenOps[key] case final tail?) tail,
+        if (_tails[key] case final tail?) tail,
     ];
     final done = Completer<void>();
     for (final key in storageKeys) {
-      _secureTokenOps[key] = done.future;
+      _tails[key] = done.future;
     }
     try {
       await Future.wait(previous);
@@ -309,7 +308,7 @@ class OidcDefaultStore implements OidcStore {
       done.complete();
       // Drop the tails this call still owns, so the map doesn't grow; a later
       // call that queued behind it has already replaced them.
-      _secureTokenOps.removeWhere((key, tail) => identical(tail, done.future));
+      _tails.removeWhere((key, tail) => identical(tail, done.future));
     }
   }
 
@@ -377,6 +376,12 @@ class OidcDefaultStore implements OidcStore {
   String _getKey(OidcStoreNamespace namespace, String key, String? managerId) {
     return [storagePrefix, managerId, namespace.value, key].nonNulls.join('.');
   }
+
+  Set<String> _getKeys(
+    OidcStoreNamespace namespace,
+    Iterable<String> keys,
+    String? managerId,
+  ) => {for (final key in keys) _getKey(namespace, key, managerId)};
 
   String _getNamespaceKeys(OidcStoreNamespace namespace, String? managerId) {
     return [
@@ -451,6 +456,9 @@ class OidcDefaultStore implements OidcStore {
     final prefix = storagePrefix;
     // Without a prefix we cannot scope the migration to this package's keys, so
     // we skip it rather than copying the entire (potentially large) app store.
+    // Going by the key lists in the legacy store is no way out: 2.x skipped
+    // these stores too and left no marker, so a session found there may be one
+    // the user has signed out of since.
     if (prefix == null || prefix.isEmpty) {
       return;
     }
@@ -463,7 +471,12 @@ class OidcDefaultStore implements OidcStore {
       final ownedKeys = legacy.getKeys().where(
         (key) => key.startsWith('$prefix.'),
       );
-      for (final key in ownedKeys) {
+      for (final key in [
+        // The key lists go first: if the copy fails halfway, a sign-out in this
+        // run still finds every value that made it across.
+        ...ownedKeys.where((key) => legacy.get(key) is List),
+        ...ownedKeys.where((key) => legacy.get(key) is! List),
+      ]) {
         final value = legacy.get(key);
         if (value is String) {
           if (await async.getString(key) == null) {
@@ -491,7 +504,7 @@ class OidcDefaultStore implements OidcStore {
     OidcStoreNamespace namespace,
     Set<String> keys,
     String? managerId,
-  ) async {
+  ) => _inOrder({_getNamespaceKeys(namespace, managerId)}, () async {
     // Read from the SAME per-manager bucket we write to below: `_setAllKeys`
     // is keyed by `managerId`, so reading the default (null) bucket here made
     // register/unregister operate on a different key set than the writes,
@@ -499,13 +512,13 @@ class OidcDefaultStore implements OidcStore {
     final prev = await getAllKeys(namespace, managerId: managerId);
     final newKeys = prev.union(keys).toList();
     await _setAllKeys(namespace, newKeys, managerId);
-  }
+  });
 
   Future<void> _unRegisterKeyForNamespace(
     OidcStoreNamespace namespace,
     Set<String> keys,
     String? managerId,
-  ) async {
+  ) => _inOrder({_getNamespaceKeys(namespace, managerId)}, () async {
     // Read from the SAME per-manager bucket we write to below: `_setAllKeys`
     // is keyed by `managerId`, so reading the default (null) bucket here made
     // register/unregister operate on a different key set than the writes,
@@ -513,7 +526,7 @@ class OidcDefaultStore implements OidcStore {
     final prev = await getAllKeys(namespace, managerId: managerId);
     final newKeys = prev.difference(keys).toList();
     await _setAllKeys(namespace, newKeys, managerId);
-  }
+  });
 
   /// Whether the key index of [namespace] lives in `sessionStorage`, next to
   /// the values it lists.
@@ -740,6 +753,12 @@ class OidcDefaultStore implements OidcStore {
     if (plaintext == null) {
       return null;
     }
+    // 2.x took a key off the index before it deleted the value, so the value
+    // can be here without its key. Sign-out only removes the keys it finds
+    // there.
+    if (!(await getAllKeys(namespace, managerId: managerId)).contains(key)) {
+      await _registerKeyForNamespace(namespace, {key}, managerId);
+    }
     try {
       await storage.write(
         key: _getKey(namespace, key, managerId),
@@ -752,56 +771,75 @@ class OidcDefaultStore implements OidcStore {
     return plaintext;
   }
 
+  /// Runs every step, even after one has failed, then throws the first error.
+  static Future<void> _tryAll(Iterable<Future<void> Function()> steps) async {
+    (Object, StackTrace)? failure;
+    for (final step in steps) {
+      try {
+        await step();
+      } catch (e, st) {
+        failure ??= (e, st);
+      }
+    }
+    if (failure case (final e, final st)?) {
+      Error.throwWithStackTrace(e, st);
+    }
+  }
+
+  /// Deletes every plaintext copy of [keys].
+  Future<void> _removePlaintext(
+    OidcStoreNamespace namespace,
+    Set<String> keys,
+    String? managerId,
+  ) => _tryAll([
+    () => _defaultRemoveMany(namespace, keys, managerId),
+    if (!testIsWeb)
+      for (final storageKey in _getKeys(namespace, keys, managerId))
+        () => _removeLegacyCopy(storageKey),
+  ]);
+
+  /// Installs from before the async API may still hold a plaintext copy under
+  /// the legacy `flutter.` key prefix, and the one-time migration copies but
+  /// never removes.
+  Future<void> _removeLegacyCopy(String storageKey) async {
+    if (testHostSharesPrefsFile) {
+      // The legacy and async APIs share ONE shared_preferences.json here,
+      // each with its own write-back cache loaded once. A legacy remove
+      // would write its stale snapshot back and erase everything written
+      // through the async API since init (app keys, the migration marker,
+      // OIDC state). So delete the `flutter.`-prefixed entry through the
+      // async instance and never touch the legacy one. (An injected
+      // SharedPreferencesAsync with a custom `fileName` points at a
+      // different file than the legacy copy, so that copy cannot be removed
+      // from there; the caller owns data migration in that case.)
+      await _prefs.remove('flutter.$storageKey');
+      return;
+    }
+    // Separate native stores (Android) or an atomic per-key native remove
+    // (iOS/macOS), so the legacy remove cannot clobber async data.
+    final legacy = await SharedPreferences.getInstance();
+    if (!await legacy.remove(storageKey)) {
+      throw StateError('SharedPreferences did not save the removal.');
+    }
+  }
+
+  /// For reads and writes: the value is in secure storage by now and wins over
+  /// a plaintext copy, so failing the call would report a loss that did not
+  /// happen. The next write tries again, and a removal insists.
   Future<void> _removePlaintextBestEffort(
     OidcStoreNamespace namespace,
     Set<String> keys,
     String? managerId,
   ) async {
     try {
-      await _defaultRemoveMany(namespace, keys, managerId);
+      await _removePlaintext(namespace, keys, managerId);
     } catch (e) {
-      // coverage:ignore-start
+      // Only the type: the text of an error about a file that cannot be parsed
+      // quotes the file.
       _logger.warning(
-        'OidcDefaultStore: could not delete the plaintext copy of '
-        'migrated secure tokens: $e',
+        'OidcDefaultStore: could not delete a plaintext copy of secure tokens '
+        '(${e.runtimeType}).',
       );
-      // coverage:ignore-end
-    }
-    if (testIsWeb) {
-      return;
-    }
-    // Installs from before the async API may still hold a plaintext
-    // copy under the legacy `flutter.` key prefix, and the one-time migration
-    // copies but never removes.
-    try {
-      if (testHostSharesPrefsFile) {
-        // The legacy and async APIs share ONE shared_preferences.json here,
-        // each with its own write-back cache loaded once. A legacy remove
-        // would write its stale snapshot back and erase everything written
-        // through the async API since init (app keys, the migration marker,
-        // OIDC state). So delete the `flutter.`-prefixed entry through the
-        // async instance and never touch the legacy one. (An injected
-        // SharedPreferencesAsync with a custom `fileName` points at a
-        // different file than the legacy copy, so that copy cannot be removed
-        // from there; the caller owns data migration in that case.)
-        for (final key in keys) {
-          await _prefs.remove('flutter.${_getKey(namespace, key, managerId)}');
-        }
-      } else {
-        // Separate native stores (Android) or an atomic per-key native remove
-        // (iOS/macOS), so the legacy remove cannot clobber async data.
-        final legacy = await SharedPreferences.getInstance();
-        for (final key in keys) {
-          await legacy.remove(_getKey(namespace, key, managerId));
-        }
-      }
-    } catch (e) {
-      // coverage:ignore-start
-      _logger.warning(
-        'OidcDefaultStore: could not delete the legacy '
-        'shared_preferences copy of migrated secure tokens: $e',
-      );
-      // coverage:ignore-end
     }
   }
 
@@ -824,21 +862,38 @@ class OidcDefaultStore implements OidcStore {
     await _removePlaintextBestEffort(namespace, values.keys.toSet(), managerId);
   }
 
+  /// The plaintext copies go first: if the app stops in between, the secure
+  /// value is still there and the removal can be repeated. The other way round,
+  /// the next read would migrate an old plaintext copy and bring the removed
+  /// token back.
   Future<void> _strictRemoveMany(
     FlutterSecureStorage storage,
     OidcStoreNamespace namespace,
     Set<String> keys,
     String? managerId,
-  ) async {
-    try {
-      for (final key in keys) {
-        await storage.delete(key: _getKey(namespace, key, managerId));
+  ) => _tryAll([
+    () async {
+      try {
+        await _removePlaintext(namespace, keys, managerId);
+      } catch (e, st) {
+        throw OidcException(
+          'OidcDefaultStore: a plaintext copy of the secureTokens namespace '
+          'could not be deleted from shared_preferences, so the removal is not '
+          'complete. Remove the keys again.',
+          internalException: e,
+          internalStackTrace: st,
+        );
       }
-    } catch (e, st) {
-      throw _secureStorageFailure('remove', e, st);
-    }
-    await _removePlaintextBestEffort(namespace, keys, managerId);
-  }
+    },
+    for (final storageKey in _getKeys(namespace, keys, managerId))
+      () async {
+        try {
+          await storage.delete(key: storageKey);
+        } catch (e, st) {
+          throw _secureStorageFailure('remove', e, st);
+        }
+      },
+  ]);
 
   @override
   Future<Map<String, String>> getMany(
@@ -848,7 +903,7 @@ class OidcDefaultStore implements OidcStore {
   }) async {
     switch (namespace) {
       case OidcStoreNamespace.secureTokens:
-        return _serializeSecureTokens(keys, managerId, () {
+        return _inOrder(_getKeys(namespace, keys, managerId), () {
           if (!_strictSecure) {
             _noteInsecureSecureTokens();
             return _defaultGetMany(namespace, keys, managerId);
@@ -890,24 +945,29 @@ class OidcDefaultStore implements OidcStore {
     OidcStoreNamespace namespace, {
     required Map<String, String> values,
     String? managerId,
-  }) async {
+  }) => _inOrder(_getKeys(namespace, values.keys, managerId), () async {
+    // The index goes first, so that no value is ever stored without its key.
     await _registerKeyForNamespace(namespace, values.keys.toSet(), managerId);
+    await _setValues(namespace, values, managerId);
+  });
 
+  Future<void> _setValues(
+    OidcStoreNamespace namespace,
+    Map<String, String> values,
+    String? managerId,
+  ) async {
     switch (namespace) {
       case OidcStoreNamespace.secureTokens:
-        return _serializeSecureTokens(values.keys, managerId, () {
-          if (!_strictSecure) {
-            _noteInsecureSecureTokens();
-            return _defaultSetMany(namespace, values, managerId);
-          }
-          if (_webSecureTokens case final web?) {
-            return web.setMany(namespace, values: values, managerId: managerId);
-          }
-          if (_secureStorage case final storage?) {
-            return _strictSetMany(storage, namespace, values, managerId);
-          }
+        if (!_strictSecure) {
+          _noteInsecureSecureTokens();
+          await _defaultSetMany(namespace, values, managerId);
+        } else if (_webSecureTokens case final web?) {
+          await web.setMany(namespace, values: values, managerId: managerId);
+        } else if (_secureStorage case final storage?) {
+          await _strictSetMany(storage, namespace, values, managerId);
+        } else {
           throw _noSecureBackend();
-        });
+        }
 
       case OidcStoreNamespace.session:
         if (testIsWeb &&
@@ -935,24 +995,32 @@ class OidcDefaultStore implements OidcStore {
     OidcStoreNamespace namespace, {
     required Set<String> keys,
     String? managerId,
-  }) async {
+  }) => _inOrder(_getKeys(namespace, keys, managerId), () async {
+    await _removeValues(namespace, keys, managerId);
+    // Only after every value is gone: a caller that cleans up by the index
+    // finds the keys again after a removal that failed or was cut off.
     await _unRegisterKeyForNamespace(namespace, keys, managerId);
-    // final mappedKeys = keys.map((e) => _getKey(namespace, e)).toSet();
+  });
+
+  Future<void> _removeValues(
+    OidcStoreNamespace namespace,
+    Set<String> keys,
+    String? managerId,
+  ) async {
     switch (namespace) {
       case OidcStoreNamespace.secureTokens:
-        await _serializeSecureTokens(keys, managerId, () {
-          if (!_strictSecure) {
-            _noteInsecureSecureTokens();
-            return _defaultRemoveMany(namespace, keys, managerId);
-          }
-          if (_webSecureTokens case final web?) {
-            return web.removeMany(namespace, keys: keys, managerId: managerId);
-          }
-          if (_secureStorage case final storage?) {
-            return _strictRemoveMany(storage, namespace, keys, managerId);
-          }
+        if (!_strictSecure) {
+          _noteInsecureSecureTokens();
+          // The legacy copy too: [init] copies it again after a migration that
+          // could not write its marker.
+          await _removePlaintext(namespace, keys, managerId);
+        } else if (_webSecureTokens case final web?) {
+          await web.removeMany(namespace, keys: keys, managerId: managerId);
+        } else if (_secureStorage case final storage?) {
+          await _strictRemoveMany(storage, namespace, keys, managerId);
+        } else {
           throw _noSecureBackend();
-        });
+        }
       case OidcStoreNamespace.session:
         if (testIsWeb &&
             webSessionManagementLocation ==

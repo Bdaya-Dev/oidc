@@ -48,6 +48,13 @@ class _MigratingWebSecureTokensStore implements OidcStore {
     );
     // OidcWebStore reads legacy plaintext through unchanged; encrypt it now so
     // the default store leaves nothing in the clear after the first read.
+    //
+    // Known limit: tabs do not wait for each other. If another tab removes or
+    // replaces the token while this one encrypts it, the old value is written
+    // back. That takes one WebCrypto call (init() has loaded the key) and
+    // happens at most once per key. Checking the entry again before the write
+    // would not close the gap, because localStorage gives tabs no ordering:
+    // every token write and removal in every tab would have to share a lock.
     final legacy = <String, String>{};
     for (final entry in result.entries) {
       final raw = web.window.localStorage.getItem(
