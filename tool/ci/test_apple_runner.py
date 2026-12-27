@@ -430,6 +430,11 @@ class MacJobRecheckTest(unittest.TestCase):
             "GH_TOKEN": "${{ github.token }}",
         })
 
+    def test_its_job_may_read_what_the_guard_reads(self):
+        jobs = DispatchedWorkflowTest.load(self, "macos_integration.yaml")["jobs"]
+        self.assertEqual(jobs["macos"].get("permissions"),
+                         jobs["guard"]["permissions"])
+
     def test_the_checkouts_take_the_runs_own_commit(self):
         jobs = DispatchedWorkflowTest.load(self, "macos_integration.yaml")["jobs"]
         checkouts = [s for job in ("guard", "macos") for s in jobs[job]["steps"]
@@ -581,7 +586,7 @@ class QueueRepo:
 class GuardGrantTest(unittest.TestCase):
     """main() in guard mode, against a real repository."""
 
-    def guard(self, fork_head, queued=None, job_env=None):
+    def guard(self, fork_head, queued=None, job_env=None, answer=None):
         with tempfile.TemporaryDirectory() as d:
             repo = QueueRepo(d)
             work = os.path.join(d, "work")
@@ -595,6 +600,8 @@ class GuardGrantTest(unittest.TestCase):
                     return real("git", "-C", work, *args[1:])
                 if args[1:3] == ("api", "graphql"):
                     entries = [{"headCommit": {"oid": queued or repo.head}}]
+                    if answer is not None:
+                        return answer
                     return json.dumps({"data": {"repository": {"mergeQueue": {
                         "entries": {"nodes": entries}}}}})
                 number = int(args[-1].rsplit("/", 1)[1])
@@ -622,6 +629,11 @@ class GuardGrantTest(unittest.TestCase):
         self.assertEqual(
             self.guard(REPO),
             f"runs_on={json.dumps(apple_runner.MAC_LABELS)}\n")
+
+    def test_no_answer_without_a_head_gets_the_mac(self):
+        for name, answer in NO_HEADS.items():
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                self.guard(REPO, answer=answer)
 
     def test_a_queue_listing_another_head_is_refused(self):
         with self.assertRaises(SystemExit):

@@ -94,6 +94,10 @@ jobs:
     # The self-hosted Mac's job can wait up to an hour for another
     # repository's job (see tests.yaml's apple-runner).
     timeout-minutes: ${{ contains(inputs.runs_on || needs.guard.outputs.runs_on, 'self-hosted') && 120 || 60 }}
+    # The first step reads the merge queue, as the guard does.
+    permissions:
+      contents: read
+      pull-requests: read
     defaults:
       run:
         # Non-login (`bash --noprofile --norc -eo pipefail`): on the
