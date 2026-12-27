@@ -227,6 +227,22 @@ const eventFields = <String, Map<String, FieldSpec>>{
     'b_error': _nullable,
     'presented_after': _i,
   },
+  // One per scenario that ran, and one verdict per lifecycle run.
+  'lifecycle_outcomes': {
+    'name': _s,
+    'status': FieldSpec(
+      FieldKind.string,
+      allowed: {'passed', 'failed', 'skipped'},
+    ),
+    'detail': _s,
+  },
+  'lifecycle_check': {
+    'checked': _b,
+    'expected': _i,
+    'ran': _i,
+    'problems': _i,
+    'stale_allowed_skips': _list,
+  },
   'unseen_sheet_trace': _traceFields,
   'unseen_sheet_run': {
     'run': _s,

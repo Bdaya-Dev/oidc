@@ -506,6 +506,31 @@ void main() {
       expect(last().containsKey('b_flow'), isTrue);
     });
 
+    test('a lifecycle scenario outcome and the run verdict', () {
+      recorder.emit('lifecycle_outcomes', {
+        'name': 'two managers back to back',
+        'status': 'passed',
+        'detail': '',
+      });
+      expect(last()['detail'], '');
+      recorder.emit('lifecycle_check', {
+        'checked': true,
+        'expected': 2,
+        'ran': 2,
+        'problems': 0,
+        'stale_allowed_skips': <String>[],
+      });
+      expect(last()['stale_allowed_skips'], isEmpty);
+      expect(
+        () => recorder.emit('lifecycle_outcomes', {
+          'name': 'x',
+          'status': 'PASS',
+          'detail': '',
+        }),
+        throwsStateError,
+      );
+    });
+
     test('an HTTP attempt line from the client', () async {
       final logs = <String>[];
       final client = ConformanceHttpClient(
