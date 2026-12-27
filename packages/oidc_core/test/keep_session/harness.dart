@@ -164,6 +164,10 @@ class Harness {
   /// While set, a refresh request waits for it.
   Completer<void>? refreshGate;
 
+  /// What a password sign-in's id_token holds.
+  String signInSubject = 'user-2';
+  JsonWebKey signInSigner = signingKey;
+
   /// While set, a password sign-in request waits for it.
   Completer<void>? signInGate;
   late TestManager manager;
@@ -233,7 +237,10 @@ class Harness {
             'token_type': 'Bearer',
             'expires_in': 3600,
             'refresh_token': 'rt-pw',
-            'id_token': idToken(signingKey, claims: {'sub': 'user-2'}),
+            'id_token': idToken(
+              signInSigner,
+              claims: {'sub': signInSubject},
+            ),
           });
         }
         await refreshGate?.future;

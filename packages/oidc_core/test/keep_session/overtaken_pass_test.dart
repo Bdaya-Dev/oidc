@@ -60,6 +60,20 @@ void main() {
     }
   });
 
+  test('a sign-in during the revalidation is verified', () async {
+    await inFakeTime(() async {
+      final h = await _revalidating();
+      h
+        ..signInSubject = 'user-1'
+        ..signInSigner = forgedKey;
+
+      await expectLater(h.signInAsOther(), throwsA(isA<Exception>()));
+      expect(await h.storedRefreshToken(), isNot('rt-pw'));
+      await _release(h);
+      await h.manager.dispose();
+    });
+  });
+
   group('a sign-out during a forced refresh wins', () {
     Future<void> run(Future<void> Function(Harness h) signOut) =>
         inFakeTime(() async {
