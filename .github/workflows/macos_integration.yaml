@@ -40,6 +40,9 @@ on:
         type: string
         required: false
 
+permissions:
+  contents: read
+
 env:
   # Chrome for Testing pinned for the self-hosted Mac; bump both together on
   # purpose. The SHA-256 is of the mac-arm64 zip, checked on download and on
@@ -47,9 +50,6 @@ env:
   CFT_VERSION: "159.0.8154.112"
   CFT_SHA256: "5e17989f49537c43cc79c976d395f59fdae24d3e5c819922fd7ead662d9ad743"
   CFT_DEVTOOLS_PORT: "9333"
-
-permissions:
-  contents: read
 
 jobs:
   # A dispatched run is judged here, not by its inputs: the runner it asks for
