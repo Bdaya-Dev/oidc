@@ -1,0 +1,136 @@
+# CI
+
+## Which device tests run
+
+The `changes` job in `tests.yaml` picks the device (E2E) jobs, in five groups.
+The rules are in `tool/ci/job_select.py`.
+
+| Group | Jobs |
+| --- | --- |
+| `android` | `android` |
+| `apple` | `ios`, `macos`, `darwin-coordinator` |
+| `linux` | `linux` |
+| `windows` | `windows` |
+| `web` | `web` |
+
+A pull request runs a group only when it changes that platform's own code or
+its test setup. The merge queue also runs every group that the change reaches
+through shared Dart code, so those tests still run before the merge.
+
+| The pull request changes | Device jobs on the pull request | In the merge queue |
+| --- | --- | --- |
+| `lib/` of a shared package, for example `oidc_core` or `x509_plus` | none | every platform built from it |
+| A platform package's `lib/`, native code or `pubspec.yaml` | that platform | the same, or more |
+| A platform folder of the example app | that platform | that platform |
+| The E2E tests, their helpers or the example app | all | all |
+| A workflow or `tool/ci` file that runs device jobs | the jobs it runs | the same |
+| Another pubspec or lockfile | all | all |
+| A path no rule knows | all | all |
+| Only docs or comments | none | none |
+
+A platform package is a federated implementation (its `pubspec.yaml` names its
+platforms) or one listed in `PLATFORM_PACKAGES` in `job_select.py`. Add a new
+package that holds code for one platform to that list. Otherwise it counts as
+shared.
+
+To run every device job on a pull request, add the `ci:device-tests` label:
+
+```sh
+gh pr edit <number> --add-label ci:device-tests
+```
+
+Adding the label starts a full run, and later pushes stay full while the label
+is there.
+
+Unit, analyze, wasm and browser unit jobs don't depend on these groups. Pushes
+to `main`, nightly runs, manual runs and release tags don't use the pull
+request rule. The job summary of `changes` names the device jobs a pull request
+left to the queue. `ci-gate` accepts those skips and still fails when a
+selected job fails or doesn't run.
+
+The queue is the only run of those tests before the merge. Don't merge around
+it.
+
+## Where the Apple jobs run
+
+`ios` and `macos` run on a hosted image or on the
+maintainers' self-hosted Mac. `tool/ci/apple_runner.py` decides, in the
+`apple-runner` job. `darwin-coordinator` needs no Apple runner: it runs on
+Linux.
+
+| Run | `ios` | `macos` |
+| --- | --- | --- |
+| Merge queue, every PR from a branch of this repo | self-hosted | self-hosted |
+| The same, changing the native macOS sign-in path | self-hosted | hosted |
+| Merge queue holding a fork or Dependabot PR | hosted | hosted |
+| PR from a branch of this repo labelled `ci:self-hosted-mac` | self-hosted | self-hosted |
+| Any other PR, pushes, manual runs | hosted | hosted |
+
+## Dispatched runs
+
+`macos_integration.yaml` and `ios_integration.yaml` can be dispatched. A
+dispatched run takes a `runner` choice, never a runner label. Its `guard` job
+grants `self-hosted` only when all of these hold:
+
+* the ref is under `gh-readonly-queue/main/`;
+* its commit is the head of an entry that is in `main`'s merge queue now, as the
+  queue itself reports it, so a branch that only looks like a queue ref is
+  refused;
+* `main`'s copy of `tool/ci/apple_runner.py` allows the group.
+
+"Re-run failed jobs" keeps the `guard` job's earlier answer. So the Mac job's
+first step asks the queue again, and stops if the commit is no longer a live
+entry or `OIDC_QUEUE_APPLE_RUNNER` has since been set to `hosted`. To move such
+a run to a hosted Mac, re-run all jobs. The check is made once, as the job
+starts: an entry that leaves the queue, or a variable set, after that does not
+stop a running job; cancel the run.
+
+### Who can put a job on the self-hosted Mac
+
+| Way | Who | Guard |
+| --- | --- | --- |
+| Push a branch with a workflow that names the runner | write access | none; the runner accepts any workflow of this repo |
+| Label a same-repo PR `ci:self-hosted-mac` | triage access and up | `apple_runner.py` |
+| Add a PR to the merge queue | write access | `apple_runner.py`, and the maintainer's review |
+| Dispatch one of the two workflows | write access, or a workflow token with `actions: write` | the three conditions above |
+
+Dispatching adds no person: it only re-runs a group that is already in the queue.
+The workflow file comes from the dispatched ref, so approving a PR into the
+queue stays the real gate.
+
+## Which run proves native macOS sign-in
+
+Only a hosted `macos` job runs `ASWebAuthenticationSession`. On the self-hosted
+Mac the job signs in over loopback with a headless Chrome, because the Mac's
+default browser is a personal one and the native sheet times out on a locked
+screen. A green self-hosted `macos` job says nothing about the native sheet.
+
+So a merge group keeps `macos` hosted when it changes a path in
+`NATIVE_MACOS_PATHS` (`tool/ci/apple_runner.py`): `oidc_darwin`,
+`oidc_platform_interface`, the platform options in `oidc_core`, the example's
+`macos` project, `app_state.dart` and `pages/auth.dart`, the conformance harness
+and test helpers, or `macos_integration.yaml`. Add to that list any new code the
+native sheet depends on. `test_apple_runner.py` fails when a Dart file names
+something macOS-specific and is neither listed nor excluded there with a
+reason. A labelled PR runs loopback whatever it changes;
+the merge queue still runs the native sheet before it merges.
+
+The `ios` job uses the native sheet on the simulator on either runner.
+
+`tool/ci/apple_runner.py` is as sensitive as the workflows: an edit to it can
+send a run to the Mac. Check it before approving a fork's workflow run or adding
+a PR to the merge queue.
+
+## When the Mac is offline
+
+A job waiting for an offline runner stalls the merge queue. Send the queue's
+Apple jobs to hosted runners without a PR by setting the repository variable
+`OIDC_QUEUE_APPLE_RUNNER`:
+
+```sh
+gh variable set OIDC_QUEUE_APPLE_RUNNER --body hosted
+```
+
+Set it to `self-hosted`, or delete it, to go back. A run already queued keeps
+its runner: cancel it and add the PR to the queue again. The variable doesn't
+affect labelled PRs; remove the label from those.

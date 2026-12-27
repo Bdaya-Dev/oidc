@@ -11,13 +11,14 @@
 #   its sheet to the default browser, so the native sheet never runs there.
 #   Headless Chrome also doesn't need an unlocked screen; the native sheet
 #   timed out on every login once the screen locked (run 51112676229).
-# * Hosted runners (the default: pushes, workflow_dispatch and every PR
-#   without the ci:self-hosted-mac label): ASWebAuthenticationSession, the
+# * Hosted runners (see tests.yaml's `apple-runner` job for which runs get
+#   which): ASWebAuthenticationSession, the
 #   macOS default (CONFORMANCE_BROWSER=native). Safari is the default browser
 #   there.
 #
 # Not sharded: see the history in tests.yaml's `macos` job.
 name: macOS integration
+run-name: macos for run ${{ inputs.parent_run || github.run_id }}
 
 on:
   workflow_call:
@@ -26,6 +27,21 @@ on:
         description: JSON for runs-on, e.g. '"macos-latest"' or a label array.
         type: string
         required: true
+  # Nothing dispatches this yet; the guard job decides which Mac a run may use.
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Which Mac to ask for; the guard job decides whether it is granted.
+        type: choice
+        options: [hosted, self-hosted]
+        required: true
+      parent_run:
+        description: The run that dispatched this one.
+        type: string
+        required: false
+
+permissions:
+  contents: read
 
 env:
   # Chrome for Testing pinned for the self-hosted Mac; bump both together on
@@ -36,9 +52,52 @@ env:
   CFT_DEVTOOLS_PORT: "9333"
 
 jobs:
+  # A dispatched run is judged here, not by its inputs: the runner it asks for
+  # is granted only to the head of a live merge queue entry of main whose group
+  # main's copy of tool/ci/apple_runner.py allows (docs/maintainers/ci.md).
+  guard:
+    if: ${{ inputs.runs_on == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      runs_on: ${{ steps.pick.outputs.runs_on }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          filter: blob:none
+      - name: Decide the runner
+        id: pick
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          MG_HEAD: ${{ github.sha }}
+          JOB: macos
+          REQUESTED: ${{ inputs.runner }}
+          QUEUE_RUNNER: ${{ vars.OIDC_QUEUE_APPLE_RUNNER }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Full ref names, and no tags: git reads a tag named origin/main
+          # ahead of the branch.
+          git fetch --no-tags --unshallow origin +refs/heads/main:refs/guard/main "$MG_HEAD"
+          git show refs/guard/main:tool/ci/apple_runner.py > "$RUNNER_TEMP/apple_runner.py"
+          python3 "$RUNNER_TEMP/apple_runner.py"
+
   macos:
-    runs-on: ${{ fromJSON(inputs.runs_on) }}
-    timeout-minutes: 60
+    needs: guard
+    if: ${{ !cancelled() && (needs.guard.result == 'success' || (needs.guard.result == 'skipped' && inputs.runs_on != '')) }}
+    runs-on: ${{ fromJSON(inputs.runs_on || needs.guard.outputs.runs_on) }}
+    # The self-hosted Mac's job can wait up to an hour for another
+    # repository's job (see tests.yaml's apple-runner).
+    timeout-minutes: ${{ contains(inputs.runs_on || needs.guard.outputs.runs_on, 'self-hosted') && 120 || 60 }}
+    # The first step reads the merge queue, as the guard does.
+    permissions:
+      contents: read
+      pull-requests: read
     defaults:
       run:
         # Non-login (`bash --noprofile --norc -eo pipefail`): on the
@@ -46,6 +105,41 @@ jobs:
         shell: bash
         working-directory: packages/oidc/example
     steps:
+      # "Re-run failed jobs" reuses the guard's answer, and a queue entry can
+      # leave while this job waits, so a dispatched run on the Mac asks again.
+      # curl and jq: the Mac has no gh.
+      - name: Check the queue entry is still live
+        if: ${{ inputs.runs_on == '' && contains(needs.guard.outputs.runs_on, 'self-hosted') }}
+        working-directory: ${{ github.workspace }}
+        env:
+          REPO: ${{ github.repository }}
+          MG_HEAD: ${{ github.sha }}
+          QUEUE_RUNNER: ${{ vars.OIDC_QUEUE_APPLE_RUNNER }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$QUEUE_RUNNER" = hosted ]; then
+            echo "::error::OIDC_QUEUE_APPLE_RUNNER is hosted: re-run all jobs."
+            exit 1
+          fi
+          # The $names are GraphQL's, not the shell's.
+          # shellcheck disable=SC2016
+          query='query($owner: String!, $name: String!) {
+            repository(owner: $owner, name: $name) {
+              mergeQueue(branch: "main") {
+                entries(first: 100) { nodes { headCommit { oid } } }
+              }
+            }
+          }'
+          if ! jq -n --arg query "$query" --arg owner "${REPO%/*}" --arg name "${REPO#*/}" \
+              '{query: $query, variables: {owner: $owner, name: $name}}' |
+            curl --fail --silent --show-error --max-time 60 \
+              -H @<(printf 'Authorization: Bearer %s' "$GH_TOKEN") \
+              --data @- "$GITHUB_GRAPHQL_URL" |
+            jq -e --arg head "$MG_HEAD" \
+              'any(.data.repository.mergeQueue.entries.nodes[]; .headCommit.oid == $head)' >/dev/null; then
+            echo "::error::$MG_HEAD is not the head of a live merge queue entry."
+            exit 1
+          fi
       - name: Checkout Code
         uses: actions/checkout@v7
       - name: Check CocoaPods and Ruby
@@ -292,6 +386,13 @@ jobs:
             fi
           fi
 
+      - name: "[Coverage] Make source paths repository-relative"
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          "$(command -v python3 || command -v python)" "$GITHUB_WORKSPACE/tool/ci/relativize_lcov.py" \
+            --workspace "$GITHUB_WORKSPACE" --base packages/oidc/example \
+            packages/oidc/example/coverage/macos-*-coverage.info
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_7
         uses: ./.github/actions/scrub_artifacts

@@ -1,6 +1,6 @@
 // See file LICENSE for more information.
 
-library api.key_generators;
+library;
 
 import 'package:pointycastle_plus/api.dart';
 import 'package:pointycastle_plus/ecc/api.dart';

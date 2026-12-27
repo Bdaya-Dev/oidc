@@ -6,7 +6,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
-import 'conformance/devtools_browser.dart';
+import 'conformance/macos_browser_guard.dart';
 import 'conformance/manager.dart';
 import 'desktop_shared_port_e2e.dart';
 import 'helpers.dart';
