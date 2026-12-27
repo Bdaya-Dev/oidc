@@ -1,3 +1,7 @@
+## 4.0.2
+
+ - **DOCS**: fix final-review findings (WASM claims, popup mode, fork metadata). ([824943de](https://github.com/Bdaya-Dev/oidc/commit/824943de353e22b3864367bd2133f5112c66f431))
+
 # Changelog
 
 ## Version 4.0.1 (pointycastle_plus)
