@@ -1,5 +1,6 @@
 import 'package:mason_logger/mason_logger.dart' show ExitCode;
 import 'package:oidc_cli/src/commands/oidc_base_command.dart';
+import 'package:oidc_core/oidc_core.dart';
 
 /// Prints the current access token, refreshing if needed.
 class TokenGetCommand extends OidcBaseCommand {
@@ -59,7 +60,9 @@ class TokenGetCommand extends OidcBaseCommand {
       logger.info(user!.token.accessToken);
       return ExitCode.success.code;
     } on Exception catch (e) {
-      logger.err('Error retrieving token: $e');
+      logger.err(
+        'Error retrieving token: ${OidcInternalUtilities.errorForLog(e)}',
+      );
       return ExitCode.software.code;
     } finally {
       await manager.dispose();

@@ -599,7 +599,8 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
         // key set for the whole cache window.
         if (r.statusCode < 200 || r.statusCode >= 300) {
           throw JoseException(
-              'Could not read the key set from $uri (HTTP ${r.statusCode}).');
+              'Could not read the key set from ${_endpoint(uri)} '
+              '(HTTP ${r.statusCode}).');
         }
         _checkIsKeySet(uri, r.body);
         _cache[uri] = MapEntry(_localExpire(r), r.body);
@@ -611,16 +612,27 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
     }
   }
 
+  /// [uri] without its query, fragment and user info, which can hold secrets
+  /// and would otherwise end up in the message.
+  static Uri _endpoint(Uri uri) => Uri(
+        scheme: uri.scheme,
+        host: uri.host,
+        port: uri.hasPort ? uri.port : null,
+        path: uri.path,
+      );
+
   static void _checkIsKeySet(Uri uri, String body) {
     Object? decoded;
     try {
       decoded = convert.json.decode(body);
     } on FormatException {
-      throw JoseException('The response from $uri is not valid JSON.');
+      throw JoseException(
+          'The response from ${_endpoint(uri)} is not valid JSON.');
     }
     if (decoded is! Map || decoded['keys'] is! List) {
       throw JoseException(
-          'The response from $uri is not a JWK Set (no "keys" array).');
+          'The response from ${_endpoint(uri)} is not a JWK Set '
+          '(no "keys" array).');
     }
   }
 

@@ -395,14 +395,22 @@ class OidcDarwin extends OidcPlatform {
     final bool didLaunch;
     try {
       didLaunch = await _launchLoopbackUrl(uri, appleOptions: appleOptions);
-    } on Object {
-      // Free the port, then let the original error (and its stack) escape.
+    } on Object catch (e, st) {
+      // Free the port first.
       await _abandonLoopbackFlow(listener, responseUriFuture, logRequestDesc);
-      rethrow;
+      // `url_launcher` errors can quote the URL they were given.
+      throw OidcBrowserLaunchException(
+        message:
+            'The browser could not be opened for the $logRequestDesc '
+            'request.',
+        internalException: e,
+        internalStackTrace: st,
+      );
     }
     if (!didLaunch) {
       debugPrint(
-        'oidc_darwin: failed to launch the $logRequestDesc request url: $uri',
+        'oidc_darwin: failed to launch the $logRequestDesc request url: '
+        '${_forLog(uri)}',
       );
       // Some launchers report false after the browser did open, so a redirect
       // or a cancel that already ended the flow keeps its result.
@@ -456,7 +464,7 @@ class OidcDarwin extends OidcPlatform {
     } on Object catch (e) {
       debugPrint(
         'oidc_darwin: the $logRequestDesc flow had already ended with an '
-        'error when its browser launch failed: $e',
+        'error when its browser launch failed: ${e.runtimeType}',
       );
     }
   }
@@ -491,6 +499,10 @@ class OidcDarwin extends OidcPlatform {
         (types.contains('code') || types.contains('none')));
   }
 
+  static String _forLog(Uri url) =>
+      // ignore: invalid_use_of_internal_member
+      OidcInternalUtilities.redactUriForLog(url);
+
   /// Opens [uri] for the loopback flow.
   ///
   /// When [OidcNativeOptionsApple.launchUrl] is set (a test seam) it is used
@@ -504,17 +516,26 @@ class OidcDarwin extends OidcPlatform {
       return urlLauncher(uri);
     }
     if (!await canLaunchUrl(uri)) {
-      debugPrint('oidc_darwin: might not be able to launch the url: $uri');
+      debugPrint(
+        'oidc_darwin: might not be able to launch the url: ${_forLog(uri)}',
+      );
     }
     return launchUrl(uri);
   }
+
+  // A native error message can quote the URL that could not be opened.
+  static String? _redacted(String? text) => text == null
+      ? null
+      // ignore: invalid_use_of_internal_member
+      : OidcInternalUtilities.redactUrlsInText(text);
 
   /// Invokes a native [OidcAppleHostApi] call and normalizes its failure modes:
   /// a `USER_CANCELLED` error becomes `null` (the shared null-means-cancelled
   /// contract); `TIMEOUT` becomes an [OidcFlowTimeoutException] and
   /// `SUPERSEDED` an [OidcInteractionSupersededException]; on end-session a
   /// `PRESENTATION_CONTEXT_INVALID` (the iOS+Azure "-3" case) also becomes
-  /// `null` (the session simply ended); a missing
+  /// `null` (the session simply ended); `START_FAILED` (no browser could be
+  /// started) becomes an [OidcBrowserLaunchException]; a missing
   /// native plugin (Pigeon's `channel-error`, or [MissingPluginException])
   /// becomes a clear [OidcException]; any other [PlatformException] is rethrown
   /// wrapped.
@@ -536,7 +557,7 @@ class OidcDarwin extends OidcPlatform {
       }
       if (e.code == OidcNativeErrorCodes.timeout) {
         throw OidcFlowTimeoutException(
-          message: 'Native $method timed out: ${e.message}',
+          message: 'Native $method timed out: ${_redacted(e.message)}',
           internalException: e,
           internalStackTrace: st,
         );
@@ -545,7 +566,7 @@ class OidcDarwin extends OidcPlatform {
         throw OidcInteractionSupersededException(
           message:
               'Native $method was replaced by another native call: '
-              '${e.message}',
+              '${_redacted(e.message)}',
           internalException: e,
           internalStackTrace: st,
         );
@@ -556,6 +577,14 @@ class OidcDarwin extends OidcPlatform {
       if (method == OidcNativeMethods.endSession &&
           e.code == OidcNativeErrorCodes.presentationContextInvalid) {
         return null;
+      }
+      // The same type as on desktop when no browser can be started.
+      if (e.code == 'START_FAILED') {
+        throw OidcBrowserLaunchException(
+          message: 'Native $method failed (${e.code}): ${_redacted(e.message)}',
+          internalException: e,
+          internalStackTrace: st,
+        );
       }
       // Pigeon surfaces an unregistered host API as a `channel-error`.
       if (e.code == 'channel-error') {
@@ -568,7 +597,7 @@ class OidcDarwin extends OidcPlatform {
         );
       }
       throw OidcException(
-        'Native $method failed (${e.code}): ${e.message}',
+        'Native $method failed (${e.code}): ${_redacted(e.message)}',
         internalException: e,
         internalStackTrace: st,
       );

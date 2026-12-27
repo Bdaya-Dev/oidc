@@ -98,13 +98,15 @@ class OidcUser {
         "Server didn't return the id_token.",
       );
     }
-    final webToken = await _getWebToken(
-      keystore,
-      idToken,
-      allowedAlgorithms,
-      cacheStore,
-      jwksCacheMaxAge,
-      httpClient,
+    final webToken = await OidcInternalUtilities.readingJwt(
+      () => _getWebToken(
+        keystore,
+        idToken,
+        allowedAlgorithms,
+        cacheStore,
+        jwksCacheMaxAge,
+        httpClient,
+      ),
     );
 
     return OidcUser._(

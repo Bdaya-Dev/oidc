@@ -62,7 +62,7 @@ class OidcEndpoints {
       );
       if (!(response.statusCode >= 200 && response.statusCode < 400)) {
         throw OidcException(
-          'Failed to handle the response from endpoint (status code ${response.statusCode}): ${request.url}',
+          'Failed to handle the response from endpoint (status code ${response.statusCode}): ${OidcInternalUtilities.redactUriForLog(request.url)}',
           rawRequest: request,
           rawResponse: response,
         );
@@ -72,7 +72,7 @@ class OidcEndpoints {
       rethrow;
     } catch (e, st) {
       throw OidcException(
-        'Failed to handle the response from endpoint: ${request.url}',
+        'Failed to handle the response from endpoint: ${OidcInternalUtilities.redactUriForLog(request.url)}',
         internalException: e,
         internalStackTrace: st,
         rawRequest: request,
@@ -428,7 +428,7 @@ class OidcEndpoints {
     if (webFingerUri.scheme != OidcConstants_WebFinger.httpsScheme) {
       throw OidcException(
         'RFC 7033 §4.2 requires WebFinger queries to use HTTPS only; got: '
-        '$webFingerUri',
+        '${OidcInternalUtilities.redactUriForLog(webFingerUri)}',
       );
     }
     final effectiveHeaders = <String, String>{
@@ -470,7 +470,7 @@ class OidcEndpoints {
             throw OidcException(
               'The WebFinger resource answered ${resp.statusCode}, which is '
               'neither a JRD nor a redirect this client can follow: '
-              '$currentUri',
+              '${OidcInternalUtilities.redactUriForLog(currentUri)}',
               rawRequest: req,
               rawResponse: resp,
             );
@@ -489,7 +489,7 @@ class OidcEndpoints {
         if (locationUri == null) {
           throw OidcException(
             'The WebFinger resource answered ${resp.statusCode} with a '
-            'missing or unparseable Location header: $currentUri',
+            'missing or unparseable Location header: ${OidcInternalUtilities.redactUriForLog(currentUri)}',
             rawRequest: req,
             rawResponse: resp,
           );
@@ -497,7 +497,7 @@ class OidcEndpoints {
         if (redirects >= _webFingerMaxRedirects) {
           throw OidcException(
             'The WebFinger request exceeded $_webFingerMaxRedirects '
-            'redirects: $webFingerUri',
+            'redirects: ${OidcInternalUtilities.redactUriForLog(webFingerUri)}',
             rawRequest: req,
             rawResponse: resp,
           );
@@ -506,7 +506,7 @@ class OidcEndpoints {
         if (next.scheme != OidcConstants_WebFinger.httpsScheme) {
           throw OidcException(
             'RFC 7033 §4.2 requires a WebFinger redirect to target an https '
-            'URI; got: $next',
+            'URI; got: ${OidcInternalUtilities.redactUriForLog(next)}',
             rawRequest: req,
             rawResponse: resp,
           );
@@ -892,9 +892,9 @@ class OidcEndpoints {
         p[OidcConstants_AuthParameters.state] != expectedState) {
       // The redirect was routed to this flow by a lookup key (for JARM, an
       // unverified claim); the response must agree with it, success or error.
-      throw OidcException(
+      throw const OidcException(
         'The authorization response `state` does not match the state its '
-        'redirect was matched to ($expectedState); refusing it.',
+        'redirect was matched to; refusing it.',
       );
     }
     // RFC 9207 §2.4: validate `iss` BEFORE surfacing a server error, so the
@@ -1344,12 +1344,14 @@ class OidcEndpoints {
         final algs = allowedAlgorithms
             ?.where((a) => a.toLowerCase() != 'none')
             .toList();
-        jwt = await _withJwksClient(
-          client,
-          () => JsonWebToken.decodeAndVerify(
-            resp.body,
-            keyStore,
-            allowedArguments: algs,
+        jwt = await OidcInternalUtilities.readingJwt(
+          () => _withJwksClient(
+            client,
+            () => JsonWebToken.decodeAndVerify(
+              resp.body,
+              keyStore,
+              allowedArguments: algs,
+            ),
           ),
         );
       } else {
@@ -1462,9 +1464,11 @@ class OidcEndpoints {
       final sourceDesc = sourceEntry.value;
       if (sourceDesc is OidcAggregatedClaimSource) {
         final jwt = sourceDesc.jwt;
-        final parsedJwt = JsonWebToken.unverified(jwt);
+        final claims = await OidcInternalUtilities.readingJwt(
+          () => JsonWebToken.unverified(jwt).claims.toJson(),
+        );
         targetMap.addEntries(
-          parsedJwt.claims.toJson().entries.where(
+          claims.entries.where(
             (element) => claimNames.containsKey(element.key),
           ),
         );
@@ -1853,7 +1857,7 @@ class OidcEndpoints {
       rethrow;
     } catch (e, st) {
       throw OidcException(
-        'Failed to handle the response from endpoint: ${req.url}',
+        'Failed to handle the response from endpoint: ${OidcInternalUtilities.redactUriForLog(req.url)}',
         internalException: e,
         internalStackTrace: st,
         rawRequest: req,
@@ -1865,7 +1869,7 @@ class OidcEndpoints {
     }
     throw OidcException(
       'Failed to delete client configuration '
-      '(status ${resp.statusCode}): ${req.url}',
+      '(status ${resp.statusCode}): ${OidcInternalUtilities.redactUriForLog(req.url)}',
       rawRequest: req,
       rawResponse: resp,
     );
