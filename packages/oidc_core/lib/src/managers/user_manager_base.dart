@@ -569,6 +569,9 @@ abstract class OidcUserManagerBase {
     if (attempt == null) {
       return false;
     }
+    if (_isDisposed && !attempt.isSignIn) {
+      return true;
+    }
     // A sign-in wins over every background pass, so only a sign-out stops it.
     return attempt.cleared != _clearedCount ||
         (!attempt.isSignIn && attempt.signedIn != _signedInCount);
@@ -595,15 +598,33 @@ abstract class OidcUserManagerBase {
   T _asBackgroundPass<T>(T Function() body) =>
       _runAttempt(body, isSignIn: false);
 
+  /// The token in [raw], a stored token as JSON, or null when there is none or
+  /// it can't be read.
+  OidcToken? _readToken(String? raw) {
+    if (raw == null) {
+      return null;
+    }
+    try {
+      return OidcToken.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    } on Object catch (e) {
+      logger.warning('Reading the stored token failed (${e.runtimeType}).');
+      return null;
+    }
+  }
+
   /// Revokes a token that no session will hold, as far as the provider allows.
-  Future<void> _revokeUnused(String? token, String tokenTypeHint) async {
+  Future<void> _revokeUnused(
+    String? token,
+    String tokenTypeHint, {
+    OidcProviderMetadata? metadata,
+  }) async {
     if (token == null) {
       return;
     }
     try {
-      final metadata = discoveryDocument;
+      final document = metadata ?? discoveryDocument;
       final endpoint = resolveEndpoint(
-        metadata,
+        document,
         OidcConstants_ProviderMetadata.revocationEndpoint,
       );
       if (endpoint == null) {
@@ -612,7 +633,7 @@ abstract class OidcUserManagerBase {
       final credentials = clientCredentials;
       await (settings.hooks?.revocation).execute(
         request: OidcRevocationHookRequest(
-          metadata: metadata,
+          metadata: document,
           revocationEndpoint: endpoint,
           credentials: credentials,
           headers: {...?settings.extraRevocationHeaders},
@@ -878,6 +899,45 @@ abstract class OidcUserManagerBase {
   /// anybody in, or null when there is none.
   OidcStoredSessionKeptEvent? get keptSession => _keptSession;
   OidcStoredSessionKeptEvent? _keptSession;
+
+  /// Tries the stored session again, after it was kept because it could not be
+  /// used (see [keptSession]), and returns the signed-in user, or null when
+  /// there still is none.
+  ///
+  /// It does what [init] does with a stored session, so it can sign the user
+  /// in, keep the session again or delete it. Nothing calls it by itself: call
+  /// it when the network is back, when the app is resumed or from a button.
+  /// Calls made while one is running share its result. With a user already
+  /// signed in, it returns that user without a request.
+  ///
+  /// Throws an [OidcException] before [init], and when [init] failed; build a
+  /// new manager then. After [dispose] it returns null and writes nothing.
+  Future<OidcUser?> restoreSession() async {
+    if (_isDisposed) {
+      return null;
+    }
+    if (!didInit) {
+      ensureInit();
+    }
+    await initFuture;
+    await _joinCacheFirstRevalidationIfInFlight();
+    if (currentUser case final user?) {
+      return user;
+    }
+    ensureInit();
+    return _restoreInFlight ??=
+        _asBackgroundPass(() async {
+          await loadCachedTokens();
+          return currentUser;
+        }).whenComplete(() {
+          _restoreInFlight = null;
+        });
+  }
+
+  Future<OidcUser?>? _restoreInFlight;
+
+  /// Whether [init] got as far as opening the store.
+  bool _storeReady = false;
 
   /// The errors that came from a refresh request, as opposed to the checks
   /// around it.
@@ -2061,23 +2121,50 @@ abstract class OidcUserManagerBase {
     List<String>? uiLocalesOverride,
     OidcProviderMetadata? discoveryDocumentOverride,
   }) async {
-    ensureInit();
-    final discoveryDocument =
-        discoveryDocumentOverride ?? this.discoveryDocument;
-    final platformOptions = getPlatformOptions(options);
-    final prep = _prepareForRedirectFlow(platformOptions);
+    final knownDocument = discoveryDocumentOverride ?? currentDiscoveryDocument;
+    // An init() that failed after opening the store may have left a session
+    // behind, which has to be removable all the same.
+    if (!(_storeReady && _initSettled)) {
+      ensureInit();
+    }
     // Counted first: nothing under way may bring the session back.
     _clearedCount++;
     final currentUser = this.currentUser;
+    OidcToken? waiting;
     if (currentUser == null) {
+      // A session that is waiting goes first, so that nothing below can leave
+      // it behind.
+      final stored = await _clearStoredSession(countAsSignOut: true);
+      waiting = _readToken(stored[OidcConstants_Store.currentToken]);
+      if (waiting == null || knownDocument == null) {
+        return;
+      }
+    } else if (knownDocument == null) {
+      await forgetUser();
       return;
     }
+    final discoveryDocument = knownDocument;
+    final platformOptions = getPlatformOptions(options);
+    final prep = _prepareForRedirectFlow(platformOptions);
     // Best-effort token revocation (RFC 7009) before ending the session, so the
     // refresh and access tokens are invalidated server-side on logout. This is
     // a no-op when the OP advertises no `revocation_endpoint`, and it MUST NEVER
     // block logout: any failure is logged and swallowed. `forgetUser: false`
     // keeps the session intact so the end-session flow below can run.
-    if (settings.revokeTokensOnLogout) {
+    if (waiting != null) {
+      if (settings.revokeTokensOnLogout) {
+        await _revokeUnused(
+          waiting.refreshToken,
+          OidcConstants_RevocationParameters_TokenType.refreshToken,
+          metadata: discoveryDocument,
+        );
+        await _revokeUnused(
+          waiting.accessToken,
+          OidcConstants_RevocationParameters_TokenType.accessToken,
+          metadata: discoveryDocument,
+        );
+      }
+    } else if (settings.revokeTokensOnLogout) {
       try {
         await revokeRefreshToken(forgetUser: false);
       } on Object catch (e, st) {
@@ -2116,7 +2203,7 @@ abstract class OidcUserManagerBase {
             // there with no `currentUser` to read it from. Only persisted
             // when session management is enabled -- nothing else reads it.
             sessionState: settings.sessionManagementSettings.enabled
-                ? currentUser.token.sessionState
+                ? currentUser?.token.sessionState ?? waiting?.sessionState
                 : null,
           );
     if (stateData != null) {
@@ -2134,7 +2221,7 @@ abstract class OidcUserManagerBase {
         // Always send id_token_hint: it's the RP-initiated-logout mechanism
         // OPs use to identify/authenticate the logout request, independent
         // of whether a post_logout_redirect_uri was also requested.
-        idTokenHint: currentUser.idToken,
+        idTokenHint: currentUser?.idToken ?? waiting?.idToken,
         extra: extraParameters,
         logoutHint: logoutHint,
         state: stateData?.id,
@@ -6279,8 +6366,9 @@ abstract class OidcUserManagerBase {
     final rawToken = tokens[OidcConstants_Store.currentToken];
     final rawUserInfo = tokens[OidcConstants_Store.currentUserInfo];
     final rawAttributes = tokens[OidcConstants_Store.currentUserAttributes];
-    _keptSession = null;
+    // Otherwise [keptSession] stands until this pass has an outcome.
     if (rawToken == null) {
+      _keptSession = null;
       return;
     }
     // The user whose session this is: none, or the one cache-first restored.
@@ -6873,6 +6961,7 @@ abstract class OidcUserManagerBase {
     ensureClientAuthenticationSupported(clientCredentials);
     ensureMtlsEndpointAliasesSupportedOnWeb();
     await store.init();
+    _storeReady = true;
     if (settings.initMode == OidcInitMode.cacheFirst &&
         await _tryCacheFirstInit()) {
       attachLifecycleListeners();

@@ -54,7 +54,12 @@ class TestManager extends OidcUserManagerBase {
     OidcEndSessionRequest request,
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
-  ) async => null;
+  ) async {
+    endSessions.add(request);
+    return null;
+  }
+
+  final List<OidcEndSessionRequest> endSessions = [];
 
   @override
   Map<String, dynamic> prepareForRedirectFlow(
@@ -158,6 +163,12 @@ class Harness {
   final List<OidcUser?> users = [];
   final List<String> requests = [];
 
+  /// The end-session requests made.
+  List<OidcEndSessionRequest> get endSessions => manager.endSessions;
+
+  /// Whether the revocation endpoint is unreachable.
+  bool revocationFails = false;
+
   /// The tokens sent to the revocation endpoint.
   final List<String> revoked = [];
 
@@ -228,6 +239,7 @@ class Harness {
         };
       case '/revoke':
         revoked.add(request.bodyFields['token']!);
+        if (revocationFails) down();
         return http.Response('', 200);
       case '/token':
         if (request.bodyFields['grant_type'] == 'password') {
@@ -274,6 +286,8 @@ class Harness {
           UserInfo.rejectsEveryToken => true,
         };
         return rejects ? http.Response('', 401) : json({'sub': 'user-1'});
+      case '/.well-known/openid-configuration':
+        down();
       default:
         return http.Response('{}', 200);
     }
@@ -291,30 +305,37 @@ class Harness {
       manager.loginPassword(username: 'other', password: 'pw');
 
   /// Stores the session and builds the manager.
-  Future<void> prepare(OidcInitMode mode) async {
+  Future<void> prepare(
+    OidcInitMode mode, {
+    bool withDiscovery = true,
+    OidcStore? secureStore,
+  }) async {
     final jwksUri = '$issuer/jwks';
     final now = '${clock.now().millisecondsSinceEpoch}';
-    await store.init();
-    await store.setMany(
-      OidcStoreNamespace.discoveryDocument,
-      values: {
-        '$wellKnown': jsonEncode({
-          'issuer': issuer,
-          'authorization_endpoint': '$issuer/authorize',
-          'token_endpoint': '$issuer/token',
-          'revocation_endpoint': '$issuer/revoke',
-          'end_session_endpoint': '$issuer/logout',
-          'jwks_uri': jwksUri,
-          if (scenario.userInfo != UserInfo.off)
-            'userinfo_endpoint': '$issuer/userinfo',
-          'id_token_signing_alg_values_supported': ['RS256'],
-        }),
-        '$wellKnown::oidc_discovery_fetched_at': now,
-        if (scenario.storedKeys) jwksUri: jwks(signingKey),
-        if (scenario.storedKeys) '$jwksUri::oidc_jwks_fetched_at': now,
-      },
-    );
-    await store.setMany(
+    final target = secureStore ?? store;
+    await target.init();
+    if (withDiscovery) {
+      await target.setMany(
+        OidcStoreNamespace.discoveryDocument,
+        values: {
+          '$wellKnown': jsonEncode({
+            'issuer': issuer,
+            'authorization_endpoint': '$issuer/authorize',
+            'token_endpoint': '$issuer/token',
+            'revocation_endpoint': '$issuer/revoke',
+            'end_session_endpoint': '$issuer/logout',
+            'jwks_uri': jwksUri,
+            if (scenario.userInfo != UserInfo.off)
+              'userinfo_endpoint': '$issuer/userinfo',
+            'id_token_signing_alg_values_supported': ['RS256'],
+          }),
+          '$wellKnown::oidc_discovery_fetched_at': now,
+          if (scenario.storedKeys) jwksUri: jwks(signingKey),
+          if (scenario.storedKeys) '$jwksUri::oidc_jwks_fetched_at': now,
+        },
+      );
+    }
+    await target.setMany(
       OidcStoreNamespace.secureTokens,
       values: {
         OidcConstants_Store.currentToken: jsonEncode(
@@ -342,7 +363,7 @@ class Harness {
       clientCredentials: const OidcClientAuthentication.none(
         clientId: 'client-1',
       ),
-      store: store,
+      store: target,
       httpClient: MockClient(_answer),
       settings: OidcUserManagerSettings(
         redirectUri: Uri.parse('app://cb'),
