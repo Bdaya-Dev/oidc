@@ -451,4 +451,102 @@ void main() {
       expect(flowFinished([_opening('2'), _cancelled('2')]), isTrue);
     });
   });
+
+  group('a flow that must not open', () {
+    List<String> check(List<OidcNativeBrowserEvent> events) =>
+        flowEventProblems(
+          events,
+          end: FlowEnd.superseded,
+          sessionType: OidcNativeSessionType.ephemeral,
+          queued: true,
+          opens: false,
+        );
+
+    test('passes when it was superseded while still queued', () {
+      expect(
+        check([
+          _opening('2'),
+          _warning('2', 'waitingForDismissal'),
+          _cancelled('2'),
+        ]),
+        isEmpty,
+      );
+    });
+
+    test('fails when it presented before it was superseded', () {
+      expect(
+        check([
+          _opening('2'),
+          _warning('2', 'waitingForDismissal'),
+          _opened('2'),
+          _cancelled('2'),
+          _settled('2'),
+        ]),
+        ['the flow opened, expected it never to present'],
+      );
+    });
+  });
+
+  group('presentationOrderProblems', () {
+    test('accepts a flow that opens after the one ahead settled, past a '
+        'flow that never opened', () {
+      expect(
+        presentationOrderProblems(
+          [
+            _opening('1'),
+            _opened('1'),
+            _opening('2'),
+            _cancelled('2'),
+            _opening('3'),
+            _cancelled('1'),
+            _settled('1'),
+            _opened('3'),
+          ],
+          ['1', '2', '3'],
+        ),
+        isEmpty,
+      );
+    });
+
+    test('rejects a sheet presented over the one ahead of it', () {
+      expect(
+        presentationOrderProblems(
+          [
+            _opening('1'),
+            _opened('1'),
+            _opening('2'),
+            _opened('2'),
+            _redirect('2'),
+            _settled('2'),
+            _redirect('1'),
+            _settled('1'),
+          ],
+          ['1', '2'],
+        ),
+        ['flow 2 opened before flow 1 had settled'],
+      );
+    });
+  });
+
+  group('redirectUrlProblem', () {
+    final expected = Uri.parse('com.example:/cb?code=c&state=s');
+
+    test('accepts the expected URL', () {
+      expect(redirectUrlProblem('sign-in', '$expected', expected), isNull);
+    });
+
+    test('rejects a missing URL', () {
+      expect(redirectUrlProblem('sign-in', null, expected), isNotNull);
+    });
+
+    for (final (what, url) in [
+      ('an appended fragment', 'com.example:/cb?code=c&state=s#extra'),
+      ('an added authority', 'com.example://host/cb?code=c&state=s'),
+      ('another parameter value', 'com.example:/cb?code=c&state=x'),
+    ]) {
+      test('rejects $what', () {
+        expect(redirectUrlProblem('sign-in', url, expected), isNotNull);
+      });
+    }
+  });
 }

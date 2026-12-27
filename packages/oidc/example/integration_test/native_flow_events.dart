@@ -90,13 +90,16 @@ bool _isWarning(OidcNativeBrowserEvent e, String code) =>
 /// timeout reports its sheet: exactly one `sheetSeen`, naming
 /// [iosSheetClass]. Any `sheetSeen` must name it. [queued] true or false
 /// requires or forbids the `waitingForDismissal` warning; null leaves it
-/// open. [redirect] is required when [end] is [FlowEnd.redirect].
+/// open. [opens] false forbids an `opened` event: a queued flow that must be
+/// replaced before its sheet shows. [redirect] is required when [end] is
+/// [FlowEnd.redirect].
 List<String> flowEventProblems(
   List<OidcNativeBrowserEvent> events, {
   required FlowEnd end,
   required OidcNativeSessionType sessionType,
   ExpectedRedirect? redirect,
   bool? queued,
+  bool? opens,
 }) {
   if (events.isEmpty) return const ['no events for the flow'];
   final problems = <String>[];
@@ -150,6 +153,10 @@ List<String> flowEventProblems(
           ? 'no waitingForDismissal warning: the flow did not queue'
           : 'a waitingForDismissal warning: the flow had to queue',
     );
+  }
+
+  if (opens == false && opened != null) {
+    problems.add('the flow opened, expected it never to present');
   }
 
   if (opened != null) {
@@ -228,6 +235,41 @@ List<String> flowEventProblems(
     problems.add('settled came before the terminal event');
   }
   return problems;
+}
+
+/// Problems with the order in which the flows [ids] (in call order) presented,
+/// judged on [events], every flow's events in arrival order. One sheet at a
+/// time: a flow may open only after the last flow ahead of it that opened has
+/// settled. Flows that never opened hold nothing up.
+List<String> presentationOrderProblems(
+  List<OidcNativeBrowserEvent> events,
+  List<String> ids,
+) {
+  final problems = <String>[];
+  String? ahead;
+  for (final id in ids) {
+    final openedAt = events.indexWhere(
+      (e) => e is OidcBrowserOpenedEvent && e.flowId == id,
+    );
+    if (openedAt < 0) continue;
+    if (ahead != null &&
+        !events
+            .take(openedAt)
+            .any((e) => e.flowId == ahead && _isWarning(e, 'settled'))) {
+      problems.add('flow $id opened before flow $ahead had settled');
+    }
+    ahead = id;
+  }
+  return problems;
+}
+
+/// A failure when [url], which a call of [what] returned, is not exactly
+/// [expected]; null otherwise.
+String? redirectUrlProblem(String what, String? url, Uri expected) {
+  if (url == null) return '$what returned null, expected $expected';
+  return Uri.parse(url) == expected
+      ? null
+      : '$what returned $url, expected $expected';
 }
 
 /// Whether [events] (one flow's, in arrival order) hold everything the flow

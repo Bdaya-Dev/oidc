@@ -127,6 +127,9 @@ class _Events {
     await _added.close();
   }
 
+  /// Every event so far, in arrival order.
+  List<OidcNativeBrowserEvent> get all => List.unmodifiable(_all);
+
   /// The number of events so far; pass it to [flowsSince] after a step.
   int get mark => _all.length;
 
@@ -162,7 +165,7 @@ class _Events {
 
 /// One call of a step, as [_flowProblems] checks it.
 class _Call {
-  const _Call(this.outcome, {this.redirect, this.queued});
+  const _Call(this.outcome, {this.redirect, this.queued, this.opens});
 
   /// From [_outcome].
   final String outcome;
@@ -172,6 +175,9 @@ class _Call {
 
   /// See [flowEventProblems].
   final bool? queued;
+
+  /// See [flowEventProblems].
+  final bool? opens;
 }
 
 const _endRedirect = ExpectedRedirect(scheme: _scheme, hasCode: false);
@@ -209,6 +215,7 @@ Future<List<String>> _flowProblems(
   }
   final problems = <String>[
     if (!complete) '$what: flows $ids had not finished reporting after 10 s',
+    for (final p in presentationOrderProblems(events.all, ids)) '$what: $p',
   ];
   for (final (i, call) in calls.indexed) {
     final label =
@@ -228,6 +235,7 @@ Future<List<String>> _flowProblems(
             : OidcNativeSessionType.standard,
         redirect: call.redirect,
         queued: call.queued,
+        opens: call.opens,
       ).map((p) => '$label: $p'),
     );
   }
@@ -265,6 +273,11 @@ void _chainTests(Chain503Register register, {required bool ephemeral}) {
       void log(String m) => print('[chain503 +${sw.elapsedMilliseconds}ms] $m');
       final failures = <String>[];
       final gaps = _gaps.split(',').map(int.parse).toList();
+      // The events are checked after the last round: waiting for a flow's
+      // events between two calls would give its sheet time to leave, which
+      // is the window these chains have to hit.
+      final from = events.mark;
+      final calls = <_Call>[];
       for (var i = 0; i < _rounds; i++) {
         final gap = gaps[i % gaps.length];
         for (final step in ['end', 'auth']) {
@@ -272,7 +285,6 @@ void _chainTests(Chain503Register register, {required bool ephemeral}) {
             await Future<void>.delayed(Duration(milliseconds: gap));
           }
           log("round $i: $step START (gap ${step == "auth" ? gap : 0}ms)");
-          final from = events.mark;
           final outcome = await _outcome(
             step == 'end'
                 ? api.endSessionApple(
@@ -308,16 +320,27 @@ void _chainTests(Chain503Register register, {required bool ephemeral}) {
           if (wrong != null) failures.add(wrong);
           // The previous call had settled before this one started, so this
           // one never waits for a sheet to go.
-          failures.addAll(
-            await _flowProblems(events, from, 'round $i $step', [
-              _Call(
-                outcome,
-                redirect: step == 'end' ? _endRedirect : _authRedirect,
-                queued: false,
-              ),
-            ], ephemeral: ephemeral),
+          calls.add(
+            _Call(
+              outcome,
+              redirect: step == 'end' ? _endRedirect : _authRedirect,
+              queued: false,
+            ),
           );
         }
+      }
+      // A hung call is already a failure, and its flow never finishes
+      // reporting.
+      if (calls.length == 2 * _rounds) {
+        failures.addAll(
+          await _flowProblems(
+            events,
+            from,
+            'end then auth, $_rounds rounds',
+            calls,
+            ephemeral: ephemeral,
+          ),
+        );
       }
       await server.close(force: true);
       expect(failures, isEmpty, reason: failures.join('; '));
@@ -413,7 +436,7 @@ void _chainTests(Chain503Register register, {required bool ephemeral}) {
       }
       await checkEvents(what, from, [
         _Call(outcomes[0], redirect: _authRedirect, queued: false),
-        _Call(outcomes[1], queued: true),
+        _Call(outcomes[1], queued: true, opens: false),
         _Call(outcomes[2], redirect: _authRedirect, queued: true),
       ]);
       // Chained across managers: A's end-session, then B's authorize with no
@@ -444,20 +467,6 @@ void _chainTests(Chain503Register register, {required bool ephemeral}) {
     // Each round waits at most 6 times in a row: once for the concurrent pair,
     // once for the rapid triple, and twice for each chained pair.
   }, _boundFor(6 * (_rounds > 6 ? 6 : _rounds)));
-}
-
-/// The URL a call returned, parsed, or the reason it is not the expected one.
-String? _urlProblem(String what, String? url, Uri expected) {
-  if (url == null) return '$what returned null, expected $expected';
-  final got = Uri.parse(url);
-  final same =
-      got.scheme == expected.scheme &&
-      got.path == expected.path &&
-      got.queryParameters.length == expected.queryParameters.length &&
-      expected.queryParameters.entries.every(
-        (e) => got.queryParameters[e.key] == e.value,
-      );
-  return same ? null : '$what returned $url, expected $expected';
 }
 
 void _roundTripTest(Chain503Register register) {
@@ -495,7 +504,8 @@ void _roundTripTest(Chain503Register register) {
           outcome = 'error:${e.code}';
         }
         final p =
-            outcomeProblem(what, outcome) ?? _urlProblem(what, url, expected);
+            outcomeProblem(what, outcome) ??
+            redirectUrlProblem(what, url, expected);
         if (p != null) failures.add(p);
         failures.addAll(
           await _flowProblems(events, from, what, [
