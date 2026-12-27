@@ -88,6 +88,208 @@ bool silentSignInMustOpenNoBrowser({required bool isWeb}) => !isWeb;
 bool nativeEventsStayedPerManager(Set<String> a, Set<String> b) =>
     a.isNotEmpty && b.isNotEmpty && a.intersection(b).isEmpty;
 
+/// The lifecycle scenarios' names, shared by the suite and its expected lists.
+abstract final class LifecycleScenario {
+  static const backToBack = 'two managers back to back';
+  static const concurrent = 'two managers concurrently';
+  static const logoutThree = 'Future.wait logout of three managers';
+  static const flowTimeout = 'flowTimeoutSeconds is a distinct error';
+  static const silentNoRefresh = 'signInSilent without a refresh token';
+  static const cancelMidFlow = 'cancelInteraction() mid-flow';
+  static const disposeMidFlow =
+      'dispose() mid-flow, then another manager signs in';
+  static const handOver = 'cancelInteraction() hands over to a queued flow';
+  static const cancelBeforeSheet = 'cancel before the sheet waits for it';
+  static const unseenSheet = 'a flow that ends with its sheet unseen';
+
+  /// The web runs [cancelMidFlow] and [disposeMidFlow] again in a popup.
+  static String popup(String name) => '$name (popup)';
+}
+
+/// The platforms that run the lifecycle test, as `getPlatformName` names
+/// them.
+const lifecyclePlatforms = [
+  'ios',
+  'android',
+  'macos',
+  'linux',
+  'windows',
+  'Web',
+];
+
+/// The scenarios the lifecycle test runs on a platform with [browser], and
+/// the ones it may skip there, with why. Null for a platform with no list.
+///
+/// This is the policy, written out rather than derived from the scenarios'
+/// own skip conditions: a scenario that starts skipping where it should run,
+/// or one that is deleted, fails the test instead of passing quietly. macOS
+/// with the CI-owned browser signs in through the loopback listener, so it
+/// gets the linux and windows list.
+({List<String> scenarios, Map<String, String> allowedSkips})?
+lifecycleExpectedFor(
+  String platform, {
+  ConformanceBrowser browser = ConformanceBrowser.native,
+}) {
+  const sheetsOnlyIos = 'only iOS observes sheets';
+  const noQueue =
+      'only the native browser queue has a flow waiting behind '
+      'another';
+  const hostless = 'the logout plan cannot run with a host-less redirect URI';
+  const common = [
+    LifecycleScenario.backToBack,
+    LifecycleScenario.concurrent,
+    LifecycleScenario.logoutThree,
+    LifecycleScenario.flowTimeout,
+    LifecycleScenario.silentNoRefresh,
+    LifecycleScenario.cancelMidFlow,
+    LifecycleScenario.disposeMidFlow,
+  ];
+  const tail = [
+    LifecycleScenario.handOver,
+    LifecycleScenario.cancelBeforeSheet,
+    LifecycleScenario.unseenSheet,
+  ];
+  if (usesLoopbackRedirect(platform, browser: browser)) {
+    return (
+      scenarios: const [...common, ...tail],
+      allowedSkips: const {
+        LifecycleScenario.handOver: noQueue,
+        LifecycleScenario.cancelBeforeSheet: sheetsOnlyIos,
+        LifecycleScenario.unseenSheet: sheetsOnlyIos,
+      },
+    );
+  }
+  switch (platform) {
+    case 'ios':
+      return (
+        scenarios: const [...common, ...tail],
+        allowedSkips: const {LifecycleScenario.logoutThree: hostless},
+      );
+    case 'android' || 'macos':
+      return (
+        scenarios: const [...common, ...tail],
+        allowedSkips: const {
+          LifecycleScenario.logoutThree: hostless,
+          LifecycleScenario.cancelBeforeSheet: sheetsOnlyIos,
+          LifecycleScenario.unseenSheet: sheetsOnlyIos,
+        },
+      );
+    case 'Web':
+      return (
+        scenarios: [
+          ...common,
+          LifecycleScenario.popup(LifecycleScenario.cancelMidFlow),
+          LifecycleScenario.popup(LifecycleScenario.disposeMidFlow),
+          ...tail,
+        ],
+        allowedSkips: const {
+          LifecycleScenario.silentNoRefresh:
+              'the web renews with a hidden iframe instead',
+          LifecycleScenario.handOver: noQueue,
+          LifecycleScenario.cancelBeforeSheet: sheetsOnlyIos,
+          LifecycleScenario.unseenSheet: sheetsOnlyIos,
+        },
+      );
+  }
+  return null;
+}
+
+/// What is wrong with [outcomes] against [lifecycleExpectedFor]: a scenario
+/// that did not run, ran more than once, is not in the list, or skipped
+/// where it must run. A failed scenario is left to the failure check. An
+/// empty list means the run matches.
+List<String> lifecycleOutcomeProblems(
+  String platform,
+  List<LifecycleOutcome> outcomes, {
+  ConformanceBrowser browser = ConformanceBrowser.native,
+}) {
+  final expected = lifecycleExpectedFor(platform, browser: browser);
+  if (expected == null) {
+    return ['no lifecycle scenario list for $platform'];
+  }
+  final problems = <String>[];
+  final counts = <String, int>{};
+  for (final o in outcomes) {
+    counts[o.name] = (counts[o.name] ?? 0) + 1;
+  }
+  for (final MapEntry(key: name, value: n) in counts.entries) {
+    if (n > 1) {
+      problems.add('"$name" ran $n times on $platform');
+    }
+  }
+  for (final name in expected.scenarios) {
+    if (!counts.containsKey(name)) {
+      problems.add('"$name" did not run on $platform');
+    }
+  }
+  for (final name in counts.keys) {
+    if (!expected.scenarios.contains(name)) {
+      problems.add('"$name" ran on $platform but is not in its list');
+    }
+  }
+  for (final o in outcomes) {
+    if (o.skipped && !expected.allowedSkips.containsKey(o.name)) {
+      problems.add(
+        '"${o.name}" skipped on $platform, where it must run: ${o.detail}',
+      );
+    }
+  }
+  return problems;
+}
+
+/// The oidc.e2e_event/1 records for one lifecycle run: one
+/// `lifecycle_outcomes` record per scenario that ran (its name, status and
+/// the first line of its detail, at most [maxDetail] characters), then one
+/// `lifecycle_check` record with the verdict of [lifecycleOutcomeProblems].
+/// The problem texts stay out of the records, so each printed line stays
+/// short: platform logs cut long lines, and a cut marker line fails the job.
+/// The check record names [browser] as `native` or `devtools`.
+List<Map<String, Object?>> lifecycleRecords(
+  String platform,
+  List<LifecycleOutcome> outcomes, {
+  ConformanceBrowser browser = ConformanceBrowser.native,
+}) {
+  final expected = lifecycleExpectedFor(platform, browser: browser);
+  Map<String, Object?> record(String type, Map<String, Object?> fields) => {
+    'schema': 'oidc.e2e_event/1',
+    'type': type,
+    'platform': platform,
+    ...fields,
+  };
+  String firstLine(String text) {
+    final line = text.split('\n').first;
+    return line.length <= maxDetail ? line : line.substring(0, maxDetail);
+  }
+
+  return [
+    for (final o in outcomes)
+      record('lifecycle_outcomes', {
+        'name': o.name,
+        'status': o.skipped ? 'skipped' : (o.passed ? 'passed' : 'failed'),
+        'detail': firstLine(o.detail),
+      }),
+    record('lifecycle_check', {
+      'browser': browser.usesDevtools ? 'devtools' : 'native',
+      'expected': expected?.scenarios.length ?? 0,
+      'ran': outcomes.length,
+      'problems': lifecycleOutcomeProblems(
+        platform,
+        outcomes,
+        browser: browser,
+      ).length,
+      'stale_allowed_skips': [
+        for (final o in outcomes)
+          if (!o.skipped &&
+              (expected?.allowedSkips.containsKey(o.name) ?? false))
+            o.name,
+      ],
+    }),
+  ];
+}
+
+/// The longest detail a `lifecycle_outcomes` record carries.
+const maxDetail = 200;
+
 /// One scenario's outcome, for the summary the suite prints and asserts.
 final class LifecycleOutcome {
   ///
@@ -278,6 +480,8 @@ Map<String, Object?> sheetSeenAtRetireSummary(
       ? const <Map<String, Object?>>[]
       : _warnings(trace, 'sheetSeen', flow: bFlow).toList();
   return {
+    'a_sheet_class': (atRetire ?? aSeen.firstOrNull)?['class'],
+    'b_sheet_class': bSeen.firstOrNull?['class'],
     'a_flow': aFlow,
     'b_flow': bFlow,
     'a_flow_timeout_event': timeoutAt != -1,
@@ -326,6 +530,17 @@ List<String> sheetSeenAtRetireProblems(Map<String, Object?> s) {
     problems.add("B's browser never opened");
   } else if (s['b_sheet_seen'] != true) {
     problems.add("B's sheet was not counted as B's");
+  } else if (s['a_sheet_class'] == null) {
+    problems.add(
+      "the class of A's sheet is unknown, so B's can't be compared with it",
+    );
+  } else if (s['b_sheet_class'] != s['a_sheet_class']) {
+    // Both flows show the same kind of sheet. A different class means B's
+    // poll took a child controller, because B's own sheet was claimed.
+    problems.add(
+      "B's sheet was a ${s['b_sheet_class']}, not the "
+      '${s['a_sheet_class']} A showed',
+    );
   }
   if (s['b_signed_in'] != true) {
     problems.add('B did not sign in (${s['b_error']})');
