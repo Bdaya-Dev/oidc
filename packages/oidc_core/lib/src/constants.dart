@@ -546,6 +546,11 @@ class OidcConstants_ProviderMetadata {
   static const idTokenSigningAlgValuesSupported =
       'id_token_signing_alg_values_supported';
 
+  ///JSON array containing a list of the JWS "alg" values supported by the OP
+  ///for signing JARM authorization responses (JARM §5).
+  static const authorizationSigningAlgValuesSupported =
+      'authorization_signing_alg_values_supported';
+
   ///JSON array containing a list of the JWE "alg" values supported by the OP for the ID Token
   static const idTokenEncryptionAlgValuesSupported =
       'id_token_encryption_alg_values_supported';
@@ -750,6 +755,19 @@ class OidcConstants_AuthorizeRequest_ResponseMode {
 
   /// web_message
   static const String webMessage = 'web_message';
+
+  /// JARM `jwt`: the response is a JWT in the response type's default
+  /// encoding, `query.jwt` for `code` and `fragment.jwt` otherwise.
+  static const String jwt = 'jwt';
+
+  /// JARM `query.jwt`: the response JWT arrives in the query string.
+  static const String queryJwt = 'query.jwt';
+
+  /// JARM `fragment.jwt`: the response JWT arrives in the fragment.
+  static const String fragmentJwt = 'fragment.jwt';
+
+  /// JARM `form_post.jwt`: the response JWT arrives in a form POST body.
+  static const String formPostJwt = 'form_post.jwt';
 }
 
 /// The response_type options defined by the spec

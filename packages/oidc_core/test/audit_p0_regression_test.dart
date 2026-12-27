@@ -691,7 +691,8 @@ void main() {
               if (req.url.path.endsWith('/jwks')) return _jwks();
               if (req.url.path.endsWith('/token')) {
                 tokenCalls.add(req);
-                return _tokenOk();
+                // No new id_token: verifying one cannot finish inside fakeAsync.
+                return _tokenOk(withIdToken: false);
               }
               return http.Response('{}', 404);
             });
@@ -954,10 +955,14 @@ http.Response _invalidGrant() => http.Response(
   headers: const {'content-type': 'application/json'},
 );
 
-http.Response _tokenOk() => http.Response(
-  '{"access_token":"new-access","token_type":"Bearer",'
-  '"expires_in":60,"refresh_token":"refresh-token-2",'
-  '"id_token":"${_signIdToken()}"}',
+http.Response _tokenOk({bool withIdToken = true}) => http.Response(
+  jsonEncode({
+    'access_token': 'new-access',
+    'token_type': 'Bearer',
+    'expires_in': 60,
+    'refresh_token': 'refresh-token-2',
+    if (withIdToken) 'id_token': _signIdToken(),
+  }),
   200,
   headers: const {'content-type': 'application/json'},
 );

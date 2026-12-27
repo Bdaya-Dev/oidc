@@ -1,4 +1,4 @@
-library crypto_keys.algorithms;
+library;
 
 import 'dart:math' show Random;
 import 'dart:typed_data';
@@ -86,7 +86,7 @@ class HybridEncAlgorithms extends Identifier {
   HybridEncAlgorithms() : super._('enc/hybrid');
 
   AlgorithmIdentifier withParameters(
-      {required keySize,
+      {required dynamic keySize,
       required Identifier curve,
       required AlgorithmIdentifier<Digest> hkdfHash}) {
     return AlgorithmIdentifier._(
@@ -309,7 +309,7 @@ class Identifier {
 class AlgorithmIdentifier<T extends pc.Algorithm> extends Identifier {
   final T Function() factory;
 
-  AlgorithmIdentifier._(String name, this.factory) : super._(name);
+  AlgorithmIdentifier._(super.name, this.factory) : super._();
 
   static final _jwaAlgorithms = <String, AlgorithmIdentifier?>{
     // Algorithms for JWS
