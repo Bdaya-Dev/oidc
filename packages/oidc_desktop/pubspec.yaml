@@ -1,6 +1,6 @@
 name: oidc_desktop
 description: Base Implementation for oidc_* desktop plugins (mainly windows/linux)
-version: 1.1.1
+version: 2.0.0
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_desktop
 issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
 documentation: https://bdaya-dev.github.io/oidc/
@@ -15,16 +15,16 @@ dependencies:
   flutter:
     sdk: flutter
   logging: ^1.2.0
-  oidc_core: ^4.0.0
-  oidc_loopback_listener: ^1.1.1
-  oidc_platform_interface: ^1.0.4
+  oidc_core: ^5.0.0
+  oidc_loopback_listener: ^2.0.0
+  oidc_platform_interface: ^1.1.0
   url_launcher: ^6.1.14
   window_to_front: ^0.0.3
 dev_dependencies:
   flutter_test:
     sdk: flutter
   http: ^1.5.0
-  jose_plus: ^1.0.1
+  jose_plus: ^1.0.2
   # Test helpers shared through the pub workspace; never published.
   oidc_test_support:
     path: ../oidc_test_support
