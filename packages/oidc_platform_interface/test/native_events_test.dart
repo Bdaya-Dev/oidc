@@ -86,6 +86,22 @@ void main() {
     );
   });
 
+  test('OidcNativeError carries no URL query in its text', () {
+    const message = 'No handler for https://op.example.com/a?state=s3cret';
+    final parsed = OidcNativeError.fromMap(const {
+      'kind': 'startFailed',
+      'message': message,
+    });
+    const built = OidcNativeError(
+      kind: OidcNativeErrorKind.startFailed,
+      message: message,
+    );
+
+    expect(parsed.message, isNot(contains('s3cret')));
+    expect('$parsed', isNot(contains('s3cret')));
+    expect('$built', isNot(contains('s3cret')));
+  });
+
   test('OidcNativeError.fromMap defaults raw to an empty map when absent', () {
     final error = OidcNativeError.fromMap(const {'kind': 'startFailed'});
     expect(error.kind, OidcNativeErrorKind.startFailed);

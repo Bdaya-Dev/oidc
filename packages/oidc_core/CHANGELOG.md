@@ -1,3 +1,12 @@
+## 4.0.1
+
+ - **FIX**(oidc_core): the signature of a newly received ID token is always checked. ([bad54ffc](https://github.com/Bdaya-Dev/oidc/commit/bad54ffcdb5a71f4b315f4cb71748d55ae2de57c))
+ - **FIX**(oidc_core): a stored logout request for another manager no longer turns off the offline start. ([594f83c6](https://github.com/Bdaya-Dev/oidc/commit/594f83c6b54b1c6311a53268881a8c02812f93fe))
+ - **FIX**(oidc_core): an unreadable stored logout request no longer stops the app from starting. ([a3cce095](https://github.com/Bdaya-Dev/oidc/commit/a3cce095e8f11ff6e28c672f25c28c5dee564c89))
+ - **FIX**(oidc_core): the log line for a received UserInfo response lists only the claim names, not their values. ([55a9e39b](https://github.com/Bdaya-Dev/oidc/commit/55a9e39b2938dfa0c2a42dd2532da0db070b7ee6))
+ - **FIX**(oidc_core): on the web, a token that lasts longer than about 24 days no longer causes a refresh loop or signs the user out. ([5a3a0daf](https://github.com/Bdaya-Dev/oidc/commit/5a3a0daf466c36fda966f7cfb7d4a7ebbefe9f83))
+ - **FIX**(oidc_core): a cancelled same-tab sign-in is reported once by init(), and the next start works. ([aab1fb06](https://github.com/Bdaya-Dev/oidc/commit/aab1fb06e10a824878c0cf1ebd30c90f89d87c32))
+
 ## 4.0.0
 
 > Note: This release has breaking changes.

@@ -146,6 +146,24 @@ void main() {
       },
     );
 
+    test('get: a reported error carries no URL query', () async {
+      final deadPort = await deadLoopbackPort();
+      final store = FileOidcStore.fromPath(storePath, logger: logger);
+      await store.setConfig({
+        'issuer': 'http://127.0.0.1:$deadPort?key=secret-marker-90bd',
+        'clientId': 'my-client',
+        'clientSecret': null,
+        'scopes': ['openid'],
+        'port': 3000,
+      });
+
+      await runner.run(['--store', storePath, 'token', 'get']);
+
+      final errors = errMessages.join('\n');
+      expect(errors, contains('Error retrieving token: '));
+      expect(errors, isNot(contains('secret-marker-90bd')));
+    });
+
     test(
       'refresh: network failure resolving discovery is reported as an error',
       () async {
@@ -214,6 +232,22 @@ void main() {
       });
 
       tearDown(() => server.close());
+
+      test(
+        'get: an error that quotes the token is reported without it',
+        () async {
+          const marker = 'secret-marker-90bd';
+          when(() => logger.info(any())).thenThrow(
+            const FormatException('could not print', marker),
+          );
+
+          await runner.run(['--store', storePath, 'token', 'get']);
+
+          final errors = errMessages.join('\n');
+          expect(errors, contains('Error retrieving token: '));
+          expect(errors, isNot(contains(marker)));
+        },
+      );
 
       test('get: auto-refreshes an expiring token by default', () async {
         final result = await runner.run([
