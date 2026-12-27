@@ -1,6 +1,6 @@
 name: oidc_cli
 description: A small provider-agnostic CLI for authenticating against an OpenID Connect (OIDC) provider.
-version: 1.0.4
+version: 2.0.0
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_cli
 issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
 documentation: https://bdaya-dev.github.io/oidc/oidc_cli/
@@ -15,8 +15,8 @@ dependencies:
   args: ^2.7.0
   cli_completion: ^0.5.1
   mason_logger: ^0.3.3
-  oidc_core: ^4.0.0
-  oidc_loopback_listener: ^1.1.1
+  oidc_core: ^5.0.0
+  oidc_loopback_listener: ^2.0.0
   path: ^1.9.1
   pub_updater: ^0.5.0
 
@@ -27,7 +27,7 @@ dev_dependencies:
   # Used by the device-login integration test to sign the mock id_token + serve
   # a JWKS, so the test exercises the real (fail-closed) verification path.
   http: ^1.5.0
-  jose_plus: ^1.0.1
+  jose_plus: ^1.0.2
   mocktail: ^1.0.4
   # Test helpers shared through the pub workspace; never published.
   oidc_test_support:
