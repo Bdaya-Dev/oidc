@@ -2508,15 +2508,13 @@ abstract class OidcUserManagerBase {
         if (oldClaims.subject != null &&
             newClaims.subject != oldClaims.subject) {
           logAndThrow(
-            'Refreshed id_token `sub` (${newClaims.subject}) does not match '
-            'the existing user (${oldClaims.subject}); refusing a possible '
-            'account swap.',
+            'Refreshed id_token `sub` does not match the existing user; '
+            'refusing a possible account swap.',
           );
         }
         if (oldClaims.issuer != null && newClaims.issuer != oldClaims.issuer) {
           logAndThrow(
-            'Refreshed id_token `iss` (${newClaims.issuer}) does not match '
-            'the existing user (${oldClaims.issuer}).',
+            'Refreshed id_token `iss` does not match the existing user.',
           );
         }
       }
@@ -3861,7 +3859,7 @@ abstract class OidcUserManagerBase {
       } else if (azp != clientCredentials.clientId) {
         errors.add(
           JoseException(
-            'id token `azp` (`$azp`) does not match the client_id '
+            'id token `azp` does not match the client_id '
             '(`${clientCredentials.clientId}`).',
           ),
         );
@@ -3926,7 +3924,7 @@ abstract class OidcUserManagerBase {
         errors.add(
           JoseException(
             'id token contains audience(s) outside the configured strict '
-            'allowlist: $unexpectedAudiences.',
+            'allowlist.',
           ),
         );
       }
