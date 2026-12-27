@@ -203,6 +203,40 @@ void main() {
     });
   });
 
+  test(
+    'a cancelled sign-in during a retry leaves the retry its result',
+    () async {
+      await inFakeTime(() async {
+        final h = Harness(
+          Scenario(
+            refresh: Refresh.status503,
+            accessTokenExpired: true,
+            storedKeys: true,
+          ),
+        );
+        await h.start(OidcInitMode.blockingValidate);
+        h.scenario.refresh = Refresh.ok;
+        h
+          ..refreshGate = Completer()
+          ..signInGate = Completer();
+        final restoring = h.manager.restoreSession();
+        await Future<void>.delayed(const Duration(seconds: 1));
+        final signingIn = h.signInAsOther();
+        final failure = expectLater(signingIn, throwsA(anything));
+        await Future<void>.delayed(const Duration(seconds: 1));
+
+        h.signInGate!.completeError(const OidcException('cancelled'));
+        await failure;
+        h.refreshGate!.complete();
+
+        expect((await restoring)?.uid, 'user-1');
+        expect(await h.storedRefreshToken(), 'rt-2');
+        expect(h.revoked, isEmpty);
+        await h.manager.dispose();
+      });
+    },
+  );
+
   test('keptSession stands while a retry is running', () async {
     await inFakeTime(() async {
       final h = Harness(

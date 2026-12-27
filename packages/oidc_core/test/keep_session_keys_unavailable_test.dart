@@ -448,5 +448,15 @@ void main() {
       OfflineAuthErrorType.networkTimeout,
     );
     expect(categorize(JoseException('503')), OfflineAuthErrorType.unknown);
+    // The answer was about the key request, not about the session.
+    for (final cause in <Object>[
+      http.Response('', 401),
+      http.Response('', 404),
+      OidcException.serverError(
+        errorResponse: OidcErrorResponse.fromJson({'error': 'invalid_grant'}),
+      ),
+    ]) {
+      expect(categorize(cause), OfflineAuthErrorType.unknown);
+    }
   });
 }

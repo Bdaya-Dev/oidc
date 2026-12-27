@@ -2,6 +2,7 @@
 // it is deleted only on a definite answer. One test per table row and init
 // mode.
 
+import 'package:jose_plus/jose.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
 
@@ -139,4 +140,50 @@ void main() {
       });
     }
   });
+
+  group('when the signature cannot be judged', () {
+    test(
+      'a forced refetch held back by its rate limit keeps the session',
+      () async {
+        await inFakeTime(() async {
+          final h = Harness(Scenario(storedSigner: rotatedKey));
+          await h.start(OidcInitMode.blockingValidate);
+          // The first pass did refetch, so its answer was definite.
+          expect(await h.sessionKept, isFalse);
+
+          final again = Harness(
+            Scenario(storedSigner: rotatedKey),
+            issuer: h.issuer,
+          );
+          await again.start(OidcInitMode.blockingValidate);
+
+          expect(
+            again.manager.keptSession?.reason,
+            OidcStoredSessionKeptReason.keysNotCurrent,
+          );
+          expect(await again.sessionKept, isTrue);
+          await h.manager.dispose();
+          await again.manager.dispose();
+        });
+      },
+    );
+
+    test("an app's key store that throws keeps the session", () async {
+      await withStarted(
+        Scenario(storedSigner: forgedKey, keyStore: _ThrowingKeyStore()),
+        OidcInitMode.blockingValidate,
+        (h) async {
+          expect(await h.sessionKept, isTrue);
+          expect(h.signedIn, isFalse);
+          expect(h.manager.keptSession, isNotNull);
+        },
+      );
+    });
+  });
+}
+
+class _ThrowingKeyStore extends JsonWebKeyStore {
+  @override
+  Stream<JsonWebKey?> findJsonWebKeys(JoseHeader header, String operation) =>
+      Stream.error(StateError('the app store is locked'));
 }

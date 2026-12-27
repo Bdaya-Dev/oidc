@@ -125,6 +125,7 @@ class Scenario {
     this.storedKeys = false,
     this.offlineAuth = false,
     this.shouldRemoveInvalidToken,
+    this.keyStore,
   });
 
   Keys keys;
@@ -145,13 +146,17 @@ class Scenario {
 
   final bool offlineAuth;
   final OidcShouldRemoveInvalidTokenCallback? shouldRemoveInvalidToken;
+
+  /// The app's own key store.
+  final JsonWebKeyStore? keyStore;
 }
 
 var _issuerCount = 0;
 
 /// A manager over a [Scenario]. Call [init] inside [inFakeTime].
 class Harness {
-  Harness(this.scenario) : issuer = 'https://op-${_issuerCount++}.example.com';
+  Harness(this.scenario, {String? issuer})
+    : issuer = issuer ?? 'https://op-${_issuerCount++}.example.com';
 
   final Scenario scenario;
 
@@ -364,6 +369,7 @@ class Harness {
         clientId: 'client-1',
       ),
       store: target,
+      keyStore: scenario.keyStore,
       httpClient: MockClient(_answer),
       settings: OidcUserManagerSettings(
         redirectUri: Uri.parse('app://cb'),

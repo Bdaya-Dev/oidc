@@ -19,9 +19,15 @@ import '_io_error_checker_stub.dart'
 class OidcOfflineAuthErrorHandler {
   /// Categorizes an error to determine how it should be handled in offline mode.
   static OfflineAuthErrorType categorizeError(Object error) {
-    // A failed key fetch is classified by what made it fail.
+    // A failed key fetch is classified by what made it fail. A refusal of that
+    // request says nothing about the session, so it is never taken as one.
     if (error case OidcKeySetUnavailableException(:final internalException?)) {
-      return categorizeError(internalException);
+      final type = categorizeError(internalException);
+      return switch (type) {
+        OfflineAuthErrorType.authenticationError ||
+        OfflineAuthErrorType.clientError => OfflineAuthErrorType.unknown,
+        _ => type,
+      };
     }
 
     // Network connectivity issues (dart:io types, only on native platforms).
