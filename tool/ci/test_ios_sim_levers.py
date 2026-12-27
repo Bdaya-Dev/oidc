@@ -268,5 +268,54 @@ class FailClosedTest(unittest.TestCase):
             self.assertIn("boom", " ".join(data["apply"]["problems"]))
 
 
+# A failed notification, a verify that raises after a good apply, and a record
+# file whose root is not an object must each fail with a correct record.
+class RecordEdgesTest(unittest.TestCase):
+    notify = spawn("notifyutil", "-p", "com.apple.accessibility.reduce.motion.status")
+
+    def test_failed_reduce_motion_notification_fails(self):
+        sim = FakeSim()
+        sim.table[self.notify] = (1, "notifyutil: failed")
+        record = levers.apply(UDID, reduce_motion=True, run=sim)
+        self.assertFalse(record["ok"])
+        self.assertEqual(record["reduce_motion"]["notify_rc"], 1)
+        self.assertIn("notif", " ".join(record["problems"]))
+
+    def test_verify_that_raises_keeps_the_apply_expectation(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d) / "lever.json"
+            rc = levers.main(
+                ["apply", "--reduce-motion", "--udid", UDID, "--out", str(out)], run=FakeSim()
+            )
+            self.assertEqual(rc, 0)
+            rc = levers.main(
+                ["verify", "--udid", UDID, "--out", str(out)],
+                run=LoadedAtStart(read_motion=RuntimeError("boom")),
+            )
+            self.assertEqual(rc, 1)
+            data = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(data["end"]["expected"], BOTH)
+            self.assertFalse(data["end"]["ok"])
+            self.assertIn("boom", " ".join(data["end"]["problems"]))
+
+    def test_undecodable_output_is_kept_not_raised(self):
+        rc, out = levers.run_command(
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'\\xff\\xfe ok')"]
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("ok", out)
+
+    def test_record_file_with_a_non_object_root_still_gets_an_end_record(self):
+        for root in ("[]", "null", "3"):
+            with self.subTest(root=root), tempfile.TemporaryDirectory() as d:
+                out = pathlib.Path(d) / "lever.json"
+                out.write_text(root, encoding="utf-8")
+                rc = levers.main(["verify", "--udid", UDID, "--out", str(out)], run=LoadedAtStart())
+                self.assertEqual(rc, 1)
+                data = json.loads(out.read_text(encoding="utf-8"))
+                self.assertFalse(data["end"]["ok"])
+                self.assertIn("no apply record", " ".join(data["end"]["problems"]))
+
+
 if __name__ == "__main__":
     unittest.main()
