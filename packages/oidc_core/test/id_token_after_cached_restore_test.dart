@@ -138,6 +138,9 @@ class _Provider {
   bool userInfoAvailable = true;
   int keyRequests = 0;
 
+  /// How many of the next key requests lose their connection.
+  int keyFailures = 0;
+
   OidcAuthorizeResponse authorize(OidcAuthorizeRequest request) {
     nonce = request.nonce;
     final implicit = !request.responseType.contains('code');
@@ -164,6 +167,10 @@ class _Provider {
       keyRequests++;
       if (!keysAvailable) {
         return http.Response('unavailable', 500);
+      }
+      if (keyFailures > 0) {
+        keyFailures--;
+        throw http.ClientException('Connection reset', req.url);
       }
       return json({
         'keys': [
@@ -207,6 +214,8 @@ class _Provider {
 /// A manager that restored a stored session and has its background check open.
 Future<(_Manager, _Provider)> _restored({
   Future<String?> Function(OidcToken token)? getIdToken,
+  OidcHttpRetrySettings? httpRetry,
+  Duration jwksCacheMaxAge = const Duration(days: 1),
 }) async {
   final provider = _Provider();
   final store = OidcMemoryStore();
@@ -221,6 +230,8 @@ Future<(_Manager, _Provider)> _restored({
     settings: OidcUserManagerSettings(
       redirectUri: Uri.parse('com.example.app://cb'),
       getIdToken: getIdToken,
+      httpRetry: httpRetry,
+      jwksCacheMaxAge: jwksCacheMaxAge,
     ),
   )..provider = provider;
   await store.set(
@@ -263,10 +274,8 @@ Future<String?> _storedToken(_Manager manager) => manager.store.get(
 );
 
 final Map<String, Future<OidcUser?> Function(_Manager manager)> _signIns = {
-  // ignore: deprecated_member_use_from_same_package
-  'implicit': (m) => m.loginImplicitFlow(
-    responseType: const ['id_token', 'token'],
-  ),
+  'implicit': (m) =>
+      m.loginImplicitFlow(responseType: const ['id_token', 'token']),
   'code': (m) => m.loginAuthorizationCodeFlow(),
   'device': (m) => m.loginDeviceCodeFlow(),
   'password': (m) => m.loginPassword(username: 'u', password: 'p'),
@@ -280,11 +289,7 @@ String? _forged(String? nonce) => _sign(
 String? _unsigned(String? nonce) {
   String part(Object json) =>
       base64Url.encode(utf8.encode(jsonEncode(json))).replaceAll('=', '');
-  final claims = _claims(
-    nonce: nonce,
-    accessToken: 'at-new',
-    marker: 'forged',
-  );
+  final claims = _claims(nonce: nonce, accessToken: 'at-new', marker: 'forged');
   return '${part({'alg': 'none'})}.${part(claims)}.';
 }
 
@@ -369,12 +374,28 @@ void main() {
     });
 
     test('fails when the keys cannot be loaded', () async {
-      final (manager, provider) = await _restored();
+      // No stored copy of the keys may stand in for them.
+      final (manager, provider) = await _restored(
+        jwksCacheMaxAge: Duration.zero,
+      );
       provider.keysAvailable = false;
       await _expectRejected(manager, () => _signIns['code']!(manager));
       await _close(manager, provider);
     });
   });
+
+  test(
+    'keys stored by an earlier check verify while the key set is down',
+    () async {
+      final (manager, provider) = await _restored();
+      provider.keysAvailable = false;
+      final user = await manager.refreshToken();
+      expect(user?.claims['marker'], 'new');
+      provider.idToken = _forged;
+      await expectLater(manager.refreshToken(), throwsA(anything));
+      await _close(manager, provider);
+    },
+  );
 
   test('the verified user keeps the attributes and UserInfo', () async {
     final (manager, provider) = await _restored();
@@ -432,6 +453,21 @@ void main() {
       final (manager, provider) = await _restored();
       provider.idToken = _forged;
       await _expectRejected(manager, manager.refreshToken);
+      await _close(manager, provider);
+    });
+
+    test('loads the keys with the retry settings', () async {
+      final (manager, provider) = await _restored(
+        jwksCacheMaxAge: Duration.zero,
+        httpRetry: OidcHttpRetrySettings(
+          maxAttempts: 3,
+          initialDelay: Duration.zero,
+          maxDelay: const Duration(milliseconds: 1),
+        ),
+      );
+      provider.keyFailures = 2;
+      final user = await manager.refreshToken();
+      expect(user?.claims['marker'], 'new');
       await _close(manager, provider);
     });
 

@@ -2482,7 +2482,7 @@ abstract class OidcUserManagerBase {
           userInfo: newUser.userInfo,
           cacheStore: store,
           jwksCacheMaxAge: settings.jwksCacheMaxAge,
-          httpClient: httpClient,
+          httpClient: requestClient,
         );
       }
       // OpenID Connect Core §12.2: a freshly-issued id_token MUST keep the same
