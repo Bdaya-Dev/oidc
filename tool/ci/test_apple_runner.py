@@ -245,6 +245,131 @@ class NativeMacosTest(unittest.TestCase):
                 self.assertTrue(os.path.exists(os.path.join(root, path)))
 
 
+def dispatched(job="ios", ref="refs/heads/gh-readonly-queue/main/pr-1-abc",
+               pulls=None, files=OTHER, **over):
+    """Whether a dispatched run may use the Mac."""
+    env = {"EVENT_NAME": "workflow_dispatch", "REPO": REPO, "REF": ref,
+           "QUEUE_RUNNER": "", **over}
+    pulls = {1: pull()} if pulls is None else pulls
+    return apple_runner.guard(env, job, lambda: ["a (#1)"],
+                              pulls.__getitem__, lambda: list(files))[0]
+
+
+class DispatchGuardTest(unittest.TestCase):
+    def test_an_eligible_queue_ref_is_allowed(self):
+        self.assertTrue(dispatched())
+        self.assertTrue(dispatched("macos"))
+
+    def test_only_a_merge_queue_ref_of_main(self):
+        for ref in ["refs/heads/main", "refs/heads/feature",
+                    "refs/heads/gh-readonly-queue/dev/pr-1-abc",
+                    "refs/tags/gh-readonly-queue/main/pr-1-abc",
+                    "refs/heads/x/gh-readonly-queue/main/pr-1-abc", ""]:
+            with self.subTest(ref=ref):
+                self.assertFalse(dispatched(ref=ref))
+
+    def test_fork_and_dependabot_are_refused(self):
+        self.assertFalse(dispatched(pulls={1: pull(head="someone/oidc")}))
+        self.assertFalse(dispatched(pulls={1: pull(author="dependabot[bot]")}))
+        self.assertFalse(dispatched(pulls={}))
+
+    def test_switch_and_native_paths(self):
+        self.assertFalse(dispatched(QUEUE_RUNNER="hosted"))
+        native = ["packages/oidc_darwin/pubspec.yaml"]
+        self.assertTrue(dispatched("ios", files=native))
+        self.assertFalse(dispatched("macos", files=native))
+
+    def test_an_unknown_job_is_refused(self):
+        self.assertFalse(dispatched("android"))
+
+
+class GuardMainTest(unittest.TestCase):
+    """The guard as the dispatched workflow runs it."""
+
+    def run_guard(self, requested, job="ios", **over):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "out")
+            env = {**os.environ, "EVENT_NAME": "workflow_dispatch",
+                   "REPO": REPO, "REF": "refs/heads/main", "JOB": job,
+                   "REQUESTED": requested, "GITHUB_OUTPUT": out, **over}
+            r = subprocess.run(
+                [sys.executable, os.path.join(HERE, "apple_runner.py")],
+                env=env, capture_output=True, encoding="utf-8")
+            if not os.path.exists(out):
+                return r.returncode, ""
+            with open(out) as f:
+                return r.returncode, f.read()
+
+    def test_hosted_needs_no_permission(self):
+        self.assertEqual(self.run_guard("hosted"),
+                         (0, 'runs_on="macos-26"\n'))
+        self.assertEqual(self.run_guard("hosted", "macos"),
+                         (0, 'runs_on="macos-latest"\n'))
+
+    def test_a_refused_mac_request_fails_and_picks_no_runner(self):
+        for requested in ["self-hosted", "[\"self-hosted\"]", ""]:
+            with self.subTest(requested=requested):
+                code, out = self.run_guard(requested)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(out, "")
+
+
+CALLED = {"macos": "macos_integration.yaml", "ios": "ios_integration.yaml"}
+
+
+class DispatchedWorkflowTest(unittest.TestCase):
+    """A dispatched run is a way onto the Mac: it decides for itself."""
+
+    def load(self, name):
+        yq = shutil.which("yq")
+        if yq is None:
+            self.skipTest("yq not on PATH; the ci-gate job runs this")
+        r = subprocess.run([yq, "-o=json", ".", os.path.join(WORKFLOWS, name)],
+                           capture_output=True, check=True)
+        return json.loads(r.stdout)
+
+    def test_dispatch_cannot_name_a_runner_label(self):
+        for name in CALLED.values():
+            with self.subTest(workflow=name):
+                inputs = self.load(name)["on"]["workflow_dispatch"]["inputs"]
+                self.assertNotIn("runs_on", inputs)
+                self.assertEqual(inputs["runner"]["options"],
+                                 ["hosted", "self-hosted"])
+
+    def test_the_guard_runs_mains_copy_and_takes_nothing_from_the_ref(self):
+        for job, name in CALLED.items():
+            with self.subTest(workflow=name):
+                guard = self.load(name)["jobs"]["guard"]
+                self.assertEqual(guard["runs-on"], "ubuntu-latest")
+                self.assertEqual(guard["steps"][-1]["env"]["JOB"], job)
+                run = guard["steps"][-1]["run"]
+                self.assertIn("git show origin/main:tool/ci/apple_runner.py", run)
+                self.assertNotIn("python3 tool/ci/", run)
+                self.assertNotIn("${{", run)
+
+    def test_every_job_waits_for_the_guard(self):
+        for name in CALLED.values():
+            with self.subTest(workflow=name):
+                for job_id, job in self.load(name)["jobs"].items():
+                    if job_id == "guard":
+                        continue
+                    self.assertEqual(job["needs"], "guard")
+                    self.assertEqual(
+                        job["if"],
+                        "${{ !cancelled() && (needs.guard.result == 'success' || "
+                        "(needs.guard.result == 'skipped' && inputs.runs_on != '')) }}")
+                    self.assertEqual(
+                        job["runs-on"],
+                        "${{ fromJSON(inputs.runs_on || needs.guard.outputs.runs_on) }}")
+
+    def test_the_caller_grants_what_the_guard_asks_for(self):
+        caller = self.load("tests.yaml")["jobs"]["macos"]
+        asked = self.load("macos_integration.yaml")["jobs"]["guard"]["permissions"]
+        for scope, level in asked.items():
+            self.assertEqual(caller.get("permissions", {}).get(scope), level,
+                             scope)
+
+
 class OtherEventTest(unittest.TestCase):
     def test_push_and_dispatch_are_hosted(self):
         for event in ["push", "workflow_dispatch", "pull_request_target"]:
@@ -295,7 +420,7 @@ class WorkflowTest(unittest.TestCase):
     def test_self_hosted_timeouts_cover_the_lock_wait_and_the_run(self):
         jobs = self.jobs("tests.yaml")
         called = self.jobs("macos_integration.yaml")["macos"]
-        self.assertIn("contains(inputs.runs_on, 'self-hosted') &&",
+        self.assertIn("contains(inputs.runs_on || needs.guard.outputs.runs_on, 'self-hosted') &&",
                       called["timeout-minutes"])
         jobs["macos"] = called
         for name, budget in RUN_BUDGET_MIN.items():

@@ -15,6 +15,16 @@ Linux.
 | PR from a branch of this repo labelled `ci:self-hosted-mac` | self-hosted | self-hosted |
 | Any other PR, pushes, manual runs | hosted | hosted |
 
+## Dispatched runs
+
+`macos_integration.yaml` and `ios_integration.yaml` can be dispatched by anyone
+with write access. A dispatched run takes a `runner` choice, never a runner
+label. Its `guard` job grants `self-hosted` only to a `gh-readonly-queue/main/*`
+ref whose group `main`'s copy of `tool/ci/apple_runner.py` allows. The workflow
+file itself comes from the dispatched ref, and anyone who can push a branch can
+already target the runner, so approving a PR into the merge queue stays the real
+gate.
+
 ## Which run proves native macOS sign-in
 
 Only a hosted `macos` job runs `ASWebAuthenticationSession`. On the self-hosted
