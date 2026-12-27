@@ -903,7 +903,14 @@ def check(repo, rev, jobs, policy):
     for group, members in sorted(policy["groups"].items()):
         for job in members:
             spec = jobs.get(job) or {}
-            want = f"${{{{ needs.changes.outputs.{group} == 'true' }}}}"
+            selected = f"needs.changes.outputs.{group} == 'true'"
+            # `x` and `x-queue` split the events between them: the merge queue
+            # runs the twin, everything else the job itself.
+            if job.endswith("-queue") and job.removesuffix("-queue") in members:
+                selected = f"github.event_name == 'merge_group' && {selected}"
+            elif f"{job}-queue" in members:
+                selected = f"github.event_name != 'merge_group' && {selected}"
+            want = f"${{{{ {selected} }}}}"
             if spec.get("if") != want:
                 problems.append(f"{job}: if must be {want!r}, is {spec.get('if')!r}")
             needs = spec.get("needs")

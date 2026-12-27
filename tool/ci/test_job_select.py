@@ -908,6 +908,20 @@ class CheckTest(unittest.TestCase):
         jobs = dict(self.jobs, web=dict(self.jobs["web"], needs=["changes", "unit_core"]))
         self.assertTrue(any(p.startswith("web: needs must be") for p in self.problems(jobs)))
 
+    def test_a_direct_job_and_its_queue_twin_split_on_the_event_only(self):
+        plain = "${{ needs.changes.outputs.apple == 'true' }}"
+        for name in ("ios", "ios-queue"):
+            with self.subTest(job=name):
+                # Without the event condition both copies would run.
+                jobs = dict(self.jobs, **{name: dict(self.jobs[name], **{"if": plain})})
+                self.assertTrue(any(p.startswith(f"{name}: if must be")
+                                    for p in self.problems(jobs)))
+        # A job with no twin may not narrow itself by event.
+        narrowed = dict(self.jobs["web"], **{
+            "if": "${{ github.event_name != 'merge_group' && needs.changes.outputs.web == 'true' }}"})
+        self.assertTrue(any(p.startswith("web: if must be")
+                            for p in self.problems(dict(self.jobs, web=narrowed))))
+
     def test_a_policy_job_missing_from_tests_yaml_fails(self):
         jobs = {k: v for k, v in self.jobs.items() if k != "darwin-coordinator"}
         self.assertIn("the policy names job darwin-coordinator, which tests.yaml lacks", self.problems(jobs))

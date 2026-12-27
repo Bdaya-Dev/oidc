@@ -3213,7 +3213,7 @@ jobs:
           dart analyze --fatal-infos
           dart test
       - name: Test the gate and the change filters
-        run: python3 -m unittest tool/ci/test_ci_gate.py tool/ci/test_apple_runner.py
+        run: python3 -m unittest tool/ci/test_ci_gate.py tool/ci/test_apple_runner.py tool/ci/test_apple_queue.py tool/ci/test_apple_queue_workflows.py
       - name: Check that ci-gate needs every job and the policy matches
         run: yq -o=json '.jobs' .github/workflows/tests.yaml | tool/ci/ci_gate.sh coverage tool/ci/ci_gate_policy.json ci-gate
       # On a full run with a range, every failed E2E job whose group
