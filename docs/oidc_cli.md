@@ -168,7 +168,9 @@ Prints whether you are logged in, the user's `email` (or `sub` if there is no em
 oidc logout
 ```
 
-Logout revokes the refresh token and then the access token, and clears the local session. It keeps your saved configuration, so you can log in again without retyping the issuer and client ID. If the provider doesn't support revocation, the command prints a warning and still clears the local session.
+Logout revokes the refresh token and then the access token, and removes the stored session. It keeps your saved configuration, so you can log in again without retyping the issuer and client ID. With a provider that has no revocation endpoint, it only removes the stored session.
+
+If the provider can't be reached or refuses the revocation, the stored session is removed all the same, stderr says that the session at the provider may still be open, and the exit code is the one [for that error](#errors-and-exit-codes), such as `69`. If the stored session can't be removed, the command says so and exits with `74`.
 
 ### `dart` / `flutter` (pub proxy)
 

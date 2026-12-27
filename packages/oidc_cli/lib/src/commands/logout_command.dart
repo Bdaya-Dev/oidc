@@ -1,6 +1,6 @@
 import 'package:mason_logger/mason_logger.dart' show ExitCode;
 import 'package:oidc_cli/src/commands/oidc_base_command.dart';
-import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_cli/src/error_report.dart';
 
 /// Logs out and clears the stored session.
 class LogoutCommand extends OidcBaseCommand {
@@ -17,6 +17,9 @@ class LogoutCommand extends OidcBaseCommand {
     final store = await getStore();
     final manager = await getManager(store: store);
 
+    // What kept the provider from being told, if anything did.
+    Exception? remoteError;
+    StackTrace? remoteStackTrace;
     if (manager != null) {
       try {
         await manager.init();
@@ -28,13 +31,40 @@ class LogoutCommand extends OidcBaseCommand {
         await manager.revokeAccessToken(forgetUser: false);
 
         await manager.forgetUser();
-      } on Exception catch (e) {
-        logger.warn(
-          'Failed to perform remote logout/revocation: ${OidcInternalUtilities.errorForLog(e)}',
-        );
+      } on Exception catch (e, stackTrace) {
+        remoteError = e;
+        remoteStackTrace = stackTrace;
       } finally {
         await manager.dispose();
       }
+    }
+
+    final verbose = globalResults?['verbose'] == true;
+    // Removed here as well: the manager may have failed before it got to it,
+    // and a failed write must not pass for a removed session.
+    try {
+      await store.removeSession();
+    } on Exception catch (e, stackTrace) {
+      reportError(
+        logger,
+        'The stored session could not be removed, so you are still logged in '
+        'on this machine',
+        e,
+        stackTrace,
+        verbose: verbose,
+      );
+      return ExitCode.ioError.code;
+    }
+
+    if (remoteError != null) {
+      return reportError(
+        logger,
+        'Removed the stored session, but the session at the provider may '
+        'still be open',
+        remoteError,
+        remoteStackTrace!,
+        verbose: verbose,
+      );
     }
     logger.success('Logged out successfully.');
     return ExitCode.success.code;
