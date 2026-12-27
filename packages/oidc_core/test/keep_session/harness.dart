@@ -157,6 +157,15 @@ class Harness {
   final List<OidcEvent> events = [];
   final List<OidcUser?> users = [];
   final List<String> requests = [];
+
+  /// The tokens sent to the revocation endpoint.
+  final List<String> revoked = [];
+
+  /// While set, a refresh request waits for it.
+  Completer<void>? refreshGate;
+
+  /// While set, a password sign-in request waits for it.
+  Completer<void>? signInGate;
   late TestManager manager;
   var _issued = 0;
 
@@ -213,7 +222,21 @@ class Harness {
           Keys.status503 => http.Response('{}', 503),
           Keys.notAKeySet => http.Response('<html>portal</html>', 200),
         };
+      case '/revoke':
+        revoked.add(request.bodyFields['token']!);
+        return http.Response('', 200);
       case '/token':
+        if (request.bodyFields['grant_type'] == 'password') {
+          await signInGate?.future;
+          return json({
+            'access_token': 'at-pw',
+            'token_type': 'Bearer',
+            'expires_in': 3600,
+            'refresh_token': 'rt-pw',
+            'id_token': idToken(signingKey, claims: {'sub': 'user-2'}),
+          });
+        }
+        await refreshGate?.future;
         http.Response tokens(JsonWebKey signer) => json({
           'access_token': 'at-2',
           'token_type': 'Bearer',
@@ -251,6 +274,17 @@ class Harness {
 
   /// Stores the session, builds the manager and runs `init()`.
   Future<void> start(OidcInitMode mode) async {
+    await prepare(mode);
+    await manager.init();
+    await settle();
+  }
+
+  /// Signs in as another user.
+  Future<OidcUser?> signInAsOther() =>
+      manager.loginPassword(username: 'other', password: 'pw');
+
+  /// Stores the session and builds the manager.
+  Future<void> prepare(OidcInitMode mode) async {
     final jwksUri = '$issuer/jwks';
     final now = '${clock.now().millisecondsSinceEpoch}';
     await store.init();
@@ -313,8 +347,6 @@ class Harness {
     );
     manager.events().listen(events.add);
     manager.userChanges().listen(users.add);
-    await manager.init();
-    await settle();
   }
 
   /// Lets a background pass finish.
