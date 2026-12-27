@@ -138,6 +138,78 @@ Iterable<Map<String, Object?>> _warnings(
 
 int? _ms(Map<String, Object?>? e) => (e?['timestampMs'] as num?)?.toInt();
 
+/// How B's sign-in ended in one run of L9 or L10. [bReachedSuite] is whether
+/// B's authorization request reached the suite, null when that wasn't read.
+///
+/// `b_needs_launch_proof` is true when B timed out although the plugin did its
+/// part: A's sheet was gone before B opened, no late sheet showed, B's own
+/// sheet was up before B's flow timeout, and the page in it never sent its
+/// request. The app can't see whether the simulator had a web process for that
+/// page, so the run is left to tool/ios_sheet_runs.dart, which reads it from
+/// the simulator's log and fails the job when a missing web process isn't the
+/// reason.
+Map<String, Object?> _bOutcome(
+  List<Map<String, Object?>> trace, {
+  required String? aFlow,
+  required String? bFlow,
+  required bool bSignedIn,
+  required bool? bReachedSuite,
+}) {
+  int indexOf(String type, String? flow) =>
+      trace.indexWhere((e) => e['type'] == type && e['flowId'] == flow);
+  final settled = _warnings(trace, 'settled', flow: aFlow).firstOrNull;
+  final openedAt = bFlow == null ? -1 : indexOf('opened', bFlow);
+  final timeoutAt = bFlow == null ? -1 : indexOf('timeout', bFlow);
+  final seen = bFlow == null
+      ? null
+      : _warnings(trace, 'sheetSeen', flow: bFlow).firstOrNull;
+  return {
+    'b_opened_at_ms': openedAt == -1 ? null : _ms(trace[openedAt]),
+    'b_timed_out_at_ms': timeoutAt == -1 ? null : _ms(trace[timeoutAt]),
+    'b_reached_suite': bReachedSuite,
+    'b_needs_launch_proof':
+        !bSignedIn &&
+        bReachedSuite == false &&
+        timeoutAt != -1 &&
+        settled != null &&
+        settled['capped'] == false &&
+        trace.indexOf(settled) < openedAt &&
+        _warnings(trace, 'staleSheetSeen').isEmpty &&
+        seen != null &&
+        trace.indexOf(seen) < timeoutAt,
+  };
+}
+
+/// What L9 or L10 requires across its runs, given their summaries: at most one
+/// is left to the simulator's launch log. More would leave the scenario with
+/// too few sign-ins of B to show anything.
+List<String> launchProofProblems(List<Map<String, Object?>> summaries) {
+  final open = summaries.where((s) => s['b_needs_launch_proof'] == true).length;
+  if (open <= 1) return const [];
+  final problem =
+      "B's page never loaded in $open of ${summaries.length} runs, more than "
+      'the 1 a stalled simulator may cost';
+  return [problem];
+}
+
+/// The `OIDC_E2E_EVENT` record of run [run] of [of] of L9 or L10, which
+/// tool/ios_sheet_runs.dart reads. [recordedAt] is when the record is printed:
+/// the tool compares it with the log line's own time to learn the log's zone.
+Map<String, Object?> sheetRunRecord({
+  required String type,
+  required int run,
+  required int of,
+  required DateTime recordedAt,
+  required Map<String, Object?> summary,
+}) => {
+  'schema': 'oidc.e2e_event/1',
+  'type': type,
+  'run': 'run $run',
+  'of': of,
+  'recorded_at_ms': recordedAt.millisecondsSinceEpoch,
+  ...summary,
+};
+
 /// One run of L9 (#518), from its ordered native event records: manager A
 /// is cancelled right after its browser opened, before its sheet is on
 /// screen, and manager B signs in straight after. Times are milliseconds after
@@ -150,6 +222,7 @@ Map<String, Object?> cancelBeforeSheetSummary(
   required int bMs,
   required int presentedAfter,
   String? bError,
+  bool? bReachedSuite,
 }) {
   Map<String, Object?>? first(String type, String? flow) =>
       trace.where((e) => e['type'] == type && e['flowId'] == flow).firstOrNull;
@@ -204,14 +277,22 @@ Map<String, Object?> cancelBeforeSheetSummary(
     'b_signed_in': bSignedIn,
     'b_ms': bMs,
     'b_error': bError,
+    ..._bOutcome(
+      trace,
+      aFlow: aFlow,
+      bFlow: bFlow,
+      bSignedIn: bSignedIn,
+      bReachedSuite: bReachedSuite,
+    ),
     'presented_after': presentedAfter,
   };
 }
 
 /// What L9 requires of one run, given its [cancelBeforeSheetSummary]: a
 /// cancel that came before A's sheet waited for the sheet and then cancelled
-/// it, A's flow settled before B started, B signed in, and nothing was left on
-/// screen. An empty list means the run passed.
+/// it, A's flow settled before B started, B signed in (or timed out under its
+/// own sheet, see [launchProofProblems]), and nothing was left on screen. An
+/// empty list means the run passed.
 List<String> cancelBeforeSheetProblems(Map<String, Object?> s) {
   final problems = <String>[];
   if (s['a_flow'] == null) {
@@ -239,7 +320,7 @@ List<String> cancelBeforeSheetProblems(Map<String, Object?> s) {
   } else if (s['b_started_after_a_settled'] != true) {
     problems.add('B started before A settled');
   }
-  if (s['b_signed_in'] != true) {
+  if (s['b_signed_in'] != true && s['b_needs_launch_proof'] != true) {
     problems.add('B did not sign in (${s['b_error']})');
   }
   final left = s['presented_after'] as int? ?? 0;
@@ -260,6 +341,7 @@ Map<String, Object?> sheetSeenAtRetireSummary(
   required bool bSignedIn,
   required int presentedAfter,
   String? bError,
+  bool? bReachedSuite,
 }) {
   final aFlow = trace
       .where((e) => e['type'] == 'opened')
@@ -295,6 +377,13 @@ Map<String, Object?> sheetSeenAtRetireSummary(
     'a_timed_out': aTimedOut,
     'b_signed_in': bSignedIn,
     'b_error': bError,
+    ..._bOutcome(
+      trace,
+      aFlow: aFlow,
+      bFlow: bFlow,
+      bSignedIn: bSignedIn,
+      bReachedSuite: bReachedSuite,
+    ),
     'presented_after': presentedAfter,
   };
 }
@@ -302,8 +391,9 @@ Map<String, Object?> sheetSeenAtRetireSummary(
 /// What L10 requires of one run, given its [sheetSeenAtRetireSummary]: the
 /// poll never saw A's sheet, A's flow timeout fired, the extra look when A
 /// retired saw the sheet, no sheet was taken for a stale one, B's sheet
-/// counted as B's, B signed in, and nothing was left on screen. An empty list
-/// means the run passed.
+/// counted as B's, B signed in (or timed out under its own sheet, see
+/// [launchProofProblems]), and nothing was left on screen. An empty list means
+/// the run passed.
 List<String> sheetSeenAtRetireProblems(Map<String, Object?> s) {
   final problems = <String>[];
   if (s['a_flow'] == null) {
@@ -327,7 +417,7 @@ List<String> sheetSeenAtRetireProblems(Map<String, Object?> s) {
   } else if (s['b_sheet_seen'] != true) {
     problems.add("B's sheet was not counted as B's");
   }
-  if (s['b_signed_in'] != true) {
+  if (s['b_signed_in'] != true && s['b_needs_launch_proof'] != true) {
     problems.add('B did not sign in (${s['b_error']})');
   }
   final left = s['presented_after'] as int? ?? 0;

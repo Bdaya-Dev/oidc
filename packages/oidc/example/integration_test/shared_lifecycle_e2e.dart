@@ -174,6 +174,13 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
         isAcceptableConformanceResult(result);
   }
 
+  // Whether an authorization request reached the instance; null when its log
+  // can't be read.
+  Future<bool?> reachedSuite(String instanceId) async {
+    final log = await fetchTestLogs(dio: dio, instanceId: instanceId);
+    return log.isEmpty ? null : suiteLogShowsAuthorizationRequest(log);
+  }
+
   final outcomes = <LifecycleOutcome>[];
   Future<void> scenario(
     String name,
@@ -559,7 +566,9 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     // trace of native events recorded by the debug-only hook: the cancel
     // waited for the sheet, A settled before B started, B signed in, and
     // nothing is left on screen. At least one run must have reached the
-    // cancel-before-the-sheet path.
+    // cancel-before-the-sheet path. In one run B may time out under its own
+    // sheet: tool/ios_sheet_runs.dart then fails the job unless the simulator
+    // never started a web process for that sheet.
     await scenario('cancel before the sheet waits for it', () async {
       const name = 'cancel before the sheet waits for it';
       if (platform != 'ios') {
@@ -592,6 +601,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       const runs = 3;
       final problems = <String>[];
       final lines = <String>[];
+      final summaries = <Map<String, Object?>>[];
       var deferredRuns = 0;
       try {
         for (var i = 1; i <= runs; i++) {
@@ -665,6 +675,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
             bMs: bWatch.elapsedMilliseconds,
             presentedAfter: left,
             bError: bError?.toString(),
+            bReachedSuite: bUser == null ? await reachedSuite(live.id) : null,
           );
           if (summary['cancel_deferred'] == true) deferredRuns++;
           for (final (seq, e) in trace.indexed) {
@@ -678,12 +689,14 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
             });
             print('OIDC_E2E_EVENT $line');
           }
-          final record = {
-            'schema': 'oidc.e2e_event/1',
-            'type': 'cancel_before_sheet_run',
-            'run': run,
-            ...summary,
-          };
+          summaries.add(summary);
+          final record = sheetRunRecord(
+            type: 'cancel_before_sheet_run',
+            run: i,
+            of: runs,
+            recordedAt: DateTime.now(),
+            summary: summary,
+          );
           print('OIDC_E2E_EVENT ${jsonEncode(record)}');
           final text = coordinatorTraceText(trace);
           for (var k = 0; k < text.length; k += 10) {
@@ -707,6 +720,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       } finally {
         await hooks.invokeMethod<void>('stopCoordinatorTrace');
       }
+      problems.addAll(launchProofProblems(summaries));
       if (problems.isEmpty && deferredRuns == 0) {
         problems.add(
           "no run reached the path: A's sheet was always up before the cancel",
@@ -725,7 +739,8 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     // through the same path as its timer. The timeout cancels A, and the
     // extra look A takes as it retires must still see the dismissing sheet,
     // so A is not left stale-risk and B's sheet counts as B's. Three runs,
-    // each checked from one ordered trace of native events.
+    // each checked from one ordered trace of native events. B may time out
+    // under its own sheet as in L9.
     await scenario('a flow that ends with its sheet unseen', () async {
       const name = 'a flow that ends with its sheet unseen';
       if (platform != 'ios') {
@@ -755,6 +770,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       const runs = 3;
       final problems = <String>[];
       final lines = <String>[];
+      final summaries = <Map<String, Object?>>[];
       try {
         for (var i = 1; i <= runs; i++) {
           final run = 'run $i';
@@ -830,6 +846,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
             bSignedIn: bUser != null,
             presentedAfter: left,
             bError: bError?.toString(),
+            bReachedSuite: bUser == null ? await reachedSuite(live.id) : null,
           );
           for (final (seq, e) in trace.indexed) {
             final line = jsonEncode({
@@ -842,12 +859,14 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
             });
             print('OIDC_E2E_EVENT $line');
           }
-          final record = {
-            'schema': 'oidc.e2e_event/1',
-            'type': 'unseen_sheet_run',
-            'run': run,
-            ...summary,
-          };
+          summaries.add(summary);
+          final record = sheetRunRecord(
+            type: 'unseen_sheet_run',
+            run: i,
+            of: runs,
+            recordedAt: DateTime.now(),
+            summary: summary,
+          );
           print('OIDC_E2E_EVENT ${jsonEncode(record)}');
           final text = coordinatorTraceText(trace);
           for (var k = 0; k < text.length; k += 10) {
@@ -867,6 +886,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       } finally {
         await hooks.invokeMethod<void>('stopCoordinatorTrace');
       }
+      problems.addAll(launchProofProblems(summaries));
       return problems.isEmpty
           ? LifecycleOutcome.passed(name, lines.join('\n'))
           : LifecycleOutcome.failed(
