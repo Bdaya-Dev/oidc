@@ -69,7 +69,6 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0
           filter: blob:none
       - name: Decide the runner
         id: pick
@@ -83,7 +82,10 @@ jobs:
           QUEUE_RUNNER: ${{ vars.OIDC_QUEUE_APPLE_RUNNER }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          git show origin/main:tool/ci/apple_runner.py > "$RUNNER_TEMP/apple_runner.py"
+          # Full ref names, and no tags: git reads a tag named origin/main
+          # ahead of the branch.
+          git fetch --no-tags --unshallow origin +refs/heads/main:refs/guard/main "$MG_HEAD"
+          git show refs/guard/main:tool/ci/apple_runner.py > "$RUNNER_TEMP/apple_runner.py"
           python3 "$RUNNER_TEMP/apple_runner.py"
 
   macos:
@@ -93,6 +95,10 @@ jobs:
     # The self-hosted Mac's job can wait up to an hour for another
     # repository's job (see tests.yaml's apple-runner).
     timeout-minutes: ${{ contains(inputs.runs_on || needs.guard.outputs.runs_on, 'self-hosted') && 120 || 60 }}
+    # The first step reads the merge queue, as the guard does.
+    permissions:
+      contents: read
+      pull-requests: read
     defaults:
       run:
         # Non-login (`bash --noprofile --norc -eo pipefail`): on the
@@ -100,6 +106,41 @@ jobs:
         shell: bash
         working-directory: packages/oidc/example
     steps:
+      # "Re-run failed jobs" reuses the guard's answer, and a queue entry can
+      # leave while this job waits, so a dispatched run on the Mac asks again.
+      # curl and jq: the Mac has no gh.
+      - name: Check the queue entry is still live
+        if: ${{ inputs.runs_on == '' && contains(needs.guard.outputs.runs_on, 'self-hosted') }}
+        working-directory: ${{ github.workspace }}
+        env:
+          REPO: ${{ github.repository }}
+          MG_HEAD: ${{ github.sha }}
+          QUEUE_RUNNER: ${{ vars.OIDC_QUEUE_APPLE_RUNNER }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$QUEUE_RUNNER" = hosted ]; then
+            echo "::error::OIDC_QUEUE_APPLE_RUNNER is hosted: re-run all jobs."
+            exit 1
+          fi
+          # The $names are GraphQL's, not the shell's.
+          # shellcheck disable=SC2016
+          query='query($owner: String!, $name: String!) {
+            repository(owner: $owner, name: $name) {
+              mergeQueue(branch: "main") {
+                entries(first: 100) { nodes { headCommit { oid } } }
+              }
+            }
+          }'
+          if ! jq -n --arg query "$query" --arg owner "${REPO%/*}" --arg name "${REPO#*/}" \
+              '{query: $query, variables: {owner: $owner, name: $name}}' |
+            curl --fail --silent --show-error --max-time 60 \
+              -H @<(printf 'Authorization: Bearer %s' "$GH_TOKEN") \
+              --data @- "$GITHUB_GRAPHQL_URL" |
+            jq -e --arg head "$MG_HEAD" \
+              'any(.data.repository.mergeQueue.entries.nodes[]; .headCommit.oid == $head)' >/dev/null; then
+            echo "::error::$MG_HEAD is not the head of a live merge queue entry."
+            exit 1
+          fi
       - name: Checkout Code
         uses: actions/checkout@v7
       - name: Check CocoaPods and Ruby

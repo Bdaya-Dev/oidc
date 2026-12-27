@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -265,7 +266,8 @@ class DispatchGuardTest(unittest.TestCase):
         for ref in ["refs/heads/main", "refs/heads/feature",
                     "refs/heads/gh-readonly-queue/dev/pr-1-abc",
                     "refs/tags/gh-readonly-queue/main/pr-1-abc",
-                    "refs/heads/x/gh-readonly-queue/main/pr-1-abc", ""]:
+                    "refs/heads/x/gh-readonly-queue/main/pr-1-abc",
+                    "refs/heads/gh-readonly-queue/mainx/pr-1-abc", ""]:
             with self.subTest(ref=ref):
                 self.assertFalse(dispatched(ref=ref))
 
@@ -274,6 +276,9 @@ class DispatchGuardTest(unittest.TestCase):
         # subjects; only GitHub makes queue entries.
         self.assertFalse(dispatched(heads=()))
         self.assertFalse(dispatched(heads=("other",)))
+        # The whole commit id, not a prefix of one.
+        self.assertFalse(dispatched(heads=("abcdef",)))
+        self.assertFalse(dispatched(heads=("ab",)))
         self.assertFalse(dispatched(MG_HEAD=""))
 
     def test_an_unreadable_queue_is_refused(self):
@@ -332,7 +337,144 @@ class GuardMainTest(unittest.TestCase):
                 self.assertEqual(out, "")
 
 
+def queue_answer(*heads, **over):
+    nodes = [{"headCommit": {"oid": h} if h else None} for h in heads]
+    answer = {"data": {"repository": {"mergeQueue": {"entries": {"nodes": nodes}}}}}
+    return json.dumps(over.get("answer", answer))
+
+
+# Every answer that names no live head.
+NO_HEADS = {
+    "empty queue": queue_answer(),
+    "null head commit": queue_answer(None),
+    "no merge queue": queue_answer(answer={"data": {"repository": {"mergeQueue": None}}}),
+    "no repository": queue_answer(answer={"data": {"repository": None}}),
+    "errors only": queue_answer(answer={"errors": [{"message": "no"}]}),
+    "not JSON": "<html>",
+}
+
+
+class QueueHeadsTest(unittest.TestCase):
+    def heads(self, answer):
+        def output(*args):
+            self.args = args
+            return answer
+
+        with mock.patch.object(apple_runner, "output", output):
+            return apple_runner.queue_heads(REPO)
+
+    def test_returns_the_entries_head_commits_and_nothing_else(self):
+        self.assertEqual(self.heads(queue_answer("aaa", None, "bbb")),
+                         ["aaa", "bbb"])
+
+    def test_asks_for_the_head_commits_of_mains_queue(self):
+        self.heads(queue_answer())
+        query = next(a for a in self.args if a.startswith("query="))
+        self.assertIn('mergeQueue(branch: "main")', query)
+        self.assertIn("nodes { headCommit { oid } }", query)
+        owner, name = REPO.split("/")
+        self.assertIn(f"owner={owner}", self.args)
+        self.assertIn(f"name={name}", self.args)
+
+    def test_an_answer_without_heads_grants_nothing(self):
+        env = {"REPO": REPO, "REF": "refs/heads/gh-readonly-queue/main/x",
+               "MG_HEAD": "abc"}
+        for name, answer in NO_HEADS.items():
+            with self.subTest(name=name):
+                self.assertFalse(apple_runner.guard(
+                    env, "ios", lambda: ["a (#1)"], {1: pull()}.__getitem__,
+                    lambda: list(OTHER), lambda: self.heads(answer))[0])
+
+    def test_a_failed_call_grants_nothing(self):
+        def queue():
+            raise subprocess.CalledProcessError(1, "gh")
+
+        env = {"REPO": REPO, "REF": "refs/heads/gh-readonly-queue/main/x",
+               "MG_HEAD": "abc"}
+        self.assertFalse(apple_runner.guard(
+            env, "ios", lambda: ["a (#1)"], {1: pull()}.__getitem__,
+            lambda: list(OTHER), queue)[0])
+
+
 CALLED = {"macos": "macos_integration.yaml", "ios": "ios_integration.yaml"}
+
+
+class RefNameTest(unittest.TestCase):
+    def test_workflows_name_remote_branches_in_full(self):
+        # A tag named origin/<branch> wins over the short name.
+        workflows = os.path.join(HERE, "..", "..", ".github", "workflows")
+        for path in sorted(glob.glob(os.path.join(workflows, "*.y*ml"))):
+            with self.subTest(workflow=os.path.basename(path)), \
+                    open(path, encoding="utf-8") as f:
+                self.assertEqual(re.findall(r"""(?m)^(?!\s*#).*[ "']origin/.*$""",
+                                            f.read()), [])
+
+
+class MacJobRecheckTest(unittest.TestCase):
+    """The Mac job's own first step, for a runner a guard granted earlier."""
+
+    def job(self):
+        return DispatchedWorkflowTest.load(
+            self, "macos_integration.yaml")["jobs"]["macos"]
+
+    def test_it_is_first_and_only_for_a_granted_mac(self):
+        step = self.job()["steps"][0]
+        # A normal run passes runs_on, so today's routing does not get it.
+        self.assertEqual(step["if"], "${{ inputs.runs_on == '' && "
+                         "contains(needs.guard.outputs.runs_on, 'self-hosted') }}")
+        self.assertEqual(step["working-directory"], "${{ github.workspace }}")
+        self.assertEqual(step["env"], {
+            "REPO": "${{ github.repository }}",
+            "MG_HEAD": "${{ github.sha }}",
+            "QUEUE_RUNNER": "${{ vars.OIDC_QUEUE_APPLE_RUNNER }}",
+            "GH_TOKEN": "${{ github.token }}",
+        })
+
+    def test_its_job_may_read_what_the_guard_reads(self):
+        jobs = DispatchedWorkflowTest.load(self, "macos_integration.yaml")["jobs"]
+        self.assertEqual(jobs["macos"].get("permissions"),
+                         jobs["guard"]["permissions"])
+
+    def test_the_checkouts_take_the_runs_own_commit(self):
+        jobs = DispatchedWorkflowTest.load(self, "macos_integration.yaml")["jobs"]
+        checkouts = [s for job in ("guard", "macos") for s in jobs[job]["steps"]
+                     if s.get("uses", "").startswith("actions/checkout@")
+                     and "repository" not in s.get("with", {})]
+        self.assertEqual([s.get("with") for s in checkouts],
+                         [{"filter": "blob:none"}, None])
+
+    @unittest.skipIf(os.name == "nt" or not shutil.which("jq"),
+                     "runs the workflow's bash step; CI is Linux")
+    def test_the_step_passes_only_a_live_head(self):
+        step = self.job()["steps"][0]
+        cases = [("live", queue_answer("x", "abc"), "", 0, True),
+                 ("gone", queue_answer("abcdef"), "", 0, False),
+                 ("variable set since", queue_answer("abc"), "hosted", 0, False),
+                 ("curl failed", queue_answer("abc"), "", 22, False)]
+        cases += [(n, a, "", 0, False) for n, a in NO_HEADS.items()]
+        for name, answer, variable, code, passes in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as d:
+                with open(os.path.join(d, "curl"), "w") as f:
+                    f.write('#!/bin/sh\ncat > "$SENT"\nprintf %s "$ANSWER"\n'
+                            f"exit {code}\n")
+                os.chmod(os.path.join(d, "curl"), 0o755)
+                sent = os.path.join(d, "sent")
+                r = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c", step["run"]], cwd=d,
+                    capture_output=True, encoding="utf-8",
+                    env={**os.environ, "PATH": d + os.pathsep + os.environ["PATH"],
+                         "ANSWER": answer, "SENT": sent, "REPO": REPO,
+                         "MG_HEAD": "abc", "QUEUE_RUNNER": variable,
+                         "GH_TOKEN": "t",
+                         "GITHUB_GRAPHQL_URL": "https://example.invalid/graphql"})
+                self.assertEqual(r.returncode == 0, passes, r.stderr)
+                if name == "live":
+                    with open(sent) as f:
+                        body = json.load(f)
+                    self.assertEqual(body["query"].split(),
+                                     apple_runner.QUEUE_QUERY.split())
+                    self.assertEqual(body["variables"], dict(
+                        zip(("owner", "name"), REPO.split("/"))))
 
 
 class DispatchedWorkflowTest(unittest.TestCase):
@@ -360,8 +502,24 @@ class DispatchedWorkflowTest(unittest.TestCase):
                 guard = self.load(name)["jobs"]["guard"]
                 self.assertEqual(guard["runs-on"], "ubuntu-latest")
                 self.assertEqual(guard["steps"][-1]["env"]["JOB"], job)
+                self.assertEqual(guard["if"] if "if" in guard else None,
+                                 "${{ inputs.runs_on == '' }}"
+                                 if name == "macos_integration.yaml" else None)
+                self.assertEqual(guard["steps"][-1]["env"], {
+                    "EVENT_NAME": "${{ github.event_name }}",
+                    "REPO": "${{ github.repository }}",
+                    "REF": "${{ github.ref }}",
+                    "MG_HEAD": "${{ github.sha }}",
+                    "JOB": job,
+                    "REQUESTED": "${{ inputs.runner }}",
+                    "QUEUE_RUNNER": "${{ vars.OIDC_QUEUE_APPLE_RUNNER }}",
+                    "GH_TOKEN": "${{ github.token }}",
+                })
+                # A full clone fetches every tag, and a tag shadows a branch's
+                # short name.
+                self.assertNotIn("fetch-depth", guard["steps"][0]["with"])
                 run = guard["steps"][-1]["run"]
-                self.assertIn("git show origin/main:tool/ci/apple_runner.py", run)
+                self.assertIn("refs/guard/main:tool/ci/apple_runner.py", run)
                 self.assertNotIn("python3 tool/ci/", run)
                 self.assertNotIn("${{", run)
 
@@ -386,6 +544,141 @@ class DispatchedWorkflowTest(unittest.TestCase):
         for scope, level in asked.items():
             self.assertEqual(caller.get("permissions", {}).get(scope), level,
                              scope)
+
+
+def git(cwd, *args):
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t",
+         "-c", "protocol.file.allow=always", *args],
+        cwd=cwd, check=True, capture_output=True, encoding="utf-8").stdout.strip()
+
+
+def commit(repo, subject, files):
+    for path, text in files.items():
+        full = os.path.join(repo, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", subject)
+    return git(repo, "rev-parse", "HEAD")
+
+
+class QueueRepo:
+    """main, then a fork's PR (#1), then this repo's PR (#2), with a tag named
+    like main's short name on the fork's commit: it would hide that commit."""
+
+    def __init__(self, directory, script="print('main copy')\n"):
+        self.origin = os.path.join(directory, "origin")
+        os.makedirs(self.origin)
+        git(self.origin, "init", "-q", "-b", "main")
+        git(self.origin, "config", "uploadpack.allowFilter", "true")
+        git(self.origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+        commit(self.origin, "base", {"tool/ci/apple_runner.py": script})
+        git(self.origin, "checkout", "-qb", "queue")
+        fork = commit(self.origin, "evil (#1)",
+                      {"tool/ci/apple_runner.py": "print('TAG COPY')\n"})
+        self.head = commit(self.origin, "fine (#2)", {"a.txt": "a"})
+        for tag in ("origin/main", "guard/main"):
+            git(self.origin, "tag", tag, fork)
+
+
+class GuardGrantTest(unittest.TestCase):
+    """main() in guard mode, against a real repository."""
+
+    def guard(self, fork_head, queued=None, job_env=None, answer=None):
+        with tempfile.TemporaryDirectory() as d:
+            repo = QueueRepo(d)
+            work = os.path.join(d, "work")
+            git(d, "clone", "-q", repo.origin, work)
+            git(work, "fetch", "-q", "origin", "+refs/heads/main:refs/guard/main")
+            git(work, "fetch", "-q", "--tags", "origin")
+            real = apple_runner.output
+
+            def output(*args):
+                if args[0] == "git":
+                    return real("git", "-C", work, *args[1:])
+                if args[1:3] == ("api", "graphql"):
+                    entries = [{"headCommit": {"oid": queued or repo.head}}]
+                    if answer is not None:
+                        return answer
+                    return json.dumps({"data": {"repository": {"mergeQueue": {
+                        "entries": {"nodes": entries}}}}})
+                number = int(args[-1].rsplit("/", 1)[1])
+                return json.dumps(pull(head=fork_head if number == 1 else REPO))
+
+            out = os.path.join(d, "out")
+            env = {"EVENT_NAME": "workflow_dispatch", "REPO": REPO,
+                   "REF": "refs/heads/gh-readonly-queue/main/pr-2-abc",
+                   "MG_HEAD": repo.head, "JOB": "ios", "QUEUE_RUNNER": "",
+                   "REQUESTED": "self-hosted", "GITHUB_OUTPUT": out}
+            if job_env is not None:
+                # apple-runner's own mode: a merge_group run of tests.yaml.
+                env = {**job_env, "REPO": REPO, "MG_HEAD": repo.head,
+                       "JOB": "", "GITHUB_OUTPUT": out}
+                git(work, "fetch", "-q", "origin",
+                    "+refs/heads/main:refs/remotes/origin/main")
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(apple_runner, "output", output), \
+                    mock.patch("builtins.print"):
+                apple_runner.main()
+            with open(out) as f:
+                return f.read()
+
+    def test_an_eligible_group_gets_the_mac_labels(self):
+        self.assertEqual(
+            self.guard(REPO),
+            f"runs_on={json.dumps(apple_runner.MAC_LABELS)}\n")
+
+    def test_no_answer_without_a_head_gets_the_mac(self):
+        for name, answer in NO_HEADS.items():
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                self.guard(REPO, answer=answer)
+
+    def test_a_queue_listing_another_head_is_refused(self):
+        with self.assertRaises(SystemExit):
+            self.guard(REPO, queued="0" * 40)
+
+    def test_a_tag_cannot_hide_a_forks_commit_from_a_merge_group_run(self):
+        env = {"EVENT_NAME": "merge_group", "MG_BASE_REF": "refs/heads/main",
+               "QUEUE_RUNNER": ""}
+        self.assertIn("self_hosted=true", self.guard(REPO, job_env=env))
+        self.assertIn("self_hosted=false",
+                      self.guard("someone/oidc", job_env=env))
+
+    def test_a_tag_cannot_hide_a_forks_commit(self):
+        with self.assertRaises(SystemExit):
+            self.guard("someone/oidc")
+
+
+@unittest.skipIf(os.name == "nt", "runs the workflow's bash step; CI is Linux")
+class GuardStepTest(unittest.TestCase):
+    def test_the_step_runs_mains_copy_whatever_the_tags_say(self):
+        for name in CALLED.values():
+            with self.subTest(workflow=name):
+                step = DispatchedWorkflowTest.load(self, name)[
+                    "jobs"]["guard"]["steps"][-1]
+                with tempfile.TemporaryDirectory() as d:
+                    repo = QueueRepo(d)
+                    work = os.path.join(d, "work")
+                    # As actions/checkout leaves it: one commit, no other refs.
+                    git(d, "init", "-q", work)
+                    git(work, "remote", "add", "origin",
+                        "file://" + repo.origin)
+                    git(work, "fetch", "-q", "--no-tags", "--depth=1",
+                        "origin", repo.head)
+                    git(work, "checkout", "-q", "FETCH_HEAD")
+                    git(work, "fetch", "-q", "origin",
+                        "+refs/tags/*:refs/tags/*")
+                    r = subprocess.run(
+                        ["bash", "-e", "-c", step["run"]], cwd=work,
+                        env={**os.environ, "RUNNER_TEMP": d}, check=True,
+                        capture_output=True, encoding="utf-8")
+                    self.assertEqual(r.stdout, "main copy\n")
+                    self.assertEqual(
+                        git(work, "log", "--format=%s",
+                            f"refs/guard/main..{repo.head}").splitlines(),
+                        ["fine (#2)", "evil (#1)"])
 
 
 class OtherEventTest(unittest.TestCase):

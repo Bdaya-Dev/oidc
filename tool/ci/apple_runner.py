@@ -154,6 +154,16 @@ def output(*args):
                           encoding="utf-8").stdout
 
 
+def queue_heads(repo):
+    """The head commit of every entry in main's merge queue."""
+    owner, name = repo.split("/")
+    data = json.loads(output(
+        "gh", "api", "graphql", "-f", f"query={QUEUE_QUERY}",
+        "-f", f"owner={owner}", "-f", f"name={name}"))
+    entries = data["data"]["repository"]["mergeQueue"]["entries"]["nodes"]
+    return [e["headCommit"]["oid"] for e in entries if e["headCommit"]]
+
+
 def main():
     env = os.environ
 
@@ -163,9 +173,9 @@ def main():
         if env.get("JOB"):
             # A dispatched run has no merge_group payload; the guard only
             # accepts queue refs of main.
-            return "origin/main", env["MG_HEAD"]
+            return "refs/guard/main", env["MG_HEAD"]
         base = env["MG_BASE_REF"].removeprefix("refs/heads/")
-        return f"origin/{base}", env["MG_HEAD"]
+        return f"refs/remotes/origin/{base}", env["MG_HEAD"]
 
     def subjects():
         base, head = group()
@@ -180,14 +190,6 @@ def main():
     def pull(number):
         return json.loads(output("gh", "api", f"repos/{env['REPO']}/pulls/{number}"))
 
-    def queue_heads():
-        owner, name = env["REPO"].split("/")
-        data = json.loads(output(
-            "gh", "api", "graphql", "-f", f"query={QUEUE_QUERY}",
-            "-f", f"owner={owner}", "-f", f"name={name}"))
-        entries = data["data"]["repository"]["mergeQueue"]["entries"]["nodes"]
-        return [e["headCommit"]["oid"] for e in entries if e["headCommit"]]
-
     if env.get("JOB"):
         # Guard mode, inside a dispatched run: the runner is chosen here, not
         # taken from an input.
@@ -196,7 +198,7 @@ def main():
             runs_on = HOSTED[job]
         elif requested == "self-hosted":
             allowed, reason = guard(env, job, subjects, pull, changed,
-                                    queue_heads)
+                                    lambda: queue_heads(env["REPO"]))
             if not allowed:
                 sys.exit(f"::error::refusing the Mac: {reason}")
             runs_on = MAC_LABELS
