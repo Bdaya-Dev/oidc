@@ -3,7 +3,6 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
@@ -12,6 +11,8 @@ import 'package:http/testing.dart';
 import 'package:jose_plus/jose.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
+
+import 'tls_error_web.dart' if (dart.library.io) 'tls_error_io.dart';
 
 JsonWebKey newKey(String kid) => JsonWebKey.fromJson({
   ...JsonWebKey.generate('RS256').toJson(),
@@ -237,7 +238,7 @@ class Harness {
           Keys.rotated => http.Response(jwks(rotatedKey), 200),
           Keys.forged => http.Response(jwks(forgedKey), 200),
           Keys.connectionError => down(),
-          Keys.tlsError => throw const HandshakeException('bad certificate'),
+          Keys.tlsError => throwTlsError(request.url),
           Keys.timeout => await stall(),
           Keys.status503 => http.Response('{}', 503),
           Keys.notAKeySet => http.Response('<html>portal</html>', 200),
@@ -273,9 +274,7 @@ class Harness {
           Refresh.rotatedSigner => tokens(rotatedKey),
           Refresh.forgedSigner => tokens(forgedKey),
           Refresh.connectionError => down(),
-          Refresh.tlsError => throw const HandshakeException(
-            'bad certificate',
-          ),
+          Refresh.tlsError => throwTlsError(request.url),
           Refresh.timeout => await stall(),
           Refresh.status503 => http.Response('', 503),
           Refresh.notATokenResponse => http.Response('<html></html>', 200),
