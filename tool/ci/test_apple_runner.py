@@ -246,13 +246,14 @@ class NativeMacosTest(unittest.TestCase):
 
 
 def dispatched(job="ios", ref="refs/heads/gh-readonly-queue/main/pr-1-abc",
-               pulls=None, files=OTHER, **over):
+               pulls=None, files=OTHER, heads=("abc",), **over):
     """Whether a dispatched run may use the Mac."""
     env = {"EVENT_NAME": "workflow_dispatch", "REPO": REPO, "REF": ref,
-           "QUEUE_RUNNER": "", **over}
+           "QUEUE_RUNNER": "", "MG_HEAD": "abc", **over}
     pulls = {1: pull()} if pulls is None else pulls
     return apple_runner.guard(env, job, lambda: ["a (#1)"],
-                              pulls.__getitem__, lambda: list(files))[0]
+                              pulls.__getitem__, lambda: list(files),
+                              lambda: list(heads))[0]
 
 
 class DispatchGuardTest(unittest.TestCase):
@@ -267,6 +268,23 @@ class DispatchGuardTest(unittest.TestCase):
                     "refs/heads/x/gh-readonly-queue/main/pr-1-abc", ""]:
             with self.subTest(ref=ref):
                 self.assertFalse(dispatched(ref=ref))
+
+    def test_a_branch_merely_named_like_a_queue_ref_is_refused(self):
+        # Anything that can create a branch can choose its name and its commit
+        # subjects; only GitHub makes queue entries.
+        self.assertFalse(dispatched(heads=()))
+        self.assertFalse(dispatched(heads=("other",)))
+        self.assertFalse(dispatched(MG_HEAD=""))
+
+    def test_an_unreadable_queue_is_refused(self):
+        def fail():
+            raise OSError("api down")
+
+        env = {"REPO": REPO, "REF": "refs/heads/gh-readonly-queue/main/x",
+               "MG_HEAD": "abc"}
+        self.assertFalse(apple_runner.guard(
+            env, "ios", lambda: ["a (#1)"], {1: pull()}.__getitem__,
+            lambda: list(OTHER), fail)[0])
 
     def test_fork_and_dependabot_are_refused(self):
         self.assertFalse(dispatched(pulls={1: pull(head="someone/oidc")}))
@@ -312,6 +330,62 @@ class GuardMainTest(unittest.TestCase):
                 code, out = self.run_guard(requested)
                 self.assertNotEqual(code, 0)
                 self.assertEqual(out, "")
+
+
+CALLED = {"macos": "macos_integration.yaml", "ios": "ios_integration.yaml"}
+
+
+class DispatchedWorkflowTest(unittest.TestCase):
+    """A dispatched run is a way onto the Mac: it decides for itself."""
+
+    def load(self, name):
+        yq = shutil.which("yq")
+        if yq is None:
+            self.skipTest("yq not on PATH; the ci-gate job runs this")
+        r = subprocess.run([yq, "-o=json", ".", os.path.join(WORKFLOWS, name)],
+                           capture_output=True, check=True)
+        return json.loads(r.stdout)
+
+    def test_dispatch_cannot_name_a_runner_label(self):
+        for name in CALLED.values():
+            with self.subTest(workflow=name):
+                inputs = self.load(name)["on"]["workflow_dispatch"]["inputs"]
+                self.assertNotIn("runs_on", inputs)
+                self.assertEqual(inputs["runner"]["options"],
+                                 ["hosted", "self-hosted"])
+
+    def test_the_guard_runs_mains_copy_and_takes_nothing_from_the_ref(self):
+        for job, name in CALLED.items():
+            with self.subTest(workflow=name):
+                guard = self.load(name)["jobs"]["guard"]
+                self.assertEqual(guard["runs-on"], "ubuntu-latest")
+                self.assertEqual(guard["steps"][-1]["env"]["JOB"], job)
+                run = guard["steps"][-1]["run"]
+                self.assertIn("git show origin/main:tool/ci/apple_runner.py", run)
+                self.assertNotIn("python3 tool/ci/", run)
+                self.assertNotIn("${{", run)
+
+    def test_every_job_waits_for_the_guard(self):
+        for name in CALLED.values():
+            with self.subTest(workflow=name):
+                for job_id, job in self.load(name)["jobs"].items():
+                    if job_id == "guard":
+                        continue
+                    self.assertEqual(job["needs"], "guard")
+                    self.assertEqual(
+                        job["if"],
+                        "${{ !cancelled() && (needs.guard.result == 'success' || "
+                        "(needs.guard.result == 'skipped' && inputs.runs_on != '')) }}")
+                    self.assertEqual(
+                        job["runs-on"],
+                        "${{ fromJSON(inputs.runs_on || needs.guard.outputs.runs_on) }}")
+
+    def test_the_caller_grants_what_the_guard_asks_for(self):
+        caller = self.load("tests.yaml")["jobs"]["macos"]
+        asked = self.load("macos_integration.yaml")["jobs"]["guard"]["permissions"]
+        for scope, level in asked.items():
+            self.assertEqual(caller.get("permissions", {}).get(scope), level,
+                             scope)
 
 
 class OtherEventTest(unittest.TestCase):

@@ -30,13 +30,33 @@ The repository variable `OIDC_APPLE_HOSTED_WAIT_MINUTES` changes the 20 minutes;
 an empty or invalid value means 20. Each waiter logs one JSON line, also in the
 job summary, with how long the hosted copy waited, which copy won and why.
 
-A dispatched run takes a `runner` choice, never a runner label. Its guard grants
-`self-hosted` only to a `gh-readonly-queue/main/*` ref whose group `main`'s copy
-of `apple_runner.py` allows. The workflow file itself comes from the queue ref,
-and anyone who can push a branch can already target the runner, so **approving a
-PR into the merge queue is the real gate**: read its changes to
-`.github/workflows/` and `tool/ci/` first, as before approving a fork's workflow
-run. The waiter holds `actions: write`, to dispatch and cancel runs.
+The waiter holds `actions: write`, to dispatch and cancel runs.
+
+## Dispatched runs
+
+`macos_integration.yaml` and `ios_integration.yaml` can be dispatched. A
+dispatched run takes a `runner` choice, never a runner label. Its `guard` job
+grants `self-hosted` only when all of these hold:
+
+* the ref is under `gh-readonly-queue/main/`;
+* its commit is the head of an entry that is in `main`'s merge queue now, as the
+  queue itself reports it, so a branch that only looks like a queue ref is
+  refused;
+* `main`'s copy of `tool/ci/apple_runner.py` allows the group.
+
+### Who can put a job on the self-hosted Mac
+
+| Way | Who | Guard |
+| --- | --- | --- |
+| Push a branch with a workflow that names the runner | write access | none; the runner accepts any workflow of this repo |
+| Label a same-repo PR `ci:self-hosted-mac` | triage access and up | `apple_runner.py` |
+| Add a PR to the merge queue | write access | `apple_runner.py`, and the maintainer's review |
+| Dispatch one of the two workflows | write access, or a workflow token with `actions: write` | the three conditions above |
+
+Dispatching adds no person: it only runs a group that is already in the queue.
+The workflow file comes from the dispatched ref, so **approving a PR into the
+merge queue is the real gate**: read its changes to `.github/workflows/` and
+`tool/ci/` first, as before approving a fork's workflow run.
 
 ## Which run proves native macOS sign-in
 

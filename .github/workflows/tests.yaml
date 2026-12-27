@@ -350,6 +350,12 @@ jobs:
   # to pull_request_target, which would hand fork code the runner. After adding
   # the label, push or re-add the label rather than using "Re-run": a re-run
   # reuses the original event, whose label list predates the label.
+  #
+  # The Mac runs one job at a time, across repositories too: its hooks delete
+  # the workspace, CI DerivedData and CI simulators after a job, refuse to
+  # start one below 19 GB free, and make a job wait (up to an hour) while
+  # another repository's job runs. That wait counts against timeout-minutes,
+  # so self-hosted jobs get more.
   apple-runner:
     runs-on: ubuntu-latest
     timeout-minutes: 5

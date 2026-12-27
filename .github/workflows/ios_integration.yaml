@@ -46,8 +46,8 @@ env:
 
 jobs:
   # A dispatched run is judged here, not by its inputs: the runner it asks for
-  # is granted only to a merge queue ref of main whose group main's copy of
-  # tool/ci/apple_runner.py allows (docs/maintainers/ci.md).
+  # is granted only to the head of a live merge queue entry of main whose group
+  # main's copy of tool/ci/apple_runner.py allows (docs/maintainers/ci.md).
   guard:
     if: ${{ inputs.runs_on == '' }}
     runs-on: ubuntu-latest
