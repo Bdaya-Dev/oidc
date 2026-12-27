@@ -125,7 +125,7 @@ If you're upgrading from a `flutter_appauth`-based setup, delete the old `appAut
 
 [Source](https://pub.dev/packages/flutter_secure_storage#configure-android-version)
 
-Android can back up app data, and restoring it on another device leaves you with encrypted tokens that can't be decrypted. Exclude the secure-storage preferences from backup:
+Android can back up app data, and restoring it on another device leaves you with encrypted tokens that can't be decrypted. Exclude the secure-storage preferences from backup. The files with `oidc_default_store` in their name belong to `OidcDefaultStore()`, the other two to any storage that uses the defaults of `flutter_secure_storage`:
 
 1. Create `android/app/src/main/res/xml/backup_rules.xml`:
 
@@ -133,6 +133,9 @@ Android can back up app data, and restoring it on another device leaves you with
     <?xml version="1.0" encoding="utf-8"?>
     <full-backup-content>
         <exclude domain="sharedpref" path="FlutterSecureStorage"/>
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage"/>
+        <exclude domain="sharedpref" path="oidc_default_store"/>
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store"/>
     </full-backup-content>
     ```
 
@@ -143,7 +146,16 @@ Android can back up app data, and restoring it on another device leaves you with
     <data-extraction-rules>
         <cloud-backup>
             <exclude domain="sharedpref" path="FlutterSecureStorage"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage"/>
+            <exclude domain="sharedpref" path="oidc_default_store"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store"/>
         </cloud-backup>
+        <device-transfer>
+            <exclude domain="sharedpref" path="FlutterSecureStorage"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage"/>
+            <exclude domain="sharedpref" path="oidc_default_store"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store"/>
+        </device-transfer>
     </data-extraction-rules>
     ```
 

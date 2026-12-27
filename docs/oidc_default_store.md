@@ -29,7 +29,7 @@ final plain = OidcDefaultStore.insecure();
 
 | Constructor | `secureTokens` |
 | --- | --- |
-| `OidcDefaultStore()` | Native: platform secure storage, built by `createHardenedSecureStorage()` unless you pass `secureStorageInstance`. Web: AES-GCM encrypted `localStorage`. If encryption or secure storage fails it throws an `OidcException`; it never falls back to plaintext. `OidcDefaultStore.secure()` is the same constructor under an explicit name. |
+| `OidcDefaultStore()` | Native: platform secure storage with the options of `createHardenedSecureStorage()`, unless you pass `secureStorageInstance`. On Android it has a file and a Keystore key of its own. Web: AES-GCM encrypted `localStorage`. If encryption or secure storage fails it throws an `OidcException`; it never falls back to plaintext. `OidcDefaultStore.secure()` is the same constructor under an explicit name. |
 | `OidcDefaultStore.insecure()` | Plaintext `shared_preferences` (`localStorage` on web). |
 
 Other constructor options:
@@ -59,6 +59,21 @@ Nothing is copied either if `storagePrefix` is `null` or `''`. Without a prefix 
 
 The `secureStorage` field is read-only. Pass the storage as `secureStorageInstance` instead of assigning it after construction.
 
+If you already passed `secureStorageInstance` in 2.x, for example `OidcDefaultStore.createHardenedSecureStorage()`, keep passing it. `OidcDefaultStore()` without it looks in a different place on Android and on web. If you drop it, your users there are signed out once, and the old encrypted tokens stay on the device until you delete them:
+
+```dart
+// Only on Android and web. On the other platforms the place is the same, so
+// this would delete the current session.
+if (kIsWeb || defaultTargetPlatform == TargetPlatform.android) {
+  final old = OidcDefaultStore.createHardenedSecureStorage(); // what you passed
+  for (final key in (await old.readAll()).keys.where((key) => key.startsWith('oidc.'))) {
+    await old.delete(key: key);
+  }
+}
+```
+
+`oidc` is the default `storagePrefix`; use yours if you set one. The snippet leaves other values in that storage alone. If you passed a storage with options of your own, such as another `accountName`, dropping it can sign users out on the other platforms too.
+
 Web widget tests that build `OidcDefaultStore()` can hang now. On web the default store's `init()` opens IndexedDB, and its token reads and writes go through WebCrypto. Those browser callbacks arrive on the real event loop, but `testWidgets` runs its body in a fake-async zone, so an `await` on them never resumes and the test sits until it times out. In widget tests, use `OidcMemoryStore` from `oidc_core` or `OidcDefaultStore.insecure()`. If the test needs the secure store itself, run `init()` and every call that reads or writes tokens inside `tester.runAsync`:
 
 ```dart
@@ -79,7 +94,7 @@ The default store migrates on read. If a key has no value in secure storage but 
 
 Writes also try to delete a plaintext copy that is still there, including the one the pre-async `shared_preferences` API left under a `flutter.` prefix. If that fails, the store logs a warning and the call still succeeds, so the plaintext copy stays on the device until a later write or removal deletes it.
 
-Removals are stricter, because a copy that is left behind could be migrated by the next read and sign the user in again. If any copy can't be deleted, the removal throws an `OidcException`. The keys stay listed, so calling `forgetUser()` again removes what is left.
+Removals are stricter, because a copy that is left behind could be migrated by the next read and sign the user in again. If any copy can't be deleted, the removal throws an `OidcException`. The newest token stays until the older copies are gone, so the user can still be signed in at the next start. The keys stay listed, so calling `forgetUser()` again removes what is left.
 
 There are two cases the store can't handle for you, both on Windows and Linux:
 
@@ -88,7 +103,7 @@ There are two cases the store can't handle for you, both on Windows and Linux:
 
 ### Platform notes for secure storage
 
-- **Android**: needs `minSdk` 24 and a working Keystore. A value that can't be decrypted any more is deleted by `flutter_secure_storage` and reads as missing (its `resetOnError` option, on by default), so the user has to sign in again.
+- **Android**: needs `minSdk` 24 and a working Keystore. See [When the Android Keystore fails](#when-the-android-keystore-fails).
 - **iOS**: the hardened options use `first_unlock_this_device`: the item survives a reboot but is never synced to iCloud or moved to another device.
 - **macOS**: the hardened options keep the data protection keychain, which binds items to the app's signature. It needs the Keychain Sharing entitlement and a provisioning profile. An unsigned build (CI, `flutter run` without a team) or an app that can't ship the entitlement can use the legacy keychain instead, which needs neither:
 
@@ -114,6 +129,26 @@ There are two cases the store can't handle for you, both on Windows and Linux:
 
     Run that and your app under `dbus-run-session`. The keyring file is unencrypted, so the Secret Service only protects tokens from other users and processes, not from anyone who can read that home directory. The example's CI job uses this recipe.
 - **Windows**: no extra setup.
+
+### When the Android Keystore fails
+
+The tokens are encrypted with a key that the Android Keystore protects. The Keystore can fail for a moment, and the key can also be lost for good, for example when a backup is restored on a new phone. Android doesn't reliably say which of the two it is.
+
+`flutter_secure_storage` has a `resetOnError` option for this. It is on by default and deletes every value in its file, so one temporary Keystore error while the app starts would sign the user out. The options of `OidcDefaultStore()` and `createHardenedSecureStorage()` turn it off, and the store does this instead:
+
+- A call that fails is tried once more after a short wait.
+- If the file still can't be opened, reads and removals throw an `OidcException`. Nothing is deleted, so the session is there again once the Keystore works.
+- If a write can't open the file, the store deletes the file, creates a new key and then writes the value. Without that, nobody could sign in again after the key is lost. All managers share the file, so their sessions are deleted too.
+- If the file opens but one value in it is damaged, only that value reads as missing.
+
+A few cases remain:
+
+- An app with dynamic client registration also writes at start-up, when it can't read its stored registration. If the Keystore error lasts until that write, the stored session is lost.
+- If Android briefly reports the key as missing, `flutter_secure_storage` replaces it, and every value in the file is lost. No option prevents that ([issue 1298](https://github.com/juliansteenbakker/flutter_secure_storage/issues/1298)).
+- `createHardenedSecureStorage()` keeps the file it used in 2.x, which is the default file of `flutter_secure_storage`. If your app also uses a plain `FlutterSecureStorage()`, both share it: a write that starts the file over deletes your app's values, and your app's storage can delete the tokens, because `resetOnError` is on there. `OidcDefaultStore()` without a storage has its own file and doesn't have this problem.
+- If you pass a storage with other Android options, those options apply and the store does none of the above.
+
+Keep the files out of Android backups, so that a new phone starts without them. [Getting started](oidc-getting-started.md#secure-storage-disable-backup) lists them.
 
 ### Web
 

@@ -13,12 +13,11 @@ void main() {
       expect(store.storagePrefix, 'oidc');
     });
 
-    test('recommendedAndroidOptions is the flutter_secure_storage default '
-        '(no removed encryptedSharedPreferences)', () {
-      expect(
-        OidcDefaultStore.recommendedAndroidOptions,
-        AndroidOptions.defaultOptions,
-      );
+    test('recommendedAndroidOptions only turns resetOnError off', () {
+      expect(OidcDefaultStore.recommendedAndroidOptions.toMap(), {
+        ...AndroidOptions.defaultOptions.toMap(),
+        'resetOnError': 'false',
+      });
     });
   });
 }

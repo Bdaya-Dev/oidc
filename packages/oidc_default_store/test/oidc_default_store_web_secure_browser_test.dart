@@ -2,8 +2,11 @@
 library;
 
 // ignore_for_file: lines_longer_than_80_chars, implementation_imports
+// ignore_for_file: depend_on_referenced_packages
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
+import 'package:flutter_secure_storage_web/flutter_secure_storage_web.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
@@ -237,6 +240,41 @@ void main() {
         expect(web.window.localStorage.getItem(rawKey), isNull);
       },
     );
+
+    test('an app that stops passing its 2.x storage is signed out once, and '
+        'the code in the docs deletes the old tokens', () async {
+      // flutter test doesn't register the web plugin.
+      final plugin = FlutterSecureStoragePlatform.instance;
+      FlutterSecureStoragePlatform.instance = FlutterSecureStorageWeb();
+      addTearDown(() => FlutterSecureStoragePlatform.instance = plugin);
+
+      Iterable<String> oldTokens() => [
+        for (var i = 0; i < web.window.localStorage.length; i++)
+          web.window.localStorage.key(i)!,
+      ].where((key) => key.startsWith('FlutterSecureStorage.oidc.'));
+
+      final old = OidcDefaultStore.createHardenedSecureStorage();
+      final before = secureStore(injected: old);
+      await before.init();
+      await before.set(tokens, key: 'access_token', value: secret);
+      expect(oldTokens(), hasLength(1));
+
+      final store = secureStore();
+      await store.init();
+      expect(await store.get(tokens, key: 'access_token'), isNull);
+      await store.set(tokens, key: 'access_token', value: 'new');
+      expect(oldTokens(), hasLength(1));
+
+      // As in docs/oidc_default_store.md, "Migrating from 2.x".
+      for (final key in (await old.readAll()).keys.where(
+        (key) => key.startsWith('oidc.'),
+      )) {
+        await old.delete(key: key);
+      }
+
+      expect(oldTokens(), isEmpty);
+      expect(await store.get(tokens, key: 'access_token'), 'new');
+    });
 
     test('other namespaces are not encrypted', () async {
       final store = secureStore();

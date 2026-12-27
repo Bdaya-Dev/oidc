@@ -285,19 +285,24 @@ void main() {
         );
       });
 
-      test('a sign-out that is cut off never brings the older copy back, and '
-          'the next one finishes it', () async {
-        await _troubleAtEveryChange(
-          newDevice,
-          stop: true,
-          action: _signOut,
-          then: (device, {required failed}) async {
-            final session = await _session(await device.start());
-            expect(session, failed ? isNot(contains('old')) : isEmpty);
-            await expectSignOutLeavesNothing(device);
+      for (final stop in [true, false]) {
+        test(
+          'a sign-out that ${stop ? 'is cut off' : 'fails once'} never '
+          'brings the older copy back, and the next one finishes it',
+          () async {
+            await _troubleAtEveryChange(
+              newDevice,
+              stop: stop,
+              action: _signOut,
+              then: (device, {required failed}) async {
+                final session = await _session(await device.start());
+                expect(session, failed ? isNot(contains('old')) : isEmpty);
+                await expectSignOutLeavesNothing(device);
+              },
+            );
           },
         );
-      });
+      }
 
       for (final stop in [true, false]) {
         test('a write that ${stop ? 'is cut off' : 'fails once'} keeps a '
@@ -420,8 +425,33 @@ void main() {
     await expectSignOutLeavesNothing(device);
   });
 
-  test('a removal tries every key and copy, then throws an OidcException '
-      'and keeps the keys listed', () async {
+  test('an insecure() sign-out that fails once never brings the legacy copy '
+      'back when init() copies it again', () async {
+    for (var n = 0; n < 2 * _keys.length; n++) {
+      final device = _Device(insecure: true, plaintext: 'new', legacy: 'old');
+      final store = await device.start();
+      // An init() that could not write its marker copies again next time.
+      await device.prefs.clear(
+        const ClearPreferencesParameters(
+          filter: PreferencesFilters(
+            allowList: {'oidc.__oidc_async_migration_done'},
+          ),
+        ),
+        const SharedPreferencesOptions(),
+      );
+      final before = device.changes;
+      device.fails = (change) => change == before + n;
+
+      await expectLater(_signOut(store), throwsA(anything));
+
+      device.fails = _Device._never;
+      expect(await _session(await device.start()), isNot(contains('old')));
+    }
+  });
+
+  test('a removal tries every key, but leaves the newer copies of a key alone '
+      'when an older one stays, then throws an OidcException and keeps the keys '
+      'listed', () async {
     final device = _Device(secure: 'new', plaintext: 'old', legacy: 'old');
     final store = await device.start();
     final before = device.changes;
@@ -429,8 +459,8 @@ void main() {
 
     await expectLater(_signOut(store), throwsA(isA<OidcException>()));
 
-    // Two keys, each in three places.
-    expect(device.changes - before, 6);
+    // Only the oldest copy of each key.
+    expect(device.changes - before, _keys.length);
     expect(await store.getAllKeys(_tokens), _keys);
   });
 

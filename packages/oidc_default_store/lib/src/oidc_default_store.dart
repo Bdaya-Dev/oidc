@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:async/async.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
@@ -71,6 +72,13 @@ class OidcDefaultStore implements OidcStore {
   ///   macOS build using the data protection keychain (see
   ///   [recommendedMacOsOptions]), or Linux without `libsecret` and a running,
   ///   unlocked keyring daemon with a default keyring.
+  /// - On Android the tokens have a file and a Keystore key of their own, apart
+  ///   from any other `FlutterSecureStorage` in the app. See
+  ///   [recommendedAndroidOptions] for what happens when the key doesn't work.
+  /// - If your app passed a [secureStorageInstance] in 2.x, keep passing it.
+  ///   Without it the store looks in a different place on Android and web, so
+  ///   users there are signed out once and the old encrypted tokens stay on the
+  ///   device.
   /// - Plaintext migration: when a read finds no value in secure storage but a
   ///   plaintext (`shared_preferences`) value exists for the same key, the value
   ///   is written to secure storage and only after that write succeeds is the
@@ -128,7 +136,13 @@ class OidcDefaultStore implements OidcStore {
          // before init() use it.
          secureStorage:
              secureStorageInstance ??
-             (kIsWeb ? null : createHardenedSecureStorage()),
+             (kIsWeb
+                 ? null
+                 : const FlutterSecureStorage(
+                     aOptions: _ownFileAndroidOptions,
+                     iOptions: recommendedIOSOptions,
+                     mOptions: recommendedMacOsOptions,
+                   )),
          explicitSecureStorage: secureStorageInstance != null,
          sharedPreferencesAsync: sharedPreferencesAsync,
          storagePrefix: storagePrefix,
@@ -200,8 +214,38 @@ class OidcDefaultStore implements OidcStore {
   /// RSA key wrapping an AES-GCM payload key), unchanged since v10. The
   /// `encryptedSharedPreferences` (Jetpack Security) backend was removed in
   /// v11, after v10 migrated data away from it. (RFC 9700 §4.9.3/§4.14.)
-  static const AndroidOptions recommendedAndroidOptions =
-      AndroidOptions.defaultOptions;
+  ///
+  /// `resetOnError` is off. With it, one temporary Keystore error while the app
+  /// starts makes the plugin delete every value in its file. A store with these
+  /// options handles errors itself:
+  ///
+  /// - A call that fails is tried once more after a short wait.
+  /// - If the file still can't be opened, the call throws an [OidcException]
+  ///   and nothing is deleted.
+  /// - A write is the exception, because a key that is gone for good must not
+  ///   block the next sign-in: it deletes the file, creates a new key and then
+  ///   writes. That ends the sessions of every manager that uses the file.
+  /// - A single value that can't be decrypted reads as missing.
+  ///
+  /// The options use the plugin's default file, as they did in 2.x. An app that
+  /// also uses a plain `FlutterSecureStorage()` shares that file: starting over
+  /// deletes the app's values too, and the app's storage, which has
+  /// `resetOnError` on, can delete the tokens. [OidcDefaultStore.new] without a
+  /// storage uses a file of its own.
+  static const AndroidOptions recommendedAndroidOptions = AndroidOptions(
+    resetOnError: false,
+  );
+
+  /// [recommendedAndroidOptions] with a file and a Keystore key that no other
+  /// storage in the app uses.
+  ///
+  /// Only for the storage the constructor creates. The public options can't
+  /// have it: apps that passed them in 2.x have their tokens in the plugin's
+  /// default file.
+  static const _ownFileAndroidOptions = AndroidOptions(
+    resetOnError: false,
+    storageNamespace: 'oidc_default_store',
+  );
 
   /// Recommended hardened [IOSOptions] for storing OIDC tokens at rest.
   ///
@@ -246,16 +290,18 @@ class OidcDefaultStore implements OidcStore {
   /// ([recommendedAndroidOptions], [recommendedIOSOptions] and, unless you pass
   /// [mOptions], [recommendedMacOsOptions]).
   ///
-  /// This is what [OidcDefaultStore.new] uses when you don't pass a storage, so
-  /// you normally only call it to change [mOptions] (see
-  /// [recommendedMacOsOptions]).
-  ///
-  /// Android uses [recommendedAndroidOptions] (the package default), so it is not
-  /// passed explicitly here.
+  /// Pass it to [OidcDefaultStore.new] to change [mOptions] (see
+  /// [recommendedMacOsOptions]), or to keep the users of an app signed in that
+  /// passed it in 2.x. [OidcDefaultStore.new] uses the same options without it,
+  /// except that it has its own file on Android (see
+  /// [recommendedAndroidOptions]) and uses `OidcWebStore` on web.
   static FlutterSecureStorage createHardenedSecureStorage({
     MacOsOptions mOptions = recommendedMacOsOptions,
-  }) =>
-      FlutterSecureStorage(iOptions: recommendedIOSOptions, mOptions: mOptions);
+  }) => FlutterSecureStorage(
+    aOptions: recommendedAndroidOptions,
+    iOptions: recommendedIOSOptions,
+    mOptions: mOptions,
+  );
 
   /// instance of [FlutterSecureStorage] to use for the
   /// [OidcStoreNamespace.secureTokens] namespace.
@@ -713,6 +759,97 @@ class OidcDefaultStore implements OidcStore {
     );
   }
 
+  /// Whether [storage] leaves its data alone when Android reports an error, and
+  /// this store decides what happens. An app's own options stay the app's
+  /// decision.
+  static bool _handlesAndroidErrors(FlutterSecureStorage storage) =>
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      (identical(storage.aOptions, recommendedAndroidOptions) ||
+          identical(storage.aOptions, _ownFileAndroidOptions));
+
+  /// Runs [call], and once more if the Android plugin reports an error. The
+  /// Keystore can be busy or restarting for a moment, and the plugin's own
+  /// second attempt follows the first without a pause.
+  static Future<T> _callSecure<T>(
+    FlutterSecureStorage storage,
+    Future<T> Function() call,
+  ) async {
+    if (!_handlesAndroidErrors(storage)) {
+      return call();
+    }
+    try {
+      return await call();
+    } on PlatformException {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      return call();
+    }
+  }
+
+  /// Whether the Android plugin can open its file. It opens it once for each
+  /// start of the app, for whichever call comes first, and this one doesn't
+  /// decrypt a value.
+  static Future<bool> _canOpen(FlutterSecureStorage storage, String key) async {
+    try {
+      await storage.containsKey(key: key);
+      return true;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<String?> _readSecure(FlutterSecureStorage storage, String key) async {
+    try {
+      return await _callSecure(storage, () => storage.read(key: key));
+    } on PlatformException {
+      if (!_handlesAndroidErrors(storage) || !await _canOpen(storage, key)) {
+        rethrow;
+      }
+    }
+    // The file is open and its key is in memory now, so if this fails too, the
+    // value itself is damaged.
+    try {
+      return await storage.read(key: key);
+    } on PlatformException {
+      _logger.warning(
+        'OidcDefaultStore: a value in secure storage is damaged and counts as '
+        'missing.',
+      );
+      return null;
+    }
+  }
+
+  /// Writes a value even if the key of the Android file is gone, by starting
+  /// the file over. Only for values the app asks to store: a read that moves an
+  /// old value here must not delete a session.
+  Future<void> _writeSecure(
+    FlutterSecureStorage storage,
+    String key,
+    String value,
+  ) async {
+    final AndroidOptions options;
+    try {
+      return await _callSecure(
+        storage,
+        () => storage.write(key: key, value: value),
+      );
+    } on PlatformException {
+      if (!_handlesAndroidErrors(storage)) {
+        rethrow;
+      }
+      if (await _canOpen(storage, key)) {
+        options = storage.aOptions;
+      } else {
+        _logger.warning(
+          'OidcDefaultStore: the Android Keystore key does not work, so the '
+          'secure storage file is started over. Sessions stored in it are lost.',
+        );
+        options = storage.aOptions.copyWith(resetOnError: true);
+      }
+    }
+    await storage.write(key: key, value: value, aOptions: options);
+  }
+
   Future<Map<String, String>> _strictGetMany(
     FlutterSecureStorage storage,
     OidcStoreNamespace namespace,
@@ -724,7 +861,7 @@ class OidcDefaultStore implements OidcStore {
     for (final k in keys) {
       String? value;
       try {
-        value = await storage.read(key: _getKey(namespace, k, managerId));
+        value = await _readSecure(storage, _getKey(namespace, k, managerId));
       } catch (e, st) {
         throw _secureStorageFailure('read', e, st);
       }
@@ -760,9 +897,12 @@ class OidcDefaultStore implements OidcStore {
       await _registerKeyForNamespace(namespace, {key}, managerId);
     }
     try {
-      await storage.write(
-        key: _getKey(namespace, key, managerId),
-        value: plaintext,
+      await _callSecure(
+        storage,
+        () => storage.write(
+          key: _getKey(namespace, key, managerId),
+          value: plaintext,
+        ),
       );
     } catch (e, st) {
       throw _secureStorageFailure('migrate a plaintext value into', e, st);
@@ -787,15 +927,21 @@ class OidcDefaultStore implements OidcStore {
   }
 
   /// Deletes every plaintext copy of [keys].
+  ///
+  /// The legacy copy of a key is the older one, and [init] can copy it again.
+  /// So it goes first, and if it can't be deleted the newer one stays.
   Future<void> _removePlaintext(
     OidcStoreNamespace namespace,
     Set<String> keys,
     String? managerId,
   ) => _tryAll([
-    () => _defaultRemoveMany(namespace, keys, managerId),
-    if (!testIsWeb)
-      for (final storageKey in _getKeys(namespace, keys, managerId))
-        () => _removeLegacyCopy(storageKey),
+    for (final key in keys)
+      () async {
+        if (!testIsWeb) {
+          await _removeLegacyCopy(_getKey(namespace, key, managerId));
+        }
+        await _defaultRemoveMany(namespace, {key}, managerId);
+      },
   ]);
 
   /// Installs from before the async API may still hold a plaintext copy under
@@ -851,9 +997,10 @@ class OidcDefaultStore implements OidcStore {
   ) async {
     try {
       for (final entry in values.entries) {
-        await storage.write(
-          key: _getKey(namespace, entry.key, managerId),
-          value: entry.value,
+        await _writeSecure(
+          storage,
+          _getKey(namespace, entry.key, managerId),
+          entry.value,
         );
       }
     } catch (e, st) {
@@ -862,33 +1009,33 @@ class OidcDefaultStore implements OidcStore {
     await _removePlaintextBestEffort(namespace, values.keys.toSet(), managerId);
   }
 
-  /// The plaintext copies go first: if the app stops in between, the secure
-  /// value is still there and the removal can be repeated. The other way round,
-  /// the next read would migrate an old plaintext copy and bring the removed
-  /// token back.
+  /// The plaintext copies of a key go first, and the secure value only once they
+  /// are gone. If the app stops in between or a copy can't be deleted, the
+  /// secure value is still there and the removal can be repeated. Without it,
+  /// the next read would migrate the plaintext copy and bring an older token
+  /// back.
   Future<void> _strictRemoveMany(
     FlutterSecureStorage storage,
     OidcStoreNamespace namespace,
     Set<String> keys,
     String? managerId,
   ) => _tryAll([
-    () async {
-      try {
-        await _removePlaintext(namespace, keys, managerId);
-      } catch (e, st) {
-        throw OidcException(
-          'OidcDefaultStore: a plaintext copy of the secureTokens namespace '
-          'could not be deleted from shared_preferences, so the removal is not '
-          'complete. Remove the keys again.',
-          internalException: e,
-          internalStackTrace: st,
-        );
-      }
-    },
-    for (final storageKey in _getKeys(namespace, keys, managerId))
+    for (final key in keys)
       () async {
         try {
-          await storage.delete(key: storageKey);
+          await _removePlaintext(namespace, {key}, managerId);
+        } catch (e, st) {
+          throw OidcException(
+            'OidcDefaultStore: a plaintext copy of the secureTokens namespace '
+            'could not be deleted from shared_preferences, so the removal is not '
+            'complete. Remove the keys again.',
+            internalException: e,
+            internalStackTrace: st,
+          );
+        }
+        final storageKey = _getKey(namespace, key, managerId);
+        try {
+          await _callSecure(storage, () => storage.delete(key: storageKey));
         } catch (e, st) {
           throw _secureStorageFailure('remove', e, st);
         }
