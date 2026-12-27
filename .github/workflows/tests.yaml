@@ -394,7 +394,7 @@ jobs:
       - name: Run flutter doctor
         run: flutter doctor -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus
+        run: dart pub global activate patrol_cli_plus 5.5.2
       - name: Prepare Android integration script
         run: |
           cat <<'EOF' > android_emulator_ci.sh
@@ -645,7 +645,7 @@ jobs:
       - name: Activate Patrol CLI (patrol_cli_plus)
         # patrol_cli_plus >= 5.4.1 defaults xcodebuild -destination-timeout to 30s,
         # fixing the exit-70 device-resolution race on the slow macos-26 simulator.
-        run: dart pub global activate patrol_cli_plus
+        run: dart pub global activate patrol_cli_plus 5.5.2
       - name: Integration Tests (Patrol)
         run: |
           export PATH="$PATH:$HOME/.pub-cache/bin"
@@ -734,7 +734,7 @@ jobs:
         # supplied certificate in its own Dart-side readiness probe
         # (Bdaya-Dev/patrol#44). All three are needed to serve the RP at the
         # conformant origin the step below builds; 5.4.1 has none of them.
-        run: dart pub global activate patrol_cli_plus
+        run: dart pub global activate patrol_cli_plus 5.5.2
       # ubuntu-latest is 24.04, which restricts unprivileged user namespaces via
       # AppArmor; re-allow them so Playwright's Chromium sandbox can initialize.
       # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
@@ -987,7 +987,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus
+        run: dart pub global activate patrol_cli_plus 5.5.2
       - name: Integration Tests (Patrol)
         working-directory: packages/oidc/example
         env:
@@ -1046,7 +1046,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus
+        run: dart pub global activate patrol_cli_plus 5.5.2
       - name: Integration Tests (Patrol)
         working-directory: packages/oidc/example
         run: |
