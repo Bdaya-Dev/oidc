@@ -14,12 +14,6 @@ abstract class JsonBasedRequest {
     Map<String, dynamic>? extra,
   }) : extra = {...?extra};
 
-  /// Creates a request that can be `const`. It keeps [extra] as it was given,
-  /// and can't take parameters if [extra] was left out or is `const`.
-  const JsonBasedRequest.constant({
-    Map<String, dynamic>? extra,
-  }) : extra = extra ?? const {};
-
   /// Extra parameters to add to the request.
   @JsonKey(
     includeToJson: false,

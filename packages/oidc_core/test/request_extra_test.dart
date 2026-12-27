@@ -11,6 +11,7 @@ typedef RequestBuilder =
 /// Every public request class that can be written to, built without `extra`
 /// unless one is given.
 final Map<String, RequestBuilder> _requests = {
+  'end session': ([extra]) => OidcEndSessionRequest(extra: extra),
   'authorize': ([extra]) => OidcAuthorizeRequest(
     responseType: ['code'],
     clientId: 'c',
@@ -80,10 +81,4 @@ void main() {
       });
     });
   }
-
-  test('a const end-session request can still be declared', () {
-    const request = OidcEndSessionRequest(extra: {'a': 'b'});
-
-    expect(request.toMap(), containsPair('a', 'b'));
-  });
 }

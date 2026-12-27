@@ -11,7 +11,7 @@ part 'request.g.dart';
   converters: OidcInternalUtilities.commonConverters,
 )
 class OidcEndSessionRequest extends JsonBasedRequest {
-  const OidcEndSessionRequest({
+  OidcEndSessionRequest({
     this.idTokenHint,
     this.logoutHint,
     this.clientId,
@@ -19,7 +19,7 @@ class OidcEndSessionRequest extends JsonBasedRequest {
     this.state,
     this.uiLocales,
     super.extra,
-  }) : super.constant();
+  });
 
   /// RECOMMENDED.
   ///

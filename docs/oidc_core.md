@@ -54,6 +54,11 @@ Example implementations:
 - Dart Web: `OidcUserManagerWeb` in [package:oidc_web_core](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_web_core/lib/src/user_manager_web.dart)
 
 
+### Migrating from 4.x
+
+`OidcEndSessionRequest` no longer has a `const` constructor: remove `const` where you create one. Every request now
+keeps a copy of the `extra` map you pass, so add parameters to the request, not to the map.
+
 ## OidcEvent
 
 The base class for all events. Its `at` property records when the event occurred.
