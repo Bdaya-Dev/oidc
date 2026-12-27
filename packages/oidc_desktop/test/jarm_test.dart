@@ -32,9 +32,9 @@ String _sign(Map<String, dynamic> claims) =>
 /// The header and signature of [jwt] around a payload with another code.
 String _tamper(String jwt) {
   final parts = jwt.split('.');
-  final claims =
-      json.decode(utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))))
-          as Map<String, dynamic>;
+  final claims = json.decode(
+    utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+  ) as Map<String, dynamic>;
   claims['code'] = 'forged';
   final payload = base64Url
       .encode(utf8.encode(json.encode(claims)))
@@ -189,9 +189,8 @@ void main() {
     });
     final client = HttpClient();
     try {
-      final callback = Uri.parse(
-        boundRedirectUri!,
-      ).replace(queryParameters: {'response': tamper ? _tamper(jwt) : jwt});
+      final callback = Uri.parse(boundRedirectUri!)
+          .replace(queryParameters: {'response': tamper ? _tamper(jwt) : jwt});
       await (await client.getUrl(callback)).close();
     } finally {
       client.close(force: true);
