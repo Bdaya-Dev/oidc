@@ -48,7 +48,11 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
     this.forceFresh = false,
     super.cacheExpiry,
     super.httpClient,
+    this.onStoredCopyUsed,
   });
+
+  /// Called when a fetch failed and the stored copy is returned instead.
+  final void Function()? onStoredCopyUsed;
 
   /// The store to check first for the cached jws
   final OidcStore store;
@@ -128,6 +132,7 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
         'Fetching the JWKS from $uri failed; using the stored copy.',
         e,
       );
+      onStoredCopyUsed?.call();
       return cached;
     }
   }

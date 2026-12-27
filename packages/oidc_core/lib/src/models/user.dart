@@ -3,6 +3,7 @@ import 'package:http/http.dart' as http;
 import 'package:jose_plus/jose.dart';
 import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_core/src/models/key_verdict.dart';
 
 import '../utils/retry_http_client.dart';
 
@@ -145,11 +146,13 @@ class OidcUser {
           ?.where((a) => a.toLowerCase() != 'none')
           .toList();
 
+      var attempt = OidcKeyAttempt();
       Future<JsonWebToken> attemptVerify({required bool forceFreshJwks}) {
+        final seen = attempt = OidcKeyAttempt();
         return JsonWebKeySetLoader.runZoned(
           () => JsonWebToken.decodeAndVerify(
             idToken,
-            keystore,
+            OidcRecordingKeyStore(keystore, seen),
             allowedArguments: algs,
           ),
           loader: cacheStore == null
@@ -171,13 +174,14 @@ class OidcUser {
                   staleCacheMaxAge: jwksCacheMaxAge,
                   forceFresh: forceFreshJwks,
                   httpClient: jwksClient,
+                  onStoredCopyUsed: () => seen.storedCopyUsed = true,
                 ),
         );
       }
 
       try {
         webToken = await attemptVerify(forceFreshJwks: false);
-      } catch (e) {
+      } on Object catch (e) {
         // The id_token's `kid` may reference a signing key that rotated in
         // after our (possibly cached/CDN-served) JWKS view was read. Per
         // OIDC Core §10.1.1 and the Entra/Cognito/panva key-rotation
@@ -189,9 +193,19 @@ class OidcUser {
         // (OpenID Connect Core §3.1.3.7 / §5.3.2, OAuth 2.0 Security BCP RFC
         // 9700) — there is no unverified-fallback opt-out.
         if (!_shouldForceJwksRefetch(idToken)) {
+          if (!attempt.isDefinite(refetched: false)) {
+            oidcKeysNotCurrent[e] = true;
+          }
           rethrow;
         }
-        webToken = await attemptVerify(forceFreshJwks: true);
+        try {
+          webToken = await attemptVerify(forceFreshJwks: true);
+        } on Object catch (e) {
+          if (!attempt.isDefinite(refetched: true)) {
+            oidcKeysNotCurrent[e] = true;
+          }
+          rethrow;
+        }
       }
     }
     return webToken;
