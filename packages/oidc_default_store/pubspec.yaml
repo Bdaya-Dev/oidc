@@ -25,6 +25,9 @@ dependencies:
   shared_preferences: ^2.3.0
   web: ^1.1.1
 dev_dependencies:
+  # Test-only: the REAL web plugin, which `flutter test` doesn't register.
+  flutter_secure_storage_platform_interface: ^2.1.0
+  flutter_secure_storage_web: ^2.1.1
   flutter_test:
     sdk: flutter
   # Test-only: the REAL Windows/Linux shared_preferences implementations, which

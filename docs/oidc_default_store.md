@@ -72,7 +72,7 @@ if (kIsWeb || defaultTargetPlatform == TargetPlatform.android) {
 }
 ```
 
-`oidc` is the default `storagePrefix`; use yours if you set one. The snippet leaves other values in that storage alone. If you passed a storage with options of your own, such as another `accountName`, dropping it can sign users out on the other platforms too.
+Run it once after the update and catch its errors: it throws if the Keystore fails, and each run on a device without old tokens creates an empty file and a key. `oidc` is the default `storagePrefix`; use yours if you set one. The snippet leaves other values in that storage alone. If you passed a storage with options of your own, such as another `accountName`, dropping it can sign users out on the other platforms too.
 
 Web widget tests that build `OidcDefaultStore()` can hang now. On web the default store's `init()` opens IndexedDB, and its token reads and writes go through WebCrypto. Those browser callbacks arrive on the real event loop, but `testWidgets` runs its body in a fake-async zone, so an `await` on them never resumes and the test sits until it times out. In widget tests, use `OidcMemoryStore` from `oidc_core` or `OidcDefaultStore.insecure()`. If the test needs the secure store itself, run `init()` and every call that reads or writes tokens inside `tester.runAsync`:
 
@@ -138,7 +138,7 @@ The tokens are encrypted with a key that the Android Keystore protects. The Keys
 
 - A call that fails is tried once more after a short wait.
 - If the file still can't be opened, reads and removals throw an `OidcException`. Nothing is deleted, so the session is there again once the Keystore works.
-- If a write can't open the file, the store deletes the file, creates a new key and then writes the value. Without that, nobody could sign in again after the key is lost. All managers share the file, so their sessions are deleted too.
+- If a write can't open the file because the key doesn't work, the store deletes the file, creates a new key and then writes the value. Without that, nobody could sign in again after the key is lost. All managers share the file, so their sessions are deleted too.
 - If the file opens but one value in it is damaged, only that value reads as missing.
 
 A few cases remain:

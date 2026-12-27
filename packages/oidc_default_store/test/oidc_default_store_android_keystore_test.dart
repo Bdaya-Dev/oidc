@@ -30,7 +30,8 @@ String _name(String key) => 'oidc.secureTokens.$key';
 /// - The first call opens the file with its Keystore key. If that fails, the
 ///   plugin tries again at once. If it fails again, `resetOnError` deletes the
 ///   whole file and makes a new key. Without it the call throws, and the next
-///   call tries to open the file again.
+///   call tries to open the file again. Errors that don't come from the key
+///   always throw.
 /// - The options of the call that opened the file stay in force until the app
 ///   stops.
 /// - A value that can't be decrypted is deleted with `resetOnError`, and throws
@@ -41,6 +42,9 @@ class _AndroidPlugin {
 
   /// How often opening a file fails before it works again.
   int openFailures = 0;
+
+  /// Whether those failures are about the key.
+  bool keyFails = true;
 
   /// The Keystore key of these files is gone for good.
   final brokenKeys = <String>{};
@@ -76,8 +80,8 @@ class _AndroidPlugin {
     final values = files.putIfAbsent(file, () => {});
     if (!_resetOnError.containsKey(file)) {
       final reset = options['resetOnError'] == 'true';
-      if (!_opens(file) && !_opens(file)) {
-        if (!reset) {
+      if (!_opens(file) && !(keyFails && _opens(file))) {
+        if (!reset || !keyFails) {
           _fail('Migration failed after algorithm change');
         }
         values.clear();
@@ -220,6 +224,23 @@ void main() {
       await store.removeMany(_tokens, keys: await store.getAllKeys(_tokens));
       expect(plugin.files[_ownFile], isEmpty);
     });
+  });
+
+  test("an error that isn't about the key makes a write throw and keeps the "
+      'session', () async {
+    await signIn(await start());
+    final store = await start();
+    plugin
+      ..keyFails = false
+      ..openFailures = 1000;
+
+    await expectLater(
+      signIn(store, 'new session'),
+      throwsA(isA<OidcException>()),
+    );
+
+    plugin.openFailures = 0;
+    expect(await token(await start()), 'session');
   });
 
   group('a Keystore key that is gone', () {

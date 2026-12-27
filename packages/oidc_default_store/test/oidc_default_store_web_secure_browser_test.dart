@@ -2,7 +2,6 @@
 library;
 
 // ignore_for_file: lines_longer_than_80_chars, implementation_imports
-// ignore_for_file: depend_on_referenced_packages
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
