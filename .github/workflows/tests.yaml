@@ -3445,6 +3445,29 @@ jobs:
           if [ -f "$RUNNER_TEMP/coverage-flags/web.info" ]; then
             echo "web=true" >> "$GITHUB_OUTPUT"
           fi
+      # A report can list every file and still have lost whole tests: Patrol's
+      # collector once gave up after 15 seconds, so each conformance plan was
+      # dropped and the jobs stayed green. Without a conformance token no test
+      # signs in, so there is nothing to look for. Web and macOS collect
+      # coverage by other means.
+      - name: "[Coverage] Assert the sign-in tests' coverage was collected"
+        env:
+          HAS_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN != '' }}
+        run: |
+          if [ "$HAS_CONFORMANCE_TOKEN" != "true" ]; then
+            echo "::notice::no conformance token, so no test signed in"
+            exit 0
+          fi
+          cd packages/oidc/example
+          shopt -s nullglob
+          reports=(coverage/{android,ios,linux,windows}-*-coverage.info)
+          # The step above already failed a group that ran and left no report,
+          # so none here means none of these groups ran.
+          if [ "${#reports[@]}" -eq 0 ]; then
+            echo "::notice::no Android, iOS, Linux or Windows job ran"
+            exit 0
+          fi
+          dart tool/coverage_canary.dart "${reports[@]}"
       # Several flags cover the same sources, so their records are merged into
       # one per path. Not combine_coverage: it only concatenates, and resolves a
       # relative path against the directory of the file it is in.
