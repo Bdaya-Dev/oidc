@@ -1,7 +1,7 @@
 name: "Scrub secrets from artifact files"
 description: >-
   Redacts OIDC_CONFORMANCE_TOKEN (raw, base64, -Pdart-defines) from the given
-  files, and on a self-hosted runner the machine's home path and username, and
+  files, masks link parameters and sign-in values in text files, and on a self-hosted runner the machine's home path and username, and
   fails the job if any trace is left. Put this immediately before an
   upload-artifact step and gate that upload on this step's success.
 
