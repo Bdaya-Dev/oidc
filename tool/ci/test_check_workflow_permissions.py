@@ -3,9 +3,14 @@
 Run: python3 -m unittest tool/ci/test_check_workflow_permissions.py
 """
 
+import contextlib
+import io
 import os
+import pathlib
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -38,6 +43,29 @@ class PermissionsTest(unittest.TestCase):
     def test_write_all_is_refused(self):
         self.assertTrue(errors("permissions: write-all\njobs: {a: {}}"))
         self.assertTrue(errors("jobs: {a: {permissions: write-all}}"))
+
+    def test_every_job_is_checked(self):
+        found = errors("jobs: {a: {permissions: {}}, b: {}}")
+        self.assertEqual(len(found), 1)
+        self.assertIn("job `b`", found[0])
+
+    def test_both_extensions_are_read_and_a_finding_fails_the_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("a.yml", "b.yaml"):
+                pathlib.Path(d, name).write_text("jobs: {j: {}}", encoding="utf-8")
+            out = io.StringIO()
+            with mock.patch.object(check, "WORKFLOWS", pathlib.Path(d)), \
+                    contextlib.redirect_stdout(out), \
+                    self.assertRaises(SystemExit) as stopped:
+                check.main()
+        self.assertEqual(stopped.exception.code, 1)
+        lines = out.getvalue().splitlines()
+        self.assertEqual([x.removeprefix("::error::").split(":")[0] for x in lines],
+                         ["a.yml", "b.yaml"])
+        self.assertTrue(all(x.startswith("::error::") for x in lines))
+
+    def test_the_default_directory_is_the_repositorys_workflows(self):
+        self.assertTrue((check.WORKFLOWS / "tests.yaml").is_file())
 
     def test_the_repository_passes(self):
         self.assertEqual(check.repository_errors(), [])
