@@ -13,53 +13,53 @@
       "allowed_skips": {}
     },
     "linux-basic": {
-      "comment": "CONFORMANCE_SHARD=basic: Basic RP and the lifecycle test, the desktop shared-port test, 3 offline-mode tests.",
-      "tests": 6,
+      "comment": "CONFORMANCE_SHARD=basic: Basic RP and the lifecycle test, the desktop shared-port test, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 7,
       "allowed_skips": {}
     },
     "linux-implicit": {
-      "comment": "CONFORMANCE_SHARD=implicit: Implicit RP, the desktop shared-port test, 3 offline-mode tests.",
-      "tests": 5,
-      "allowed_skips": {}
-    },
-    "linux-hybrid": {
-      "comment": "CONFORMANCE_SHARD=hybrid: Hybrid RP, the desktop shared-port test, 3 offline-mode tests.",
-      "tests": 5,
-      "allowed_skips": {}
-    },
-    "linux-rest": {
-      "comment": "CONFORMANCE_SHARD=rest: the remaining conformance plans, the desktop shared-port test, 3 offline-mode tests.",
-      "tests": 17,
-      "allowed_skips": {}
-    },
-    "linux-no-token": {
-      "comment": "Any shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the desktop shared-port test, 3 offline-mode tests.",
-      "tests": 5,
-      "allowed_skips": {}
-    },
-    "windows-basic": {
-      "comment": "CONFORMANCE_SHARD=basic: Basic RP and the lifecycle test, the desktop shared-port test, 3 offline-mode tests.",
+      "comment": "CONFORMANCE_SHARD=implicit: Implicit RP, the desktop shared-port test, 3 offline-mode tests, the #503 chain placeholder.",
       "tests": 6,
       "allowed_skips": {}
     },
+    "linux-hybrid": {
+      "comment": "CONFORMANCE_SHARD=hybrid: Hybrid RP, the desktop shared-port test, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 6,
+      "allowed_skips": {}
+    },
+    "linux-rest": {
+      "comment": "CONFORMANCE_SHARD=rest: the remaining conformance plans, the desktop shared-port test, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 18,
+      "allowed_skips": {}
+    },
+    "linux-no-token": {
+      "comment": "Any shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the desktop shared-port test, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 6,
+      "allowed_skips": {}
+    },
+    "windows-basic": {
+      "comment": "CONFORMANCE_SHARD=basic: Basic RP and the lifecycle test, the desktop shared-port test, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 7,
+      "allowed_skips": {}
+    },
     "windows-implicit": {
-      "comment": "CONFORMANCE_SHARD=implicit: Implicit RP, the desktop shared-port test, 3 offline-mode tests.",
-      "tests": 5,
+      "comment": "CONFORMANCE_SHARD=implicit: Implicit RP, the desktop shared-port test, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 6,
       "allowed_skips": {}
     },
     "windows-hybrid": {
-      "comment": "CONFORMANCE_SHARD=hybrid: Hybrid RP, the desktop shared-port test, 3 offline-mode tests.",
-      "tests": 5,
+      "comment": "CONFORMANCE_SHARD=hybrid: Hybrid RP, the desktop shared-port test, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 6,
       "allowed_skips": {}
     },
     "windows-rest": {
-      "comment": "CONFORMANCE_SHARD=rest: the remaining conformance plans, the desktop shared-port test, 3 offline-mode tests.",
-      "tests": 17,
+      "comment": "CONFORMANCE_SHARD=rest: the remaining conformance plans, the desktop shared-port test, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 18,
       "allowed_skips": {}
     },
     "windows-no-token": {
-      "comment": "Any shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the desktop shared-port test, 3 offline-mode tests.",
-      "tests": 5,
+      "comment": "Any shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the desktop shared-port test, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 6,
       "allowed_skips": {}
     }
   }
