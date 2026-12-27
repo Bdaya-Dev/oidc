@@ -547,10 +547,6 @@ abstract class OidcUserManagerBase {
   /// instead of starting their own exchange.
   Future<void>? _cacheFirstRevalidationFuture;
 
-  /// The user cache-first read from the store without verifying it. No
-  /// sign-in builds on it.
-  OidcUser? _unverifiedUser;
-
   /// How often the stored session was cleared by a sign-out.
   int _clearedCount = 0;
 
@@ -666,7 +662,11 @@ abstract class OidcUserManagerBase {
 
   /// Whether the current code is part of the running check, which therefore
   /// must not wait for it.
+  ///
+  /// The zone is kept by the timers and callbacks the check leaves behind, so
+  /// the check also has to be running still.
   bool get _isInsideRevalidation =>
+      _cacheFirstRevalidationFuture != null &&
       identical(Zone.current[_revalidationZone], this);
 
   /// Awaits an in-flight cache-first background revalidation
@@ -2749,8 +2749,8 @@ abstract class OidcUserManagerBase {
         : (currentUserOverride ?? this.currentUser);
     // Replacing the token of an unverified user would leave the new id_token
     // unverified too, and would tie a sign-in to that user's `sub`.
-    if ((_attempt?.isSignIn ?? false) &&
-        identical(currentUser, _unverifiedUser)) {
+    // A user without keys is the restored one, or a copy of it.
+    if ((_attempt?.isSignIn ?? false) && currentUser?.keystore == null) {
       currentUser = null;
     }
     OidcUser? newUser;
@@ -7127,7 +7127,6 @@ abstract class OidcUserManagerBase {
         attributes: decodedAttributes,
         userInfo: decodedUserInfo,
       );
-      _unverifiedUser = user;
       userSubject.add(user);
       return user;
     } on Object catch (e, st) {
