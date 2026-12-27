@@ -65,7 +65,28 @@ final user = await reAuthorizeUser();
 try {
   final user = await signInSilent();
 } on OidcInteractionRequiredException {
-  // The OP needs the user to sign in again, for example with loginAuthorizationCodeFlow().
+  // The OP answered login_required, interaction_required, consent_required or
+  // account_selection_required: sign the user in again, for example with
+  // loginAuthorizationCodeFlow().
+} on OidcException {
+  // Every other error, such as access_denied or server_error.
+}
+```
+
+If you relied on `reAuthorizeUser()` returning `null` and forgetting the user, catch both kinds together:
+
+```dart
+User? user;
+try {
+  user = await signInSilent();
+} on OidcException catch (e) {
+  // No answer from the OP, for example a network failure.
+  if (e.errorResponse == null) rethrow;
+  // Only an error from the authorization endpoint comes without an HTTP
+  // request and response. A token endpoint error doesn't forget the user.
+  if (e.rawRequest == null && e.rawResponse == null) {
+    await forgetUser();
+  }
 }
 ```
 
@@ -75,11 +96,11 @@ The two differ in three ways:
 - On Android, iOS, macOS and desktop, `signInSilent()` sends `prompt=none` only if you set
   `OidcUserManagerSettings.allowVisiblePromptNoneOnNative`, because there the request opens a browser. Without a refresh
   token and without that setting it throws `OidcSilentSignInUnavailableException`. `reAuthorizeUser()` opened the browser.
-- When the OP answers `prompt=none` with an error such as `login_required`, `signInSilent()` throws
-  `OidcInteractionRequiredException` and doesn't forget the user. `reAuthorizeUser()` returned `null` and forgot the user
-  on any error the authorization endpoint sent back (`login_required`, `consent_required`, `access_denied` and so on),
-  unless `supportOfflineAuth` was on or a different session had signed in meanwhile. Errors from the token endpoint never
-  forgot the user. If you relied on the forgetting, call `forgetUser()` in the `catch`.
+- When the OP answers `prompt=none` with an error, `signInSilent()` throws and doesn't forget the user:
+  `OidcInteractionRequiredException` for the four codes above, `OidcException` for the rest. `reAuthorizeUser()` returned
+  `null` for any of them, and forgot the user on an error from the authorization endpoint unless `supportOfflineAuth` was
+  on or a different session had signed in meanwhile. Keep those two conditions around `forgetUser()` if they apply to
+  you. Errors from the token endpoint never forgot the user.
 
 Reacting to a changed session from [session management](oidc-session-management.md) is unchanged: the manager still runs
 its own `prompt=none` check and forgets the user in the same cases as before.

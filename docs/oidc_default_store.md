@@ -52,9 +52,12 @@ OidcDefaultStore(sharedPreferencesAsync: SharedPreferencesAsync());
 ```
 
 Without `sharedPreferencesAsync`, signed-in users stay signed in: the first `init()` copies this store's keys (the ones under
-`storagePrefix`) from the legacy `SharedPreferences` into `SharedPreferencesAsync`, which is where the removed parameter had
-written them. Two setups skip that copy, so copy the keys yourself before the first `init()` or users have to sign in again:
+`storagePrefix`) from the legacy `SharedPreferences`, where the removed parameter had written them, into
+`SharedPreferencesAsync`. Three setups skip that copy, so copy the keys yourself before the first `init()` or users have to
+sign in again:
 
+- A default `OidcDefaultStore()` already ran once on this install, before your app started passing `sharedPreferences` or
+  next to it. The copy happens only once, so what was written to the legacy store afterwards stays there.
 - You pass your own `SharedPreferencesAsync`. The store leaves its contents to you.
 - You set `storagePrefix` to `null` or `''`. Without a prefix the store can't tell its keys from the rest of your app's,
   so it doesn't copy anything. With `null` its keys look like `<namespace>.<key>` and `keys.<namespace>`, with the manager
@@ -72,7 +75,8 @@ for (final key in legacy.getKeys().where(isOidcStoreKey)) {
 }
 ```
 
-Values in platform secure storage (tokens, when you pass a `FlutterSecureStorage`) aren't affected. On web nothing moves, because both APIs use the same `localStorage`.
+Values in platform secure storage (tokens, when you pass a `FlutterSecureStorage`) aren't affected. On web nothing moves: the store reads and writes
+`window.localStorage` itself there, and never used the instance you passed.
 
 Platform setup for `flutter_secure_storage` is in the [getting started guide](oidc-getting-started.md). For a store that doesn't need Flutter, see [OidcWebStore](oidc_web_store.md) (web) and [OidcMemoryStore](oidc_memory_store.md) (tests and CLIs).
 
