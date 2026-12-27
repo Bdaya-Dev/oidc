@@ -95,7 +95,7 @@ void main() {
   group('signInTimingRecord', () {
     const startedAtMs = 1798224021225;
     Map<String, Object?> record({
-      List<Map<String, dynamic>>? suiteLog = const [
+      List<Map<String, dynamic>> suiteLog = const [
         {
           'msg': 'Incoming HTTP request to /test/abc/authorize',
           'time': startedAtMs + 40270,
@@ -152,10 +152,10 @@ void main() {
       expect(r.containsKey('suite_authorize_ms'), isTrue);
     });
 
-    test('tells an empty log from one that was not read', () {
-      expect(record(suiteLog: const [])['suite_log'], 'empty');
-      expect(record(suiteLog: null)['suite_log'], 'not_read');
-      expect(record(suiteLog: null)['suite_authorize_ms'], isNull);
+    test('says when the suite log was empty or could not be read', () {
+      final r = record(suiteLog: const []);
+      expect(r['suite_log'], 'empty_or_unreadable');
+      expect(r['suite_authorize_ms'], isNull);
     });
 
     test('keeps the first marks and counts the rest', () {

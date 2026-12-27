@@ -22,6 +22,7 @@ import 'package:oidc_example/app_state.dart' as app_state;
 import 'conformance/api.dart';
 import 'conformance/http_client.dart';
 import 'conformance/manager.dart';
+import 'conformance/sign_in_timing.dart';
 import 'conformance/webfinger.dart';
 import 'helpers.dart';
 
@@ -1034,6 +1035,8 @@ Future<void> runOidcConformanceTest(
       // separate channels, so the final event can land just after the login's
       // Future does. It is cancelled once the verdict is recorded.
       final browserTimeline = <String>[];
+      // The same events as data, for this attempt's sign_in_timing record.
+      final browserMarks = <({String kind, int ms})>[];
       var loginStartedAt = DateTime.now();
       final browserEvents = manager.events().listen((event) {
         if (event is! OidcNativeBrowserEvent) {
@@ -1045,9 +1048,39 @@ Future<void> runOidcConformanceTest(
           '${describeNativeBrowserEvent(event)}@'
           '${offset >= 0 ? '+' : ''}${offset.toStringAsFixed(2)}s',
         );
+        browserMarks.add((
+          kind: signInEventKind(event),
+          ms: event.at.difference(loginStartedAt).inMilliseconds,
+        ));
       });
+      // One sign_in_timing record per attempt: when the authorization request
+      // reached the suite, from the suite's own log, beside the browser's
+      // events. print(), not logger: logger output is invisible in the iOS
+      // job log.
+      void printSignInTiming(
+        String outcome,
+        List<Map<String, dynamic>> suiteLog,
+      ) {
+        final startedAtMs = loginStartedAtMs;
+        if (startedAtMs == null) {
+          return;
+        }
+        final record = signInTimingRecord(
+          platform: platform,
+          module: moduleName,
+          attempt: attempt,
+          outcome: outcome,
+          clientMs: loginStopwatch.elapsed.inMilliseconds,
+          startedAtMs: startedAtMs,
+          marks: List.of(browserMarks),
+          suiteLog: suiteLog,
+        );
+        print('OIDC_E2E_EVENT ${jsonEncode(record)}');
+      }
+
       Future<OidcUser?> attemptLogin() async {
         browserTimeline.clear();
+        browserMarks.clear();
         loginError = null;
         loginException = null;
         loginStartedAt = DateTime.now();
@@ -1145,6 +1178,7 @@ Future<void> runOidcConformanceTest(
             ),
           );
           logger.warning(rerunNote);
+          printSignInTiming('rerun', suiteLog);
           try {
             // Stop the abandoned instance rather than leave it WAITING on the
             // suite.
@@ -1299,6 +1333,9 @@ Future<void> runOidcConformanceTest(
       print(
         '[e2e] $moduleName -> authResult ${authResult == null ? 'NULL' : 'ok'}',
       );
+      // The instance's suite log, read once after the sign-in: the failure
+      // diagnosis below and the sign_in_timing record both use it.
+      List<Map<String, dynamic>>? moduleSuiteLog;
       if (authResult == null) {
         // "No user returned" is all the client can say, and it is not enough: a
         // login that silently timed out and a negative module the client
@@ -1332,7 +1369,7 @@ Future<void> runOidcConformanceTest(
         //
         // Tail only: the head is the setup chatter already seen, and the
         // refusal, when there is one, is the last thing written.
-        final suiteLog = await fetchTestLogs(
+        final suiteLog = moduleSuiteLog = await fetchTestLogs(
           dio: dio,
           instanceId: testInstanceId,
         );
@@ -1361,6 +1398,11 @@ Future<void> runOidcConformanceTest(
       // module that is supposed to log in could still fail a suite-side check
       // (e.g. a required requirement) after the client's own flow looked clean.
       // See #467.
+      printSignInTiming(
+        authResult == null ? 'no_user' : 'logged_in',
+        moduleSuiteLog ??
+            await fetchTestLogs(dio: dio, instanceId: testInstanceId),
+      );
       final verdict = await pollConformanceModuleVerdict(
         dio: dio,
         instanceId: testInstanceId,

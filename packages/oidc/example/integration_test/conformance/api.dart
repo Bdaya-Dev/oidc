@@ -1022,12 +1022,28 @@ final _incomingAuthorizeRequest = RegExp(
 ///   * the module's own "Authorization endpoint" start block
 ///     (AbstractOIDCCClientTest.getAuthorizationEndpointBlockText).
 bool suiteLogShowsAuthorizationRequest(List<Map<String, dynamic>> suiteLog) =>
-    suiteLog.any((e) {
-      final msg = '${e['msg']}';
-      return _incomingAuthorizeRequest.hasMatch(msg) ||
-          (e['startBlock'] == true &&
-              msg.startsWith(_authorizationEndpointBlock));
-    });
+    suiteLog.any(_isAuthorizationArrival);
+
+/// The suite's clock (epoch ms) when the first authorization request reached
+/// it, from the same entries [suiteLogShowsAuthorizationRequest] counts.
+/// `null` when none did, or none of them has a time.
+int? suiteAuthorizationArrivedAtMs(List<Map<String, dynamic>> suiteLog) {
+  int? first;
+  for (final entry in suiteLog.where(_isAuthorizationArrival)) {
+    final time = (entry['time'] as num?)?.toInt();
+    if (time != null && (first == null || time < first)) {
+      first = time;
+    }
+  }
+  return first;
+}
+
+bool _isAuthorizationArrival(Map<String, dynamic> entry) {
+  final msg = '${entry['msg']}';
+  return _incomingAuthorizeRequest.hasMatch(msg) ||
+      (entry['startBlock'] == true &&
+          msg.startsWith(_authorizationEndpointBlock));
+}
 
 /// The client-side outcome CONFORMANCE_FORCE_STALL_MODULE fakes: the browser
 /// was never opened.
