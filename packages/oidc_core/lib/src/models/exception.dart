@@ -157,11 +157,15 @@ class OidcException implements Exception {
   /// The type name the standard [toString] format starts with.
   String get _label => 'OidcException';
 
+  // Messages, `extra` values and causes can all carry a URL, so the printed
+  // form is cleaned as a whole. [internalException] keeps the original.
   String _format({required bool withExtra}) =>
-      '$_label: $message, '
-      '${withExtra ? 'extra: $extra, ' : ''}'
-      'error: ${errorResponse?.error}'
-      '$_causeSuffix';
+      OidcInternalUtilities.redactUrlsInText(
+        '$_label: $message, '
+        '${withExtra ? 'extra: $extra, ' : ''}'
+        'error: ${errorResponse?.error}'
+        '$_causeSuffix',
+      );
 
   /// This exception as the cause of [outer]: its own [toString], minus the
   /// [extra] map when it is the standard format and [outer] already printed
@@ -416,10 +420,14 @@ class OidcFlowTimeoutException extends OidcException {
 /// Thrown when an interactive flow could not open the browser.
 ///
 /// The loopback flows of `oidc_desktop` and `oidc_darwin` raise it as soon as
-/// the configured `launchUrl` (or `url_launcher`) reports that it did not open
-/// the authorization or end-session URL, instead of waiting for a redirect
-/// that can no longer arrive. The loopback listener is closed first, so the
-/// redirect port is free again.
+/// the configured `launchUrl` (or `url_launcher`) throws or reports that it did
+/// not open the authorization or end-session URL, instead of waiting for a
+/// redirect that can no longer arrive. The loopback listener is closed first,
+/// so the redirect port is free again. An error the launcher threw is in
+/// [internalException].
+///
+/// `oidc_android` and `oidc_darwin` raise it too when the system cannot start
+/// the browser.
 ///
 /// {@category Errors}
 class OidcBrowserLaunchException extends OidcException {
@@ -438,7 +446,9 @@ class OidcBrowserLaunchException extends OidcException {
   String get code => errorCode;
 
   @override
-  String toString() => 'OidcBrowserLaunchException: $message';
+  String toString() => OidcInternalUtilities.redactUrlsInText(
+    'OidcBrowserLaunchException: $message$_causeSuffix',
+  );
 }
 
 /// Thrown when a request the manager sent got no complete response within
@@ -461,22 +471,14 @@ class OidcHttpTimeoutException extends OidcException {
     required this.uri,
     required this.timeout,
   }) : super(
-         'The $method request to ${_printable(uri)} got no complete response '
+         'The $method request to ${OidcInternalUtilities.redactUriForLog(uri)} got no complete response '
          'within $timeout.',
          internalException: TimeoutException(
-           '$method ${_printable(uri)} timed out',
+           '$method ${OidcInternalUtilities.redactUriForLog(uri)} timed out',
            timeout,
          ),
          kind: OidcTokenRefreshFailureKind.transient,
        );
-
-  /// [url] with only scheme, host, port and path.
-  static String _printable(Uri url) => Uri(
-    scheme: url.scheme,
-    host: url.host,
-    port: url.hasPort ? url.port : null,
-    path: url.path,
-  ).toString();
 
   /// The stable [code] of this exception.
   static const String errorCode = 'http_timeout';

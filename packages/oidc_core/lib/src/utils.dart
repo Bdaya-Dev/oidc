@@ -32,6 +32,155 @@ class OidcInternalUtilities {
     }
   }
 
+  /// [url] as it may appear in a log or an exception message: scheme, host,
+  /// port and path. The query and the fragment can carry tokens, `code` or
+  /// `state`, and user info can carry a password, so they are left out.
+  static String redactUriForLog(Uri url) {
+    try {
+      return Uri(
+        scheme: url.scheme,
+        host: url.hasAuthority ? url.host : null,
+        port: url.hasPort ? url.port : null,
+        path: url.path,
+      ).toString();
+    } on Object {
+      return '<unprintable URL>';
+    }
+  }
+
+  // Only whitespace ends a URL: quotes, brackets and the like reach a query
+  // unencoded, so cutting there would leave the rest of it behind.
+  static final _userInfo = RegExp(r'//[^ \t\r\n/?#]+@');
+
+  static final _word = RegExp(r'[^ \t\r\n]+');
+  static final RegExp _queryStart = RegExp('[?#]');
+  static final _scheme = RegExp(r'[a-zA-Z0-9+.\-]:');
+  static final _bareQuery = RegExp(r'[?#][\w.%\-]+=');
+
+  // Cuts [word] at the `?` or `#` that ends a URL (something with a scheme or a
+  // path), and drops a query that stands alone. Written without a single
+  // pattern for the whole URL: that one took quadratic time on long words.
+  static String _withoutQuery(String word) {
+    if (_bareQuery.matchAsPrefix(word) != null) {
+      return '';
+    }
+    var from = 0;
+    for (final mark in _queryStart.allMatches(word)) {
+      final segment = word.substring(from, mark.start);
+      if (segment.contains('/') || _scheme.hasMatch(segment)) {
+        return word.substring(0, mark.start);
+      }
+      from = mark.end;
+    }
+    return word;
+  }
+
+  // What is left of a query that had a raw space in it.
+  static final _laterParameter = RegExp(r'&[\w.%\-]+=[^ \t\r\n]*');
+
+  // Parameters whose value is never printed, wherever they appear. The
+  // patterns use no lookbehind: Safari before 16.4 cannot build one.
+  static final _secretParameter = RegExp(
+    r'(^|[^\w.\-])'
+    '(access_token|actor_token|assertion|auth_req_id|client_assertion|'
+    'client_secret|code_challenge|code_verifier|device_code|device_secret|'
+    'id_token|id_token_hint|login_hint|logout_hint|logout_token|nonce|'
+    'password|refresh_token|registration_access_token|request|request_uri|'
+    'response|session_state|sid|subject_token|token|user_code|username)'
+    r'=[^ \t\r\n]+',
+  );
+
+  // `code` and `state` are ordinary words too, so they are hidden only where
+  // they read as part of a query or a fragment.
+  static final _marked = RegExp(r'([?#&])(code|state)=[^ \t\r\n]+');
+  // The lookahead is optional so that a value is read only once: one that
+  // failed would be retried from every `code=` inside the same word.
+  static final _leading = RegExp(
+    r'(^|[^\w.\-])(code|state)=[^ \t\r\n&]+(?=(&[\w.%\-]+=)?)',
+  );
+
+  // A browser's JSON parse error quotes the text it rejects.
+  static final _browserJsonError = RegExp(r'SyntaxError: [\s\S]*');
+
+  static const int _maxCleanedLength = 16 * 1024;
+
+  /// [text] without the query, fragment and user info of any URL in it, and
+  /// without the value of any parameter known to be secret. It can cut more
+  /// than that, keeps only the start of a very long text, and never throws.
+  static String redactUrlsInText(String text) {
+    try {
+      final clean = text
+          .replaceAll(_browserJsonError, 'SyntaxError (text left out)')
+          .replaceAll(_userInfo, '//')
+          .replaceAllMapped(_word, (match) => _withoutQuery(match[0]!))
+          .replaceAllMapped(
+            _leading,
+            // Hidden only when another parameter follows.
+            (match) => match[3] == null ? match[0]! : _hidden(match),
+          )
+          .replaceAll(_laterParameter, '')
+          .replaceAllMapped(_marked, _hidden)
+          .replaceAllMapped(_secretParameter, _hidden);
+      // Cut only now: cutting first could split a URL so it is not recognised.
+      return clean.length <= _maxCleanedLength
+          ? clean
+          : '${clean.substring(0, _maxCleanedLength)}… (truncated)';
+    } on Object {
+      // A pattern can overflow the stack on a huge text.
+      return '<text that could not be cleaned>';
+    }
+  }
+
+  // The first group is what stands before the name, the second is the name.
+  static String _hidden(Match match) => '${match[1]}${match[2]}=***';
+
+  /// Runs [read], which decodes a JWT. `jose_plus` errors about a malformed one
+  /// can quote the whole token, so they are wrapped in an [OidcException].
+  static Future<T> readingJwt<T>(FutureOr<T> Function() read) async {
+    try {
+      return await read();
+    } on FormatException catch (e, st) {
+      throw _unreadableJwt(e, st);
+      // `jose_plus` reports a malformed token this way.
+      // ignore: avoid_catching_errors
+    } on ArgumentError catch (e, st) {
+      throw _unreadableJwt(e, st);
+    }
+  }
+
+  static OidcException _unreadableJwt(Object error, StackTrace stackTrace) =>
+      OidcException(
+        'A JWT could not be decoded.',
+        internalException: error,
+        internalStackTrace: stackTrace,
+      );
+
+  /// [error] as it may be handed to a logger: the object itself when its text
+  /// is safe to print, otherwise its type and a cleaned message.
+  static Object? errorForLog(Object? error) {
+    switch (error) {
+      case null:
+        return null;
+      // These two print the input they reject, which can be a token.
+      case FormatException(:final source, :final message) when source != null:
+        return 'FormatException: ${redactUrlsInText(message)}';
+      case ArgumentError(:final invalidValue, :final name, :final message)
+          when invalidValue != null:
+        return '${error.runtimeType}'
+            '${name == null ? '' : ' ($name)'}'
+            '${message == null ? '' : ': ${redactUrlsInText('$message')}'}';
+      default:
+        final String text;
+        try {
+          text = error.toString();
+        } on Object {
+          return '${error.runtimeType}';
+        }
+        final clean = redactUrlsInText(text);
+        return clean == text ? error : '${error.runtimeType}: $clean';
+    }
+  }
+
   /// Converts a list of strings into a space-delimited string
   static String? joinSpaceDelimitedList(List<String>? value) {
     if (value == null || value.isEmpty) {
@@ -304,7 +453,8 @@ class OidcUtils {
       return Uri.parse(resource);
     } on FormatException catch (e, st) {
       throw OidcException(
-        'The normalized WebFinger resource is not a valid URI: $resource',
+        'The normalized WebFinger resource is not a valid URI: '
+        '${OidcInternalUtilities.redactUrlsInText(resource)}',
         internalException: e,
         internalStackTrace: st,
       );
@@ -344,7 +494,7 @@ class OidcUtils {
     throw OidcException(
       'The WebFinger host "$host" is internationalized, and this library does '
       'not implement IDNA. Convert it to its punycode A-label first (RFC '
-      '5891, e.g. "xn--mnchen-3ya.de"). Resource: $parsed',
+      '5891, e.g. "xn--mnchen-3ya.de"). Resource: ${OidcInternalUtilities.redactUriForLog(parsed)}',
     );
   }
 
@@ -352,7 +502,7 @@ class OidcUtils {
     if (parsed.hasAuthority) {
       if (parsed.host.isEmpty) {
         throw OidcException(
-          'No WebFinger Host could be derived from the resource: $parsed',
+          'No WebFinger Host could be derived from the resource: ${OidcInternalUtilities.redactUriForLog(parsed)}',
         );
       }
       // RFC 3986 §6.2.2.1: the host is case-insensitive, so it is case-folded
@@ -374,7 +524,7 @@ class OidcUtils {
     final at = path.lastIndexOf('@');
     if (at < 0) {
       throw OidcException(
-        'No WebFinger Host could be derived from the resource: $parsed',
+        'No WebFinger Host could be derived from the resource: ${OidcInternalUtilities.redactUriForLog(parsed)}',
       );
     }
     var host = path.substring(at + 1);
@@ -384,7 +534,7 @@ class OidcUtils {
     }
     if (host.isEmpty) {
       throw OidcException(
-        'No WebFinger Host could be derived from the resource: $parsed',
+        'No WebFinger Host could be derived from the resource: ${OidcInternalUtilities.redactUriForLog(parsed)}',
       );
     }
     return _requireAsciiWebFingerHost(host.toLowerCase(), parsed);
@@ -424,7 +574,8 @@ class OidcUtils {
     if (_xriGlobalContextSymbols.contains(input[0])) {
       throw OidcException(
         'XRI identifiers (starting with "=", "@" or "!") are RESERVED and '
-        'out of scope for OpenID Connect Discovery: $input',
+        'out of scope for OpenID Connect Discovery: '
+        '${OidcInternalUtilities.redactUrlsInText(input)}',
       );
     }
 

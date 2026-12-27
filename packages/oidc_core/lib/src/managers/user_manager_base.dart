@@ -793,13 +793,18 @@ abstract class OidcUserManagerBase {
     Object? error,
     StackTrace? stackTrace,
   }) {
+    final safeMessage = OidcInternalUtilities.redactUrlsInText(message);
     final ex = OidcException(
-      message,
+      safeMessage,
       extra: extra,
       internalException: error,
       internalStackTrace: stackTrace,
     );
-    logger.severe(message, error ?? ex, stackTrace ?? StackTrace.current);
+    logger.severe(
+      safeMessage,
+      OidcInternalUtilities.errorForLog(error ?? ex),
+      stackTrace ?? StackTrace.current,
+    );
     throw ex;
   }
 
@@ -1881,7 +1886,7 @@ abstract class OidcUserManagerBase {
         logger.warning(
           'Best-effort refresh-token revocation on logout failed; '
           'continuing with logout.',
-          e,
+          OidcInternalUtilities.errorForLog(e),
           st,
         );
       }
@@ -1891,7 +1896,7 @@ abstract class OidcUserManagerBase {
         logger.warning(
           'Best-effort access-token revocation on logout failed; '
           'continuing with logout.',
-          e,
+          OidcInternalUtilities.errorForLog(e),
           st,
         );
       }
@@ -2037,8 +2042,8 @@ abstract class OidcUserManagerBase {
     if (checkSessionIframe == null || sessionState == null) {
       logger.fine(
         "can't check the ended session at the OP due to lack of "
-        'sessionState ($sessionState) or checkSessionIframe '
-        '($checkSessionIframe)',
+        'sessionState (${sessionState == null ? 'absent' : 'present'}) or '
+        'checkSessionIframe ($checkSessionIframe)',
       );
       return;
     }
@@ -2048,7 +2053,11 @@ abstract class OidcUserManagerBase {
     try {
       await regularMonitor?.cancel();
     } on Object catch (e, st) {
-      logger.warning('Failed to stop the session monitor.', e, st);
+      logger.warning(
+        'Failed to stop the session monitor.',
+        OidcInternalUtilities.errorForLog(e),
+        st,
+      );
     }
     if (isDisposed) {
       return;
@@ -2094,7 +2103,7 @@ abstract class OidcUserManagerBase {
             onError: (Object e, StackTrace st) {
               logger.warning(
                 'Post-logout check_session_iframe probe failed.',
-                e,
+                OidcInternalUtilities.errorForLog(e),
                 st,
               );
               report(
@@ -2127,7 +2136,7 @@ abstract class OidcUserManagerBase {
       // make logout fail.
       logger.warning(
         'Post-logout check_session_iframe probe could not start.',
-        e,
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       report(
@@ -2147,7 +2156,11 @@ abstract class OidcUserManagerBase {
     try {
       await sub?.cancel();
     } on Object catch (e, st) {
-      logger.warning('Failed to stop the post-logout probe.', e, st);
+      logger.warning(
+        'Failed to stop the post-logout probe.',
+        OidcInternalUtilities.errorForLog(e),
+        st,
+      );
     }
   }
 
@@ -2362,9 +2375,10 @@ abstract class OidcUserManagerBase {
         } on Object catch (cleanupError, cleanupStack) {
           dependentsRemoved = false;
           logger.warning(
-            'Failed to clean up the authorization state $receivedStateKey; '
+            'Failed to clean up the authorization state; '
             'it is left for the stale-state sweep.',
-            cleanupError,
+            // A store error can quote the key, so only its type is logged.
+            cleanupError.runtimeType,
             cleanupStack,
           );
         }
@@ -2595,7 +2609,9 @@ abstract class OidcUserManagerBase {
     if (checkSessionIframe == null || sessionState == null) {
       logger.info(
         "can't "
-        'monitor user session due to lack of sessionState ($sessionState) or checkSessionIframe ($checkSessionIframe)',
+        'monitor user session due to lack of sessionState '
+        '(${sessionState == null ? 'absent' : 'present'}) or checkSessionIframe '
+        '($checkSessionIframe)',
       );
       return;
     }
@@ -2619,7 +2635,7 @@ abstract class OidcUserManagerBase {
                     (_) {},
                     onError: (Object e, StackTrace st) => logger.warning(
                       'Session re-authorization failed.',
-                      e,
+                      OidcInternalUtilities.errorForLog(e),
                       st,
                     ),
                   ),
@@ -3271,7 +3287,7 @@ abstract class OidcUserManagerBase {
         logger.finest(
           'Auto-refresh failed after the manager was disposed; '
           'ignoring the failure.',
-          e,
+          OidcInternalUtilities.errorForLog(e),
           st,
         );
         return (
@@ -3315,7 +3331,7 @@ abstract class OidcUserManagerBase {
         // failures): the expiring path never forgets on its own.
         logger.warning(
           'Token refresh failed, unloading token events manager',
-          e,
+          OidcInternalUtilities.errorForLog(e),
         );
         tokenEvents.unload();
         return (
@@ -3742,8 +3758,8 @@ abstract class OidcUserManagerBase {
     if (errors.isNotEmpty) {
       for (final error in errors) {
         logger.warning(
-          'Hybrid front-channel id_token validation problem: $error',
-          error,
+          'Hybrid front-channel id_token validation problem: ${OidcInternalUtilities.errorForLog(error)}',
+          OidcInternalUtilities.errorForLog(error),
         );
       }
       logAndThrow(
@@ -4151,12 +4167,20 @@ abstract class OidcUserManagerBase {
             case OfflineAuthErrorType.networkUnavailable:
             case OfflineAuthErrorType.networkTimeout:
             case OfflineAuthErrorType.serverError:
-              logger.warning('UserInfo endpoint threw an exception!', e, st);
+              logger.warning(
+                'UserInfo endpoint threw an exception!',
+                OidcInternalUtilities.errorForLog(e),
+                st,
+              );
             case OfflineAuthErrorType.sslError:
             case OfflineAuthErrorType.authenticationError:
             case OfflineAuthErrorType.clientError:
             case OfflineAuthErrorType.unknown:
-              logger.severe('UserInfo endpoint threw an exception!', e, st);
+              logger.severe(
+                'UserInfo endpoint threw an exception!',
+                OidcInternalUtilities.errorForLog(e),
+                st,
+              );
           }
           userInfoFailed = true;
 
@@ -4276,8 +4300,8 @@ abstract class OidcUserManagerBase {
     } else {
       for (final element in errors) {
         logger.warning(
-          'Found the following problem when validation JWT: $element',
-          element,
+          'Found the following problem when validation JWT: ${OidcInternalUtilities.errorForLog(element)}',
+          OidcInternalUtilities.errorForLog(element),
           StackTrace.current,
         );
       }
@@ -4830,7 +4854,7 @@ abstract class OidcUserManagerBase {
         'The client registration at key: $key could not be READ (a locked '
         'keychain, an invalidated key). Treating it as a cache miss and '
         'leaving the key untouched — an unreadable store is not an empty one.',
-        e,
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       return null;
@@ -4851,7 +4875,7 @@ abstract class OidcUserManagerBase {
         'Found a client registration record at key: $key, but '
         "couldn't parse it. Registering anew; the bad value is left in place "
         'and will be overwritten by the replacement.',
-        e,
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       return null;
@@ -4870,7 +4894,7 @@ abstract class OidcUserManagerBase {
       logger.warning(
         'The client registration record at key: $key cannot be converted into '
         'client credentials; registering anew.',
-        e,
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       return null;
@@ -5095,7 +5119,7 @@ abstract class OidcUserManagerBase {
         'previously-issued registration (client_id '
         '"${fallback.response.clientId}") for this session and retrying on a '
         'later launch.',
-        e,
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       _applyClientRegistration(
@@ -5546,7 +5570,7 @@ abstract class OidcUserManagerBase {
         "Found a cached discovery document at key: $key, but couldn't parse it.\n"
         'Removing the bad key now.\n'
         'cached document: $raw',
-        e,
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       await store
@@ -5640,7 +5664,7 @@ abstract class OidcUserManagerBase {
       logger.warning(
         'cache-first init: the refreshed discovery document was rejected; '
         'keeping the previously validated one.',
-        e,
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       return;
@@ -5934,7 +5958,8 @@ abstract class OidcUserManagerBase {
         logger.warning(
           'strictIssuerValidation is enabled but no expected issuer could be '
           'determined (no `expectedIssuer` was set and the custom discovery '
-          'URL $uri could not be inverted); skipping the §4.3 issuer check. '
+          'URL ${OidcInternalUtilities.redactUriForLog(uri)} could not be '
+          'inverted); skipping the §4.3 issuer check. '
           'Set `expectedIssuer` to enable it.',
         );
       }
@@ -6156,7 +6181,7 @@ abstract class OidcUserManagerBase {
         // must not stop init() or hide the valid results behind it. The raw
         // value is not logged: it may hold secrets.
         logger.warning(
-          'Dropping an unreadable stored state ${entry.key}.',
+          'Dropping an unreadable stored state.',
           e.runtimeType,
           st,
         );
@@ -6229,9 +6254,8 @@ abstract class OidcUserManagerBase {
             ).timeout(
               _storedStateCleanupBound,
               onTimeout: () => logger.warning(
-                'Cleaning up the consumed error response for state '
-                '${entry.key} is taking too long; continuing in the '
-                'background.',
+                'Cleaning up the consumed error response is taking too long; '
+                'continuing in the background.',
               ),
             );
             rethrow;
@@ -6277,9 +6301,10 @@ abstract class OidcUserManagerBase {
       } on Object catch (cleanupError, cleanupStack) {
         dependentsRemoved = false;
         logger.warning(
-          'Failed to remove the $reason stored state $stateKey; it is left '
-          'for the stale-state sweep.',
-          cleanupError,
+          'Failed to remove the $reason stored state; it is left for the '
+          'stale-state sweep.',
+          // A store error can quote the key, so only its type is logged.
+          cleanupError.runtimeType,
           cleanupStack,
         );
       }
@@ -6395,7 +6420,11 @@ abstract class OidcUserManagerBase {
         age: _staleStateAge,
       );
     } on Object catch (e, st) {
-      logger.warning('Failed to clear stale authorization state.', e, st);
+      logger.warning(
+        'Failed to clear stale authorization state.',
+        OidcInternalUtilities.errorForLog(e),
+        st,
+      );
     }
   }
 
@@ -6693,7 +6722,7 @@ abstract class OidcUserManagerBase {
       logger.warning(
         'cache-first init: failed to restore the cached user locally; '
         'falling back to the network path.',
-        e,
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       return null;
@@ -6755,7 +6784,7 @@ abstract class OidcUserManagerBase {
     } on Object catch (e, st) {
       logger.warning(
         'cache-first init: background revalidation failed.',
-        e,
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
     } finally {
@@ -6797,7 +6826,7 @@ abstract class OidcUserManagerBase {
     } on Object catch (e, st) {
       logger.warning(
         'Cancelling the interactive flow on dispose failed.',
-        e,
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
     }
@@ -6824,7 +6853,7 @@ abstract class OidcUserManagerBase {
           onError: (Object e, StackTrace st) {
             logger.finest(
               'In-flight auto-refresh settled after dispose; swallowed.',
-              e,
+              OidcInternalUtilities.errorForLog(e),
               st,
             );
           },

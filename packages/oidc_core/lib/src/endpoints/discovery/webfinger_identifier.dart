@@ -1,4 +1,5 @@
 import 'package:meta/meta.dart';
+import 'package:oidc_core/oidc_core.dart';
 
 /// The output of OpenID Connect Discovery 1.0 §2.1 Identifier Normalization.
 ///
@@ -27,6 +28,7 @@ class OidcWebFingerIdentifier {
   int get hashCode => Object.hash(resource, host);
 
   @override
-  String toString() =>
-      'OidcWebFingerIdentifier(resource: $resource, host: $host)';
+  String toString() => OidcInternalUtilities.redactUrlsInText(
+    'OidcWebFingerIdentifier(resource: $resource, host: $host)',
+  );
 }
