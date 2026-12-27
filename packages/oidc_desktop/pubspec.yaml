@@ -4,6 +4,8 @@ version: 1.1.1
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_desktop
 issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
 documentation: https://bdaya-dev.github.io/oidc/
+funding:
+  - https://github.com/sponsors/Bdaya-Dev
 homepage: https://bdaya-dev.github.io/oidc/
 topics: ["oidc", "openidconnect", "oauth", "authentication"]
 resolution: workspace
@@ -28,4 +30,5 @@ dev_dependencies:
   # Test helpers shared through the pub workspace; never published.
   oidc_test_support:
     path: ../oidc_test_support
+  url_launcher_platform_interface: ^2.3.0
   very_good_analysis: ^10.0.0
