@@ -15,9 +15,6 @@ enum OidcStoredSessionKeptReason {
   /// `invalid_grant`.
   refreshRefused,
 
-  /// The provider's key set URL was refused.
-  keyUrlRefused,
-
   /// `shouldRemoveInvalidToken` returned `false`.
   rejectedByPolicy,
 
@@ -66,7 +63,6 @@ class OidcStoredSessionKeptEvent extends OidcEvent {
     OidcStoredSessionKeptReason.refreshUnavailable ||
     OidcStoredSessionKeptReason.checkFailed => true,
     OidcStoredSessionKeptReason.refreshRefused ||
-    OidcStoredSessionKeptReason.keyUrlRefused ||
     OidcStoredSessionKeptReason.rejectedByPolicy => false,
   };
 }
