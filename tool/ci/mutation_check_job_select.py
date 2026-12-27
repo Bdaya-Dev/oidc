@@ -10,6 +10,9 @@ fixture does not pin down.
 Run: python3 tool/ci/mutation_check_job_select.py [--report <file.json>]
 Exit 0 when every mutant is killed, 1 otherwise. The report lists each mutant
 and the cases it got wrong.
+
+The rules that narrow a pull request are broken the same way, against the
+pull request cases (`pr_groups`).
 """
 
 import json
@@ -145,6 +148,27 @@ MUTANTS = [
 ]
 
 
+# The narrowing a pull request gets on top (judged on `pr_groups`).
+PR_MUTANTS = [
+    ("a pull request runs what the queue runs",
+     "        return groups & own\n    return groups", "        return groups\n    return groups"),
+    ("federated platforms do not count on a pull request",
+     "    own = ws.platform_groups(name) or PLATFORM_PACKAGES.get(name, NONE)",
+     "    own = PLATFORM_PACKAGES.get(name, NONE)"),
+    ("PLATFORM_PACKAGES is ignored",
+     "    own = ws.platform_groups(name) or PLATFORM_PACKAGES.get(name, NONE)",
+     "    own = ws.platform_groups(name) or NONE"),
+    ("a platform package's pubspec is not narrowed", ' or (rel == "pubspec.yaml" and own)', ""),
+    ("a shared pubspec runs nothing on a pull request", '(rel == "pubspec.yaml" and own)',
+     'rel == "pubspec.yaml"'),
+    ("every member file is narrowed", '    if rel.startswith("lib/") or (rel == "pubspec.yaml" and own):',
+     "    if True:"),
+    ("an error runs nothing on a pull request",
+     '        out["pr_groups"] = {g: True for g in GROUPS}\n        out["groups"]',
+     '        out["pr_groups"] = {g: False for g in GROUPS}\n        out["groups"]'),
+]
+
+
 def load_mutant(source, label):
     module = types.ModuleType("job_select_mutant")
     module.__file__ = job_select.__file__
@@ -172,14 +196,22 @@ def main(argv):
         adversarial = test_job_select.adversarial_cases(scratch)
         all_cases = [(f"replayed {c[0]}",) + c[1:] for c in cases] + \
                     [(f"adversarial {c[0]}",) + c[1:] for c in adversarial]
-        base = test_job_select.run_fixture(job_select, all_cases, scratch.env)
+        pr_cases = test_job_select.pr_cases(scratch)
+
+        def judge(module, mutant_of_pr):
+            if mutant_of_pr:
+                return test_job_select.run_fixture(module, pr_cases, scratch.env, key="pr_groups")
+            return test_job_select.run_fixture(module, all_cases, scratch.env)
+
+        base = judge(job_select, False) + judge(job_select, True)
         report["baseline_wrong"] = base
-        report["cases"] = len(all_cases)
+        report["cases"] = len(all_cases) + len(pr_cases)
         if base:
             print(f"FAIL: the unmutated job_select.py gets {len(base)} case(s) wrong: {base[:3]}")
             return 1
         survivors = []
-        for label, old, new in MUTANTS:
+        mutants = [(m, False) for m in MUTANTS] + [(m, True) for m in PR_MUTANTS]
+        for (label, old, new), of_pr in mutants:
             count = source.count(old)
             if count != 1:
                 print(f"FAIL: mutant '{label}': expected the text once, found it {count} times")
@@ -188,7 +220,7 @@ def main(argv):
                 continue
             start = time.time()
             module = load_mutant(source.replace(old, new), label)
-            wrong = test_job_select.run_fixture(module, all_cases, scratch.env)
+            wrong = judge(module, of_pr)
             killed = bool(wrong)
             report["mutants"].append({"label": label, "killed": killed, "wrong_cases": len(wrong),
                                       "first_wrong": wrong[:3], "seconds": round(time.time() - start, 2)})
@@ -196,7 +228,7 @@ def main(argv):
             if not killed:
                 survivors.append(label)
         report["survivors"] = survivors
-        print(f"{len(MUTANTS) - len(survivors)}/{len(MUTANTS)} mutants killed by {len(all_cases)} cases")
+        print(f"{len(mutants) - len(survivors)}/{len(mutants)} mutants killed by {report['cases']} cases")
         return 1 if survivors else 0
     finally:
         scratch.cleanup()

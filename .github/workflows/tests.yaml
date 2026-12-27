@@ -114,13 +114,17 @@ jobs:
   #         (tool/ci/e2e_changed.sh).
   #   android, apple, linux, windows, web: the E2E job groups
   #         (tool/ci/job_select.py; apple is ios, macos and
-  #         darwin-coordinator). A pull request runs a group when e2e is
-  #         'true' and one of its changed paths can affect that group. Paths
+  #         darwin-coordinator). The merge queue runs a group when e2e is
+  #         'true' and one of the changed paths can affect that group. Paths
   #         no rule recognises run every group.
-  #   selection: JSON for the ci-gate escape log (mode, range, and what PR
-  #         selection would have run for this range).
+  #   selection: JSON for the ci-gate escape log (mode, range, what the merge
+  #         queue's selection would run for this range, and the groups a pull
+  #         request left to the queue).
   # Which runs select:
-  #   pull_request (opened, synchronize, reopened): by changed path.
+  #   pull_request (opened, synchronize, reopened): by changed path, and only
+  #         the groups whose own code or test setup changed. A change that
+  #         reaches a platform only through shared Dart code is left to the
+  #         merge queue. The `ci:device-tests` label runs every group.
   #   merge_group: by the paths changed between the merge base of main
   #         (fetched at run time) and the group's head_sha, which covers
   #         every queued entry main does not have yet. Not base_sha: with
@@ -318,6 +322,7 @@ jobs:
           ACTION: ${{ github.event.action }}
           REF: ${{ github.ref }}
           REF_TYPE: ${{ github.ref_type }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           E2E=$E2E_PATHS
           if [ "$E2E" = dart ]; then
