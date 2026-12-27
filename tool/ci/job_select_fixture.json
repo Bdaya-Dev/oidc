@@ -1,0 +1,497 @@
+{
+  "about": "The last 40 pull requests merged before job selection (#529 to #624), replayed as merge^1..merge. `expected` is the set of E2E job groups each one must select; each was checked by hand against the rules in tool/ci/job_select.py and the test impact analysis. `why` names the deciding paths.",
+  "groups_to_jobs": "tool/ci/ci_gate_policy.json `groups`",
+  "replayed_prs": [
+    {
+      "pr": 624,
+      "title": "test(oidc_default_store): the isolation test checks sessionStorage for the session index",
+      "base": "01954c6e4dea2bd8c4c06c19b561c87561f648ba",
+      "head": "5da2e29557b1b1b84617c44cff912d07e37f7403",
+      "expected": [],
+      "why": "oidc_default_store test only"
+    },
+    {
+      "pr": 617,
+      "title": "docs(oidc): give the Example tab a copy-paste quick start",
+      "base": "7fcbb1945a3449abf8709a1ef40e19be792747d5",
+      "head": "01954c6e4dea2bd8c4c06c19b561c87561f648ba",
+      "expected": [],
+      "why": "Markdown only"
+    },
+    {
+      "pr": 613,
+      "title": "test(oidc_example): the conformance WebFinger lookup is bounded and aborted by the harness client",
+      "base": "3f1fabac0e9afb74c8f99a56133c164e9551d2a3",
+      "head": "9a36efe7b3f262318c5d2be49451de6984d79e2d",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "part of the example app or its E2E harness"
+    },
+    {
+      "pr": 611,
+      "title": "fix(jose_plus,oidc_core): a JWKS fetch that returns an HTTP error no longer replaces the cached keys",
+      "base": "5e6fabfc3ba5f9be4d40a14344d5e34b7d5881f7",
+      "head": "5eae07813ce27dcdb9d92c7b7bd79ba667adeac0",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "jose_plus lib, compiled into android, apple, linux, web, windows; oidc_core lib, compiled into android, apple, linux, web, windows"
+    },
+    {
+      "pr": 610,
+      "title": "fix(oidc_core): a refreshed token without an expiry no longer leaves the old token's expiry timers running",
+      "base": "d739185428e13dc32eb71855e668c26efe147eba",
+      "head": "3f1fabac0e9afb74c8f99a56133c164e9551d2a3",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "oidc_core lib, compiled into android, apple, linux, web, windows"
+    },
+    {
+      "pr": 609,
+      "title": "fix(oidc_cli): the default manager no longer sees other managers' stored keys",
+      "base": "9a36efe7b3f262318c5d2be49451de6984d79e2d",
+      "head": "5e6fabfc3ba5f9be4d40a14344d5e34b7d5881f7",
+      "expected": [],
+      "why": "oidc_cli, which no E2E job builds"
+    },
+    {
+      "pr": 593,
+      "title": "chore: add a code of conduct and a CI status badge to every README",
+      "base": "7f19cbfa748fe62be68b5538d063a2a425c93a6e",
+      "head": "65a7e366da9607e24bf98924def95b3829d56b70",
+      "expected": [],
+      "why": "Markdown only"
+    },
+    {
+      "pr": 591,
+      "title": "docs: add CLAUDE.md with the project's working standards",
+      "base": "14b602f604771c40a723fc8c38e2a9b2eebb1e64",
+      "head": "7fcbb1945a3449abf8709a1ef40e19be792747d5",
+      "expected": [],
+      "why": "Markdown only"
+    },
+    {
+      "pr": 588,
+      "title": "fix(oidc_android): a pending sign-in ends when the Flutter engine detaches",
+      "base": "65a7e366da9607e24bf98924def95b3829d56b70",
+      "head": "aa4771e82881b8e1364ce911684c9d58c9506a23",
+      "expected": [
+        "android"
+      ],
+      "why": "Kotlin sources and their Robolectric test under oidc_android/android: android only"
+    },
+    {
+      "pr": 587,
+      "title": "fix(oidc_desktop,oidc_darwin,oidc_core,oidc_loopback_listener)!: a browser that can't be opened fails sign-in at once",
+      "base": "a7f03d896720ead70bb2831339edb1c486e0789d",
+      "head": "d1daeab1ce00e7d3a46c3b59307fbefbda4f8c54",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "oidc_core lib, and oidc_darwin lib, which the example harness still imported on every platform at this commit"
+    },
+    {
+      "pr": 586,
+      "title": "fix(oidc_core): an old stored error redirect no longer makes init() throw",
+      "base": "ff1f8541e9b18a7943bb5e4f9857e5309136e071",
+      "head": "a7f03d896720ead70bb2831339edb1c486e0789d",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "oidc_core lib, compiled into android, apple, linux, web, windows"
+    },
+    {
+      "pr": 583,
+      "title": "ci: stop a Chrome test step early when no suite starts, and keep its logs",
+      "base": "a1efaf4212560e72651f79a3c69cf82c99457145",
+      "head": "7f19cbfa748fe62be68b5538d063a2a425c93a6e",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "tests.yaml touches only unit_oidc_web_chrome and unit_wasm (no group), but example/tool/run_tallied.sh is the E2E jobs' test runner, and the root pubspec changed"
+    },
+    {
+      "pr": 581,
+      "title": "ci(android): give the API 33 legs 3 GB and size the guest reserve to its RAM",
+      "base": "7c7cd619af848861d2235a34e18ad1f634dd327f",
+      "head": "3af457de8ef95ad772e4d2101cd7ba82eb5bd1ee",
+      "expected": [
+        "android"
+      ],
+      "why": "only the android job changed in tests.yaml"
+    },
+    {
+      "pr": 580,
+      "title": "ci: Apple jobs on hosted macOS; the self-hosted Mac is opt-in by label",
+      "base": "aa4771e82881b8e1364ce911684c9d58c9506a23",
+      "head": "14b602f604771c40a723fc8c38e2a9b2eebb1e64",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "tests.yaml's top-level `on` changed; the deleted macos-native-nightly.yaml was not used by tests.yaml"
+    },
+    {
+      "pr": 575,
+      "title": "fix(oidc_core): offline mode no longer floods the token endpoint with refresh retries",
+      "base": "5d06f9f7ca4228fdc61558a4169128b6581a8ba8",
+      "head": "09f0a086f7a2a64d2afa8726f3be802014a431cd",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "oidc_core lib, compiled into android, apple, linux, web, windows"
+    },
+    {
+      "pr": 574,
+      "title": "fix(oidc_web_core): JARM sign-in works on web",
+      "base": "70701fa83a45334ddef6f566eba1d7cdd84c7e00",
+      "head": "9d0d3c066d498fb39029faa135c0f049ee44589f",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "a pubspec or lockfile: one shared workspace resolution; oidc_core lib, compiled into android, apple, linux, web, windows; oidc_web_core lib, compiled into web; the example's web runner"
+    },
+    {
+      "pr": 572,
+      "title": "fix(oidc_core): JARM responses now verify on every interactive sign-in",
+      "base": "d1daeab1ce00e7d3a46c3b59307fbefbda4f8c54",
+      "head": "70701fa83a45334ddef6f566eba1d7cdd84c7e00",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "a pubspec or lockfile: one shared workspace resolution; oidc lib, compiled into android, apple, linux, web, windows; oidc_android lib, compiled into android; oidc_core lib, compiled into android, apple, linux, web, windows; oidc_darwin lib, compiled into android, apple, linux, web, windows; oidc_desktop lib, compiled into linux, windows; oidc_linux lib, compiled into linux; oidc_platform_interface lib, compiled into android, apple, linux, web, windows; oidc_web lib, compiled into web; oidc_web_core lib, compiled into web; oidc_windows lib, compiled into windows"
+    },
+    {
+      "pr": 571,
+      "title": "ci(android): keep large free blocks in the emulator so adb stops dropping the device",
+      "base": "2aff99eb698ad0152091f0eb02ae4b3cb2326520",
+      "head": "29916d5dfb404ac15a2ad4c787391c7904fd6629",
+      "expected": [
+        "android"
+      ],
+      "why": "only the android job changed in tests.yaml"
+    },
+    {
+      "pr": 569,
+      "title": "feat(oidc_core): add an optional httpTimeout setting for manager requests",
+      "base": "09f0a086f7a2a64d2afa8726f3be802014a431cd",
+      "head": "a36ee360dea2b35d584f1ca96a49347e461c3daa",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "a pubspec or lockfile: one shared workspace resolution; oidc_core lib, compiled into android, apple, linux, web, windows"
+    },
+    {
+      "pr": 567,
+      "title": "fix(oidc_darwin): capture fragment responses in the macOS loopback mode",
+      "base": "fb5d9f9d87d371132bdb78fe629fd1756a831a0e",
+      "head": "e21c79d6cbbb647b47c4eedcea0536d5412460cd",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "oidc_darwin lib: at this commit integration_test/conformance/devtools_browser.dart imported oidc_darwin and was reached from patrol_test/, so every platform's harness compiled it"
+    },
+    {
+      "pr": 566,
+      "title": "test(oidc_example): bound every conformance manager request at 45 s",
+      "base": "f851ff557de640f487ae9278b066352251c8f8b2",
+      "head": "ff1f8541e9b18a7943bb5e4f9857e5309136e071",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "part of the example app or its E2E harness"
+    },
+    {
+      "pr": 562,
+      "title": "fix(oidc_core): log UserInfo claim names, not the response body",
+      "base": "9a3826374a798502aa06696604e086f830d6e09f",
+      "head": "7c7cd619af848861d2235a34e18ad1f634dd327f",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "oidc_core lib, compiled into android, apple, linux, web, windows"
+    },
+    {
+      "pr": 559,
+      "title": "fix(oidc_core): name the cause in OidcException.toString()",
+      "base": "3af457de8ef95ad772e4d2101cd7ba82eb5bd1ee",
+      "head": "a22911633dffdc7a56423a1c037280bfb7e36e8f",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "oidc_core lib, compiled into android, apple, linux, web, windows"
+    },
+    {
+      "pr": 558,
+      "title": "fix(oidc_default_store): keep the web session key index in sessionStorage",
+      "base": "9d0d3c066d498fb39029faa135c0f049ee44589f",
+      "head": "a1efaf4212560e72651f79a3c69cf82c99457145",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "oidc_default_store lib (every platform) and oidc_web_core lib (web)"
+    },
+    {
+      "pr": 557,
+      "title": "test(oidc_core): keep one VM service connection for the #453 GC checks",
+      "base": "9d72ea84d968c8eeb8e262307782ceab8db55ed4",
+      "head": "a6e76bed8c1eff5e5d70dafe5443ecfa71833bdb",
+      "expected": [],
+      "why": "oidc_core tests only"
+    },
+    {
+      "pr": 555,
+      "title": "test(oidc_cli): pick the same-port test's port outside the ephemeral range",
+      "base": "a6e76bed8c1eff5e5d70dafe5443ecfa71833bdb",
+      "head": "015df983a2511f0daa6f7b1d34570c614a5398d0",
+      "expected": [],
+      "why": "oidc_cli tests"
+    },
+    {
+      "pr": 554,
+      "title": "ci: fail test steps whose run didn't complete",
+      "base": "f48aeb0a7811da7c2b47974ed0b966d87d96f9e9",
+      "head": "ebe63a4120d6af3b7a9dd34e3b3853769cdc859e",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "tests.yaml touches only macos (apple), but example/tool/patrol_tally.dart is used by every Patrol job"
+    },
+    {
+      "pr": 553,
+      "title": "test(oidc_default_store): clear browser storage before every test",
+      "base": "a36ee360dea2b35d584f1ca96a49347e461c3daa",
+      "head": "cf7a8c5f24e8e97595f54d703cec830dd30b0383",
+      "expected": [],
+      "why": "oidc_default_store tests only"
+    },
+    {
+      "pr": 552,
+      "title": "fix(oidc_core): harden reAuthorizeUser, redirect cleanup and conformance retries",
+      "base": "015df983a2511f0daa6f7b1d34570c614a5398d0",
+      "head": "9a3826374a798502aa06696604e086f830d6e09f",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "oidc_core lib, compiled into android, apple, linux, web, windows; part of the example app or its E2E harness"
+    },
+    {
+      "pr": 551,
+      "title": "fix(oidc_example): raise the example to macOS 12.0 and iOS 15.0",
+      "base": "8773f0ce33f99425ede6c000ec560f46b76da41b",
+      "head": "8cea832004e15451e78f7128ecf67d0999adf3a2",
+      "expected": [
+        "apple"
+      ],
+      "why": "the example's ios/ and macos/ Podfiles: apple only"
+    },
+    {
+      "pr": 550,
+      "title": "ci(android): wait for adbd after adb root, stop stuck legs, make the meminfo read non-fatal",
+      "base": "b106cc151c66133c7f6754d53fe1cdf70a308cc5",
+      "head": "9d72ea84d968c8eeb8e262307782ceab8db55ed4",
+      "expected": [
+        "android"
+      ],
+      "why": "only the android job changed in tests.yaml"
+    },
+    {
+      "pr": 549,
+      "title": "ci: run the macOS jobs on a self-hosted Mac for same-repo events",
+      "base": "db05ac2f29e6c5968a7af55a9a5d0fb231440172",
+      "head": "b106cc151c66133c7f6754d53fe1cdf70a308cc5",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "the composite action, the example harness, the root pubspec and tests.yaml permissions"
+    },
+    {
+      "pr": 547,
+      "title": "ci(oidc_example): pin patrol_plus 5.6.4 and patrol_cli_plus 5.5.2",
+      "base": "6815cc0bc4fda1ae598d2edee082282b24e3b55d",
+      "head": "db05ac2f29e6c5968a7af55a9a5d0fb231440172",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "the example's pubspec.yaml"
+    },
+    {
+      "pr": 546,
+      "title": "ci(android): one exact-key dependency cache for every Android leg",
+      "base": "5da2e29557b1b1b84617c44cff912d07e37f7403",
+      "head": "d739185428e13dc32eb71855e668c26efe147eba",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "windows"
+      ],
+      "why": "tests.yaml changes android, ios, linux, windows and unit jobs; ios puts the whole apple group in, so macos and darwin-coordinator run too"
+    },
+    {
+      "pr": 540,
+      "title": "ci: scan embedded zips in the artifact guard, make its tests load-bearing",
+      "base": "61bb578b8d5e1b065acfc5169bcd72c7ae0031c4",
+      "head": "f851ff557de640f487ae9278b066352251c8f8b2",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "the composite scrub action and scrub_artifacts.py, which it runs, select everything; .gitignore has no rule"
+    },
+    {
+      "pr": 538,
+      "title": "fix(oidc_android): a minimized Custom Tab keeps the flow alive",
+      "base": "cf7a8c5f24e8e97595f54d703cec830dd30b0383",
+      "head": "61bb578b8d5e1b065acfc5169bcd72c7ae0031c4",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "oidc_android android native sources; oidc_core lib, compiled into android, apple, linux, web, windows"
+    },
+    {
+      "pr": 536,
+      "title": "fix(oidc_core): apply the RFC 9207 iss check only to authorization error responses",
+      "base": "567efd40298e2a173c800b0e28647bb5376e8a28",
+      "head": "6815cc0bc4fda1ae598d2edee082282b24e3b55d",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "oidc_core lib, compiled into android, apple, linux, web, windows"
+    },
+    {
+      "pr": 535,
+      "title": "fix(oidc_core): consume a stored error authorization response once in init()",
+      "base": "2a17a7f99539cbd0c16bb95e91ef412d728af841",
+      "head": "567efd40298e2a173c800b0e28647bb5376e8a28",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "oidc_core lib, compiled into android, apple, linux, web, windows"
+    },
+    {
+      "pr": 534,
+      "title": "fix(oidc_loopback_listener): serve localhost redirects on both 127.0.0.1 and ::1",
+      "base": "a22911633dffdc7a56423a1c037280bfb7e36e8f",
+      "head": "5d06f9f7ca4228fdc61558a4169128b6581a8ba8",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "oidc_darwin lib, imported by the harness on every platform at this commit (see #567)"
+    },
+    {
+      "pr": 529,
+      "title": "ci: retry transient conformance errors, cache Gradle deps, surface Android Dart failures",
+      "base": "d9d7109bfe5e16141da71fa619b195bdc2390e3b",
+      "head": "2a17a7f99539cbd0c16bb95e91ef412d728af841",
+      "expected": [
+        "android",
+        "apple",
+        "linux",
+        "web",
+        "windows"
+      ],
+      "why": "the composite action, the example harness and the root pubspec"
+    }
+  ]
+}
