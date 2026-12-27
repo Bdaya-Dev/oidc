@@ -2146,6 +2146,21 @@ abstract class OidcUserManagerBase {
         jwksCacheMaxAge: settings.jwksCacheMaxAge,
         httpClient: httpClient,
       );
+      // A user restored from the store has no key store, so it is built again
+      // with the keys when a new id_token arrives.
+      if (currentUser.keystore == null && !reusesExistingIdToken) {
+        newUser = await OidcUser.fromIdToken(
+          token: newUser.token,
+          idTokenOverride: newUser.idToken,
+          keystore: keyStore,
+          allowedAlgorithms: resolveAllowedIdTokenAlgorithms(metadata),
+          attributes: newUser.attributes,
+          userInfo: newUser.userInfo,
+          cacheStore: store,
+          jwksCacheMaxAge: settings.jwksCacheMaxAge,
+          httpClient: httpClient,
+        );
+      }
       // OpenID Connect Core §12.2: a freshly-issued id_token MUST keep the same
       // `sub` (and `iss`) as the prior one — refuse a possible account swap on
       // refresh. Skipped when the existing id_token is reused (no new token).
