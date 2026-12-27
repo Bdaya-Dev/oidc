@@ -6,8 +6,10 @@ import 'dart:convert';
 import 'package:clock/clock.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:jose_plus/jose.dart';
 import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_core/src/utils/timeout_http_client.dart';
 import 'package:test/test.dart';
 
 // The stored-copy loader's log lines name the key set URL without its query,
@@ -78,4 +80,26 @@ void main() {
     );
     _check(records, 'StateError');
   });
+
+  test(
+    'a body over the limit: the exception does not carry the query',
+    () async {
+      final client = OidcTimeoutHttpClient(
+        timeout: const Duration(seconds: 5),
+        inner: MockClient((_) async => http.Response('x' * 2048, 200)),
+        maxResponseBytes: 1024,
+      );
+
+      await expectLater(
+        client.get(_uri),
+        throwsA(
+          isA<JoseException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('op.example.com/jwks'), isNot(contains(_marker))),
+          ),
+        ),
+      );
+    },
+  );
 }
