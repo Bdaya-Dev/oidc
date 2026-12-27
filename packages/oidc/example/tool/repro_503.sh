@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Repro/regression harness for Bdaya-Dev/oidc#503 (iOS: chained ASWebAuthenticationSession).
+# CI runs the same tests through patrol_test/chain_503_test.dart (ios job, light shard); this script is the local flutter-drive route.
 # Usage: tool/repro_503.sh <SIM_UDID>   (env: CHAIN_ROUNDS=5 CHAIN_WAIT_S=20 CHAIN_STANDARD=false OUT=build/repro503)
 # Exit 0 = every end-session -> authorize chain completed (bug absent / fixed).
 # Exit non-zero = a Future hung (bug reproduced) or the build failed.

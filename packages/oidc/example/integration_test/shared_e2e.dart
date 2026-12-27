@@ -20,7 +20,9 @@ import 'package:oidc/oidc.dart';
 import 'package:oidc_example/app_state.dart' as app_state;
 
 import 'conformance/api.dart';
+import 'conformance/http_client.dart';
 import 'conformance/manager.dart';
+import 'conformance/webfinger.dart';
 import 'helpers.dart';
 
 /// A harness-agnostic "launch the example app (and settle)" hook. Each runner
@@ -861,13 +863,24 @@ Future<void> runOidcConformanceTest(
       );
       if (webFingerIdentifier != null) {
         logger.info('Resolving issuer via WebFinger: $webFingerIdentifier');
-        // The suite is a live third party and this Dio carries no timeout, so an
-        // unbounded lookup would hang the job rather than fail it -- the exact
-        // failure mode manager.dart's flowTimeoutSeconds exists to prevent, but
-        // that bounds the browser flow only, not a bare GET.
-        final resolved = await OidcEndpoints.getIssuerViaWebFinger(
-          webFingerIdentifier,
-        ).timeout(const Duration(seconds: 30));
+        // The suite is a live third party, so an unbounded lookup would hang
+        // the job rather than fail it. The bound is ConformanceHttpClient's own
+        // per-request timeout, and it is the only one: an outer Future.timeout
+        // would abandon the request without aborting it. On a hang the client
+        // closes the request and throws ConformanceHttpTimeoutException.
+        final webFingerClient = ConformanceHttpClient();
+        final Uri resolved;
+        try {
+          resolved = await resolveIssuerViaWebFinger(
+            webFingerIdentifier,
+            client: webFingerClient,
+          );
+        } on ConformanceHttpTimeoutException catch (e) {
+          logger.severe('WebFinger lookup timed out: $e');
+          rethrow;
+        } finally {
+          webFingerClient.close();
+        }
         issuer = resolved.toString();
         logger.info('WebFinger resolved issuer: $issuer');
       }
