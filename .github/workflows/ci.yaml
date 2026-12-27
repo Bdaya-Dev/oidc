@@ -12,9 +12,17 @@ on:
   # and passes here; the title was already checked on the PR.
   merge_group:
 
+# A newer push or title edit replaces a PR's run; merge queue runs have no PR number, so none is cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    uses: VeryGoodOpenSource/very_good_workflows/.github/workflows/semantic_pull_request.yml@v1
+    # The title check reads the pull request.
+    permissions:
+      pull-requests: read
+    uses: VeryGoodOpenSource/very_good_workflows/.github/workflows/semantic_pull_request.yml@v2
 
   # melos writes package CHANGELOGs from commit subjects and lists every
   # feat/fix/perf/refactor/revert/docs subject that touches a package
@@ -35,8 +43,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Also on `edited`: that run may have cancelled a push run before its self-test.
       - name: Self-test the checker
-        if: github.event.action != 'edited'
         run: python3 -m unittest tool/ci/test_check_changelog_commits.py
       # `edited` runs the whole check too: removing `!` from the title must be
       # caught against the commits, and the latest run replaces the earlier
