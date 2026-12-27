@@ -1,6 +1,6 @@
 // See file LICENSE for more information.
 
-library impl.block_cipher.modes.ctr;
+library;
 
 import 'package:pointycastle_plus/api.dart';
 import 'package:pointycastle_plus/adapters/stream_cipher_as_block_cipher.dart';

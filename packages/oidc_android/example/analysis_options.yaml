@@ -2,8 +2,11 @@ analyzer:
   exclude:
     - build/**
     - android/**
+  errors:
+    depend_on_referenced_packages: error
 include: package:very_good_analysis/analysis_options.5.0.0.yaml
 linter:
   rules:
     public_member_api_docs: false
     lines_longer_than_80_chars: false
+    depend_on_referenced_packages: true
