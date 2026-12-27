@@ -39,7 +39,7 @@ jobs:
   macos:
     runs-on: ${{ fromJSON(inputs.runs_on) }}
     # The self-hosted Mac's job can wait up to an hour for another
-    # repository's job (see tests.yaml's darwin-coordinator).
+    # repository's job (see tests.yaml's apple-runner).
     timeout-minutes: ${{ contains(inputs.runs_on, 'self-hosted') && 120 || 60 }}
     defaults:
       run:
