@@ -3,7 +3,7 @@
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
 
-final _redirectUri = Uri.parse('https://app.example.com/cb');
+final Uri _redirectUri = Uri.parse('https://app.example.com/cb');
 
 typedef RequestBuilder =
     JsonBasedRequest Function([Map<String, dynamic>? extra]);
