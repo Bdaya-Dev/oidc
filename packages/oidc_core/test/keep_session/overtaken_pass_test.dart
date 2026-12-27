@@ -60,6 +60,80 @@ void main() {
     }
   });
 
+  group('a sign-in during the revalidation as the same person', () {
+    for (final refresh in [
+      Refresh.ok,
+      Refresh.invalidGrant,
+      Refresh.status503,
+    ]) {
+      test(
+        'stays, with keys, when the refresh answers ${refresh.name}',
+        () async {
+          await inFakeTime(() async {
+            final h = await _revalidating(refresh: refresh);
+            h.signInSubject = 'user-1';
+
+            await h.signInAsOther();
+            await _release(h);
+
+            expect(h.manager.currentUser?.uid, 'user-1');
+            expect(h.manager.currentUser?.keystore, isNotNull);
+            expect(await h.storedRefreshToken(), 'rt-pw');
+            expect(h.manager.keptSession, isNull);
+            await h.manager.dispose();
+          });
+        },
+      );
+    }
+  });
+
+  // The hook's refresh replaces the restored user while the check still runs.
+  group("a sign-in after a refresh from the check's own hook", () {
+    for (final subject in ['user-1', 'user-2']) {
+      test('gets its keys and stays, as $subject', () async {
+        await inFakeTime(() async {
+          late Harness h;
+          var first = true;
+          final gate = Completer<void>();
+          h = Harness(
+            Scenario(
+              refresh: Refresh.noIdToken,
+              accessTokenExpired: true,
+              storedKeys: true,
+              hooks: OidcUserManagerHooks(
+                token: OidcHook(
+                  modifyRequest: (request) async {
+                    if (first) {
+                      first = false;
+                      await h.manager.refreshToken();
+                      await gate.future;
+                      h.scenario.refresh = Refresh.status503;
+                    }
+                    return request;
+                  },
+                ),
+              ),
+            ),
+          )..signInSubject = subject;
+          await h.prepare(OidcInitMode.cacheFirst);
+          await h.manager.init();
+          await Future<void>.delayed(const Duration(seconds: 1));
+
+          // Outside the hook's zone, as an app's own call is.
+          await h.signInAsOther();
+          gate.complete();
+          await h.settle();
+
+          expect(h.manager.currentUser?.uid, subject);
+          expect(h.manager.currentUser?.keystore, isNotNull);
+          expect(await h.storedRefreshToken(), 'rt-pw');
+          expect(h.manager.keptSession, isNull);
+          await h.manager.dispose();
+        });
+      });
+    }
+  });
+
   test('a sign-in during the revalidation is verified', () async {
     await inFakeTime(() async {
       final h = await _revalidating();

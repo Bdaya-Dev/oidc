@@ -125,6 +125,47 @@ void main() {
     },
   );
 
+  test('restoreSession() from a timer armed during the check, run after it, '
+      'tries the session again', () async {
+    await inFakeTime(() async {
+      late Harness h;
+      var armed = false;
+      OidcUser? restored;
+      h = Harness(
+        Scenario(
+          refresh: Refresh.status503,
+          accessTokenExpired: true,
+          storedKeys: true,
+          hooks: OidcUserManagerHooks(
+            token: OidcHook(
+              modifyRequest: (request) async {
+                if (!armed) {
+                  armed = true;
+                  Timer(const Duration(seconds: 60), () async {
+                    h.scenario.refresh = Refresh.ok;
+                    restored = await h.manager.restoreSession();
+                  });
+                }
+                return request;
+              },
+            ),
+          ),
+        ),
+      );
+      await h.prepare(OidcInitMode.cacheFirst);
+      await h.manager.init();
+      await h.settle();
+      expect(h.signedIn, isFalse);
+      expect(h.manager.keptSession, isNotNull);
+
+      await h.settle();
+      await h.settle();
+      expect(restored, isNotNull);
+      expect(h.signedIn, isTrue);
+      await h.manager.dispose();
+    });
+  });
+
   group('a call from inside the check does not wait for it', () {
     final calls = <String, Future<Object?> Function(OidcUserManagerBase m)>{
       'refreshToken()': (m) => m.refreshToken(),
