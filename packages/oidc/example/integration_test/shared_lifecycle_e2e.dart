@@ -726,8 +726,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     // each checked from one ordered trace of native events.
     await scenario(LifecycleScenario.unseenSheet, () async {
       const name = LifecycleScenario.unseenSheet;
-      // TEMPORARY red-first stub: a platform-name typo makes L10 skip on iOS.
-      if (platform != 'iOS') {
+      if (platform != 'ios') {
         return const LifecycleOutcome.skipped(name, 'only iOS observes sheets');
       }
       const hooks = MethodChannel('dev.bdaya.oidc_darwin/test_hooks');
