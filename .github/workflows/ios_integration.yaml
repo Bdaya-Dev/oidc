@@ -39,7 +39,6 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0
           filter: blob:none
       - name: Decide the runner
         id: pick
@@ -53,5 +52,8 @@ jobs:
           QUEUE_RUNNER: ${{ vars.OIDC_QUEUE_APPLE_RUNNER }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          git show origin/main:tool/ci/apple_runner.py > "$RUNNER_TEMP/apple_runner.py"
+          # Full ref names, and no tags: git reads a tag named origin/main
+          # ahead of the branch.
+          git fetch --no-tags --unshallow origin +refs/heads/main:refs/guard/main "$MG_HEAD"
+          git show refs/guard/main:tool/ci/apple_runner.py > "$RUNNER_TEMP/apple_runner.py"
           python3 "$RUNNER_TEMP/apple_runner.py"

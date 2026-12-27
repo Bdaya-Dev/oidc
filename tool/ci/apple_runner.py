@@ -163,9 +163,9 @@ def main():
         if env.get("JOB"):
             # A dispatched run has no merge_group payload; the guard only
             # accepts queue refs of main.
-            return "origin/main", env["MG_HEAD"]
+            return "refs/guard/main", env["MG_HEAD"]
         base = env["MG_BASE_REF"].removeprefix("refs/heads/")
-        return f"origin/{base}", env["MG_HEAD"]
+        return f"refs/remotes/origin/{base}", env["MG_HEAD"]
 
     def subjects():
         base, head = group()
