@@ -66,6 +66,8 @@ NOT_NATIVE_ONLY = {
         "opts in to loopbackSystemBrowser, never the native sheet",
     EXAMPLE + "integration_test/desktop_shared_port_test.dart":
         "opts in to loopbackSystemBrowser, never the native sheet",
+    EXAMPLE + "integration_test/shared_registration.dart":
+        "checks which class is registered, without opening a sheet",
 }
 
 
