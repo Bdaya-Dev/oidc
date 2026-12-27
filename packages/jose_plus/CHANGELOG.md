@@ -1,3 +1,10 @@
+## 1.0.2
+
+ - **FIX**(jose_plus,oidc_core): a JWKS fetch that returns an HTTP error no longer replaces the cached keys. ([fac7aefc](https://github.com/Bdaya-Dev/oidc/commit/fac7aefcfe9ed347203820ca488b1bd28273fabe))
+ - **DOCS**: fix final-review findings (WASM claims, popup mode, fork metadata). ([824943de](https://github.com/Bdaya-Dev/oidc/commit/824943de353e22b3864367bd2133f5112c66f431))
+ - **DOCS**(jose_plus): add a sign, verify and decode example for pub.dev. ([67766262](https://github.com/Bdaya-Dev/oidc/commit/67766262f6e33e279f1de90c9837b14ebd99b824))
+ - **DOCS**(jose_plus,crypto_keys_plus,x509_plus): rewrite READMEs as maintained forks. ([6de8ca1e](https://github.com/Bdaya-Dev/oidc/commit/6de8ca1ed35e8d3060f0718884b9467acf98a351))
+
 ## 1.0.1
 
  - **FIX**(jose_plus): pass apu/apv to the ECDH-ES Concat KDF in build(). ([aa20db62](https://github.com/Bdaya-Dev/oidc/commit/aa20db62140e7a43cf60224f2a163515aa101314))
