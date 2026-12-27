@@ -1,0 +1,128 @@
+name: Android dependency cache
+
+# Makes sure main holds the Android dependency cache for the current key, which
+# every pull request and merge group restores. Without it they download from
+# Maven Central, which answers 429 to the shared runner addresses.
+#
+# The android job of tests.yaml saves this cache too, but a push to main cannot
+# be relied on to run it: the merge queue already tested most commits, so the
+# push selects no E2E job, and a newer push cancels the run that would have.
+# The nightly run does save it, up to a day after the key changed.
+#
+# Docs on the choice: a separate workflow has a concurrency group of its own,
+# so no newer run stops this one. A lookup-only restore asks whether the key
+# exists without downloading the entry. Caches saved on the default branch are
+# the ones every other branch can restore.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching
+on:
+  push:
+    branches:
+      - main
+  # A change to this job or to the cache's definition runs it on the pull
+  # request too, so it is tried before it reaches main. Nothing is saved there.
+  pull_request:
+    paths:
+      - .github/workflows/android_deps_cache.yaml
+      - .github/actions/android_deps_cache/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never cancel a run that is filling the cache. A push that arrives meanwhile
+# waits, and a newer one replaces it as the waiting run, which is enough: it
+# looks up the newest key.
+concurrency:
+  group: android-deps-cache-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/oidc/example
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+      - name: Set up Environment
+        uses: ./.github/actions/integration_test_base
+      - name: Look up the Android dependency cache
+        id: lookup
+        uses: ./.github/actions/android_deps_cache
+        with:
+          operation: lookup
+
+      # Everything below runs only on a miss.
+      #
+      # Gradle has no task that downloads everything a build and its device
+      # tests resolve: AGP and the Android test platform resolve some of it only
+      # while connectedDebugAndroidTest runs. So this runs what the android job
+      # runs, with one small test file, and the save checks that tests ran.
+      - name: Restore what an older entry already holds
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: ./.github/actions/android_deps_cache
+        with:
+          operation: restore
+      - name: Free disk space
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Enable KVM
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Set up JDK
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install the CI Gradle init script
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp "$GITHUB_WORKSPACE/tool/ci/gradle/ci-repositories.init.gradle" ~/.gradle/init.d/
+      - name: Run flutter precache
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: flutter precache -v
+      # Fetches the unit tests' dependencies and Robolectric's jar.
+      - name: Native Android unit tests (oidc_android)
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: |
+          flutter build apk --config-only
+          cd android
+          ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests
+      - name: Activate Patrol CLI (patrol_cli_plus)
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: dart pub global activate patrol_cli_plus 6.0.0
+      - name: Run one device test file
+        if: steps.lookup.outputs.cache-hit != 'true'
+        timeout-minutes: 25
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          working-directory: packages/oidc/example
+          api-level: 33
+          arch: x86_64
+          target: google_apis
+          ram-size: 3072M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
+          disable-animations: true
+          emulator-boot-timeout: 900
+          script: PATH="$PATH:$HOME/.pub-cache/bin" patrol_plus test --target patrol_test/offline_mode_test.dart -d emulator-5554 --dart-define=CI=true
+      # Saves on main only, and only when the tests ran.
+      - name: Save Android dependency caches
+        id: save
+        if: ${{ !cancelled() && steps.lookup.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/android_deps_cache
+        with:
+          operation: save
+          key: ${{ steps.lookup.outputs.cache-primary-key }}
+      - name: Fail when the set is incomplete
+        if: ${{ !cancelled() && steps.lookup.outputs.cache-hit != 'true' && steps.save.outputs.complete != 'true' }}
+        run: |
+          echo "::error::no device test ran, so the dependency set is incomplete and was not saved"
+          exit 1
