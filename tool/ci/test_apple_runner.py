@@ -413,9 +413,13 @@ class RefNameTest(unittest.TestCase):
 class MacJobRecheckTest(unittest.TestCase):
     """The Mac job's own first step, for a runner a guard granted earlier."""
 
+    name = "macos"
+
+    def jobs(self):
+        return DispatchedWorkflowTest.load(self, CALLED[self.name])["jobs"]
+
     def job(self):
-        return DispatchedWorkflowTest.load(
-            self, "macos_integration.yaml")["jobs"]["macos"]
+        return self.jobs()[self.name]
 
     def test_it_is_first_and_only_for_a_granted_mac(self):
         step = self.job()["steps"][0]
@@ -431,13 +435,13 @@ class MacJobRecheckTest(unittest.TestCase):
         })
 
     def test_its_job_may_read_what_the_guard_reads(self):
-        jobs = DispatchedWorkflowTest.load(self, "macos_integration.yaml")["jobs"]
-        self.assertEqual(jobs["macos"].get("permissions"),
+        jobs = self.jobs()
+        self.assertEqual(jobs[self.name].get("permissions"),
                          jobs["guard"]["permissions"])
 
     def test_the_checkouts_take_the_runs_own_commit(self):
-        jobs = DispatchedWorkflowTest.load(self, "macos_integration.yaml")["jobs"]
-        checkouts = [s for job in ("guard", "macos") for s in jobs[job]["steps"]
+        jobs = self.jobs()
+        checkouts = [s for job in ("guard", self.name) for s in jobs[job]["steps"]
                      if s.get("uses", "").startswith("actions/checkout@")
                      and "repository" not in s.get("with", {})]
         self.assertEqual([s.get("with") for s in checkouts],
@@ -477,6 +481,10 @@ class MacJobRecheckTest(unittest.TestCase):
                         zip(("owner", "name"), REPO.split("/"))))
 
 
+
+class IosJobRecheckTest(MacJobRecheckTest):
+    name = "ios"
+
 class DispatchedWorkflowTest(unittest.TestCase):
     """A dispatched run is a way onto the Mac: it decides for itself."""
 
@@ -502,9 +510,7 @@ class DispatchedWorkflowTest(unittest.TestCase):
                 guard = self.load(name)["jobs"]["guard"]
                 self.assertEqual(guard["runs-on"], "ubuntu-latest")
                 self.assertEqual(guard["steps"][-1]["env"]["JOB"], job)
-                self.assertEqual(guard["if"] if "if" in guard else None,
-                                 "${{ inputs.runs_on == '' }}"
-                                 if name == "macos_integration.yaml" else None)
+                self.assertEqual(guard["if"], "${{ inputs.runs_on == '' }}")
                 self.assertEqual(guard["steps"][-1]["env"], {
                     "EVENT_NAME": "${{ github.event_name }}",
                     "REPO": "${{ github.repository }}",

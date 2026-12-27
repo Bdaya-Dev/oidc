@@ -57,7 +57,7 @@ class CalledWorkflowTest(unittest.TestCase):
             with self.subTest(workflow=name):
                 steps = load(name)["jobs"]["guard"]["steps"]
                 run = steps[-1]["run"]
-                self.assertIn("git show origin/main:tool/ci/apple_runner.py", run)
+                self.assertIn("git show refs/guard/main:tool/ci/apple_runner.py", run)
                 self.assertNotIn("python3 tool/ci/", run)
                 self.assertNotIn("${{", run)
 
