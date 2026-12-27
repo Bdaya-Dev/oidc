@@ -244,11 +244,11 @@
                 }
                 const stateDataRaw = getLocalStorage(stateNamespace, state);
                 if (!stateDataRaw) {
-                    console.error('state not found, key: ' + state);
+                    console.error('state not found');
                     return false;
                 }
                 setLocalStorage(stateResponseNamespace, state, window.location.toString());
-                const parsedStateString = JSON.parse(stateDataRaw);
+                const parsedStateString = parseStored(stateDataRaw);
                 if (!parsedStateString) {
                     console.error('parsed state is null');
                     return false;
@@ -375,6 +375,16 @@
                 }
             }
 
+            // The browser's own parse error quotes the input, and stored
+            // values hold the state and the nonce.
+            function parseStored(raw) {
+                try {
+                    return JSON.parse(raw);
+                } catch (e) {
+                    throw new SyntaxError('a stored value is not valid JSON');
+                }
+            }
+
             function getLocalStorage(namespace, key) {
                 const rawRes = localStorage.getItem('oidc.' + namespace + '.' + key);
                 if (!rawRes) {
@@ -389,9 +399,9 @@
                 if (!keys) {
                     keys = "[]";
                 }
-                const parsedKeys = JSON.parse(keys);
+                const parsedKeys = parseStored(keys);
                 if (!(parsedKeys instanceof Array)) {
-                    console.error('parsedKeys is not an array.', parsedKeys);
+                    console.error('parsedKeys is not an array.');
                 }
                 parsedKeys.push(key);
                 localStorage.setItem(keysEntryKey, JSON.stringify(parsedKeys));
