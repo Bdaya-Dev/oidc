@@ -15,10 +15,16 @@ Packages with breaking changes:
 
 Packages with other changes:
 
+ - [`crypto_keys_plus` - `v1.0.1`](#crypto_keys_plus---v101)
  - [`oidc_core` - `v4.0.1`](#oidc_core---v401)
  - [`oidc_desktop` - `v1.1.2`](#oidc_desktop---v112)
 
 ---
+
+#### `crypto_keys_plus` - `v1.0.1`
+
+ - **FIX**(crypto_keys_plus): creating Ed25519 keys, and signing and verifying with them, works again on the web with newer Flutter versions. Keys and signatures you already have stay valid, and the same key and message still give the same signature.
+ - **FIX**(crypto_keys_plus): `verify` now returns `false` for the few Ed25519 public keys that are written in a form RFC 8032 doesn't allow. Normally generated keys never have that form.
 
 #### `oidc_core` - `v4.0.1`
 
