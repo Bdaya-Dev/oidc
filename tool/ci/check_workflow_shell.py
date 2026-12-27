@@ -15,7 +15,8 @@ Rules, for every .github/workflows/*.y{a,}ml:
      the user's group ids instead of the value the workflow set.
   4. No `run:` script assigns one either, as a command prefix
      (`GROUPS=x cmd`), a plain assignment or after export/local/declare:
-     the command never sees the value.
+     the command never sees the value. Quoted text and trailing comments are
+     flagged too, on purpose; the way out is to reword the line.
 
 Run:  python3 tool/ci/check_workflow_shell.py [--self-test]
 """
