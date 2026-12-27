@@ -30,4 +30,5 @@ dev_dependencies:
   # Test helpers shared through the pub workspace; never published.
   oidc_test_support:
     path: ../oidc_test_support
+  url_launcher_platform_interface: ^2.3.0
   very_good_analysis: ^10.0.0
