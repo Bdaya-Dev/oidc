@@ -312,21 +312,22 @@ void main() {
         File('tool/ios_expected_tests.json').readAsStringSync(),
       );
       const registration =
-          'RunnerUITests/app_test oidc_darwin is the registered OidcPlatform';
+          'RunnerUITests/app_test+oidc_darwin+is+the+registered+OidcPlatform';
       const file = 'RunnerUITests/chain_503_test';
+      // As the bundle names them: patrol_plus 6 writes + for each space.
       const endSession =
-          '$file ephemeral: end-session then authorize chain completes (#503)';
+          '$file+ephemeral:+end-session+then+authorize+chain+completes+(#503)';
       const twoManagers =
-          '$file ephemeral: two managers, concurrent and chained flows all '
-          'complete (#503)';
+          '$file+ephemeral:+two+managers,+concurrent+and+chained+flows+all+'
+          'complete+(#503)';
       const roundTrip =
-          '$file ephemeral: end-session, sign-in and error redirects report '
-          'their native events (#520)';
+          '$file+ephemeral:+end-session,+sign-in+and+error+redirects+report+'
+          'their+native+events+(#520)';
       const timeout =
-          '$file ephemeral: a sign-in that never redirects times out with a '
-          'failed event (#520)';
+          '$file+ephemeral:+a+sign-in+that+never+redirects+times+out+with+a+'
+          'failed+event+(#520)';
       const consent =
-          '$file non-ephemeral: consent alert is never cancelled by the plugin '
+          '$file+non-ephemeral:+consent+alert+is+never+cancelled+by+the+plugin+'
           '(#503)';
       const chain = [
         registration,

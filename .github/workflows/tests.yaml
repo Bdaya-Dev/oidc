@@ -440,12 +440,14 @@ jobs:
       # A job-level defaults.run replaces the workflow default, shell included;
       # a job that dropped pipefail turned `build | tee log` into a step that
       # passes when the build fails. See tool/ci/check_workflow_shell.py.
-      - name: "[Verify step] Workflow shells keep pipefail"
+      - name: "[Verify step] Workflow shells keep pipefail, jobs state permissions"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: |
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet 'pyyaml==6.0.2'
           python3 tool/ci/check_workflow_shell.py --self-test
           python3 tool/ci/check_workflow_shell.py
+          python3 -m unittest tool/ci/test_check_workflow_permissions.py
+          python3 tool/ci/check_workflow_permissions.py
       - name: "[Verify step] ✨ Format"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: melos run format
@@ -1776,7 +1778,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Prepare Android integration script
         run: |
           cat <<'EOF' > android_emulator_ci.sh
@@ -1937,15 +1939,8 @@ jobs:
           # before patrol builds the app (the emulator action's installs are
           # done by now).
           find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-before-patrol.txt"
-          # --no-uninstall: before and after the tests patrol_cli_plus 5.5.2
-          # would uninstall through adb_plus 5.1.0, which first loops on `adb
-          # shell service list` with no time limit, so one unresponsive binder
-          # service hangs the step until its timeout. Every leg boots its own
-          # emulator, and the orchestrator's clearPackageData resets the app
-          # between tests. Remove with the Patrol release that bounds the call.
           set +e
           patrol_plus test \
-            --no-uninstall \
             --coverage \
             --coverage-ignore="**/*.g.dart" \
             --coverage-workspace \
@@ -2418,7 +2413,7 @@ jobs:
       - name: Activate Patrol CLI (patrol_cli_plus)
         # patrol_cli_plus >= 5.4.1 defaults xcodebuild -destination-timeout to 30s,
         # fixing the exit-70 device-resolution race on the slow macos-26 simulator.
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Wait for Simulator to be Ready
         timeout-minutes: 15
         # A bare `xcrun simctl boot` only *initiates* the boot and returns
@@ -2806,7 +2801,7 @@ jobs:
         # supplied certificate in its own Dart-side readiness probe
         # (Bdaya-Dev/patrol#44). All three are needed to serve the RP at the
         # conformant origin the step below builds; 5.4.1 has none of them.
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       # ubuntu-latest is 24.04, which restricts unprivileged user namespaces via
       # AppArmor; re-allow them so Playwright's Chromium sandbox can initialize.
       # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
@@ -3120,7 +3115,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Integration Tests (Patrol)
         id: integration
         working-directory: packages/oidc/example
@@ -3232,7 +3227,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 5.5.2
+        run: dart pub global activate patrol_cli_plus 6.0.0
       - name: Integration Tests (Patrol)
         id: integration
         working-directory: packages/oidc/example

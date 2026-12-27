@@ -27,6 +27,9 @@ on:
         type: string
         required: true
 
+permissions:
+  contents: read
+
 env:
   # Chrome for Testing pinned for the self-hosted Mac; bump both together on
   # purpose. The SHA-256 is of the mac-arm64 zip, checked on download and on
