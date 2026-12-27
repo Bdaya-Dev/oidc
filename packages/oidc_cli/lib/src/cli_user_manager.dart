@@ -55,6 +55,8 @@ class CliUserManager extends OidcUserManagerBase {
     final listener = OidcLoopbackListener(
       path: originalRedirectUri.path,
       port: originalRedirectUri.port,
+      // `localhost` is served on both IPv4 and IPv6; an IP literal on itself.
+      host: originalRedirectUri.host,
       state: requestParameters['state']?.toString(),
     );
     final serverCompleter = Completer<HttpServer>();
@@ -68,6 +70,10 @@ class CliUserManager extends OidcUserManagerBase {
       serverCompleter: serverCompleter,
       timeout: timeout,
     );
+    // A bind failure rejects this future while we are still awaiting the
+    // server below; observe it so it is not reported as unhandled. The real
+    // error still surfaces from `serverCompleter` and from the await later.
+    unawaited(responseUriFuture.then<void>((_) {}, onError: (_) {}));
     // wait until the server starts listening and we get a port.
     final server = await serverCompleter.future;
     //replace the port in the redirectUri with the actual port.
@@ -127,8 +133,32 @@ class CliUserManager extends OidcUserManagerBase {
     return options.linux.flowTimeoutSeconds;
   }
 
+  /// Runs [getAuthorizationRedirect] and parses the redirect without a key
+  /// store, so a JARM response is refused here.
+  ///
+  /// Not used by sign-in: the manager calls [getAuthorizationRedirect], which
+  /// hands it the raw redirect so it can verify a JARM response. A subclass
+  /// that overrides this method to customise sign-in must override
+  /// [getAuthorizationRedirect] instead; an override of this method is no
+  /// longer called.
   @override
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async {
+    final redirect = await getAuthorizationRedirect(
+      metadata,
+      request,
+      options,
+      preparationResult,
+    );
+    return redirect?.resolve();
+  }
+
+  @override
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
     OidcProviderMetadata metadata,
     OidcAuthorizeRequest request,
     OidcPlatformSpecificOptions options,
@@ -182,8 +212,8 @@ class CliUserManager extends OidcUserManagerBase {
     if (responseUri == null) {
       return null;
     }
-    return OidcEndpoints.parseAuthorizeResponse(
-      responseUri: responseUri,
+    return OidcAuthorizeRedirect.uri(
+      responseUri,
       overrides: {
         OidcConstants_AuthParameters.redirectUri:
             (await redirectUriCompleter.future).toString(),

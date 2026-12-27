@@ -1,13 +1,16 @@
-// integration_test entrypoint (testWidgets) — used by the linux/windows CI
-// jobs. It launches the real example app via its main()/runApp, which is fine
-// under IntegrationTestWidgetsFlutterBinding. android/iOS/macOS/web run the
-// same flow via Patrol (patrol_test/app_test.dart). Logic lives in
+// integration_test entrypoint (testWidgets), used only by the macOS CI job
+// (`flutter test`; Patrol coverage is unsupported on macOS). It launches the
+// real example app via its main()/runApp, which is fine under
+// IntegrationTestWidgetsFlutterBinding. Android, iOS, Linux, Windows and web
+// run the same flow via Patrol (patrol_test/app_test.dart). Logic lives in
 // shared_e2e.dart.
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:oidc_example/main.dart' as example;
 
+import 'conformance/macos_browser_guard.dart';
+import 'conformance/manager.dart';
 import 'shared_e2e.dart';
 import 'shared_lifecycle_e2e.dart';
 
@@ -16,6 +19,13 @@ void main() {
   ensureLoggingConfigured();
 
   group('E2E', () {
+    // Before any sign-in: on macOS, refuse anything that would open the
+    // machine's default browser when this run uses the CI-owned one.
+    setUpAll(
+      () => conformanceBrowserPreflight(
+        macosOptions: conformancePlatformOptions.macos,
+      ),
+    );
     if (oidcConformanceToken.isEmpty) {
       testWidgets('Simple manager initializes correctly', (tester) async {
         await runManagerSmokeTest(() async {

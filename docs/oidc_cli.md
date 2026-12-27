@@ -84,7 +84,7 @@ oidc login interactive --issuer <issuer> --client-id <clientId> [options]
 
 The CLI prints an authorization URL and tries to open it in your default browser (`rundll32` on Windows, `open` on macOS, `xdg-open` on Linux). If that fails, copy the URL into a browser yourself.
 
-The redirect URI is `http://localhost:<port>`. With `--redirect-port 0` the OS picks a free port, but many providers only accept redirect URIs registered exactly, so check yours before using it.
+The redirect URI is `http://localhost:<port>`, and the CLI listens on both `127.0.0.1` and `::1` so it works whichever address your browser resolves `localhost` to. With `--redirect-port 0` the OS picks a free port, but many providers only accept redirect URIs registered exactly, so check yours before using it.
 
 #### `login password`
 

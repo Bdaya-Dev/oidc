@@ -3,6 +3,8 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:oidc_example/web_redirect_uri.dart';
 
+import 'conformance/browser.dart';
+
 Uri getPlatformRedirectUri() {
   return kIsWeb
       // this url must be an actual html page.
@@ -16,19 +18,25 @@ Uri getPlatformRedirectUri() {
       // somewhere else: https, and not localhost, for the implicit and hybrid
       // flows.
       ? harnessWebRedirectUri(base: Uri.base)
-      : Platform.isIOS || Platform.isMacOS || Platform.isAndroid
+      : nativeConformanceRedirectUri(
+          getPlatformName(),
+          browser: conformanceBrowser,
+        );
+}
+
+/// The redirect URI the conformance plans register for [platform] (any
+/// non-web `getPlatformName()` value) with [browser].
+Uri nativeConformanceRedirectUri(
+  String platform, {
+  required ConformanceBrowser browser,
+}) {
+  return usesLoopbackRedirect(platform, browser: browser)
+      // using a fixed port the plan registers; the loopback listener binds it.
+      ? Uri.parse('http://localhost:22434')
+      : platform == 'ios' || platform == 'macos' || platform == 'android'
       // scheme: reverse domain name notation of your package name.
       // path: anything.
       ? Uri.parse('com.bdayadev.oidc.example:/oauth2redirect')
-      : Platform.isWindows || Platform.isLinux
-      // using port 0 means that we don't care which port is used,
-      // and a random unused port will be assigned.
-      //
-      // this is safer than passing a port yourself.
-      //
-      // note that you can also pass a path like /redirect,
-      // but it's completely optional.
-      ? Uri.parse('http://localhost:22434')
       : Uri();
 }
 

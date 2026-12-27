@@ -15,11 +15,9 @@ inputs:
 runs:
   using: "composite"
   steps:
-    # The one stable Flutter version every job uses. Each (channel, version,
-    # arch, hash) is a separate 1.7-2.2 GB cache entry and the repository
-    # shares a 10 GB cache budget, so a second pin (3.47.6 for the integration
-    # jobs, floating "stable" for the unit jobs) cost 3.9 GB. >=3.41 is
-    # required: the SwiftPM (FlutterFramework) plugin layout in oidc_darwin
+    # The one stable Flutter version every job uses, so a new release cannot
+    # change what CI tests until someone moves the pin, and every job on an OS
+    # shares one SDK cache entry. >=3.41 is required: the SwiftPM (FlutterFramework) plugin layout in oidc_darwin
     # needs Flutter 3.41+ / Dart 3.11+. To bump it, change STABLE_FLUTTER_VERSION
     # here and the flutter-version in pana.yaml, deploy_firebase.yaml,
     # firebase_preview.yaml and release-*.yml; tool/ci/check_flutter_pin.py fails if they differ.
@@ -107,12 +105,16 @@ runs:
         echo "FLUTTER_SDK_CACHE_PATH=${{ steps.flutter_sdk_info.outputs.CACHE-PATH }}" >> "$GITHUB_ENV"
         echo "FLUTTER_SDK_CACHE_KEY=${{ steps.flutter_sdk_info.outputs.CACHE-KEY }}" >> "$GITHUB_ENV"
 
-    # Not on macOS: its SDK entry is 2.2 GB and rarely restored (few macOS
-    # jobs, and PR runs only restore), so it cost more cache budget than the
-    # ~1 minute it saves. The Linux and Windows SDKs stay cached.
+    # Skipped on the self-hosted Mac: its runner keeps the SDK in a
+    # persistent tool cache, which flutter-action reuses without
+    # downloading, so restoring a ~2GB archive over it each job is waste.
+    # Only on macOS. The Linux and Windows entries were 1.6 to 1.8 GB each and
+    # restored no faster than the SDK installs, and together they pushed the
+    # repository past GitHub's 10 GB, which evicted the Gradle dependencies and
+    # sent jobs to Maven Central.
     - name: Restore Flutter SDK cache
       id: flutter_sdk_cache
-      if: ${{ runner.os != 'macOS' }}
+      if: ${{ runner.environment != 'self-hosted' && runner.os == 'macOS' }}
       uses: actions/cache/restore@v6
       with:
         path: ${{ env.FLUTTER_SDK_CACHE_PATH }}
@@ -168,7 +170,7 @@ runs:
     # restore and actions/cache/save are plain `main`-only actions with no
     # `post:` step).
     - name: Save Flutter SDK cache
-      if: ${{ runner.os != 'macOS' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.flutter_sdk_cache.outputs.cache-hit != 'true' }}
+      if: ${{ runner.environment != 'self-hosted' && runner.os == 'macOS' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.flutter_sdk_cache.outputs.cache-hit != 'true' }}
       uses: actions/cache/save@v6
       with:
         path: ${{ env.FLUTTER_SDK_CACHE_PATH }}
@@ -197,8 +199,14 @@ runs:
     # first writer persist it, and the pub cache's own content is derived
     # purely from pubspec.yaml/pubspec.lock, so two independent
     # populations of the same key are equivalent.
-    - name: Cache pub dependencies
-      uses: actions/cache@v6
+    #
+    # Skipped on the self-hosted Mac. Its path is the literal ~/.pub-cache,
+    # which there is the machine owner's own pub cache; the runner instead
+    # sets PUB_CACHE to a directory of its own that persists between jobs.
+    - name: Restore pub dependencies
+      id: pub_cache
+      if: ${{ runner.environment != 'self-hosted' }}
+      uses: actions/cache/restore@v6
       with:
         # Two paths, not one: this action also runs on windows-latest (the
         # `windows` job, via integration_test_base) where the global pub
@@ -217,6 +225,30 @@ runs:
 
     # see https://github.com/invertase/melos/issues/796
     - uses: bluefireteam/melos-action@main
+      id: bootstrap
       continue-on-error: true
       with:
         run-bootstrap: true
+
+    # Only main saves: a pull request's copy is visible to that pull request
+    # alone and pushes entries every ref can use out of the cache. Only after a
+    # successful bootstrap: a partial cache would be restored under the exact
+    # key on every later run. Whichever job saves first wins the key, so the
+    # tools tests.yaml activates are activated here before the save
+    # (tool/ci/test_check_workflow_caches.py keeps the list complete).
+    - name: Activate the tools the pub cache should hold
+      if: ${{ runner.environment != 'self-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pub_cache.outputs.cache-hit != 'true' && steps.bootstrap.outcome == 'success' }}
+      shell: bash
+      run: |
+        dart pub global activate coverage
+        dart pub global activate combine_coverage
+        dart pub global activate remove_from_coverage
+        dart pub global activate patrol_cli_plus 6.0.0
+    - name: Save pub dependencies
+      if: ${{ runner.environment != 'self-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pub_cache.outputs.cache-hit != 'true' && steps.bootstrap.outcome == 'success' }}
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ~/.pub-cache
+          ~/AppData/Local/Pub/Cache
+        key: ${{ steps.pub_cache.outputs.cache-primary-key }}

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Fails when the repository's stable Flutter version is not the same everywhere.
 
-Each distinct (channel, version, os) is a separate 1.7-2.2 GB entry in the
-10 GB repository cache, and a job on a floating "stable" silently follows the
-newest release. The pin lives in one place:
+A job on a floating "stable" silently follows the newest release, and two pins
+mean CI tests two different SDKs. The pin lives in one place:
 
   .github/actions/flutter_base/action.yaml   STABLE_FLUTTER_VERSION
 
@@ -23,7 +22,8 @@ Rules, applied to every .github/workflows/*.y{a,}ml and
      defaults to "".
   5. Every reusable-workflow input named `flutter_version` or `flutter-version`
      defaults to "" or the pin.
-  6. flutter_base and integration_test_base contain no other x.y.z literal.
+  6. flutter_base and integration_test_base contain no other x.y.z literal,
+     except the version of a tool they `dart pub global activate`.
 """
 
 from __future__ import annotations
@@ -166,7 +166,8 @@ for name in ("flutter_base", "integration_test_base"):
 for name in ("flutter_base", "integration_test_base"):
     path = GITHUB / "actions" / name / "action.yaml"
     for n, text in code_lines(path):
-        for literal in re.findall(r"(?<![\w.@/-])\d+\.\d+\.\d+(?![\w.-])", text):
+        rest = re.sub(r"\bpub global activate \S+ \d+\.\d+\.\d+", "", text)
+        for literal in re.findall(r"(?<![\w.@/-])\d+\.\d+\.\d+(?![\w.-])", rest):
             if literal != pin:
                 err(path, n, f"literal {literal} in {name} is not the stable pin {pin!r}")
 
