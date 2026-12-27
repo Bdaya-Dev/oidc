@@ -5642,21 +5642,29 @@ abstract class OidcUserManagerBase {
       }
       switch (stateData) {
         case OidcAuthorizeState():
-          final resp = await OidcEndpoints.parseAuthorizeResponse(
-            responseUri: stateResponseUrl,
-            // Enables JARM: a signed `response` JWT is verified against the
-            // provider keys (never `alg:none`) and its `iss`/`aud`/`exp` are
-            // enforced before its inner parameters are used.
-            keyStore: keyStore,
-            allowedAlgorithms:
-                discoveryDocument.idTokenSigningAlgValuesSupported,
-            expectedAudience: clientCredentials.clientId,
-            // RFC 9207: validate `iss` (incl. on error redirects) before the
-            // server-error throw; require it when the AS advertises support.
-            expectedIssuer: discoveryDocument.issuer,
-            requireIss: discoveryDocument
-                .authorizationResponseIssParameterSupportedOrDefault,
-          );
+          final OidcAuthorizeResponse resp;
+          try {
+            resp = await OidcEndpoints.parseAuthorizeResponse(
+              responseUri: stateResponseUrl,
+              // Enables JARM: a signed `response` JWT is verified against the
+              // provider keys (never `alg:none`) and its `iss`/`aud`/`exp` are
+              // enforced before its inner parameters are used.
+              keyStore: keyStore,
+              allowedAlgorithms:
+                  discoveryDocument.idTokenSigningAlgValuesSupported,
+              expectedAudience: clientCredentials.clientId,
+              // RFC 9207: validate `iss` (incl. on error redirects) before the
+              // server-error throw; require it when the AS advertises support.
+              expectedIssuer: discoveryDocument.issuer,
+              requireIss: discoveryDocument
+                  .authorizationResponseIssParameterSupportedOrDefault,
+            );
+          } on Object {
+            // An error (or otherwise unusable) redirect is reported once and
+            // removed, or every later init() would throw it again.
+            await _removeFailedResponse(entry.key);
+            rethrow;
+          }
 
           await handleSuccessfulAuthResponse(
             response: resp,
@@ -5677,6 +5685,48 @@ abstract class OidcUserManagerBase {
       }
     }
     return false;
+  }
+
+  /// Removes the stored response of a failed sign-in. Never throws, so the
+  /// caller's error is the one reported. The state goes last and stays if
+  /// another removal failed, so the stale-state sweep can still find the rest.
+  Future<void> _removeFailedResponse(String stateKey) async {
+    var dependentsRemoved = true;
+    Future<void> remove(Future<void> Function() step) async {
+      try {
+        await step();
+      } on Object catch (e) {
+        dependentsRemoved = false;
+        // The type only: a store error can quote the state.
+        logger.warning(
+          'Failed to remove part of a failed sign-in response: '
+          '${e.runtimeType}',
+        );
+      }
+    }
+
+    Future<void> removeAll() async {
+      await remove(
+        () => store.setStateResponseData(state: stateKey, stateData: null),
+      );
+      await remove(
+        () => store.setStateCodeVerifier(state: stateKey, codeVerifier: null),
+      );
+      if (dependentsRemoved) {
+        await remove(
+          () => store.setStateData(state: stateKey, stateData: null),
+        );
+      }
+    }
+
+    // init() does not wait longer than this; the removal carries on.
+    await removeAll().timeout(
+      const Duration(seconds: 5),
+      onTimeout: () => logger.warning(
+        'Removing a failed sign-in response is taking too long; continuing '
+        'in the background.',
+      ),
+    );
   }
 
   /// returns true if there was a logout request.
