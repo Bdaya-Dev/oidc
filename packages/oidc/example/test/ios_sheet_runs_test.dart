@@ -46,6 +46,9 @@ final _aLines = [
   _ended('21:59:10.758', '3D5E5E38', 32146),
 ];
 
+/// The next sheet's launch request, after B timed out.
+final _nextSheet = _asked('22:00:05.000', '7C1D0A42');
+
 /// The recorded stall.
 final _stalled = [
   ..._aLines,
@@ -115,6 +118,7 @@ void main() {
     final report = _check(_runs(needsProof: 1), [
       ..._aLines,
       _asked('21:59:11.499', '299B067E'),
+      _nextSheet,
     ]);
     expect(report['result'], 'passed');
     final stall = (report['simulator_stalls']! as List).single as Map;
@@ -129,6 +133,7 @@ void main() {
       _started('21:59:09.728', '3D5E5E38', 32146),
       _asked('21:59:10.200', '299B067E'),
       _ended('21:59:14.000', '3D5E5E38', 32146),
+      _nextSheet,
     ]);
     expect(report['result'], 'passed');
     expect(report['simulator_stalls'], hasLength(1));
@@ -193,13 +198,17 @@ void main() {
     });
 
     test('no web process was asked for', () {
-      unexplained(_aLines, 'no web process launch was pending');
+      unexplained([
+        ..._aLines,
+        _nextSheet,
+      ], 'no web process launch was pending');
     });
 
     test('one was asked for long after B opened', () {
       unexplained([
         ..._aLines,
         _asked('21:59:40.000', '299B067E'),
+        _nextSheet,
       ], 'no web process launch was pending');
     });
 
@@ -214,7 +223,28 @@ void main() {
     });
 
     test('the launch log is empty', () {
-      unexplained(const [], 'no web process launch was pending');
+      unexplained(const [], 'the launch log shows no web process start');
+    });
+
+    test('the launch log was cut off while B waited', () {
+      // B's start line may be among the lines that are missing.
+      unexplained(
+        _stalled.sublist(0, 4),
+        'the launch log ends before B timed out',
+      );
+    });
+
+    test('the log writes process starts in a way the tool does not know', () {
+      String otherPid(String line) =>
+          line.replaceAll(RegExp(r':(?=\d+\](,| term))'), ' pid=');
+      final loaded = [
+        ..._aLines,
+        _asked('21:59:11.499', '299B067E'),
+        _started('21:59:11.900', '299B067E', 32184),
+        _ended('21:59:53.000', '299B067E', 32184),
+      ].map(otherPid).toList();
+      expect(loaded[1], contains('[client]} pid=32146], with data'));
+      unexplained(loaded, 'the launch log shows no web process start');
     });
   });
 

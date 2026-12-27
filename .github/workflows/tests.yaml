@@ -2688,7 +2688,9 @@ jobs:
       # In the two lifecycle scenarios about unusual sheet endings, one run's
       # second sign-in may time out under its own sheet. The app can't tell why
       # the page never loaded, so this reads it from the simulator's log: the
-      # job fails unless the simulator had not started a web process for it.
+      # job fails unless the simulator had not started a web process for it. The
+      # scenarios are part of the `basic` conformance shard: this step has to run
+      # in whichever leg has it.
       - name: Check iOS sheet scenario timeouts
         if: ${{ !cancelled() && matrix.shard == 'light' && steps.integration.outcome != 'skipped' }}
         working-directory: packages/oidc/example

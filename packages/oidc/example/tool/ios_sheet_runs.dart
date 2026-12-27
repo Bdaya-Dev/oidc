@@ -15,7 +15,8 @@
 // 15 s after B opened until B timed out,
 //   - a web process that the sheet's host had asked for had not started, and
 //   - no other web process of that host was running.
-// Anything else fails the job.
+// Anything else fails the job, and so does a log that shows no process start
+// at all or that ends before B timed out.
 //
 // Usage (CI):
 //   dart run tool/ios_sheet_runs.dart --runner-log <file> \
@@ -144,6 +145,18 @@ Map<String, Object?> _explain(
   );
   if (running.isNotEmpty) {
     return {'run': name, 'why': 'a web process was running while B waited'};
+  }
+  // A start that the log lacks looks the same as one that never came, so the
+  // log has to show that it can be read and that it covers B's whole flow.
+  if (processes.every((p) => p.startedMs == null)) {
+    return {
+      'run': name,
+      'why': "the launch log shows no web process start, so it can't be read",
+    };
+  }
+  final times = processes.expand((p) => [p.askedMs, p.startedMs, p.endedMs]);
+  if (!times.nonNulls.any((at) => at > timedOut)) {
+    return {'run': name, 'why': 'the launch log ends before B timed out'};
   }
   final pending = [
     for (final p in processes)
