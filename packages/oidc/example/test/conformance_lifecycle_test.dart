@@ -1,6 +1,8 @@
 @TestOn('vm')
 library;
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
 
@@ -214,10 +216,12 @@ void main() {
     Map<String, Object?> summary(
       List<Map<String, Object?>> trace, {
       bool bSignedIn = true,
+      bool? bReachedSuite = false,
       int presentedAfter = 0,
     }) => cancelBeforeSheetSummary(
       trace,
       bSignedIn: bSignedIn,
+      bReachedSuite: bReachedSuite,
       bMs: 3000,
       presentedAfter: presentedAfter,
       bError: bSignedIn ? null : 'TimeoutException',
@@ -297,6 +301,107 @@ void main() {
       );
     });
 
+    // Recorded in a hosted ios (light) job: B's sheet came up after A's was
+    // gone, and the simulator had no web process for it until B's flow timeout
+    // had passed.
+    final noWebProcess = [
+      ev('15', 0, 'opening'),
+      ev('15', 13, 'opened'),
+      w('15', 17, 'cancelDeferred'),
+      w('15', 380, 'sheetSeen', {'class': 'SFAuthenticationViewController'}),
+      ev('15', 380, 'cancelled'),
+      w('15', 1732, 'settled', {'waitedMs': 1351, 'capped': false}),
+      ev('16', 1739, 'opening'),
+      ev('16', 1748, 'opened'),
+      w('16', 2824, 'sheetSeen', {'class': 'SFAuthenticationViewController'}),
+      ev('16', 43735, 'timeout'),
+      w('16', 44581, 'settled', {'waitedMs': 822, 'capped': false}),
+    ];
+
+    test("leaves B's timeout under its own sheet to the launch log", () {
+      final s = summary(noWebProcess, bSignedIn: false);
+      expect(s['b_opened_at_ms'], 1748);
+      expect(s['b_timed_out_at_ms'], 43735);
+      expect(s['b_needs_launch_proof'], isTrue);
+      expect(cancelBeforeSheetProblems(s), isEmpty);
+    });
+
+    test("blames the plugin when B timed out without A's sheet gone or its "
+        'own up', () {
+      List<Map<String, Object?>> without(String flow, String code) => [
+        for (final e in noWebProcess)
+          if (e['flowId'] != flow || e['code'] != code) e,
+      ];
+      final traces = {
+        "B's sheet never showed": without('16', 'sheetSeen'),
+        "A's sheet stayed up to the cap": [
+          ...without('15', 'settled'),
+          w('15', 1735, 'settled', {'waitedMs': 2000, 'capped': true}),
+        ],
+        "the sheet was A's late one": [
+          ...noWebProcess,
+          w('15', 2824, 'staleSheetSeen'),
+        ],
+        'B hung past its own timeout': [
+          for (final e in noWebProcess)
+            if (e['type'] != 'timeout') e,
+        ],
+      };
+      for (final MapEntry(key: why, value: trace) in traces.entries) {
+        final s = summary(trace, bSignedIn: false);
+        expect(s['b_needs_launch_proof'], isFalse, reason: why);
+        expect(
+          cancelBeforeSheetProblems(s),
+          contains('B did not sign in (TimeoutException)'),
+          reason: why,
+        );
+      }
+    });
+
+    test("fails when B's request reached the suite, or nobody knows", () {
+      // The page loaded, so the redirect back was lost.
+      for (final reached in [true, null]) {
+        final s = summary(
+          noWebProcess,
+          bSignedIn: false,
+          bReachedSuite: reached,
+        );
+        expect(s['b_reached_suite'], reached);
+        expect(cancelBeforeSheetProblems(s), [
+          'B did not sign in (TimeoutException)',
+        ]);
+      }
+    });
+
+    test('a B that signed in needs no proof', () {
+      expect(summary(shipped)['b_needs_launch_proof'], isFalse);
+    });
+
+    test('at most one run per scenario may wait for the launch log', () {
+      final open = summary(noWebProcess, bSignedIn: false);
+      final done = summary(shipped);
+      expect(launchProofProblems([open, done, done]), isEmpty);
+      expect(
+        launchProofProblems([open, done, open]).single,
+        "B's page never loaded in 2 of 3 runs, more than the 1 a stalled "
+        'simulator may cost',
+      );
+    });
+
+    test("a run's record fits one line of the iOS log", () {
+      final record = sheetRunRecord(
+        type: 'cancel_before_sheet_run',
+        run: 3,
+        of: 3,
+        recordedAt: DateTime.fromMillisecondsSinceEpoch(1798408793460),
+        summary: summary(noWebProcess, bSignedIn: false),
+      );
+      expect(record['of'], 3);
+      expect(record['run'], 'run 3');
+      expect(record['recorded_at_ms'], 1798408793460);
+      expect(jsonEncode(record).length, lessThan(1000));
+    });
+
     test('the trace text keeps the order and the useful fields', () {
       final lines = coordinatorTraceText(shipped);
       expect(lines, hasLength(shipped.length));
@@ -327,6 +432,7 @@ void main() {
       trace,
       aTimedOut: aTimedOut,
       bSignedIn: bSignedIn,
+      bReachedSuite: false,
       presentedAfter: presentedAfter,
       bError: bSignedIn ? null : 'TimeoutException',
     );
@@ -393,6 +499,27 @@ void main() {
         ]);
       },
     );
+
+    test("leaves B's timeout under its own sheet to the launch log", () {
+      final trace = [
+        ev('3', 'opened'),
+        ev('3', 'timeout'),
+        w('3', 'sheetSeen', {'via': 'retire'}),
+        w('3', 'settled', {'waitedMs': 1360, 'capped': false}),
+        ev('4', 'opened'),
+        w('4', 'sheetSeen'),
+        ev('4', 'timeout'),
+      ];
+      final s = summary(trace, bSignedIn: false);
+      expect(s['b_needs_launch_proof'], isTrue);
+      expect(sheetSeenAtRetireProblems(s), isEmpty);
+      // A's own timeout is not B's.
+      final hung = summary(trace.sublist(0, 6), bSignedIn: false);
+      expect(hung['b_needs_launch_proof'], isFalse);
+      expect(sheetSeenAtRetireProblems(hung), [
+        'B did not sign in (TimeoutException)',
+      ]);
+    });
 
     test('stops at a run where A never opened', () {
       expect(sheetSeenAtRetireProblems(summary(const [])), [
