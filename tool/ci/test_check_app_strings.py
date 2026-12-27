@@ -3,15 +3,20 @@
 Run: python3 -m unittest tool/ci/test_check_app_strings.py
 """
 
+import contextlib
+import io
 import os
 import pathlib
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = HERE / "check_app_strings.py"
+sys.path.insert(0, str(HERE))
+import check_app_strings as checker  # noqa: E402
 CHANNEL = "dev.bdaya.oidc_darwin/test_hooks"
 
 
@@ -85,6 +90,24 @@ class CheckAppStrings(unittest.TestCase):
     def test_an_empty_string_is_a_usage_error(self):
         r = run("--absent", "", str(self.app))
         self.assertEqual(r.returncode, 2)
+
+    def test_an_unreadable_directory_is_an_error(self):
+        # os.walk skips a directory it cannot list unless told otherwise, so
+        # --absent would pass without reading the files below it.
+        hidden = self.app / "Frameworks" / "App.framework"
+        (hidden / "App").write_bytes(CHANNEL.encode())
+        real_scandir = os.scandir
+
+        def scandir(path="."):
+            if os.path.normpath(os.fspath(path)) == os.path.normpath(str(hidden)):
+                raise PermissionError(13, "Permission denied", os.fspath(path))
+            return real_scandir(path)
+
+        out = io.StringIO()
+        with mock.patch.object(os, "scandir", scandir), contextlib.redirect_stdout(out):
+            rc = checker.main(["check_app_strings.py", "--absent", CHANNEL, str(self.app)])
+        self.assertEqual(rc, 2)
+        self.assertIn("Permission denied", out.getvalue())
 
     def test_bad_usage_is_an_error(self):
         self.assertEqual(run(str(self.app)).returncode, 2)
