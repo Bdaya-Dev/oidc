@@ -17,7 +17,8 @@ to exercise the real sheet present and dismiss timing (#503, #518).
 `apply` sets the leg's levers and checks the observed set matches the
 expected one: `launchctl print` must report apsd as not loaded (exit 113),
 and ReduceMotionEnabled must read back as 1 where expected and not as 1
-elsewhere. `verify` repeats those reads after the tests against the set the
+elsewhere. Where it turns Reduce Motion on, the change notification must
+post as well. `verify` repeats those reads after the tests against the set the
 apply record names. Each phase writes its record into one JSON file (schema
 oidc.ios_sim_levers/1) and exits 1 when a check fails, so a lever that did
 not take, did not hold, or is on where it should not be fails the job.
@@ -52,11 +53,12 @@ def run_command(args, timeout=TIMEOUT_S):
 
     A call that times out or cannot start returns a nonzero status and says
     why, so the step fails with a record instead of hanging or raising.
+    Output that is not valid UTF-8 is kept with replacement characters.
     """
     try:
         p = subprocess.run(
-            args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-            check=False, timeout=timeout,
+            args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            encoding="utf-8", errors="replace", check=False, timeout=timeout,
         )
     except subprocess.TimeoutExpired:
         return 124, f"timed out after {timeout} s: {' '.join(args)}"
@@ -139,9 +141,12 @@ def apply(udid, reduce_motion, run=run_command):
         record["reduce_motion"]["write_rc"] = write_rc
         if write_rc != 0:
             problems.append(f"Reduce Motion write failed (exit {write_rc})")
-        record["reduce_motion"]["notify_rc"] = _spawn(
-            run, udid, "notifyutil", "-p", MOTION_NOTIFY
-        )[0]
+        notify_rc = _spawn(run, udid, "notifyutil", "-p", MOTION_NOTIFY)[0]
+        record["reduce_motion"]["notify_rc"] = notify_rc
+        if notify_rc != 0:
+            problems.append(
+                f"Reduce Motion change notification failed (exit {notify_rc})"
+            )
     _read_state(run, udid, expected, record, problems)
     record["problems"] = problems
     record["ok"] = not problems
@@ -171,16 +176,13 @@ def main(argv=None, run=run_command):
     try:
         data, current = _run_phase(args, out, run)
     except Exception as e:  # noqa: BLE001 - any failure must still leave a record
-        current = _record(
-            "apply" if args.phase == "apply" else "end", args.udid,
-            expected_levers(args.reduce_motion),
-        )
+        data = _read_records(out) if args.phase == "verify" else {}
+        expected = expected_levers(args.reduce_motion)
+        if args.phase == "verify":
+            expected = _apply_expectation(data) or expected_levers(True)
+        current = _record("apply" if args.phase == "apply" else "end", args.udid, expected)
         current["problems"] = [f"{type(e).__name__}: {e}"]
         current["ok"] = False
-        try:
-            data = json.loads(out.read_text(encoding="utf-8")) if args.phase == "verify" else {}
-        except (OSError, ValueError):
-            data = {}
         data[current["phase"]] = current
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -190,17 +192,32 @@ def main(argv=None, run=run_command):
     return 0 if current["ok"] else 1
 
 
+def _read_records(out):
+    """The record file as a dict; {} when it is missing, invalid or not an object."""
+    try:
+        data = json.loads(out.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _apply_expectation(data):
+    """The apply record's expected levers, or None when there is no usable one."""
+    apply_record = data.get("apply")
+    expected = apply_record.get("expected") if isinstance(apply_record, dict) else None
+    if not isinstance(expected, dict) or set(expected) != {"apsd_off", "reduce_motion"}:
+        return None
+    return expected
+
+
 def _run_phase(args, out, run):
     if args.phase == "apply":
         data = {"apply": apply(args.udid, args.reduce_motion, run=run)}
         current = data["apply"]
     else:
-        try:
-            data = json.loads(out.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        expected = (data.get("apply") or {}).get("expected")
-        if not isinstance(expected, dict) or set(expected) != {"apsd_off", "reduce_motion"}:
+        data = _read_records(out)
+        expected = _apply_expectation(data)
+        if expected is None:
             # Without the apply record there is no expected set: check the
             # strictest one and fail regardless.
             current = verify(args.udid, expected_levers(True), run=run)
