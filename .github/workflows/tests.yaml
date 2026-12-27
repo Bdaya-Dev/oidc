@@ -492,7 +492,9 @@ jobs:
         run: python3 tool/ci/mutation_check_scrub.py
       - name: "[Verify step] CI tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: dart test tool/ci
+        # The top-level files only: tool/ci/dart_tokens is its own package, with
+        # its own dependencies, and its tests run from there.
+        run: dart test tool/ci/*_test.dart
       # A plain loop with a per-package `timeout`, not `melos exec`: a package
       # whose `dart test` never exits used to hold the whole step until its
       # bound, hiding the other results. The script records every package's exit code and fails at the
