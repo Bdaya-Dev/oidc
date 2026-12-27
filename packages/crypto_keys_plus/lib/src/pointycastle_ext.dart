@@ -7,8 +7,7 @@ class ParametersWithIVAndAad<UnderlyingParameters extends CipherParameters>
   final Uint8List aad;
 
   ParametersWithIVAndAad(
-      UnderlyingParameters parameters, Uint8List iv, this.aad)
-      : super(parameters, iv);
+      UnderlyingParameters super.parameters, super.iv, this.aad);
 }
 
 String toHex(Iterable<int> bytes) {

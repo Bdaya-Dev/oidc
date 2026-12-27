@@ -1,5 +1,8 @@
 include: package:very_good_analysis/analysis_options.5.0.0.yaml
-
-linter: 
+linter:
   rules:
     always_use_package_imports: false
+    depend_on_referenced_packages: true
+analyzer:
+  errors:
+    depend_on_referenced_packages: error

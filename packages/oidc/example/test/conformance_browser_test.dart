@@ -13,6 +13,7 @@ import '../integration_test/conformance/api.dart';
 import '../integration_test/conformance/browser.dart';
 import '../integration_test/conformance/devtools_browser.dart';
 import '../integration_test/conformance/lifecycle.dart';
+import '../integration_test/conformance/macos_browser_guard.dart';
 import '../integration_test/conformance/manager.dart';
 import '../integration_test/helpers.dart';
 
@@ -277,6 +278,13 @@ void main() {
         );
         await expectLater(
           UrlLauncherPlatform.instance.canLaunch('https://op.example'),
+          throwsStateError,
+        );
+        await expectLater(
+          UrlLauncherPlatform.instance.launchUrl(
+            'https://op.example',
+            const LaunchOptions(),
+          ),
           throwsStateError,
         );
         // The installed platform refuses the native sheet: an end-session that

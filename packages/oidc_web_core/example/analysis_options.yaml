@@ -12,9 +12,14 @@
 # The core lints are also what is used by pub.dev for scoring packages.
 
 include: package:lints/recommended.yaml
-
+linter:
+  rules:
+    depend_on_referenced_packages: true
 # Uncomment the following section to specify additional rules.
 
+analyzer:
+  errors:
+    depend_on_referenced_packages: error
 # linter:
 #   rules:
 #     - camel_case_types

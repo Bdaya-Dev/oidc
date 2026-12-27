@@ -8,6 +8,7 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
+import 'package:oidc_test_support/oidc_test_support.dart';
 import 'package:test/test.dart';
 
 Future<bool> _hasIPv6Loopback() async {
@@ -18,13 +19,6 @@ Future<bool> _hasIPv6Loopback() async {
   } on SocketException {
     return false;
   }
-}
-
-Future<int> _freePort() async {
-  final s = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-  final p = s.port;
-  await s.close();
-  return p;
 }
 
 Future<Future<Uri?>> _start(
@@ -66,7 +60,7 @@ void main() {
 
   group('host: localhost binds both loopback families', () {
     test('a request over IPv4 completes the flow', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final f = await _start(port, host: 'localhost');
       await http.get(Uri.parse('http://127.0.0.1:$port/?code=v4'));
       expect((await f)!.queryParameters['code'], 'v4');
@@ -77,7 +71,7 @@ void main() {
         markTestSkipped('no IPv6 loopback on this machine');
         return;
       }
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final f = await _start(port, host: 'localhost');
       await http.get(Uri.parse('http://[::1]:$port/?code=v6'));
       expect((await f)!.queryParameters['code'], 'v6');
@@ -102,7 +96,7 @@ void main() {
         markTestSkipped('no IPv6 loopback on this machine');
         return;
       }
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, host: 'localhost', state: 'A');
       final b = await _start(port, host: 'localhost', state: 'B');
       await http.get(Uri.parse('http://[::1]:$port/?state=B&code=bb'));
@@ -116,7 +110,7 @@ void main() {
         markTestSkipped('no IPv6 loopback on this machine');
         return;
       }
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final f = await _start(port, host: 'localhost');
       await http.get(Uri.parse('http://127.0.0.1:$port/?code=x'));
       await f;
@@ -129,7 +123,7 @@ void main() {
         markTestSkipped('no IPv6 loopback on this machine');
         return;
       }
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final blocker = await ServerSocket.bind(
         InternetAddress.loopbackIPv6,
         port,
@@ -145,7 +139,7 @@ void main() {
   group('IP literals and the default bind a single address', () {
     for (final host in ['127.0.0.1', null]) {
       test('host $host: IPv4 only', () async {
-        final port = await _freePort();
+        final port = await freeLoopbackPort();
         final f = await _start(port, host: host);
         expect(await _isListening(InternetAddress.loopbackIPv4, port), isTrue);
         if (ipv6) {
@@ -164,7 +158,7 @@ void main() {
         markTestSkipped('no IPv6 loopback on this machine');
         return;
       }
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final f = await _start(port, host: '::1');
       expect(await _isListening(InternetAddress.loopbackIPv4, port), isFalse);
       await http.get(Uri.parse('http://[::1]:$port/?code=c'));
@@ -175,7 +169,7 @@ void main() {
   group('only loopback addresses are ever bound', () {
     for (final host in ['::', '0.0.0.0', '[::]', 'example.test']) {
       test('host $host falls back to 127.0.0.1 only', () async {
-        final port = await _freePort();
+        final port = await freeLoopbackPort();
         final f = await _start(port, host: host);
         expect(await _isListening(InternetAddress.loopbackIPv4, port), isTrue);
         if (ipv6) {
@@ -200,7 +194,7 @@ void main() {
         markTestSkipped('no non-loopback IPv4 address on this machine');
         return;
       }
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final f = await _start(port, host: lan.first.address);
       expect(await _isListening(lan.first, port), isFalse);
       expect(await _isListening(InternetAddress.loopbackIPv4, port), isTrue);
@@ -215,7 +209,7 @@ void main() {
         markTestSkipped('no IPv6 loopback on this machine');
         return;
       }
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, host: '::1', state: 'A');
       final b = await _start(port, host: '127.0.0.1', state: 'B');
       await http.get(Uri.parse('http://127.0.0.1:$port/?state=B&code=bb'));
@@ -229,7 +223,7 @@ void main() {
         markTestSkipped('no IPv6 loopback on this machine');
         return;
       }
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, host: '127.0.0.1', state: 'A');
       final b = await _start(port, host: '::1', state: 'B');
       await http.get(Uri.parse('http://[::1]:$port/?state=B&code=bb'));
@@ -243,7 +237,7 @@ void main() {
         markTestSkipped('no IPv6 loopback on this machine');
         return;
       }
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, host: '127.0.0.1', state: 'A');
       final blocker = await ServerSocket.bind(
         InternetAddress.loopbackIPv6,
@@ -284,7 +278,7 @@ void main() {
     }
 
     test('timeout', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final f = await _start(
         port,
         host: 'localhost',
@@ -295,7 +289,7 @@ void main() {
     });
 
     test('cancelOwner', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final f = await _start(port, host: 'localhost', ownerId: 'o');
       expect(OidcLoopbackListener.cancelOwner('o'), 1);
       expect(await f, isNull);
@@ -303,7 +297,7 @@ void main() {
     });
 
     test('cancelAll', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final f = await _start(port, host: 'localhost');
       expect(OidcLoopbackListener.cancelAll(), greaterThanOrEqualTo(1));
       expect(await f, isNull);
@@ -327,7 +321,7 @@ void main() {
         markTestSkipped('127.0.0.2 is not assignable on this machine');
         return;
       }
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final f = await _start(port, host: '127.0.0.2');
       expect(await _isListening(InternetAddress('127.0.0.2'), port), isTrue);
       expect(await _isListening(InternetAddress.loopbackIPv4, port), isFalse);
@@ -340,7 +334,7 @@ void main() {
         markTestSkipped('127.0.0.2 is not assignable on this machine');
         return;
       }
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, host: '127.0.0.1', state: 'A');
       final b = await _start(port, host: '127.0.0.2', state: 'B');
       await http.get(Uri.parse('http://127.0.0.2:$port/?state=B&code=bb'));
