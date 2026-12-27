@@ -1000,13 +1000,14 @@ void main() {
     );
 
     test("leaves B's timeout under its own sheet to the launch log", () {
+      const sheet = {'class': 'SFAuthenticationViewController'};
       final trace = [
         ev('3', 'opened'),
         ev('3', 'timeout'),
-        w('3', 'sheetSeen', {'via': 'retire', ...auth}),
+        w('3', 'sheetSeen', {...sheet, 'via': 'retire'}),
         w('3', 'settled', {'waitedMs': 1360, 'capped': false}),
         ev('4', 'opened'),
-        w('4', 'sheetSeen', auth),
+        w('4', 'sheetSeen', sheet),
         ev('4', 'timeout'),
       ];
       final s = summary(trace, bSignedIn: false);
