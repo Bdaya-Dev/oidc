@@ -29,7 +29,7 @@ dart pub add oidc_core
 
 ## Learn more
 
-The [package page in the docs](https://bdaya-dev.github.io/oidc/oidc_core/) describes each class, the id_token validation rules, and issuer validation for providers such as Azure AD B2C and Microsoft Entra ID.
+The [package page in the docs](https://bdaya-dev.github.io/oidc/oidc_core/) describes each class, the id_token validation rules, and issuer validation for providers such as Azure AD B2C and Microsoft Entra ID. To upgrade from an earlier major version, follow the [migration guides](https://bdaya-dev.github.io/oidc/migration/).
 
 [spec_link]: https://openid.net/developers/specs/
 [coverage_link]: https://codecov.io/github/Bdaya-Dev/oidc
