@@ -6,10 +6,13 @@ import 'package:jose_plus/jose.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
 
+import '../keep_session/test_keys.dart';
+
 /// Signature verification is always-strict now (no `keyStore`-less opt-out),
 /// so these Content-Type-routing tests sign with a real key and provide a
 /// matching keyStore, rather than the previous arbitrary-signature trick.
-final _signingKey = JsonWebKey.generate('RS256');
+// A fixed key: generating one in the browser can outlast the test's time limit.
+final JsonWebKey _signingKey = JsonWebKey.fromJson(testKeyA)!;
 
 /// Builds a compact JWS string carrying [claims], signed by [_signingKey].
 /// Verifying it (rather than parsing unverified) still exercises the thing

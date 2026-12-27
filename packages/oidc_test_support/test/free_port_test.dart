@@ -109,4 +109,46 @@ Anzahl der Ports: 5000
       );
     }
   });
+
+  // A listening socket opened to probe a port can be copied into a process
+  // that another isolate forks, and keep holding the port after it is closed.
+  // Whether that happens is down to timing, so this checks the cause.
+  test('the port helpers never listen on a port to probe it', () async {
+    await IOOverrides.runZoned(
+      () async {
+        await freeLoopbackPort();
+        await deadLoopbackPort();
+      },
+      // An Error, so the helpers do not take it for a port that is in use.
+      serverSocketBind:
+          (address, port, {backlog = 0, v6Only = false, shared = false}) =>
+              throw StateError('a probe listened on port $port'),
+    );
+  }, testOn: '!windows');
+
+  // A listener whose accept queue is full does not answer, so the connect
+  // times out instead of being refused.
+  test('a port whose connect times out is not returned', () async {
+    int? unanswered;
+    final port = await IOOverrides.runZoned(
+      freeLoopbackPort,
+      socketConnect:
+          (host, port, {sourceAddress, sourcePort = 0, timeout}) async {
+            if (unanswered == null) {
+              unanswered = port;
+              // What `Socket.connect` throws when its timeout runs out.
+              throw const SocketException(
+                'Connection timed out',
+                osError: OSError('Connection timed out', 110),
+              );
+            }
+            throw const SocketException(
+              'Connection refused',
+              osError: OSError('Connection refused', 111),
+            );
+          },
+    );
+    expect(unanswered, isNotNull);
+    expect(port, isNot(unanswered));
+  }, testOn: '!windows');
 }
