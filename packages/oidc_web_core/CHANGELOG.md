@@ -1,3 +1,21 @@
+## 2.0.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(oidc_web_core,oidc): redirect.html prefers a JARM JWT's state, as lookupState does. ([e216fdfc](https://github.com/Bdaya-Dev/oidc/commit/e216fdfcf2816c6716f01e0a1111029e2f4958e2))
+ - **FIX**(oidc_web_core,oidc): JARM sign-in works on web. ([dff8e321](https://github.com/Bdaya-Dev/oidc/commit/dff8e321c8e8170cfb99a009f382c388ce484931))
+ - **FIX**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): return the raw redirect so JARM responses verify. ([b8466533](https://github.com/Bdaya-Dev/oidc/commit/b8466533fa0bf09e87857ce35745b5d41af86d8b))
+ - **FIX**(oidc_default_store): keep the web session key index in sessionStorage. ([894bcf96](https://github.com/Bdaya-Dev/oidc/commit/894bcf96acadff1bf184324e91459698caa75269))
+ - **FIX**(oidc_core): stop deprecating the implicit and hybrid response fields. ([740c260f](https://github.com/Bdaya-Dev/oidc/commit/740c260f53a92487339d51566cd42740e49bb76f))
+ - **FIX**(oidc_web_core): isolate popup and silent-renew iframe per flow. ([694cf1f9](https://github.com/Bdaya-Dev/oidc/commit/694cf1f98032b88dc73b58d97359c6bbfab15ea5))
+ - **FEAT**(oidc_web_core): cancelInteraction() and dispose() end the manager's open web flow with null. ([3f35c04e](https://github.com/Bdaya-Dev/oidc/commit/3f35c04e8b8fd82bd3e8adf13ecf2fdbadf22b56))
+ - **FEAT**(oidc_web_core): a popup flowTimeoutSeconds expiry throws OidcFlowTimeoutException. ([2d1fab59](https://github.com/Bdaya-Dev/oidc/commit/2d1fab59a1e688fca71c6783f4238d35e43d61c2))
+ - **DOCS**: fix final-review findings (WASM claims, popup mode, fork metadata). ([824943de](https://github.com/Bdaya-Dev/oidc/commit/824943de353e22b3864367bd2133f5112c66f431))
+ - **DOCS**: rewrite library package READMEs and docs pages (batch F). ([9669b240](https://github.com/Bdaya-Dev/oidc/commit/9669b240a9429768e394964dd8e9b5f4845d81c9))
+ - **DOCS**: lengthen short pubspec descriptions for pub.dev. ([b37ff60d](https://github.com/Bdaya-Dev/oidc/commit/b37ff60d7bfd2211d10cd2a043fcd93a0e52c242))
+ - **BREAKING** **FEAT**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): sign-in goes through getAuthorizationRedirect, so JARM responses are verified. ([a6d0d47b](https://github.com/Bdaya-Dev/oidc/commit/a6d0d47b51c64c33ee3e73aaa0d0dd158302ff7a))
+ - **BREAKING** **FEAT**(crypto_keys_plus): make the oidc packages WASM-ready ([#516](https://github.com/Bdaya-Dev/oidc/issues/516)). ([dc0ef808](https://github.com/Bdaya-Dev/oidc/commit/dc0ef8088842b8672ea2595bd44d8c553fea8d9b))
+
 ## 1.2.2
 
  - **FIX**(oidc_web_core): compare the session iframe's window by JS identity. ([1dc7598f](https://github.com/Bdaya-Dev/oidc/commit/1dc7598fa5eb74d015d2a0e8dfe7f673711ba41e))
