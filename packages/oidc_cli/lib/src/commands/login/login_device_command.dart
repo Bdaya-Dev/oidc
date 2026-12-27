@@ -1,5 +1,6 @@
 import 'package:mason_logger/mason_logger.dart' show ExitCode;
 import 'package:oidc_cli/src/commands/oidc_base_command.dart';
+import 'package:oidc_cli/src/logger_status.dart';
 import 'package:oidc_cli/src/utils/dart_pub.dart';
 
 /// Logs in using the `device_code` grant.
@@ -59,7 +60,7 @@ class LoginDeviceCommand extends OidcBaseCommand {
         ..err(
           'Error: --issuer and --client-id are required (or must exist in the saved config).',
         )
-        ..info(argParser.usage);
+        ..status(argParser.usage);
       return ExitCode.usage.code;
     }
 

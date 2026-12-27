@@ -63,7 +63,13 @@ void main() {
       final result = await commandRunner.run(['--version']);
       expect(result, equals(ExitCode.usage.code));
       verify(() => logger.err(exception.message)).called(1);
-      verify(() => logger.info(commandRunner.usage)).called(1);
+      verify(
+        () => logger.warn(
+          commandRunner.usage,
+          tag: any(named: 'tag'),
+          style: any(named: 'style'),
+        ),
+      ).called(1);
     });
 
     test('handles UsageException', () async {
@@ -78,7 +84,13 @@ void main() {
       final result = await commandRunner.run(['--version']);
       expect(result, equals(ExitCode.usage.code));
       verify(() => logger.err(exception.message)).called(1);
-      verify(() => logger.info('exception usage')).called(1);
+      verify(
+        () => logger.warn(
+          'exception usage',
+          tag: any(named: 'tag'),
+          style: any(named: 'style'),
+        ),
+      ).called(1);
     });
 
     group('--version', () {

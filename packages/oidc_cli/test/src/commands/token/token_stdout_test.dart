@@ -158,4 +158,32 @@ void main() {
     expect(run.stdout, 'refreshed-access-token\n');
     expect(run.stderr, contains('Update available!'));
   });
+
+  // `TOKEN=$(oidc token get --bogus)` must not put the help text in TOKEN.
+  for (final args in [
+    ['token', 'get', '--bogus'],
+    ['token', 'gett'],
+    ['token'],
+    ['--bogus', 'token', 'get'],
+    ['discovery', '--issuer', ''],
+    ['login', 'password'],
+  ]) {
+    test('a usage error of `${args.join(' ')}` leaves stdout empty', () async {
+      if (args.first == 'discovery') File(storePath).deleteSync();
+
+      final run = await runCaptured(args);
+
+      expect(run.exitCode, ExitCode.usage.code);
+      expect(run.stdout, isEmpty);
+      // The end of every usage text; a command's own check has no header.
+      expect(run.stderr, contains('--help'));
+    });
+  }
+
+  test('--help stays on stdout', () async {
+    final run = await runCaptured(['--help']);
+
+    expect(run.exitCode, ExitCode.success.code);
+    expect(run.stdout, contains('Usage:'));
+  });
 }
