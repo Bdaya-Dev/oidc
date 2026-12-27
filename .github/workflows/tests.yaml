@@ -499,7 +499,7 @@ jobs:
           cache-disabled: true
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_host_probe.py tool/ci/test_relativize_lcov.py tool/ci/test_merge_lcov.py tool/ci/test_junit_tally.py tool/ci/test_android_manifest_redirects.py tool/ci/test_host_sampler.py tool/ci/test_check_podfile_lock.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_host_probe.py tool/ci/test_relativize_lcov.py tool/ci/test_merge_lcov.py tool/ci/test_junit_tally.py tool/ci/test_android_manifest_redirects.py tool/ci/test_host_sampler.py tool/ci/test_check_podfile_lock.py tool/ci/test_check_swift_tests_ran.py
       - name: "[Verify step] Self-hosted Mac runner config tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: bash tool/ci/test_self_hosted_mac.sh
@@ -2283,10 +2283,28 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
+      # The swift image has no python3, which the check after the tests needs.
+      - name: Install Python
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3
+          python3 --version
+      # --parallel because SwiftPM writes XCTest results to --xunit-output only
+      # in parallel mode. The check then fails the job if any `func test...()`
+      # in the sources is missing from the results: XCTest silently skips a
+      # test declared outside an XCTestCase subclass, which once hid three
+      # tests here.
       - name: Swift tests
         run: |
+          set -euo pipefail
           packages/oidc_darwin/darwin/coordinator_tests/tool/sync.sh
-          swift test --package-path packages/oidc_darwin/darwin/coordinator_tests
+          swift test --parallel --xunit-output "$RUNNER_TEMP/coordinator-xunit.xml" \
+            --package-path packages/oidc_darwin/darwin/coordinator_tests
+      - name: "[Verify step] Every declared Swift test ran"
+        run: >-
+          python3 tool/ci/check_swift_tests_ran.py
+          "$RUNNER_TEMP/coordinator-xunit.xml"
+          packages/oidc_darwin/darwin/coordinator_tests/Tests
 
   darwin-cocoapods:
     needs: [changes, apple-runner]
