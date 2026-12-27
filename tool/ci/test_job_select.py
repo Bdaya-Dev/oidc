@@ -476,8 +476,8 @@ class FixtureTest(unittest.TestCase):
     def test_expected_sets_map_to_real_jobs(self):
         policy = job_select.load_policy()
         jobs = {j for js in policy["groups"].values() for j in js}
-        self.assertEqual(jobs, {"android", "darwin-coordinator", "ios", "macos", "linux",
-                                "windows", "web"})
+        self.assertEqual(jobs, {"android", "darwin-coordinator", "darwin-cocoapods", "ios",
+                                "macos", "linux", "windows", "web"})
 
     def test_selection_reports_every_path_and_its_rule(self):
         _, base, head, _, _ = next(c for c in self.adversarial if c[0] == "oidc_android and oidc_web lib")

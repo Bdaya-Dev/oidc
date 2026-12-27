@@ -5,6 +5,7 @@
     "*": ["code"],
     "android": ["android"],
     "darwin-coordinator": ["apple"],
+    "darwin-cocoapods": ["apple"],
     "ios": ["apple"],
     "macos": ["apple"],
     "linux": ["linux"],
@@ -13,7 +14,7 @@
   },
   "groups": {
     "android": ["android"],
-    "apple": ["darwin-coordinator", "ios", "macos"],
+    "apple": ["darwin-coordinator", "darwin-cocoapods", "ios", "macos"],
     "linux": ["linux"],
     "windows": ["windows"],
     "web": ["web"]

@@ -24,7 +24,7 @@ import os
 import sys
 
 # Group -> file name prefixes of its jobs' *-coverage.info artifacts.
-# darwin-coordinator (apple) produces none.
+# darwin-coordinator and darwin-cocoapods (apple) produce none.
 PREFIXES = {
     "android": ["android-"],
     "apple": ["ios-", "macos-"],
