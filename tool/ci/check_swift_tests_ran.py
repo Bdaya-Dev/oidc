@@ -140,12 +140,18 @@ def strip_comments_and_strings(src: str) -> str:
     return "".join(out)
 
 
+def _raise(e: OSError) -> None:
+    raise e
+
+
 def declared_tests(dirs: list[str]) -> collections.Counter[str]:
     names: collections.Counter[str] = collections.Counter()
     for d in dirs:
         if not os.path.isdir(d):
             raise OSError(f"not a directory: {d}")
-        for root, _, files in os.walk(d):
+        # By default os.walk skips a directory it cannot list; raise instead,
+        # so main exits 2 rather than checking part of the tree.
+        for root, _, files in os.walk(d, onerror=_raise):
             for f in sorted(files):
                 if f.endswith(".swift"):
                     with open(os.path.join(root, f), encoding="utf-8") as fh:
