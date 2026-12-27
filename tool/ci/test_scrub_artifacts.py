@@ -294,5 +294,77 @@ class ScrubTest(unittest.TestCase):
         self.assertNotIn(FAKE.encode(), self.content(p))
 
 
+CODE = "SplxlOBeZQQYbYS6WxSbIA"
+STATE = "af0ifjsldkj-state"
+JWT = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIyNDgyODkifQ.c2lnbmF0dXJlLWJ5dGVz"
+SECRETS = (CODE, STATE, JWT, "refresh-8xLOxBtZp8", "verifier-dBjftJeZ4CVP")
+
+# One line for each way a log carries a link or a sign-in parameter.
+LINKED = f"""redirect https://app.example.com/cb?code={CODE}&state={STATE} ok
+intent dat=com.example.app:/oauth2redirect?state={STATE}&code={CODE}
+fragment https://app.example.com/#access_token={JWT}&token_type=Bearer
+encoded url=https%3A%2F%2Fa.example%2Fcb%3Fcode%3D{CODE}%26state%3D{STATE}
+relative GET /cb?code={CODE}&state={STATE} HTTP/1.1
+escaped {{"u":"https:\\/\\/a.example\\/cb?code={CODE}\\u0026state={STATE}"}}
+body code={CODE}&redirect_uri=x&code_verifier=verifier-dBjftJeZ4CVP
+json {{"refresh_token":"refresh-8xLOxBtZp8","id_token":"{JWT}"}}
+header Authorization: Bearer {JWT}
+"""
+
+# What a diagnostic log holds that must survive.
+KEPT = """OIDC_E2E_EVENT {"event":"warning","code":"deferredCancelTimedOut"}
+app<com.apple.SafariViewService state=running-active
+file:///Users/runner/work/a.dart:12:7 https://a.example/docs#section
+#0      main (package:oidc/oidc.dart:1:2)
+"""
+
+
+class LinkTest(ScrubTest):
+    def test_links_and_sign_in_parameters_are_masked(self):
+        for name in ("a.log", "b.json", "c.txt", "d.jsonl", "e.xml"):
+            p = self.write(name, LINKED)
+            r = run(p)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            out = self.content(p).decode()
+            for secret in SECRETS:
+                self.assertNotIn(secret, out, name)
+            self.assertIn("redirect https://app.example.com/cb?[REDACTED] ok", out)
+            self.assertIn("com.example.app:/oauth2redirect?[REDACTED]", out)
+
+    def test_a_gzipped_log_is_masked(self):
+        p = self.write("runner.log.gz", gzip.compress(LINKED.encode()))
+        self.assertEqual(run(p).returncode, 0)
+        out = gzip.decompress(self.content(p)).decode()
+        for secret in SECRETS:
+            self.assertNotIn(secret, out)
+
+    def test_the_guard_fails_on_a_link_that_is_left(self):
+        for line in LINKED.splitlines():
+            for p in (self.write("g.log", line),
+                      self.write("g.log.gz", gzip.compress(line.encode()))):
+                r = run(p, "--check-only")
+                self.assertEqual(r.returncode, 1, line)
+                self.assertIn("link-or-sign-in-parameter", r.stdout)
+                for secret in SECRETS:
+                    self.assertNotIn(secret, r.stdout + r.stderr)
+
+    def test_other_diagnostics_are_left_alone(self):
+        p = self.write("k.log", KEPT)
+        self.assertEqual(run(p).returncode, 0)
+        self.assertEqual(self.content(p).decode(), KEPT)
+
+    def test_scrubbing_twice_changes_nothing(self):
+        p = self.write("t.log", LINKED)
+        run(p)
+        once = self.content(p)
+        self.assertEqual(run(p).returncode, 0)
+        self.assertEqual(self.content(p), once)
+
+    def test_html_reports_are_not_rewritten(self):
+        p = self.write("report.html", LINKED)
+        self.assertEqual(run(p).returncode, 0)
+        self.assertEqual(self.content(p).decode(), LINKED)
+
+
 if __name__ == "__main__":
     unittest.main()

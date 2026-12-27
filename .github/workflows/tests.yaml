@@ -490,7 +490,7 @@ jobs:
           cache-disabled: true
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_android_network_wait.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_host_probe.py tool/ci/test_relativize_lcov.py tool/ci/test_merge_lcov.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_android_network_wait.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_host_probe.py tool/ci/test_relativize_lcov.py tool/ci/test_merge_lcov.py tool/ci/test_ios_webkit_log.py
       # Breaks the scrubber on purpose, one behavior at a time, and requires
       # the self-test above to fail for each break: a test that cannot fail
       # protects nothing.
@@ -2692,6 +2692,7 @@ jobs:
       # the page never loaded, so this reads it from the simulator's log: the
       # job fails unless the simulator had not started a web process for it.
       - name: Check iOS sheet scenario timeouts
+        id: sheet_runs
         if: ${{ !cancelled() && matrix.shard == 'light' && steps.integration.outcome != 'skipped' }}
         working-directory: packages/oidc/example
         env:
@@ -2705,6 +2706,14 @@ jobs:
             --runner-log "$RUNNER_TEMP/simlog/runner.log.gz" \
             --launch-log "$RUNNER_TEMP/simlog/launches.log.gz" \
             --json-out "$RUNNER_TEMP/simlog/ios-sheet-runs.json"
+      # After a failed test step or sheet check, or a sheet run left open:
+      # WebKit's named page-load and network lines, as webkit.log.gz.
+      - name: Keep WebKit lines of a failed or open sheet run
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        run: |
+          bash "$GITHUB_WORKSPACE/tool/ci/ios_webkit_log.sh" \
+            "$RUNNER_TEMP/simlog" "$SIMULATOR_UDID" \
+            "${{ steps.integration.outcome }}" "${{ steps.sheet_runs.outcome }}"
       # Per-shard name: this job is sharded 2 ways (see the job comment
       # above), and actions/upload-artifact requires unique artifact names
       # within one workflow run.

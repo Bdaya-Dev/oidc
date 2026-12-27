@@ -30,6 +30,12 @@ Guard (always runs, exit 1 on any finding):
   * the literal `OIDC_CONFORMANCE_TOKEN=` is followed by anything other than
     the mask;
   * the base64 of `OIDC_CONFORMANCE_TOKEN=` is present.
+Links: in text files (LINK_SUFFIXES, gzipped or not) the query and fragment of
+every link are masked when they hold a parameter, and so are sign-in
+parameters outside a link (code, state, the tokens), JWTs and Bearer values.
+The guard fails on any that are left. Zip files and HTML reports are not
+covered by this.
+
 The guard looks inside gzip data, zip entries (also nested) and long base64
 blobs in text files, up to MAX_DEPTH levels. A blob it cannot redact (a zip
 embedded in an HTML report) fails the guard instead, and so does anything it
@@ -53,6 +59,70 @@ import zlib
 NAME = b"OIDC_CONFORMANCE_TOKEN"
 MASK = b"[REDACTED]"
 B64_CHARS = rb"[A-Za-z0-9+/_\-]"
+
+# Text files whose links and sign-in parameters are masked. Not HTML or zip
+# reports: rewriting their scripts and embedded blobs would break them.
+LINK_SUFFIXES = (".log", ".txt", ".json", ".jsonl", ".xml")
+
+_KEPT = rb"(?!\[REDACTED\])"
+_PARAMS = (
+    rb"(?:code|state|nonce|session_state|sid|token|assertion|client_assertion|"
+    rb"id_token|id_token_hint|access_token|refresh_token|logout_token|"
+    rb"client_secret|code_verifier|code_challenge)"
+)
+_SECRET_NAMES = (
+    rb"(?:access_token|refresh_token|id_token|id_token_hint|logout_token|"
+    rb"client_secret|code_verifier)"
+)
+# Each pattern keeps group 1 and masks the rest of the match.
+LINK_PATTERNS = [
+    # scheme:/path?query or #fragment, also a custom redirect scheme.
+    re.compile(
+        rb"(?<![A-Za-z0-9+.\-])"
+        rb"([A-Za-z][A-Za-z0-9+.\-]*:/{1,3}[^\s\"'<>?#\\]*[?#])" + _KEPT
+        + rb"[^\s\"'<>\\]*=[^\s\"'<>\\]*"
+    ),
+    # A parameter after a separator: a relative link, a form body, or a link
+    # written with JSON escapes.
+    re.compile(
+        rb"((?:[?&#]|\\u0026)" + _PARAMS + rb"(?:=|\\u003[dD]))" + _KEPT
+        + rb"[^&#\s\"'<>\\]+"
+    ),
+    # The same inside a percent-encoded link.
+    re.compile(
+        rb"((?:%3[Ff]|%26|%23)" + _PARAMS + rb"%3[Dd])" + _KEPT
+        + rb"(?:(?!%26|%23)[^&#\s\"'<>\\])+"
+    ),
+    # The first parameter of a form body, which no separator precedes.
+    re.compile(rb"(\b(?:code|state)=)" + _KEPT + rb"[^&\s\"'<>\\]+(?=&)"),
+    # A token or secret by name, as JSON, a map or an assignment.
+    re.compile(
+        rb"(\b" + _SECRET_NAMES + rb"[\"']?[ \t]*[=:][ \t]*[\"']?)" + _KEPT
+        + rb"[A-Za-z0-9._~+/\-]{8,}=*"
+    ),
+    re.compile(rb"(\bBearer[ \t]+)" + _KEPT + rb"[A-Za-z0-9._~+/\-]{16,}=*"),
+    # A JWT anywhere.
+    re.compile(
+        rb"()eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*"
+    ),
+]
+
+
+def has_links(path: str) -> bool:
+    name = path.lower()
+    if name.endswith(".gz"):
+        name = name[:-3]
+    return name.endswith(LINK_SUFFIXES)
+
+
+def redact_links(data: bytes) -> bytes:
+    for pattern in LINK_PATTERNS:
+        data = pattern.sub(lambda m: m.group(1) + MASK, data)
+    return data
+
+
+def links_left(data: bytes) -> int:
+    return sum(len(p.findall(data)) for p in LINK_PATTERNS)
 
 
 def b64_stable_middles(data: bytes) -> list[bytes]:
@@ -199,10 +269,25 @@ def scan_data(data: bytes, needles: list[bytes], depth: int = 0) -> dict[str, in
 
 
 def scan_file(path: str, needles: list[bytes]) -> dict[str, int]:
-    return scan_data(read(path), needles)
+    raw = read(path)
+    found = scan_data(raw, needles)
+    if has_links(path):
+        if raw.startswith(GZIP_MAGIC):
+            try:
+                raw = gzip.decompress(raw)
+            except (OSError, EOFError, zlib.error):
+                return found  # already reported as unreadable
+        n = links_left(raw)
+        if n:
+            found["link-or-sign-in-parameter"] = n
+    return found
 
 
 def redact_file(path: str, needles: list[bytes]) -> bool:
+    def redact(data: bytes) -> bytes:
+        data = redact_bytes(data, needles)
+        return redact_links(data) if has_links(path) else data
+
     raw = read(path)
     if raw.startswith(ZIP_MAGIC):
         return False
@@ -211,13 +296,13 @@ def redact_file(path: str, needles: list[bytes]) -> bool:
             inner = gzip.decompress(raw)
         except (OSError, EOFError):
             return False
-        new_inner = redact_bytes(inner, needles)
+        new_inner = redact(inner)
         if new_inner == inner:
             return False
         with open(path, "wb") as f:
             f.write(gzip.compress(new_inner, 9))
         return True
-    new = redact_bytes(raw, needles)
+    new = redact(raw)
     if new == raw:
         return False
     with open(path, "wb") as f:
