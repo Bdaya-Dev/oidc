@@ -231,38 +231,57 @@ List<String> lifecycleOutcomeProblems(
   return problems;
 }
 
-/// The `lifecycle_outcomes` record (oidc.e2e_event/1) for one lifecycle run:
-/// each scenario's outcome with the first line of its detail, the
-/// [lifecycleOutcomeProblems], and any allowed skip that ran anyway.
+/// The oidc.e2e_event/1 records for one lifecycle run: one
+/// `lifecycle_outcomes` record per scenario that ran (its name, status and
+/// the first line of its detail, at most [maxDetail] characters), then one
+/// `lifecycle_check` record with the verdict of [lifecycleOutcomeProblems].
+/// The problem texts stay out of the records, so each printed line stays
+/// short: platform logs cut long lines, and a cut marker line fails the job.
 /// [checked] is false when the run used a non-default conformance browser,
 /// which the lists don't cover.
-Map<String, Object?> lifecycleOutcomesRecord(
+List<Map<String, Object?>> lifecycleRecords(
   String platform,
   List<LifecycleOutcome> outcomes, {
   bool checked = true,
 }) {
   final expected = lifecycleExpectedFor(platform);
-  return {
+  Map<String, Object?> record(String type, Map<String, Object?> fields) => {
     'schema': 'oidc.e2e_event/1',
-    'type': 'lifecycle_outcomes',
+    'type': type,
     'platform': platform,
-    'checked': checked,
-    'outcomes': [
-      for (final o in outcomes)
-        {
-          'name': o.name,
-          'outcome': o.skipped ? 'skipped' : (o.passed ? 'passed' : 'failed'),
-          'detail': o.detail.split('\n').first,
-        },
-    ],
-    'problems': checked ? lifecycleOutcomeProblems(platform, outcomes) : [],
-    'stale_allowed_skips': [
-      for (final o in outcomes)
-        if (!o.skipped && (expected?.allowedSkips.containsKey(o.name) ?? false))
-          o.name,
-    ],
+    ...fields,
   };
+  String firstLine(String text) {
+    final line = text.split('\n').first;
+    return line.length <= maxDetail ? line : line.substring(0, maxDetail);
+  }
+
+  return [
+    for (final o in outcomes)
+      record('lifecycle_outcomes', {
+        'name': o.name,
+        'status': o.skipped ? 'skipped' : (o.passed ? 'passed' : 'failed'),
+        'detail': firstLine(o.detail),
+      }),
+    record('lifecycle_check', {
+      'checked': checked,
+      'expected': expected?.scenarios.length ?? 0,
+      'ran': outcomes.length,
+      'problems': checked
+          ? lifecycleOutcomeProblems(platform, outcomes).length
+          : 0,
+      'stale_allowed_skips': [
+        for (final o in outcomes)
+          if (!o.skipped &&
+              (expected?.allowedSkips.containsKey(o.name) ?? false))
+            o.name,
+      ],
+    }),
+  ];
 }
+
+/// The longest detail a `lifecycle_outcomes` record carries.
+const maxDetail = 200;
 
 /// One scenario's outcome, for the summary the suite prints and asserts.
 final class LifecycleOutcome {

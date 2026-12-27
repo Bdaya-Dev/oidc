@@ -887,10 +887,9 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
   }
   // The per-platform list holds for the default conformance browser only.
   final checked = conformanceBrowserDefine.isEmpty;
-  print(
-    'OIDC_E2E_EVENT '
-    '${jsonEncode(lifecycleOutcomesRecord(platform, outcomes, checked: checked))}',
-  );
+  for (final r in lifecycleRecords(platform, outcomes, checked: checked)) {
+    print('OIDC_E2E_EVENT ${jsonEncode(r)}');
+  }
   if (!checked) {
     print(
       '[lifecycle] CONFORMANCE_BROWSER=$conformanceBrowserDefine: the '

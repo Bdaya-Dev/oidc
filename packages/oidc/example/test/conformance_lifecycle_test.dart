@@ -1,6 +1,8 @@
 @TestOn('vm')
 library;
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
 
@@ -448,7 +450,7 @@ void main() {
       expect(lifecycleOutcomeProblems('ios', outcomes), isEmpty);
     });
 
-    test('the record lists each outcome, the problems and stale skips', () {
+    test('one short record per scenario, then the check', () {
       final outcomes = withOutcome(
         withOutcome(
           run('ios'),
@@ -456,28 +458,51 @@ void main() {
           pass(LifecycleScenario.logoutThree),
         ),
         LifecycleScenario.flowTimeout,
-        const LifecycleOutcome.failed(
+        LifecycleOutcome.failed(
           LifecycleScenario.flowTimeout,
-          'line one\nline two',
+          'line one ${'x' * 400}\nline two',
         ),
       );
-      final record = lifecycleOutcomesRecord('ios', outcomes);
-      expect(record['schema'], 'oidc.e2e_event/1');
-      expect(record['type'], 'lifecycle_outcomes');
-      expect(record['platform'], 'ios');
-      expect(record['checked'], isTrue);
-      final listed = (record['outcomes']! as List).cast<Map<String, Object?>>();
-      expect(listed, hasLength(10));
-      expect(
-        listed.firstWhere((o) => o['name'] == LifecycleScenario.flowTimeout),
-        {
-          'name': LifecycleScenario.flowTimeout,
-          'outcome': 'failed',
-          'detail': 'line one',
-        },
+      final records = lifecycleRecords(
+        'ios',
+        outcomes.where((o) => o.name != LifecycleScenario.handOver).toList(),
       );
-      expect(record['problems'], isEmpty);
-      expect(record['stale_allowed_skips'], [LifecycleScenario.logoutThree]);
+      expect(records, hasLength(10));
+      for (final r in records) {
+        expect(r['schema'], 'oidc.e2e_event/1');
+        expect(r['platform'], 'ios');
+        expect(jsonEncode(r).length, lessThan(1000));
+      }
+      final perScenario = records.take(9).toList();
+      expect(perScenario.map((r) => r['type']).toSet(), {'lifecycle_outcomes'});
+      final timeout = perScenario.firstWhere(
+        (r) => r['name'] == LifecycleScenario.flowTimeout,
+      );
+      expect(timeout['status'], 'failed');
+      expect(timeout['detail'], hasLength(maxDetail));
+      expect(timeout['detail'], startsWith('line one x'));
+      expect(
+        perScenario.firstWhere(
+          (r) => r['name'] == LifecycleScenario.backToBack,
+        )['detail'],
+        '',
+      );
+      expect(records.last, {
+        'schema': 'oidc.e2e_event/1',
+        'type': 'lifecycle_check',
+        'platform': 'ios',
+        'checked': true,
+        'expected': 10,
+        'ran': 9,
+        'problems': 1,
+        'stale_allowed_skips': [LifecycleScenario.logoutThree],
+      });
+    });
+
+    test('a run under another browser is recorded as not checked', () {
+      final check = lifecycleRecords('ios', const [], checked: false).single;
+      expect(check['checked'], isFalse);
+      expect(check['problems'], 0);
     });
   });
 
