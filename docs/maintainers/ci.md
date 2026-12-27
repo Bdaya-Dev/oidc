@@ -27,6 +27,11 @@ grants `self-hosted` only when all of these hold:
   refused;
 * `main`'s copy of `tool/ci/apple_runner.py` allows the group.
 
+"Re-run failed jobs" keeps the `guard` job's earlier answer. So the Mac job's
+first step asks the queue again, and stops if the commit is no longer a live
+entry or `OIDC_QUEUE_APPLE_RUNNER` has since been set to `hosted`. To move such
+a run to a hosted Mac, re-run all jobs.
+
 ### Who can put a job on the self-hosted Mac
 
 | Way | Who | Guard |

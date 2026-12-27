@@ -276,6 +276,9 @@ class DispatchGuardTest(unittest.TestCase):
         # subjects; only GitHub makes queue entries.
         self.assertFalse(dispatched(heads=()))
         self.assertFalse(dispatched(heads=("other",)))
+        # The whole commit id, not a prefix of one.
+        self.assertFalse(dispatched(heads=("abcdef",)))
+        self.assertFalse(dispatched(heads=("ab",)))
         self.assertFalse(dispatched(MG_HEAD=""))
 
     def test_an_unreadable_queue_is_refused(self):
@@ -334,7 +337,139 @@ class GuardMainTest(unittest.TestCase):
                 self.assertEqual(out, "")
 
 
+def queue_answer(*heads, **over):
+    nodes = [{"headCommit": {"oid": h} if h else None} for h in heads]
+    answer = {"data": {"repository": {"mergeQueue": {"entries": {"nodes": nodes}}}}}
+    return json.dumps(over.get("answer", answer))
+
+
+# Every answer that names no live head.
+NO_HEADS = {
+    "empty queue": queue_answer(),
+    "null head commit": queue_answer(None),
+    "no merge queue": queue_answer(answer={"data": {"repository": {"mergeQueue": None}}}),
+    "no repository": queue_answer(answer={"data": {"repository": None}}),
+    "errors only": queue_answer(answer={"errors": [{"message": "no"}]}),
+    "not JSON": "<html>",
+}
+
+
+class QueueHeadsTest(unittest.TestCase):
+    def heads(self, answer):
+        def output(*args):
+            self.args = args
+            return answer
+
+        with mock.patch.object(apple_runner, "output", output):
+            return apple_runner.queue_heads(REPO)
+
+    def test_returns_the_entries_head_commits_and_nothing_else(self):
+        self.assertEqual(self.heads(queue_answer("aaa", None, "bbb")),
+                         ["aaa", "bbb"])
+
+    def test_asks_for_the_head_commits_of_mains_queue(self):
+        self.heads(queue_answer())
+        query = next(a for a in self.args if a.startswith("query="))
+        self.assertIn('mergeQueue(branch: "main")', query)
+        self.assertIn("nodes { headCommit { oid } }", query)
+        owner, name = REPO.split("/")
+        self.assertIn(f"owner={owner}", self.args)
+        self.assertIn(f"name={name}", self.args)
+
+    def test_an_answer_without_heads_grants_nothing(self):
+        env = {"REPO": REPO, "REF": "refs/heads/gh-readonly-queue/main/x",
+               "MG_HEAD": "abc"}
+        for name, answer in NO_HEADS.items():
+            with self.subTest(name=name):
+                self.assertFalse(apple_runner.guard(
+                    env, "ios", lambda: ["a (#1)"], {1: pull()}.__getitem__,
+                    lambda: list(OTHER), lambda: self.heads(answer))[0])
+
+    def test_a_failed_call_grants_nothing(self):
+        def queue():
+            raise subprocess.CalledProcessError(1, "gh")
+
+        env = {"REPO": REPO, "REF": "refs/heads/gh-readonly-queue/main/x",
+               "MG_HEAD": "abc"}
+        self.assertFalse(apple_runner.guard(
+            env, "ios", lambda: ["a (#1)"], {1: pull()}.__getitem__,
+            lambda: list(OTHER), queue)[0])
+
+
 CALLED = {"macos": "macos_integration.yaml", "ios": "ios_integration.yaml"}
+
+
+class RefNameTest(unittest.TestCase):
+    def test_workflows_name_remote_branches_in_full(self):
+        # A tag named origin/<branch> wins over the short name.
+        workflows = os.path.join(HERE, "..", "..", ".github", "workflows")
+        for path in sorted(glob.glob(os.path.join(workflows, "*.y*ml"))):
+            with self.subTest(workflow=os.path.basename(path)), \
+                    open(path, encoding="utf-8") as f:
+                self.assertEqual(re.findall(r"""(?m)^(?!\s*#).*[ "']origin/.*$""",
+                                            f.read()), [])
+
+
+class MacJobRecheckTest(unittest.TestCase):
+    """The Mac job's own first step, for a runner a guard granted earlier."""
+
+    def job(self):
+        return DispatchedWorkflowTest.load(
+            self, "macos_integration.yaml")["jobs"]["macos"]
+
+    def test_it_is_first_and_only_for_a_granted_mac(self):
+        step = self.job()["steps"][0]
+        # A normal run passes runs_on, so today's routing does not get it.
+        self.assertEqual(step["if"], "${{ inputs.runs_on == '' && "
+                         "contains(needs.guard.outputs.runs_on, 'self-hosted') }}")
+        self.assertEqual(step["working-directory"], "${{ github.workspace }}")
+        self.assertEqual(step["env"], {
+            "REPO": "${{ github.repository }}",
+            "MG_HEAD": "${{ github.sha }}",
+            "QUEUE_RUNNER": "${{ vars.OIDC_QUEUE_APPLE_RUNNER }}",
+            "GH_TOKEN": "${{ github.token }}",
+        })
+
+    def test_the_checkouts_take_the_runs_own_commit(self):
+        jobs = DispatchedWorkflowTest.load(self, "macos_integration.yaml")["jobs"]
+        checkouts = [s for job in ("guard", "macos") for s in jobs[job]["steps"]
+                     if s.get("uses", "").startswith("actions/checkout@")
+                     and "repository" not in s.get("with", {})]
+        self.assertEqual([s.get("with") for s in checkouts],
+                         [{"filter": "blob:none"}, None])
+
+    @unittest.skipIf(os.name == "nt" or not shutil.which("jq"),
+                     "runs the workflow's bash step; CI is Linux")
+    def test_the_step_passes_only_a_live_head(self):
+        step = self.job()["steps"][0]
+        cases = [("live", queue_answer("x", "abc"), "", 0, True),
+                 ("gone", queue_answer("abcdef"), "", 0, False),
+                 ("variable set since", queue_answer("abc"), "hosted", 0, False),
+                 ("curl failed", queue_answer("abc"), "", 22, False)]
+        cases += [(n, a, "", 0, False) for n, a in NO_HEADS.items()]
+        for name, answer, variable, code, passes in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as d:
+                with open(os.path.join(d, "curl"), "w") as f:
+                    f.write('#!/bin/sh\ncat > "$SENT"\nprintf %s "$ANSWER"\n'
+                            f"exit {code}\n")
+                os.chmod(os.path.join(d, "curl"), 0o755)
+                sent = os.path.join(d, "sent")
+                r = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c", step["run"]], cwd=d,
+                    capture_output=True, encoding="utf-8",
+                    env={**os.environ, "PATH": d + os.pathsep + os.environ["PATH"],
+                         "ANSWER": answer, "SENT": sent, "REPO": REPO,
+                         "MG_HEAD": "abc", "QUEUE_RUNNER": variable,
+                         "GH_TOKEN": "t",
+                         "GITHUB_GRAPHQL_URL": "https://example.invalid/graphql"})
+                self.assertEqual(r.returncode == 0, passes, r.stderr)
+                if name == "live":
+                    with open(sent) as f:
+                        body = json.load(f)
+                    self.assertEqual(body["query"].split(),
+                                     apple_runner.QUEUE_QUERY.split())
+                    self.assertEqual(body["variables"], dict(
+                        zip(("owner", "name"), REPO.split("/"))))
 
 
 class DispatchedWorkflowTest(unittest.TestCase):
