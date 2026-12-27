@@ -1,6 +1,6 @@
 // See file LICENSE for more information.
 
-library impl.asymmetric.ecc.elgamal;
+library;
 
 import 'package:pointycastle_plus/export.dart';
 import 'package:pointycastle_plus/src/platform_check/platform_check.dart';

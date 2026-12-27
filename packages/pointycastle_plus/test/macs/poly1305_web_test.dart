@@ -1,7 +1,7 @@
 @TestOn('js')
 // See file LICENSE for more information.
 
-library test.macs.poly1305_test;
+library;
 
 import 'package:pointycastle_plus/export.dart';
 import 'package:pointycastle_plus/src/platform_check/platform_check.dart';
