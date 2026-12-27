@@ -1,6 +1,7 @@
 import 'package:clock/clock.dart';
 import 'package:jose_plus/jose.dart';
 import 'package:logging/logging.dart';
+import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
 
 /// Appends a unique query parameter to [uri] so a request through it defeats
@@ -52,6 +53,7 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
   });
 
   /// Called when a fetch failed and the stored copy is returned instead.
+  @internal
   final void Function()? onStoredCopyUsed;
 
   /// The store to check first for the cached jws

@@ -79,12 +79,20 @@ null when the stored token can't be read. After a wrong signature they are the v
 
 ```dart
 manager.events().listen((event) {
-  if (event case OidcPreLogoutEvent(:final currentUser, :final unverifiedSubject)) {
+  if (event case OidcPreLogoutEvent(:final currentUser, :final unverifiedSubject, :final unverifiedIssuer)) {
     final subject = currentUser?.claims.subject ?? unverifiedSubject;
-    // Remove this subject's local data.
+    final issuer = currentUser?.claims.issuer?.toString() ?? unverifiedIssuer;
+    // Remove the local data of this subject at this issuer.
   }
 });
 ```
+
+## `refreshToken()` waits for the start-up check
+
+With the cache-first start, `refreshToken()` now waits for the check of the stored session that is still running, as
+`getAccessToken()` and `signInSilent()` already did. It returns `null` when nobody is signed in once the check is over.
+The wait lasts as long as the check's requests, so set `httpTimeout` to bound it. A call from a hook or a settings
+callback that the check itself runs does not wait.
 
 ## Signing out wins over work that is still running
 

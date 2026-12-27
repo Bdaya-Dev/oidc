@@ -660,6 +660,15 @@ abstract class OidcUserManagerBase {
     }
   }
 
+  /// The zone value that marks the code the cache-first check itself runs,
+  /// hooks and settings callbacks included.
+  static const _revalidationZone = #oidcCacheFirstRevalidation;
+
+  /// Whether the current code is part of the running check, which therefore
+  /// must not wait for it.
+  bool get _isInsideRevalidation =>
+      identical(Zone.current[_revalidationZone], this);
+
   /// Awaits an in-flight cache-first background revalidation
   /// ([_tryCacheFirstInit] / [_scheduleBackgroundRevalidation]), if one is
   /// currently running, so the caller joins its outcome instead of starting a
@@ -696,7 +705,7 @@ abstract class OidcUserManagerBase {
   /// (see the source-breaking-for-subclassers advisory on #421-424).
   Future<bool> _joinCacheFirstRevalidationIfInFlight() async {
     final revalidation = _cacheFirstRevalidationFuture;
-    if (revalidation == null) {
+    if (revalidation == null || _isInsideRevalidation) {
       return false;
     }
     await revalidation;
@@ -924,6 +933,10 @@ abstract class OidcUserManagerBase {
     if (currentUser case final user?) {
       return user;
     }
+    // The running check is already trying the session.
+    if (_isInsideRevalidation) {
+      return null;
+    }
     ensureInit();
     return _restoreInFlight ??=
         _asBackgroundPass(() async {
@@ -947,8 +960,8 @@ abstract class OidcUserManagerBase {
   /// finding something wrong with it.
   bool _isKeyOrRefreshFailure(Object error) =>
       error is OidcKeySetUnavailableException ||
-      (oidcKeysNotCurrent[error] ?? false) ||
-      (_refreshRequestErrors[error] ?? false);
+      oidcIsMarked(oidcKeysNotCurrent, error) ||
+      oidcIsMarked(_refreshRequestErrors, error);
 
   /// The reason to keep a stored session that failed with [error], or null when
   /// [error] is a definite answer that removes it.
@@ -963,7 +976,7 @@ abstract class OidcUserManagerBase {
     final OidcStoredSessionKeptReason reason;
     if (error is OidcKeySetUnavailableException) {
       reason = OidcStoredSessionKeptReason.keysUnavailable;
-    } else if (oidcKeysNotCurrent[error] ?? false) {
+    } else if (oidcIsMarked(oidcKeysNotCurrent, error)) {
       reason = OidcStoredSessionKeptReason.keysNotCurrent;
     } else if (status != null && status >= 500) {
       reason = OidcStoredSessionKeptReason.refreshUnavailable;
@@ -3035,11 +3048,25 @@ abstract class OidcUserManagerBase {
   /// If any of these conditions are not met, null is returned.
   ///
   /// An [OidcException] will be thrown if the server returns an error.
+  ///
+  /// While the [OidcInitMode.cacheFirst] check of the stored session is running,
+  /// the call waits for it, with an [overrideRefreshToken] too, and then
+  /// refreshes what the check left: it returns null when nobody is signed in by
+  /// then and no [overrideRefreshToken] is given, or when the user signed out
+  /// meanwhile. A call made from a hook or a settings callback that the check
+  /// runs does not wait. The wait lasts as long as the check's requests, so set
+  /// [OidcUserManagerSettings.httpTimeout] to bound it.
   Future<OidcUser?> refreshToken({
     String? overrideRefreshToken,
     OidcProviderMetadata? discoveryDocumentOverride,
     Map<String, dynamic>? extraBodyFields,
-  }) {
+  }) async {
+    ensureInit();
+    final cleared = _clearedCount;
+    if (await _joinCacheFirstRevalidationIfInFlight() &&
+        cleared != _clearedCount) {
+      return null;
+    }
     return _asBackgroundPass(
       () => _refreshToken(
         overrideRefreshToken: overrideRefreshToken,
@@ -3068,8 +3095,9 @@ abstract class OidcUserManagerBase {
   /// This matters against an OP with refresh-token rotation, where N concurrent
   /// exchanges of the same refresh token look like token reuse and can revoke
   /// the entire grant family. Note that the older [refreshToken] deliberately
-  /// keeps its unconditional, un-coalesced behaviour for callers that need a
-  /// raw exchange (e.g. with an `overrideRefreshToken`).
+  /// does not share its request with other callers, for those that need a raw
+  /// exchange (e.g. with an `overrideRefreshToken`). It only waits for the
+  /// start-up check described below.
   ///
   /// This call also joins (rather than races) an in-flight
   /// [OidcInitMode.cacheFirst] background revalidation — see
@@ -3324,9 +3352,10 @@ abstract class OidcUserManagerBase {
             );
           },
         );
-      } on Object catch (e) {
-        _refreshRequestErrors[e] = true;
-        rethrow;
+      } on Object catch (e, st) {
+        final error = oidcMarkable(e, st);
+        _refreshRequestErrors[error] = true;
+        Error.throwWithStackTrace(error, st);
       }
       final token = OidcToken.fromResponse(
         tokenResponse,
@@ -6493,13 +6522,14 @@ abstract class OidcUserManagerBase {
       // checked is not put to the callback.
       final keysUnchecked =
           error is OidcKeySetUnavailableException ||
-          (oidcKeysNotCurrent[error] ?? false);
+          oidcIsMarked(oidcKeysNotCurrent, error);
       final answer = policyUser == null || keysUnchecked
           ? null
           : settings.shouldRemoveInvalidToken?.call(policyUser, policyErrors);
       // A user some other flow signed in meanwhile is not this session.
       final ownsUser =
-          currentUser == null ||
+          // Nobody, or a user without keys: the restored one or a copy of it.
+          currentUser?.keystore == null ||
           identical(currentUser, userAtStart) ||
           identical(currentUser, publishedByRefresh);
       if (answer ?? removeByDefault) {
@@ -7048,8 +7078,11 @@ abstract class OidcUserManagerBase {
     // where the bool is `true` but the future field is still `null` for a
     // concurrent [getAccessToken] / [signInSilent] to observe.
     _cacheFirstRevalidationInFlight = true;
-    final revalidationFuture = _asBackgroundPass(
-      () => _scheduleBackgroundRevalidation(restored),
+    final revalidationFuture = runZoned(
+      () => _asBackgroundPass(
+        () => _scheduleBackgroundRevalidation(restored),
+      ),
+      zoneValues: {_revalidationZone: this},
     );
     _cacheFirstRevalidationFuture = revalidationFuture;
     unawaited(revalidationFuture);
@@ -7152,7 +7185,12 @@ abstract class OidcUserManagerBase {
       // rejected token on disk (reject-but-keep) must not leave that rejected
       // user logged in — matching blockingValidate, which keeps the disk tokens
       // yet surfaces no user under identical settings.
-      if (!_isDisposed && !_overtaken && identical(currentUser, restoredUser)) {
+      // A user without keys is the restored one, or a copy of it.
+      final unverified = currentUser;
+      if (!_isDisposed &&
+          !_overtaken &&
+          unverified != null &&
+          unverified.keystore == null) {
         // No pre-logout here: loadCachedTokens raised it if it removed the
         // session, and a kept session must not raise it.
         // Surface null WITHOUT clearing the store: `forgetUser()` would delete

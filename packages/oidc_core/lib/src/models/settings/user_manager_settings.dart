@@ -35,13 +35,16 @@ typedef OidcIsLoadedTokenAcceptableCallback =
 ///
 /// Return:
 /// - `true`  → remove the cached tokens from the store.
-/// - `false` → keep the cached tokens (e.g. for a bespoke offline policy).
-/// - `null`  → apply the default policy, which removes the tokens unless
-///   [OidcUserManagerSettings.supportOfflineAuth] is enabled or the provider's
-///   key set could not be loaded ([OidcKeySetUnavailableException]).
+/// - `false` → keep the cached tokens without signing anybody in. The session
+///   is reported as kept with
+///   [OidcStoredSessionKeptReason.rejectedByPolicy].
+/// - `null`  → apply the default policy. It keeps the session after a failure
+///   that may pass, for example an unreachable provider, and when
+///   [OidcUserManagerSettings.supportOfflineAuth] is enabled. Otherwise it
+///   removes the tokens.
 ///
-/// It is not invoked when no user could be built from the stored session, for
-/// example because the key set could not be loaded at all.
+/// It is not invoked when the provider's keys could not be checked, or when no
+/// user could be built from the stored session.
 typedef OidcShouldRemoveInvalidTokenCallback =
     bool? Function(OidcUser user, List<Exception> validationErrors);
 

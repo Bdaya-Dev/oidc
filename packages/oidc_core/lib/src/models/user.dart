@@ -181,7 +181,7 @@ class OidcUser {
 
       try {
         webToken = await attemptVerify(forceFreshJwks: false);
-      } on Object catch (e) {
+      } on Object catch (e, st) {
         // The id_token's `kid` may reference a signing key that rotated in
         // after our (possibly cached/CDN-served) JWKS view was read. Per
         // OIDC Core §10.1.1 and the Entra/Cognito/panva key-rotation
@@ -194,15 +194,19 @@ class OidcUser {
         // 9700) — there is no unverified-fallback opt-out.
         if (!_shouldForceJwksRefetch(idToken)) {
           if (!attempt.isDefinite(refetched: false)) {
-            oidcKeysNotCurrent[e] = true;
+            final error = oidcMarkable(e, st);
+            oidcKeysNotCurrent[error] = true;
+            Error.throwWithStackTrace(error, st);
           }
           rethrow;
         }
         try {
           webToken = await attemptVerify(forceFreshJwks: true);
-        } on Object catch (e) {
+        } on Object catch (e, st) {
           if (!attempt.isDefinite(refetched: true)) {
-            oidcKeysNotCurrent[e] = true;
+            final error = oidcMarkable(e, st);
+            oidcKeysNotCurrent[error] = true;
+            Error.throwWithStackTrace(error, st);
           }
           rethrow;
         }

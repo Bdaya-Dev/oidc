@@ -2,9 +2,30 @@
 
 import 'package:jose_plus/jose.dart';
 
+import 'exception.dart';
+
 /// Holds true for a verification error that may only mean that the keys at
-/// hand were out of date.
+/// hand were out of date. Read it with [oidcIsMarked].
 final Expando<bool> oidcKeysNotCurrent = Expando<bool>();
+
+/// Whether [error] can carry a mark. An [Expando] refuses strings, numbers,
+/// booleans and records.
+bool _canMark(Object error) =>
+    error is! String && error is! num && error is! bool && error is! Record;
+
+/// Whether [error] carries a mark in [marks].
+bool oidcIsMarked(Expando<bool> marks, Object error) =>
+    _canMark(error) && (marks[error] ?? false);
+
+/// [error], or an [OidcException] holding it when it cannot carry a mark, so
+/// that it can be marked and thrown on.
+Object oidcMarkable(Object error, StackTrace stackTrace) => _canMark(error)
+    ? error
+    : OidcException(
+        'A value that is not an exception was thrown.',
+        internalException: error,
+        internalStackTrace: stackTrace,
+      );
 
 /// What one verification attempt saw of the keys.
 class OidcKeyAttempt {
