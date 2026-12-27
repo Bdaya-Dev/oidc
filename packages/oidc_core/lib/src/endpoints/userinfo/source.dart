@@ -17,7 +17,11 @@ final class OidcClaimSource extends JsonBasedResponse {
     if (endpoint != null) {
       return OidcDistributedClaimSource.fromJson(json);
     }
-    throw ArgumentError.value(json, 'json', 'unknown claim source');
+    // The names only: the values can hold an access token.
+    throw ArgumentError(
+      'Unknown claim source with fields: ${json.keys.join(', ')}.',
+      'json',
+    );
   }
 }
 
