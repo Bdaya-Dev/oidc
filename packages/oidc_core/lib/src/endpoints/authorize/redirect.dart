@@ -22,6 +22,8 @@ typedef OidcAuthorizeRedirectProcessed = void Function(Object? error);
 ///   parsed. It is what platforms that only implement the older
 ///   `getAuthorizationResponse` produce; it cannot carry a JARM response,
 ///   because a platform has no key store to verify one with.
+///
+/// {@category Protocol endpoints}
 sealed class OidcAuthorizeRedirect {
   const OidcAuthorizeRedirect._();
 
@@ -128,6 +130,8 @@ sealed class OidcAuthorizeRedirect {
 }
 
 /// See [OidcAuthorizeRedirect.uri].
+///
+/// {@category Protocol endpoints}
 final class OidcAuthorizeRedirectUri extends OidcAuthorizeRedirect {
   /// See [OidcAuthorizeRedirect.uri].
   const OidcAuthorizeRedirectUri(
@@ -200,6 +204,8 @@ final class OidcAuthorizeRedirectUri extends OidcAuthorizeRedirect {
 }
 
 /// See [OidcAuthorizeRedirect.parsed].
+///
+/// {@category Protocol endpoints}
 final class OidcAuthorizeRedirectParsed extends OidcAuthorizeRedirect {
   /// See [OidcAuthorizeRedirect.parsed].
   const OidcAuthorizeRedirectParsed(this.response) : super._();

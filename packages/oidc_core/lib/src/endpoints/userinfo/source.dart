@@ -9,6 +9,8 @@ part 'source.g.dart';
 /// [OidcClaimSource.fromJson] returns an [OidcAggregatedClaimSource] when the
 /// object has a `JWT` member and an [OidcDistributedClaimSource] when it has an
 /// `endpoint` member.
+///
+/// {@category Protocol endpoints}
 final class OidcClaimSource extends JsonBasedResponse {
   /// Creates a claim source from its raw JSON in [src].
   const OidcClaimSource({
@@ -34,6 +36,8 @@ final class OidcClaimSource extends JsonBasedResponse {
 
 /// A claim source whose claims are carried in a JWT inside the response itself
 /// (an aggregated claim source).
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   constructor: '_',
   createFactory: true,
@@ -58,6 +62,8 @@ final class OidcAggregatedClaimSource extends OidcClaimSource {
 
 /// A claim source that the client fetches from a separate endpoint (a
 /// distributed claim source).
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   constructor: '_',
   createFactory: true,

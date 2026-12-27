@@ -7,6 +7,8 @@ part 'resp.g.dart';
 ///
 /// Show [userCode] and [verificationUri] to the user, and poll the token
 /// endpoint with [deviceCode] meanwhile.
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: true,
   createToJson: false,

@@ -90,6 +90,8 @@ import 'package:oidc_core/oidc_core.dart';
 ///   }
 /// });
 /// ```
+///
+/// {@category Events}
 class OidcEndSessionConfirmationEvent extends OidcEvent {
   ///
   const OidcEndSessionConfirmationEvent({
@@ -133,6 +135,8 @@ class OidcEndSessionConfirmationEvent extends OidcEvent {
 }
 
 /// The outcome reported by an [OidcEndSessionConfirmationEvent].
+///
+/// {@category Events}
 enum OidcEndSessionConfirmationOutcome {
   /// The OP iframe answered `changed`: the ended session is no longer the
   /// OP's current session as far as the iframe can tell. This is the

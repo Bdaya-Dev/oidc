@@ -9,6 +9,8 @@ import 'package:oidc_core/oidc_core.dart';
 ///
 /// Call [load] each time the current token changes. Only one token is tracked
 /// at a time: loading a new token cancels the timers of the previous one.
+///
+/// {@category Events}
 class OidcTokenEventsManager {
   /// Creates a manager.
   ///

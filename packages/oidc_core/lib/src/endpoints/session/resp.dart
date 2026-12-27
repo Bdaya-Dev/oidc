@@ -4,6 +4,8 @@
 /// The subtypes are [OidcValidMonitorSessionResult] for `changed` and
 /// `unchanged`, [OidcErrorMonitorSessionResult] for `error`, and
 /// [OidcUnknownMonitorSessionResult] for any other message.
+///
+/// {@category Protocol endpoints}
 final class OidcMonitorSessionResult {
   /// Creates a session monitoring result.
   const OidcMonitorSessionResult();
@@ -28,12 +30,16 @@ final class OidcMonitorSessionResult {
 }
 
 /// The iframe reported `error`.
+///
+/// {@category Protocol endpoints}
 final class OidcErrorMonitorSessionResult extends OidcMonitorSessionResult {
   /// Creates an error result.
   const OidcErrorMonitorSessionResult();
 }
 
 /// The iframe reported `changed` or `unchanged`.
+///
+/// {@category Protocol endpoints}
 final class OidcValidMonitorSessionResult extends OidcMonitorSessionResult {
   /// Creates a result with the given [changed] value.
   const OidcValidMonitorSessionResult({
@@ -47,6 +53,8 @@ final class OidcValidMonitorSessionResult extends OidcMonitorSessionResult {
 }
 
 /// The iframe sent a message that is neither `changed`, `unchanged` nor `error`.
+///
+/// {@category Protocol endpoints}
 final class OidcUnknownMonitorSessionResult extends OidcMonitorSessionResult {
   /// Creates a result holding the unrecognized message [data].
   const OidcUnknownMonitorSessionResult({

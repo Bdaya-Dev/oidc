@@ -5,6 +5,8 @@ part 'state.g.dart';
 
 /// Represents a state that takes a snapshot of the request parameters
 /// and some settings to ensure nothing changes during the flow.
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: true,
   createToJson: true,

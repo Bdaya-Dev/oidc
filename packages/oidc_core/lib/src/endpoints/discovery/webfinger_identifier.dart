@@ -1,6 +1,8 @@
 import 'package:meta/meta.dart';
 
 /// The output of OpenID Connect Discovery 1.0 §2.1 Identifier Normalization.
+///
+/// {@category Protocol endpoints}
 @immutable
 class OidcWebFingerIdentifier {
   ///

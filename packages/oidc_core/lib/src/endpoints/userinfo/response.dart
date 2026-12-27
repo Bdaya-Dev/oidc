@@ -10,6 +10,8 @@ part 'response.g.dart';
 /// The typed members cover the registered JWT claims and the aggregated and
 /// distributed claim members. Every claim the OP returned, including standard
 /// profile claims, is available through [src].
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: true,
   createToJson: false,

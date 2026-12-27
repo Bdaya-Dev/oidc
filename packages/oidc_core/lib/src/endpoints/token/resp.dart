@@ -9,6 +9,8 @@ part 'resp.g.dart';
 ///
 /// Typed members read the standard parameters; [src] keeps the full response,
 /// including members this class does not model.
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: true,
   createToJson: false,

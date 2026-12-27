@@ -6,6 +6,8 @@ part 'response.g.dart';
 
 /// The response to an RP-Initiated Logout request, delivered as query parameters
 /// on the `post_logout_redirect_uri` (OpenID Connect RP-Initiated Logout 1.0).
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: true,
   createToJson: false,

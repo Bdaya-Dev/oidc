@@ -8,6 +8,8 @@ part 'req.g.dart';
 /// A class that describes an /authorize request.
 ///
 /// Note: this class does NO special logic.
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: false,
   includeIfNull: false,
@@ -191,7 +193,7 @@ class OidcAuthorizeRequest extends JsonBasedRequest {
   /// OPTIONAL.
   ///
   /// End-User's preferred languages and scripts for the user interface,
-  /// represented as a space-separated list of [BCP47 [RFC5646]](https://datatracker.ietf.org/doc/html/rfc5646) language tag values, ordered by preference.
+  /// represented as a space-separated list of [BCP 47 (RFC 5646)](https://datatracker.ietf.org/doc/html/rfc5646) language tag values, ordered by preference.
   ///
   /// For instance, the value "fr-CA fr en" represents a preference for French
   /// as spoken in Canada, then French (without a region designation),

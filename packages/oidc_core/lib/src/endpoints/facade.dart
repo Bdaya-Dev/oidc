@@ -14,6 +14,8 @@ const _authorizationHeaderKey = 'Authorization';
 const _formUrlEncoded = 'application/x-www-form-urlencoded';
 
 /// Helper class for dart-based openid connect clients.
+///
+/// {@category Protocol endpoints}
 class OidcEndpoints {
   static T _handleResponse<T>({
     required T Function(Map<String, dynamic> response) mapper,

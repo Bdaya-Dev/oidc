@@ -7,6 +7,8 @@ part 'request.g.dart';
 /// An RP-Initiated Logout request (OpenID Connect RP-Initiated Logout 1.0).
 ///
 /// Build the URL to send the user agent to with [generateUri].
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: false,
   createToJson: true,

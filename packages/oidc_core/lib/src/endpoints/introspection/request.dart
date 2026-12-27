@@ -5,6 +5,8 @@ import 'package:oidc_core/src/models/json_based_object.dart';
 part 'request.g.dart';
 
 /// An OAuth 2.0 Token Introspection request (RFC 7662 §2.1).
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: false,
   includeIfNull: false,

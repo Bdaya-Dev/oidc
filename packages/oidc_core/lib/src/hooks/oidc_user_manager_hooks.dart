@@ -9,6 +9,8 @@ import 'package:oidc_core/src/hooks/oidc_hook_mixin.dart';
 /// code exchange, refresh (manual and automatic), the password and device code
 /// grants, and token exchange. A hook may change any field before the request
 /// is sent.
+///
+/// {@category Hooks}
 class OidcTokenHookRequest {
   /// Creates a token hook request.
   OidcTokenHookRequest({
@@ -49,6 +51,8 @@ class OidcTokenHookRequest {
 ///
 /// The manager builds it when it needs the user to authorize in a browser or
 /// web view.
+///
+/// {@category Hooks}
 class OidcAuthorizationHookRequest {
   /// Creates an authorization hook request.
   OidcAuthorizationHookRequest({
@@ -80,6 +84,8 @@ class OidcAuthorizationHookRequest {
 ///
 /// The manager builds one when it revokes the current access token or refresh
 /// token.
+///
+/// {@category Hooks}
 class OidcRevocationHookRequest {
   /// Creates a revocation hook request.
   OidcRevocationHookRequest({
@@ -120,6 +126,8 @@ class OidcRevocationHookRequest {
 /// Each hook can change the request, replace the default execution or change
 /// the response of one kind of call. Unset hooks leave the default behavior
 /// untouched. Pass this object as the `hooks` setting of the manager.
+///
+/// {@category Hooks}
 class OidcUserManagerHooks {
   /// Creates a collection of hooks.
   ///

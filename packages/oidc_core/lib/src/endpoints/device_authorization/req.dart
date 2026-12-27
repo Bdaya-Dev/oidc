@@ -8,6 +8,8 @@ part 'req.g.dart';
 /// A class that describes an /authorize request.
 ///
 /// Note: this class does NO special logic.
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: false,
   includeIfNull: false,

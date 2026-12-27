@@ -2,6 +2,8 @@ import 'package:oidc_core/oidc_core.dart';
 
 /// The groups a store keeps its entries in, so keys of different kinds never
 /// collide.
+///
+/// {@category Storage}
 enum OidcStoreNamespace {
   /// Stores ephemeral information, such as the current state id.
   session('session'),
@@ -43,6 +45,8 @@ enum OidcStoreNamespace {
 /// you can use [oidc_default_store](https://pub.dev/packages/oidc_default_store) for a persistent store (for production apps).
 ///
 /// or `OidcMemoryStore` for a memory-only store (for CI/CD or CLI apps).
+///
+/// {@category Storage}
 abstract interface class OidcReadOnlyStore {
   /// Prepares the store for use.
   ///
@@ -75,6 +79,8 @@ abstract interface class OidcReadOnlyStore {
 /// you can use [oidc_default_store](https://pub.dev/packages/oidc_default_store) for a persistent store (for production apps).
 ///
 /// or `OidcMemoryStore` for a memory-only store (for CI/CD or CLI apps).
+///
+/// {@category Storage}
 abstract interface class OidcStore extends OidcReadOnlyStore {
   /// Saves each entry of [values] in [namespace], replacing any value already
   /// saved under the same key.
@@ -99,6 +105,8 @@ abstract interface class OidcStore extends OidcReadOnlyStore {
 }
 
 /// Convenience reads for the data this package keeps in an [OidcReadOnlyStore].
+///
+/// {@category Storage}
 extension OidcReadOnlyStoreExt on OidcReadOnlyStore {
   /// gets a single key from a namespace.
   Future<String?> get(
@@ -155,7 +163,8 @@ extension OidcReadOnlyStoreExt on OidcReadOnlyStore {
     key: state,
   );
 
-  /// Gets the current
+  /// Gets the saved front-channel logout request URI, or null when there is
+  /// none.
   Future<String?> getCurrentFrontChannelLogoutRequest() => get(
     OidcStoreNamespace.request,
     key: OidcConstants_Store.frontChannelLogout,
@@ -194,6 +203,8 @@ extension OidcReadOnlyStoreExt on OidcReadOnlyStore {
 }
 
 /// Convenience writes for the data this package keeps in an [OidcStore].
+///
+/// {@category Storage}
 extension OidcStoreExt on OidcStore {
   /// Sets a single key to the store.
   Future<void> set(
@@ -308,7 +319,8 @@ extension OidcStoreExt on OidcStore {
     stateData: null,
   );
 
-  /// Gets the current
+  /// Saves the front-channel logout request URI, or removes it when [value]
+  /// is null.
   Future<void> setCurrentFrontChannelLogoutRequest(String? value) =>
       value == null
       ? remove(

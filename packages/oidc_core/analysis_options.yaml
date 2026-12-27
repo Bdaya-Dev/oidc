@@ -17,7 +17,7 @@ linter:
     non_constant_identifier_names: false
     require_trailing_commas: false
     always_use_package_imports: false
-    public_member_api_docs: false
+    public_member_api_docs: true
     lines_longer_than_80_chars: false
     avoid_positional_boolean_parameters: false
     # deprecated_member_use_from_same_package: false
