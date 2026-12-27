@@ -69,7 +69,7 @@ EXAMPLE_PREFS_DOMAIN="$HOME/Library/Containers/com.example.myplugin.example/Data
 # 0 when the domain's plist holds keys, 1 when it is empty or absent, 2 when it
 # can't be read (never treated as empty). `defaults read` can't tell: after a
 # delete, cfprefsd leaves an empty plist that still reads back as `{}`.
-# Same contract as tool/ci/plist_has_keys.py, inlined because the hooks must
+# Same contract as the plist key checker the macOS job runs, inlined because the hooks must
 # not depend on a job's checkout.
 example_prefs_state() {
   [ -f "$EXAMPLE_PREFS_DOMAIN.plist" ] || return 1
