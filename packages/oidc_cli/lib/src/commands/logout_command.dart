@@ -1,5 +1,6 @@
 import 'package:mason_logger/mason_logger.dart' show ExitCode;
 import 'package:oidc_cli/src/commands/oidc_base_command.dart';
+import 'package:oidc_core/oidc_core.dart';
 
 /// Logs out and clears the stored session.
 class LogoutCommand extends OidcBaseCommand {
@@ -28,7 +29,9 @@ class LogoutCommand extends OidcBaseCommand {
 
         await manager.forgetUser();
       } on Exception catch (e) {
-        logger.warn('Failed to perform remote logout/revocation: $e');
+        logger.warn(
+          'Failed to perform remote logout/revocation: ${OidcInternalUtilities.errorForLog(e)}',
+        );
       } finally {
         await manager.dispose();
       }
