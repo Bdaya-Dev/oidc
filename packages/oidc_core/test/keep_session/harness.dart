@@ -1,0 +1,454 @@
+// A manager started over a stored session against a scripted provider, for
+// the tests of what happens to that session.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:clock/clock.dart';
+import 'package:fake_async/fake_async.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:jose_plus/jose.dart';
+import 'package:oidc_core/oidc_core.dart';
+import 'package:test/test.dart';
+
+JsonWebKey newKey(String kid) => JsonWebKey.fromJson({
+  ...JsonWebKey.generate('RS256').toJson(),
+  'kid': kid,
+})!;
+
+/// The key the provider signed the stored session with.
+final JsonWebKey signingKey = newKey('k1');
+
+/// A key the provider rotated to.
+final JsonWebKey rotatedKey = newKey('k2');
+
+/// Has [signingKey]'s kid, but the provider never published it.
+final JsonWebKey forgedKey = newKey('k1');
+
+class TestManager extends OidcUserManagerBase {
+  TestManager.lazy({
+    required super.discoveryDocumentUri,
+    required super.clientCredentials,
+    required super.store,
+    required super.settings,
+    super.httpClient,
+    super.keyStore,
+  }) : super.lazy();
+
+  @override
+  bool get isWeb => false;
+
+  @override
+  Future<OidcAuthorizeResponse?> getAuthorizationResponse(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async => null;
+
+  @override
+  Future<OidcEndSessionResponse?> getEndSessionResponse(
+    OidcProviderMetadata metadata,
+    OidcEndSessionRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async => null;
+
+  @override
+  Map<String, dynamic> prepareForRedirectFlow(
+    OidcPlatformSpecificOptions options,
+  ) => const {};
+
+  @override
+  Stream<OidcFrontChannelLogoutIncomingRequest>
+  listenToFrontChannelLogoutRequests(
+    Uri listenOn,
+    OidcFrontChannelRequestListeningOptions options,
+  ) => const Stream.empty();
+
+  @override
+  Stream<OidcMonitorSessionResult> monitorSessionStatus({
+    required Uri checkSessionIframe,
+    required OidcMonitorSessionStatusRequest request,
+  }) => const Stream.empty();
+}
+
+/// What the `jwks_uri` does.
+enum Keys {
+  ok,
+  rotated,
+  forged,
+  connectionError,
+  tlsError,
+  timeout,
+  status503,
+  notAKeySet,
+}
+
+/// What the token endpoint does.
+enum Refresh {
+  ok,
+  rotatedSigner,
+  forgedSigner,
+  connectionError,
+  tlsError,
+  timeout,
+  status503,
+  notATokenResponse,
+  invalidGrant,
+  invalidClient,
+  bare400,
+}
+
+/// What the UserInfo endpoint does. Absent from the discovery document with
+/// [off].
+enum UserInfo { off, ok, rejectsStoredToken, rejectsEveryToken }
+
+/// The stored session and the scripted provider.
+class Scenario {
+  Scenario({
+    this.keys = Keys.ok,
+    this.refresh = Refresh.ok,
+    this.userInfo = UserInfo.off,
+    this.accessTokenExpired = false,
+    this.idTokenExpired = false,
+    this.refreshToken = 'rt',
+    this.storedSigner,
+    this.storedClaims = const {},
+    this.storedKeys = false,
+    this.offlineAuth = false,
+    this.shouldRemoveInvalidToken,
+  });
+
+  Keys keys;
+  Refresh refresh;
+  final UserInfo userInfo;
+  final bool accessTokenExpired;
+  final bool idTokenExpired;
+  final String? refreshToken;
+
+  /// The key that signed the stored id_token; [signingKey] when null.
+  final JsonWebKey? storedSigner;
+
+  /// Claims that replace the valid ones in the stored id_token.
+  final Map<String, dynamic> storedClaims;
+
+  /// Whether a copy of the key set is stored.
+  final bool storedKeys;
+
+  final bool offlineAuth;
+  final OidcShouldRemoveInvalidTokenCallback? shouldRemoveInvalidToken;
+}
+
+var _issuerCount = 0;
+
+/// A manager over a [Scenario]. Call [init] inside [inFakeTime].
+class Harness {
+  Harness(this.scenario) : issuer = 'https://op-${_issuerCount++}.example.com';
+
+  final Scenario scenario;
+
+  /// New per harness: the key refetch rate limit is static, per issuer.
+  final String issuer;
+
+  final OidcMemoryStore store = OidcMemoryStore();
+  final List<OidcEvent> events = [];
+  final List<OidcUser?> users = [];
+  final List<String> requests = [];
+  late TestManager manager;
+  var _issued = 0;
+
+  Uri get wellKnown => Uri.parse('$issuer/.well-known/openid-configuration');
+
+  String idToken(
+    JsonWebKey signer, {
+    Map<String, dynamic> claims = const {},
+    bool expired = false,
+  }) {
+    final now = clock.now().millisecondsSinceEpoch ~/ 1000;
+    return (JsonWebSignatureBuilder()
+          ..jsonContent = {
+            'iss': issuer,
+            'sub': 'user-1',
+            'aud': 'client-1',
+            'jti': '${_issued++}',
+            'exp': expired ? now - 3600 : now + 3600,
+            'iat': now - 7200,
+            ...claims,
+          }
+          ..addRecipient(signer, algorithm: 'RS256'))
+        .build()
+        .toCompactSerialization();
+  }
+
+  static String jwks(JsonWebKey key) => jsonEncode({
+    'keys': [key.toJson()],
+  });
+
+  Future<http.Response> _answer(http.Request request) async {
+    requests.add('${request.method} ${request.url.path}');
+    http.Response json(Object body, [int status = 200]) => http.Response(
+      jsonEncode(body),
+      status,
+      headers: {'content-type': 'application/json'},
+    );
+    Never down() =>
+        throw http.ClientException('Connection refused', request.url);
+    Future<http.Response> stall() async {
+      await Future<void>.delayed(const Duration(seconds: 12));
+      return http.Response('{}', 500);
+    }
+
+    switch (request.url.path) {
+      case '/jwks':
+        return switch (scenario.keys) {
+          Keys.ok => http.Response(jwks(signingKey), 200),
+          Keys.rotated => http.Response(jwks(rotatedKey), 200),
+          Keys.forged => http.Response(jwks(forgedKey), 200),
+          Keys.connectionError => down(),
+          Keys.tlsError => throw const HandshakeException('bad certificate'),
+          Keys.timeout => await stall(),
+          Keys.status503 => http.Response('{}', 503),
+          Keys.notAKeySet => http.Response('<html>portal</html>', 200),
+        };
+      case '/token':
+        http.Response tokens(JsonWebKey signer) => json({
+          'access_token': 'at-2',
+          'token_type': 'Bearer',
+          'expires_in': 3600,
+          'refresh_token': 'rt-2',
+          'id_token': idToken(signer),
+        });
+        return switch (scenario.refresh) {
+          Refresh.ok => tokens(signingKey),
+          Refresh.rotatedSigner => tokens(rotatedKey),
+          Refresh.forgedSigner => tokens(forgedKey),
+          Refresh.connectionError => down(),
+          Refresh.tlsError => throw const HandshakeException(
+            'bad certificate',
+          ),
+          Refresh.timeout => await stall(),
+          Refresh.status503 => http.Response('', 503),
+          Refresh.notATokenResponse => http.Response('<html></html>', 200),
+          Refresh.invalidGrant => json({'error': 'invalid_grant'}, 400),
+          Refresh.invalidClient => json({'error': 'invalid_client'}, 401),
+          Refresh.bare400 => http.Response('', 400),
+        };
+      case '/userinfo':
+        final old = (request.headers['authorization'] ?? '').endsWith(' at');
+        final rejects = switch (scenario.userInfo) {
+          UserInfo.off || UserInfo.ok => false,
+          UserInfo.rejectsStoredToken => old,
+          UserInfo.rejectsEveryToken => true,
+        };
+        return rejects ? http.Response('', 401) : json({'sub': 'user-1'});
+      default:
+        return http.Response('{}', 200);
+    }
+  }
+
+  /// Stores the session, builds the manager and runs `init()`.
+  Future<void> start(OidcInitMode mode) async {
+    final jwksUri = '$issuer/jwks';
+    final now = '${clock.now().millisecondsSinceEpoch}';
+    await store.init();
+    await store.setMany(
+      OidcStoreNamespace.discoveryDocument,
+      values: {
+        '$wellKnown': jsonEncode({
+          'issuer': issuer,
+          'authorization_endpoint': '$issuer/authorize',
+          'token_endpoint': '$issuer/token',
+          'revocation_endpoint': '$issuer/revoke',
+          'end_session_endpoint': '$issuer/logout',
+          'jwks_uri': jwksUri,
+          if (scenario.userInfo != UserInfo.off)
+            'userinfo_endpoint': '$issuer/userinfo',
+          'id_token_signing_alg_values_supported': ['RS256'],
+        }),
+        '$wellKnown::oidc_discovery_fetched_at': now,
+        if (scenario.storedKeys) jwksUri: jwks(signingKey),
+        if (scenario.storedKeys) '$jwksUri::oidc_jwks_fetched_at': now,
+      },
+    );
+    await store.setMany(
+      OidcStoreNamespace.secureTokens,
+      values: {
+        OidcConstants_Store.currentToken: jsonEncode(
+          OidcToken(
+            creationTime: clock.now().toUtc().subtract(
+              scenario.accessTokenExpired
+                  ? const Duration(hours: 2)
+                  : Duration.zero,
+            ),
+            idToken: idToken(
+              scenario.storedSigner ?? signingKey,
+              claims: scenario.storedClaims,
+              expired: scenario.idTokenExpired,
+            ),
+            accessToken: 'at',
+            refreshToken: scenario.refreshToken,
+            tokenType: 'Bearer',
+            expiresIn: const Duration(hours: 1),
+          ).toJson(),
+        ),
+      },
+    );
+    manager = TestManager.lazy(
+      discoveryDocumentUri: wellKnown,
+      clientCredentials: const OidcClientAuthentication.none(
+        clientId: 'client-1',
+      ),
+      store: store,
+      httpClient: MockClient(_answer),
+      settings: OidcUserManagerSettings(
+        redirectUri: Uri.parse('app://cb'),
+        initMode: mode,
+        supportOfflineAuth: scenario.offlineAuth,
+        httpTimeout: const Duration(seconds: 5),
+        shouldRemoveInvalidToken: scenario.shouldRemoveInvalidToken,
+      ),
+    );
+    manager.events().listen(events.add);
+    manager.userChanges().listen(users.add);
+    await manager.init();
+    await settle();
+  }
+
+  /// Lets a background pass finish.
+  Future<void> settle() => Future<void>.delayed(const Duration(seconds: 30));
+
+  /// The stored refresh token, `''` for a session without one, or null when
+  /// no session is stored.
+  Future<String?> storedRefreshToken() async {
+    final raw = await store.get(
+      OidcStoreNamespace.secureTokens,
+      key: OidcConstants_Store.currentToken,
+    );
+    if (raw == null) return null;
+    final token = jsonDecode(raw) as Map<String, dynamic>;
+    return token['refresh_token'] as String? ?? '';
+  }
+
+  Future<bool> get sessionKept async => await storedRefreshToken() != null;
+
+  bool get signedIn => manager.currentUser != null;
+}
+
+/// Runs [body] in fake time. Cancelling a key stream completes on a root-zone
+/// future, so each step also yields to the real event loop.
+Future<void> inFakeTime(Future<void> Function() body) async {
+  final fake = FakeAsync();
+  var done = false;
+  Object? error;
+  StackTrace? stack;
+  fake.run(
+    (_) => unawaited(
+      body().then(
+        (_) => done = true,
+        onError: (Object e, StackTrace st) {
+          error = e;
+          stack = st;
+          done = true;
+        },
+      ),
+    ),
+  );
+  Future<void> drain() async {
+    for (var i = 0; i < 100 && !done; i++) {
+      fake.flushMicrotasks();
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+
+  await drain();
+  for (var s = 0; s < 600 && !done; s++) {
+    fake.elapse(const Duration(seconds: 1));
+    await drain();
+  }
+  if (error case final e?) Error.throwWithStackTrace(e, stack!);
+  expect(done, isTrue);
+}
+
+/// Starts [scenario] in [mode] and hands the harness to [check].
+Future<void> withStarted(
+  Scenario scenario,
+  OidcInitMode mode,
+  Future<void> Function(Harness h) check,
+) => inFakeTime(() async {
+  final h = Harness(scenario);
+  await h.start(mode);
+  await check(h);
+  await h.manager.dispose();
+});
+
+/// The table rows, by name.
+Map<String, Scenario Function()> startUpRows({bool offlineAuth = false}) {
+  Scenario s({
+    Keys keys = Keys.ok,
+    Refresh refresh = Refresh.ok,
+    UserInfo userInfo = UserInfo.off,
+    bool accessTokenExpired = false,
+    bool idTokenExpired = false,
+    String? refreshToken = 'rt',
+    JsonWebKey? storedSigner,
+    Map<String, dynamic> storedClaims = const {},
+    bool storedKeys = false,
+  }) => Scenario(
+    keys: keys,
+    refresh: refresh,
+    userInfo: userInfo,
+    accessTokenExpired: accessTokenExpired,
+    idTokenExpired: idTokenExpired,
+    refreshToken: refreshToken,
+    storedSigner: storedSigner,
+    storedClaims: storedClaims,
+    storedKeys: storedKeys,
+    offlineAuth: offlineAuth,
+  );
+  Scenario keys(Keys k) => s(keys: k);
+  Scenario refresh(Refresh r) =>
+      s(refresh: r, accessTokenExpired: true, storedKeys: true);
+  Scenario userInfo(Refresh r) =>
+      s(refresh: r, userInfo: UserInfo.rejectsStoredToken);
+
+  return {
+    'keys: connection error': () => keys(Keys.connectionError),
+    'keys: TLS failure': () => keys(Keys.tlsError),
+    'keys: timeout': () => keys(Keys.timeout),
+    'keys: HTTP error': () => keys(Keys.status503),
+    'keys: bad body': () => keys(Keys.notAKeySet),
+    'not current: stale copy without the rotated key': () => s(
+      keys: Keys.connectionError,
+      storedKeys: true,
+      storedSigner: rotatedKey,
+    ),
+    'not current: stale copy, same kid, another key': () => s(
+      keys: Keys.connectionError,
+      storedKeys: true,
+      storedSigner: forgedKey,
+    ),
+    'signature definitely wrong': () => s(storedSigner: forgedKey),
+    'refresh: network': () => refresh(Refresh.connectionError),
+    'refresh: TLS failure': () => refresh(Refresh.tlsError),
+    'refresh: timeout': () => refresh(Refresh.timeout),
+    'refresh: 5xx': () => refresh(Refresh.status503),
+    'refresh: 2xx that is not a token response': () =>
+        refresh(Refresh.notATokenResponse),
+    'refresh: invalid_grant': () => refresh(Refresh.invalidGrant),
+    'refresh: invalid_client': () => refresh(Refresh.invalidClient),
+    'refresh: bare 4xx': () => refresh(Refresh.bare400),
+    'expired ID token, no refresh token': () =>
+        s(idTokenExpired: true, refreshToken: null),
+    'wrong claim': () => s(storedClaims: {'aud': 'someone-else'}),
+    'UserInfo 401, then invalid_grant': () => userInfo(Refresh.invalidGrant),
+    'UserInfo 401, then temporary': () => userInfo(Refresh.status503),
+    'UserInfo 401, then other refusal': () => userInfo(Refresh.invalidClient),
+    'UserInfo 401, refresh works, 401 again': () =>
+        s(userInfo: UserInfo.rejectsEveryToken),
+    'UserInfo 401, no refresh token': () =>
+        s(userInfo: UserInfo.rejectsStoredToken, refreshToken: null),
+  };
+}
