@@ -2919,37 +2919,45 @@ abstract class OidcUserManagerBase {
     if (!unchecked) {
       return;
     }
-    final stored = await store.get(
-      OidcStoreNamespace.secureTokens,
-      key: OidcConstants_Store.currentToken,
-      managerId: id,
-    );
-    final token = _readToken(stored);
-    // Somebody else's session, or none, is left alone.
-    if (token == null || token.refreshToken != sent || _overtaken) {
-      return;
-    }
-    final attempt = _attempt;
-    await store.setMany(
-      OidcStoreNamespace.secureTokens,
-      values: {
-        OidcConstants_Store.currentToken: jsonEncode({
-          ...jsonDecode(stored!) as Map<String, dynamic>,
-          OidcConstants_AuthParameters.refreshToken: rotated,
-        }),
-      },
-      managerId: id,
-    );
-    // A sign-out that ran while this was being written has to stay in effect.
-    if (attempt != null && attempt.cleared != _clearedCount) {
-      await store.removeMany(
+    try {
+      final stored = await store.get(
         OidcStoreNamespace.secureTokens,
-        keys: {OidcConstants_Store.currentToken},
+        key: OidcConstants_Store.currentToken,
         managerId: id,
       );
-      return;
+      final token = _readToken(stored);
+      // Somebody else's session, or none, is left alone.
+      if (token == null || token.refreshToken != sent || _overtaken) {
+        return;
+      }
+      final attempt = _attempt;
+      await store.setMany(
+        OidcStoreNamespace.secureTokens,
+        values: {
+          OidcConstants_Store.currentToken: jsonEncode({
+            ...jsonDecode(stored!) as Map<String, dynamic>,
+            OidcConstants_AuthParameters.refreshToken: rotated,
+          }),
+        },
+        managerId: id,
+      );
+      // A sign-out that ran while this was being written has to stay in effect,
+      // unless a later sign-in has saved since.
+      if (attempt != null && attempt.cleared != _clearedCount) {
+        if (attempt.signedIn == _signedInCount) {
+          await store.removeMany(
+            OidcStoreNamespace.secureTokens,
+            keys: {OidcConstants_Store.currentToken},
+            managerId: id,
+          );
+        }
+        return;
+      }
+      _rotatedRefreshTokens[sent] = rotated;
+    } on Object catch (e) {
+      // The caller gets the refresh's own error, not the store's.
+      logger.warning('Saving the new refresh token failed (${e.runtimeType}).');
     }
-    _rotatedRefreshTokens[sent] = rotated;
   }
 
   /// Persists the token, user info and attributes of [user] in the secure
