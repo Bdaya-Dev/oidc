@@ -40,12 +40,42 @@ abstract class OidcPlatform extends PlatformInterface {
 
   /// Returns the authorization response.
   /// may throw an [OidcException].
+  ///
+  /// The user manager calls [getAuthorizationRedirect] instead. A response
+  /// parsed here cannot be JARM-verified, since a platform has no key store;
+  /// override [getAuthorizationRedirect] to support JARM.
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
     OidcProviderMetadata metadata,
     OidcAuthorizeRequest request,
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
   );
+
+  /// Runs the interactive authorization request and returns what the browser
+  /// came back with, or `null` when the user cancelled it.
+  /// may throw an [OidcException].
+  ///
+  /// Implementations return [OidcAuthorizeRedirect.uri] with the raw redirect,
+  /// leaving a JARM `response` JWT intact: the user manager parses it and
+  /// verifies the JWT with the provider keys.
+  ///
+  /// The default implementation calls [getAuthorizationResponse] and wraps its
+  /// result in [OidcAuthorizeRedirect.parsed], so a platform written before
+  /// this method existed keeps working as it did (without JARM support).
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async {
+    final response = await getAuthorizationResponse(
+      metadata,
+      request,
+      options,
+      preparationResult,
+    );
+    return response == null ? null : OidcAuthorizeRedirect.parsed(response);
+  }
 
   /// Returns the end session response for an RP initiated logout request.
   /// may throw an [OidcException].

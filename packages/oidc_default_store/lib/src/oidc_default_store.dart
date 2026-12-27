@@ -331,18 +331,80 @@ class OidcDefaultStore implements OidcStore {
     await _setAllKeys(namespace, newKeys, managerId);
   }
 
+  /// Whether the key index of [namespace] lives in `sessionStorage`, next to
+  /// the values it lists.
+  ///
+  /// The [OidcStoreNamespace.session] values are per tab when they are kept in
+  /// `sessionStorage`, so their index must be per tab too. In `localStorage`
+  /// the index is shared by every tab, so a tab removing its own keys dropped
+  /// the keys the other tabs still held, and keys of closed tabs stayed in it
+  /// forever.
+  bool _indexInSessionStorage(OidcStoreNamespace namespace) =>
+      testIsWeb &&
+      namespace == OidcStoreNamespace.session &&
+      webSessionManagementLocation ==
+          OidcDefaultStoreWebSessionManagementLocation.sessionStorage;
+
+  html.Storage _indexStorage(OidcStoreNamespace namespace) =>
+      _indexInSessionStorage(namespace)
+      ? html.window.sessionStorage
+      : html.window.localStorage;
+
+  /// Moves the session index an earlier version kept in the shared
+  /// `localStorage` into this tab's `sessionStorage`, and drops the shared
+  /// entry.
+  ///
+  /// The old index is not trusted: it lists keys of every tab. The tab's own
+  /// keys are rebuilt from the values in its `sessionStorage`, so a tab that
+  /// was open during the upgrade (or is reloaded later) keeps exactly the keys
+  /// it holds. This also runs for a tab with no index of its own when another
+  /// tab already dropped the shared entry.
+  void _migrateLegacySessionIndex(
+    OidcStoreNamespace namespace,
+    String? managerId,
+  ) {
+    final indexKey = _getNamespaceKeys(namespace, managerId);
+    final session = html.window.sessionStorage;
+    // A tab that has an index of its own and sees no shared entry has nothing
+    // to migrate. A tab without one has not been migrated yet, even when
+    // another tab already dropped the shared entry.
+    if (session.getItem(indexKey) != null &&
+        html.window.localStorage.getItem(indexKey) == null) {
+      return;
+    }
+    final valuePrefix = _getKey(namespace, '', managerId);
+    final owned = <String>{};
+    for (var i = 0; i < session.length; i++) {
+      final storedKey = session.key(i);
+      if (storedKey != null &&
+          storedKey.length > valuePrefix.length &&
+          storedKey.startsWith(valuePrefix)) {
+        owned.add(storedKey.substring(valuePrefix.length));
+      }
+    }
+    final merged = {..._readIndex(session, indexKey), ...owned};
+    session.setItem(indexKey, jsonEncode(merged.toList()));
+    html.window.localStorage.removeItem(indexKey);
+  }
+
+  Set<String> _readIndex(html.Storage storage, String indexKey) {
+    final raw = storage.getItem(indexKey) ?? '[]';
+    return (jsonDecode(raw) as List).cast<String>().toSet();
+  }
+
   @override
   Future<Set<String>> getAllKeys(
     OidcStoreNamespace namespace, {
     String? managerId,
   }) async {
     if (testIsWeb) {
-      final keysRaw =
-          html.window.localStorage.getItem(
-            _getNamespaceKeys(namespace, managerId),
-          ) ??
-          '[]';
-      return (jsonDecode(keysRaw) as List).cast<String>().toSet();
+      if (_indexInSessionStorage(namespace)) {
+        _migrateLegacySessionIndex(namespace, managerId);
+      }
+      return _readIndex(
+        _indexStorage(namespace),
+        _getNamespaceKeys(namespace, managerId),
+      );
     } else {
       return (await _prefs.getStringList(
             _getNamespaceKeys(namespace, managerId),
@@ -357,10 +419,9 @@ class OidcDefaultStore implements OidcStore {
     String? managerId,
   ) async {
     if (testIsWeb) {
-      html.window.localStorage.setItem(
-        _getNamespaceKeys(namespace, managerId),
-        jsonEncode(keys),
-      );
+      _indexStorage(
+        namespace,
+      ).setItem(_getNamespaceKeys(namespace, managerId), jsonEncode(keys));
     } else {
       await _prefs.setStringList(_getNamespaceKeys(namespace, managerId), keys);
     }

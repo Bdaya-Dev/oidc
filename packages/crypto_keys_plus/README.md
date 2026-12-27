@@ -1,5 +1,7 @@
 # crypto_keys_plus
 
+[![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
+
 A Dart library for signing and verifying data, and for encrypting and decrypting it. It exposes a smaller, more convenient API than the lower-level primitives it builds on.
 
 `crypto_keys_plus` is a maintained fork of [`crypto_keys`](https://pub.dev/packages/crypto_keys) by Rik Bellens, kept in the [Bdaya-Dev/oidc](https://github.com/Bdaya-Dev/oidc/tree/main/packages/crypto_keys_plus) monorepo because [`jose_plus`](https://pub.dev/packages/jose_plus), and through it [`oidc`](https://pub.dev/packages/oidc), depend on it. The original BSD license and copyright notice are kept in [LICENSE](LICENSE). Thank you to the original author for the library this builds on.

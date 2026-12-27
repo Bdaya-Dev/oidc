@@ -6,9 +6,8 @@ import 'package:mocktail/mocktail.dart';
 import 'package:oidc_cli/src/cli_user_manager.dart';
 import 'package:oidc_cli/src/file_oidc_store.dart';
 import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_test_support/oidc_test_support.dart';
 import 'package:test/test.dart';
-
-import 'support/free_port.dart';
 
 class _MockLogger extends Mock implements Logger {}
 
@@ -147,7 +146,7 @@ void main() {
         // A free port outside the ephemeral range: a port from `bind(0)`
         // could be handed to another suite's socket before the listener
         // below binds it ("Address already in use").
-        final freePort = await freeNonEphemeralLoopbackPort();
+        final freePort = await freeLoopbackPort();
 
         final manager = buildLazyManager();
         final actualRedirectUriCompleter = Completer<Uri>();
@@ -188,6 +187,41 @@ void main() {
 
         final actualRedirectUri = await actualRedirectUriCompleter.future;
         expect(actualRedirectUri.port, freePort);
+      },
+    );
+
+    test(
+      'a bind failure surfaces as one error and leaves no unhandled async '
+      'error behind',
+      () async {
+        final taken = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => taken.close(force: true));
+        final manager = buildLazyManager();
+
+        final unhandled = <Object>[];
+        await runZonedGuarded(() async {
+          await expectLater(
+            manager.startListenerAndGetUri(
+              originalRedirectUri: Uri(
+                scheme: 'http',
+                host: '127.0.0.1',
+                port: taken.port,
+                path: '/callback',
+              ),
+              redirectUriKey: 'redirect_uri',
+              endpoint: Uri.parse('https://op.example.com/authorize'),
+              requestParameters: const {},
+              logRequestDesc: 'authorization',
+              actualRedirectUriCompleter: Completer<Uri>(),
+              printFunction: (_) async {},
+            ),
+            throwsA(isA<SocketException>()),
+          );
+          // Let any stray async error from the listener future surface.
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }, (e, _) => unhandled.add(e));
+
+        expect(unhandled, isEmpty);
       },
     );
 

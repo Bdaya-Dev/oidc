@@ -1,4 +1,6 @@
 // coverage:ignore-file
+import 'dart:async';
+
 import 'package:http/http.dart' as http;
 import 'package:oidc_core/oidc_core.dart';
 
@@ -349,4 +351,119 @@ class OidcFlowTimeoutException extends OidcException {
   String toString() =>
       'OidcFlowTimeoutException: $message'
       '${timeout == null ? '' : ' (after $timeout)'}';
+}
+
+/// Thrown when an interactive flow could not open the browser.
+///
+/// The loopback flows of `oidc_desktop` and `oidc_darwin` raise it as soon as
+/// the configured `launchUrl` (or `url_launcher`) reports that it did not open
+/// the authorization or end-session URL, instead of waiting for a redirect
+/// that can no longer arrive. The loopback listener is closed first, so the
+/// redirect port is free again.
+class OidcBrowserLaunchException extends OidcException {
+  ///
+  const OidcBrowserLaunchException({
+    String message = 'The browser could not be opened.',
+    super.extra,
+    super.internalException,
+    super.internalStackTrace,
+  }) : super(message);
+
+  /// The stable [code] of this exception.
+  static const String errorCode = 'browser_launch_failed';
+
+  /// Always [errorCode].
+  String get code => errorCode;
+
+  @override
+  String toString() => 'OidcBrowserLaunchException: $message';
+}
+
+/// Thrown when a request the manager sent got no complete response within
+/// [OidcUserManagerSettings.httpTimeout].
+///
+/// [method] and [uri] name the request. [internalException] is a
+/// [TimeoutException] with the same details, so code that logs or inspects
+/// the cause sees which endpoint stalled. The message and the cause show the
+/// URL without its query, fragment or user info, since a query can carry
+/// tokens; [uri] keeps the full URL. [kind] is
+/// [OidcTokenRefreshFailureKind.transient]: a timeout says nothing about
+/// whether the grant is still valid, so a retry can succeed.
+class OidcHttpTimeoutException extends OidcException {
+  /// Creates the exception for a [method] request to [uri] that exceeded
+  /// [timeout].
+  OidcHttpTimeoutException({
+    required this.method,
+    required this.uri,
+    required this.timeout,
+  }) : super(
+         'The $method request to ${_printable(uri)} got no complete response '
+         'within $timeout.',
+         internalException: TimeoutException(
+           '$method ${_printable(uri)} timed out',
+           timeout,
+         ),
+         kind: OidcTokenRefreshFailureKind.transient,
+       );
+
+  /// [url] with only scheme, host, port and path.
+  static String _printable(Uri url) => Uri(
+    scheme: url.scheme,
+    host: url.host,
+    port: url.hasPort ? url.port : null,
+    path: url.path,
+  ).toString();
+
+  /// The stable [code] of this exception.
+  static const String errorCode = 'http_timeout';
+
+  /// Always [errorCode].
+  String get code => errorCode;
+
+  /// The HTTP method of the request that timed out.
+  final String method;
+
+  /// The URL of the request that timed out.
+  final Uri uri;
+
+  /// The timeout that expired.
+  final Duration timeout;
+
+  @override
+  String toString() => 'OidcHttpTimeoutException: $message';
+}
+
+/// Thrown when the authorization request asked for a JARM response
+/// (`response_mode` of `jwt`, `query.jwt`, `fragment.jwt` or `form_post.jwt`)
+/// but the redirect carried no `response` JWT.
+///
+/// Accepting the plain parameters instead would let anyone who can reach the
+/// redirect URI strip the signed response and substitute their own, which is
+/// what JARM exists to prevent, so the redirect is refused. A plain error
+/// response is refused the same way: under JARM errors come back inside the
+/// JWT too.
+class OidcJarmResponseMissingException extends OidcException {
+  ///
+  const OidcJarmResponseMissingException({
+    required this.requestedResponseMode,
+    String message =
+        'The authorization request asked for a JARM response but the '
+        'redirect carried no `response` JWT; refusing the unsigned '
+        'parameters.',
+    super.extra,
+  }) : super(message);
+
+  /// The stable [code] of this exception.
+  static const String errorCode = 'jarm_response_missing';
+
+  /// Always [errorCode].
+  String get code => errorCode;
+
+  /// The `response_mode` the authorization request asked for.
+  final String requestedResponseMode;
+
+  @override
+  String toString() =>
+      'OidcJarmResponseMissingException: $message '
+      '(requested response_mode: $requestedResponseMode)';
 }

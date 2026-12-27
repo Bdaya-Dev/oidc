@@ -36,9 +36,14 @@ try {
 | Token still valid for `minValidity` | returns it unchanged, no network call |
 | Token stale, refresh succeeds | returns the NEW access token |
 | Token stale, no refresh token / `invalid_grant` | throws `OidcInteractionRequiredException` |
-| Refresh failed for a recoverable reason (network, 5xx) | throws `OidcException` with `kind == OidcTokenRefreshFailureKind.transient` |
+| Refresh failed for a recoverable reason (network, 5xx), `supportOfflineAuth` off | throws `OidcException` with `kind == OidcTokenRefreshFailureKind.transient` |
+| Refresh failed for a recoverable reason, `supportOfflineAuth` on | returns the cached token, even if it has expired |
+| Offline, waiting for the next scheduled retry, token not expired | returns the cached token, no network call |
+| Offline, waiting for the next scheduled retry, token expired | tries the server if the last attempt was at least 30 seconds ago, otherwise returns the expired cached token |
 
-Pass `forceRefresh: true` to exchange unconditionally, or a larger `minValidity` when your request may take a while to reach the resource server.
+With offline authentication on, a failed refresh schedules a retry with backoff (see [Offline authentication](oidc-offline-auth.md#tune-refresh-timing)). While that retry waits, `getAccessToken()` sends at most one refresh request every 30 seconds, and none while the cached token is still valid, so calling it before every request can't flood the server during an outage. The token you get back during an outage may already be expired. Once the server is reachable again, you get a fresh one within about 30 seconds. If your app needs to know, check `userManager.isInOfflineMode` or the token's expiry, and on a 401 from your API call `getAccessToken(forceRefresh: true)` before treating the user as signed out.
+
+Pass `forceRefresh: true` to exchange unconditionally (this also skips the offline backoff wait), or a larger `minValidity` when your request may take a while to reach the resource server.
 
 You can also read the raw token from the user object (`userManager.currentUser?.token.accessToken`, or the `userManager.userChanges()` stream). That gives you the current value with no freshness guarantee, which is fine for display or diagnostics, or when you manage renewal yourself.
 
