@@ -13,16 +13,16 @@ import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
 
+import 'keep_session/test_keys.dart';
+
 // A stored session is kept when start-up cannot load the provider's keys, and
 // still removed when the keys load and do not verify it. The user is signed in
 // in neither case.
 
-JsonWebKey _newKey() => JsonWebKey.fromJson({
-  ...JsonWebKey.generate('RS256').toJson(),
-  'kid': 'k1',
-})!;
+final JsonWebKey _key = JsonWebKey.fromJson(testKeyA)!;
 
-final JsonWebKey _key = _newKey();
+/// Has [_key]'s kid, but did not sign the stored session.
+final JsonWebKey _wrongKey = JsonWebKey.fromJson(testKeyC)!;
 
 String _jwks(JsonWebKey key) => jsonEncode({
   'keys': [key.toJson()],
@@ -83,7 +83,7 @@ class _Manager extends OidcUserManagerBase {
 }
 
 /// Runs [body] in fake time. Cancelling a key stream completes on a root-zone
-/// future, so each step also yields to the real event loop.
+/// future, so each step also lets the real microtask queue run.
 Future<void> _inFakeTime(Future<void> Function() body) async {
   final fake = FakeAsync();
   var done = false;
@@ -104,7 +104,7 @@ Future<void> _inFakeTime(Future<void> Function() body) async {
   Future<void> settle() async {
     for (var i = 0; i < 100 && !done; i++) {
       fake.flushMicrotasks();
-      await Future<void>.delayed(Duration.zero);
+      await null;
     }
   }
 
@@ -202,7 +202,7 @@ Future<_Outcome> _start({
         case _Keys.status503:
           return http.Response('{}', 503);
         case _Keys.wrongKey:
-          return http.Response(_jwks(_newKey()), 200);
+          return http.Response(_jwks(_wrongKey), 200);
         case null:
           return http.Response(_jwks(_key), 200);
       }

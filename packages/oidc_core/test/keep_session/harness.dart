@@ -12,21 +12,17 @@ import 'package:jose_plus/jose.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
 
+import 'test_keys.dart';
 import 'tls_error_web.dart' if (dart.library.io) 'tls_error_io.dart';
 
-JsonWebKey newKey(String kid) => JsonWebKey.fromJson({
-  ...JsonWebKey.generate('RS256').toJson(),
-  'kid': kid,
-})!;
-
 /// The key the provider signed the stored session with.
-final JsonWebKey signingKey = newKey('k1');
+final JsonWebKey signingKey = JsonWebKey.fromJson(testKeyA)!;
 
 /// A key the provider rotated to.
-final JsonWebKey rotatedKey = newKey('k2');
+final JsonWebKey rotatedKey = JsonWebKey.fromJson(testKeyB)!;
 
 /// Has [signingKey]'s kid, but the provider never published it.
-final JsonWebKey forgedKey = newKey('k1');
+final JsonWebKey forgedKey = JsonWebKey.fromJson(testKeyC)!;
 
 class TestManager extends OidcUserManagerBase {
   TestManager.lazy({
@@ -499,7 +495,8 @@ class Harness {
 }
 
 /// Runs [body] in fake time. Cancelling a key stream completes on a root-zone
-/// future, so each step also yields to the real event loop.
+/// future, so each step also lets the real microtask queue run. It waits for no
+/// real timer: browsers delay those, which made each fake second slow.
 Future<void> inFakeTime(
   Future<void> Function() body, {
   int seconds = 600,
@@ -523,7 +520,7 @@ Future<void> inFakeTime(
   Future<void> drain() async {
     for (var i = 0; i < 100 && !done; i++) {
       fake.flushMicrotasks();
-      await Future<void>.delayed(Duration.zero);
+      await null;
     }
   }
 
