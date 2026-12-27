@@ -66,6 +66,38 @@ Linux.
 | PR from a branch of this repo labelled `ci:self-hosted-mac` | self-hosted | self-hosted |
 | Any other PR, pushes, manual runs | hosted | hosted |
 
+## Dispatched runs
+
+`macos_integration.yaml` and `ios_integration.yaml` can be dispatched. A
+dispatched run takes a `runner` choice, never a runner label. Its `guard` job
+grants `self-hosted` only when all of these hold:
+
+* the ref is under `gh-readonly-queue/main/`;
+* its commit is the head of an entry that is in `main`'s merge queue now, as the
+  queue itself reports it, so a branch that only looks like a queue ref is
+  refused;
+* `main`'s copy of `tool/ci/apple_runner.py` allows the group.
+
+"Re-run failed jobs" keeps the `guard` job's earlier answer. So the Mac job's
+first step asks the queue again, and stops if the commit is no longer a live
+entry or `OIDC_QUEUE_APPLE_RUNNER` has since been set to `hosted`. To move such
+a run to a hosted Mac, re-run all jobs. The check is made once, as the job
+starts: an entry that leaves the queue, or a variable set, after that does not
+stop a running job; cancel the run.
+
+### Who can put a job on the self-hosted Mac
+
+| Way | Who | Guard |
+| --- | --- | --- |
+| Push a branch with a workflow that names the runner | write access | none; the runner accepts any workflow of this repo |
+| Label a same-repo PR `ci:self-hosted-mac` | triage access and up | `apple_runner.py` |
+| Add a PR to the merge queue | write access | `apple_runner.py`, and the maintainer's review |
+| Dispatch one of the two workflows | write access, or a workflow token with `actions: write` | the three conditions above |
+
+Dispatching adds no person: it only re-runs a group that is already in the queue.
+The workflow file comes from the dispatched ref, so approving a PR into the
+queue stays the real gate.
+
 ## Which run proves native macOS sign-in
 
 Only a hosted `macos` job runs `ASWebAuthenticationSession`. On the self-hosted

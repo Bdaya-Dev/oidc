@@ -64,6 +64,16 @@ class PermissionsTest(unittest.TestCase):
                          ["a.yml", "b.yaml"])
         self.assertTrue(all(x.startswith("::error::") for x in lines))
 
+    def test_a_key_given_twice_is_reported(self):
+        # A plain load keeps the second block and passes.
+        with tempfile.TemporaryDirectory() as d:
+            pathlib.Path(d, "a.yaml").write_text(
+                "permissions: {}\nenv: {}\npermissions: {}\njobs: {j: {}}\n",
+                encoding="utf-8")
+            with mock.patch.object(check, "WORKFLOWS", pathlib.Path(d)):
+                self.assertEqual(check.repository_errors(), [
+                    "a.yaml: duplicate key 'permissions' on line 3"])
+
     def test_the_default_directory_is_the_repositorys_workflows(self):
         self.assertTrue((check.WORKFLOWS / "tests.yaml").is_file())
 

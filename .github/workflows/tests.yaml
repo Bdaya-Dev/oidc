@@ -3108,6 +3108,10 @@ jobs:
     with:
       runs_on: ${{ needs.apple-runner.outputs.macos_self_hosted == 'true' && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-latest"' }}
     secrets: inherit
+    # The called workflow's guard asks for these.
+    permissions:
+      contents: read
+      pull-requests: read
     needs: [changes, apple-runner]
     if: ${{ needs.changes.outputs.apple == 'true' }}
   linux:
