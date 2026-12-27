@@ -1309,14 +1309,19 @@ enum LogoutStateOutcome {
 /// The expected [LogoutStateOutcome] of [moduleName] on [platform] (the value
 /// of `getPlatformName()`).
 ///
-/// Every non-web platform has exactly one flow waiting in these modules, and
-/// its redirect capture hands that flow the unmatched response, so the
-/// manager's own state check decides (`handleEndSessionResponse`). The web
-/// cannot attribute a redirect to the waiting popup.
+/// The base module's response is valid, so its logout must succeed
+/// everywhere. In the foreign and missing state modules, every non-web
+/// platform has exactly one flow waiting, and its redirect capture hands that
+/// flow the unmatched response, so the manager's own state check decides
+/// (`handleEndSessionResponse`). The web cannot attribute a redirect to the
+/// waiting popup.
 LogoutStateOutcome expectedLogoutStateOutcome(
   String moduleName, {
   required String platform,
 }) {
+  if (moduleName == 'oidcc-client-test-rp-init-logout') {
+    return LogoutStateOutcome.succeeds;
+  }
   final otherState = moduleName.endsWith('-other-state');
   final noState = moduleName.endsWith('-no-state');
   if (!otherState && !noState) {
