@@ -9,6 +9,8 @@ import 'package:nonce/nonce.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:uuid/uuid.dart';
 
+import '../utils/retry_http_client.dart';
+
 const _authorizationHeaderKey = 'Authorization';
 const _formUrlEncoded = 'application/x-www-form-urlencoded';
 
@@ -371,7 +373,9 @@ class OidcEndpoints {
       headers: headers,
     );
     final resp = await OidcInternalUtilities.sendWithClient(
-      client: client,
+      // A discovery GET is safe to send again; with the manager's retry
+      // client this is its retrying view.
+      client: OidcRetryHttpClient.safeGetsOf(client),
       request: req,
     );
     return _handleResponse(
@@ -640,10 +644,12 @@ class OidcEndpoints {
         loader: cacheStore == null
             ? (client == null
                   ? null
-                  : DefaultJsonWebKeySetLoader(httpClient: client))
+                  : DefaultJsonWebKeySetLoader(
+                      httpClient: OidcRetryHttpClient.safeGetsOf(client),
+                    ))
             : OidcJwksStoreLoader(
                 store: cacheStore,
-                httpClient: client,
+                httpClient: OidcRetryHttpClient.safeGetsOf(client),
                 staleCacheMaxAge: jwksCacheMaxAge,
               ),
       );
@@ -932,7 +938,9 @@ class OidcEndpoints {
       ? verify()
       : JsonWebKeySetLoader.runZoned(
           verify,
-          loader: DefaultJsonWebKeySetLoader(httpClient: client),
+          loader: DefaultJsonWebKeySetLoader(
+            httpClient: OidcRetryHttpClient.safeGetsOf(client),
+          ),
         );
 
   /// Verifies a JARM `response` JWT and returns its claims (the authorization

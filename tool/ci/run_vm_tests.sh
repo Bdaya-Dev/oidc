@@ -2,13 +2,21 @@
 # Runs `dart test` for the given packages one after another, each under its own
 # `timeout`, and fails at the end with the list of packages that failed.
 #
-# Why this is not `melos exec`: a dropped VM-service websocket under
-# `dart test --coverage` ("Connection reset by peer") used to leave melos's exec
-# wrapper hanging after every package had already printed its summary, which
-# stalled the whole job until its timeout and buried the other packages'
-# results. Here each package has its own bound, a package that fails or times
-# out is recorded rather than aborting the loop, and every package's exit code
-# is reported.
+# Each package has its own bound, a package that fails or times out is recorded
+# rather than aborting the loop, and every package's exit code is reported.
+#
+# Coverage runs use `dart --no-dds test`. With `--coverage`, the runner turns on
+# its own VM service and opens a websocket to it for every suite it loads and
+# again for every suite's coverage. By default the VM also starts DDS, and from
+# then on the VM service answers each websocket request with a keep-alive
+# `303 See Other` to DDS and closes the socket. dart:io's HttpClient puts that
+# socket back in its pool, so a second connect made in the same moment can pick
+# it up and get "Connection reset by peer" or "Connection closed before full
+# header was received". The suite then fails to load, and test_core 0.6.20
+# leaves its isolate running, so `dart test` never exits (fixed in test_core
+# 0.6.22, which flutter_test's test_api pin keeps out of this workspace). The
+# tests need no DDS, and without it the VM service upgrades the websocket
+# directly.
 #
 # Usage: tool/ci/run_vm_tests.sh <package>...   (names under packages/)
 # Env:   TARGET_DART_SDK=min  skips coverage collection (as the old melos
@@ -23,8 +31,10 @@ fi
 
 root="$(pwd)"
 per_package_timeout="${PACKAGE_TIMEOUT:-480}"
+vm_args=()
 coverage_args=()
 if [ "${TARGET_DART_SDK:-}" != "min" ]; then
+  vm_args=(--no-dds)
   coverage_args=(--coverage=coverage/vm)
 fi
 
@@ -58,7 +68,7 @@ for pkg in "$@"; do
     # to KILL if `dart` ignores the TERM.
     /usr/bin/time -f "[time] $pkg %e s wall, %M KB max RSS (largest process)" \
       timeout -k 10 "$per_package_timeout" \
-      dart test "${coverage_args[@]}" --chain-stack-traces
+      dart "${vm_args[@]}" test "${coverage_args[@]}" --chain-stack-traces
   )
   rc=$?
   elapsed=$(($(date +%s) - start))
