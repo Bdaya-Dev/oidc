@@ -49,6 +49,7 @@ runs:
       working-directory: ${{ github.workspace }}
       env:
         SCRUB_PATHS: ${{ inputs.paths }}
+        ALLOW_EMPTY: ${{ inputs.allow-empty }}
       run: |
         set -eo pipefail
         PY="$(command -v python3 || command -v python)"
@@ -56,5 +57,10 @@ runs:
         while IFS= read -r line; do
           [ -n "$line" ] && paths+=("$line")
         done <<< "$SCRUB_PATHS"
+        # Same empty-match rule as the token scrub above.
+        flags=()
+        if [ "$ALLOW_EMPTY" = "true" ]; then
+          flags+=(--allow-empty)
+        fi
         HOST_HOME="$HOME" HOST_USER="$(id -un)" \
-          "$PY" "$GITHUB_WORKSPACE/tool/ci/scrub_host_identity.py" "${paths[@]}"
+          "$PY" "$GITHUB_WORKSPACE/tool/ci/scrub_host_identity.py" "${flags[@]}" "${paths[@]}"

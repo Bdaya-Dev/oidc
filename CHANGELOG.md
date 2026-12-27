@@ -3,6 +3,44 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-27
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`crypto_keys_plus` - `v1.0.1`](#crypto_keys_plus---v101)
+ - [`oidc_core` - `v4.0.1`](#oidc_core---v401)
+ - [`oidc_desktop` - `v1.1.2`](#oidc_desktop---v112)
+
+---
+
+#### `crypto_keys_plus` - `v1.0.1`
+
+ - **FIX**(crypto_keys_plus): creating Ed25519 keys, and signing and verifying with them, works again on the web with newer Flutter versions. Keys and signatures you already have stay valid, and the same key and message still give the same signature.
+ - **FIX**(crypto_keys_plus): `verify` now returns `false` for the few Ed25519 public keys that are written in a form RFC 8032 doesn't allow. Normally generated keys never have that form.
+ - **FIX**(crypto_keys_plus): on the web, `verify` now applies the same Ed25519 signature checks as on the other platforms.
+
+#### `oidc_core` - `v4.0.1`
+
+ - **FIX**(oidc_core): the signature of a newly received ID token is always checked. ([bad54ffc](https://github.com/Bdaya-Dev/oidc/commit/bad54ffcdb5a71f4b315f4cb71748d55ae2de57c))
+ - **FIX**(oidc_core): a stored logout request for another manager no longer turns off the offline start. ([594f83c6](https://github.com/Bdaya-Dev/oidc/commit/594f83c6b54b1c6311a53268881a8c02812f93fe))
+ - **FIX**(oidc_core): an unreadable stored logout request no longer stops the app from starting. ([a3cce095](https://github.com/Bdaya-Dev/oidc/commit/a3cce095e8f11ff6e28c672f25c28c5dee564c89))
+ - **FIX**(oidc_core): the log line for a received UserInfo response lists only the claim names, not their values. ([55a9e39b](https://github.com/Bdaya-Dev/oidc/commit/55a9e39b2938dfa0c2a42dd2532da0db070b7ee6))
+ - **FIX**(oidc_core): on the web, a token that lasts longer than about 24 days no longer causes a refresh loop or signs the user out. ([5a3a0daf](https://github.com/Bdaya-Dev/oidc/commit/5a3a0daf466c36fda966f7cfb7d4a7ebbefe9f83))
+ - **FIX**(oidc_core): a cancelled same-tab sign-in is reported once by init(), and the next start works. ([aab1fb06](https://github.com/Bdaya-Dev/oidc/commit/aab1fb06e10a824878c0cf1ebd30c90f89d87c32))
+
+#### `oidc_desktop` - `v1.1.2`
+
+ - **FIX**(oidc_desktop): the log lines about opening the browser no longer include the sign-out link's ID token or other query values. ([ae483683](https://github.com/Bdaya-Dev/oidc/commit/ae48368308f43666c0dfbc2eddffec41adae2a43))
+
+
 ## 2026-10-06
 
 ### Changes

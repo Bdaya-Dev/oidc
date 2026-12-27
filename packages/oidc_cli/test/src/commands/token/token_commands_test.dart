@@ -4,6 +4,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:oidc_cli/src/command_runner.dart';
 import 'package:oidc_cli/src/file_oidc_store.dart';
+import 'package:oidc_test_support/oidc_test_support.dart';
 import 'package:pub_updater/pub_updater.dart';
 import 'package:test/test.dart';
 
@@ -118,11 +119,8 @@ void main() {
     test(
       'get: network failure resolving discovery is reported as an error',
       () async {
-        // Bind then immediately close a loopback port, guaranteeing that
-        // subsequent connections to it are refused.
-        final probe = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        final deadPort = probe.port;
-        await probe.close(force: true);
+        // A loopback port where connections are refused.
+        final deadPort = await deadLoopbackPort();
 
         final store = FileOidcStore.fromPath(storePath, logger: logger);
         await store.setConfig({
@@ -148,12 +146,28 @@ void main() {
       },
     );
 
+    test('get: a reported error carries no URL query', () async {
+      final deadPort = await deadLoopbackPort();
+      final store = FileOidcStore.fromPath(storePath, logger: logger);
+      await store.setConfig({
+        'issuer': 'http://127.0.0.1:$deadPort?key=secret-marker-90bd',
+        'clientId': 'my-client',
+        'clientSecret': null,
+        'scopes': ['openid'],
+        'port': 3000,
+      });
+
+      await runner.run(['--store', storePath, 'token', 'get']);
+
+      final errors = errMessages.join('\n');
+      expect(errors, contains('Error retrieving token: '));
+      expect(errors, isNot(contains('secret-marker-90bd')));
+    });
+
     test(
       'refresh: network failure resolving discovery is reported as an error',
       () async {
-        final probe = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        final deadPort = probe.port;
-        await probe.close(force: true);
+        final deadPort = await deadLoopbackPort();
 
         final store = FileOidcStore.fromPath(storePath, logger: logger);
         await store.setConfig({
@@ -218,6 +232,22 @@ void main() {
       });
 
       tearDown(() => server.close());
+
+      test(
+        'get: an error that quotes the token is reported without it',
+        () async {
+          const marker = 'secret-marker-90bd';
+          when(() => logger.info(any())).thenThrow(
+            const FormatException('could not print', marker),
+          );
+
+          await runner.run(['--store', storePath, 'token', 'get']);
+
+          final errors = errMessages.join('\n');
+          expect(errors, contains('Error retrieving token: '));
+          expect(errors, isNot(contains(marker)));
+        },
+      );
 
       test('get: auto-refreshes an expiring token by default', () async {
         final result = await runner.run([

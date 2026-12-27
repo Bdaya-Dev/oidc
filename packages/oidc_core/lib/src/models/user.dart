@@ -4,6 +4,8 @@ import 'package:jose_plus/jose.dart';
 import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
 
+import '../utils/retry_http_client.dart';
+
 /// Minimum time between forced cache-busting JWKS refetches triggered by an
 /// id_token verification failure, per issuer. Prevents a forged/garbage `kid`
 /// from being used to flood the JWKS endpoint (DoS) while still self-healing
@@ -96,13 +98,15 @@ class OidcUser {
         "Server didn't return the id_token.",
       );
     }
-    final webToken = await _getWebToken(
-      keystore,
-      idToken,
-      allowedAlgorithms,
-      cacheStore,
-      jwksCacheMaxAge,
-      httpClient,
+    final webToken = await OidcInternalUtilities.readingJwt(
+      () => _getWebToken(
+        keystore,
+        idToken,
+        allowedAlgorithms,
+        cacheStore,
+        jwksCacheMaxAge,
+        httpClient,
+      ),
     );
 
     return OidcUser._(
@@ -125,6 +129,9 @@ class OidcUser {
     http.Client? httpClient,
   ) async {
     JsonWebToken webToken;
+    // JWKS GETs are safe to send again; with the manager's retry client this
+    // is its retrying view.
+    final jwksClient = OidcRetryHttpClient.safeGetsOf(httpClient);
 
     if (keystore == null) {
       webToken = JsonWebToken.unverified(idToken);
@@ -154,18 +161,18 @@ class OidcUser {
                     // bypasses BOTH this call's own cache AND the long-lived
                     // process-wide default loader's TTL cache (which can
                     // otherwise mask a just-rotated key for its full TTL).
-                    ? OidcForceFreshJwksLoader(httpClient: httpClient)
+                    ? OidcForceFreshJwksLoader(httpClient: jwksClient)
                     // First attempt: preserve existing behavior (the
                     // process-wide default loader) unless a caller supplied
                     // an explicit httpClient (e.g. for testing).
-                    : (httpClient == null
+                    : (jwksClient == null
                           ? null
-                          : DefaultJsonWebKeySetLoader(httpClient: httpClient)))
+                          : DefaultJsonWebKeySetLoader(httpClient: jwksClient)))
               : OidcJwksStoreLoader(
                   store: cacheStore,
                   staleCacheMaxAge: jwksCacheMaxAge,
                   forceFresh: forceFreshJwks,
-                  httpClient: httpClient,
+                  httpClient: jwksClient,
                 ),
         );
       }
@@ -253,13 +260,15 @@ class OidcUser {
 
     JsonWebToken webToken;
     if (idToken != this.idToken) {
-      webToken = await _getWebToken(
-        keystore,
-        idToken,
-        allowedAlgorithms,
-        cacheStore,
-        jwksCacheMaxAge,
-        httpClient,
+      webToken = await OidcInternalUtilities.readingJwt(
+        () => _getWebToken(
+          keystore,
+          idToken,
+          allowedAlgorithms,
+          cacheStore,
+          jwksCacheMaxAge,
+          httpClient,
+        ),
       );
     } else {
       webToken = parsedIdToken;

@@ -158,7 +158,10 @@ class OidcWebCore {
             'browser did not follow location.replace, so the provider was '
             'never asked';
       }
-      return 'the auth window is same-origin at "$href" -- it did not reach '
+      // Likely the redirect page itself, whose URL holds the response.
+      final location = Uri.tryParse(href);
+      final shown = location == null ? 'an unparseable URL' : _forLog(location);
+      return 'the auth window is same-origin at "$shown" -- it did not reach '
           'the provider';
     } on Object catch (e) {
       // Reading location across origins throws, and that is the HEALTHY shape:
@@ -169,6 +172,10 @@ class OidcWebCore {
           'did not arrive';
     }
   }
+
+  static String _forLog(Uri url) =>
+      // ignore: invalid_use_of_internal_member
+      OidcInternalUtilities.redactUriForLog(url);
 
   HTMLElement _getBody() => window.document.body!;
 
@@ -192,6 +199,7 @@ class OidcWebCore {
   }
 
   Future<Uri?> _getResponseUri({
+    required String flow,
     required OidcPlatformSpecificOptions_Web options,
     required Uri uri,
     required String? state,
@@ -297,10 +305,12 @@ class OidcWebCore {
           // the popup or the tab goes nowhere, this is the only record that
           // the request was even formed, and what it asked for. 75 conformance
           // modules failed on this line's far side with no way to tell a
-          // malformed request from a refused one. An authorization request
-          // carries no credentials -- it is handed to the browser in the clear
-          // by construction -- so logging it whole costs nothing.
-          _logger.fine('Navigating the auth window to: $uri');
+          // malformed request from a refused one. The values stay out: these
+          // URLs carry `state`, `nonce`, `login_hint` and, on sign-out, the
+          // ID token in `id_token_hint`.
+          _logger.fine(
+            'Navigating the auth window for $flow to: ${_forLog(uri)}',
+          );
           preparedWindow.location.replace(uri.toString());
           preparedWindowClosedTimer = Timer.periodic(_windowCloseCheckInterval, (
             _,
@@ -480,6 +490,7 @@ class OidcWebCore {
       );
     }
     final respUri = await _getResponseUri(
+      flow: 'sign-in',
       options: options,
       uri: request.generateUri(endpoint),
       state: request.state,
@@ -530,6 +541,7 @@ class OidcWebCore {
     }
 
     final respUri = await _getResponseUri(
+      flow: 'sign-out',
       options: options,
       uri: request.generateUri(endpoint),
       state: request.state,
@@ -596,14 +608,14 @@ class OidcWebCore {
 
       final dataJs = event.data;
       if (!dataJs.isA<JSString>()) {
-        logger.finer('Received non-string data: $dataJs');
+        logger.finer('Received non-string data.');
         return;
       }
 
       final data = (dataJs! as JSString).toDart;
       final uri = Uri.tryParse(data);
       if (uri == null) {
-        logger.finer('Failed to parse data into uri: $data');
+        logger.finer('Failed to parse data into uri.');
         return;
       }
 
@@ -615,7 +627,7 @@ class OidcWebCore {
 
         if (!eq.equals(uri.pathSegments, listenOn.pathSegments)) {
           logger.finer(
-            'listenOn has a different path segment (${listenOn.path}), than data (${uri.path}), '
+            'listenOn has a different path segment (${listenOn.path}), than data (${_forLog(uri)}), '
             'skipping the event.',
           );
           // the paths don't match
@@ -631,7 +643,7 @@ class OidcWebCore {
           (element) => uri.queryParameters[element.key] == element.value,
         )) {
           logger.finer(
-            'listenOn has a different query segment (${listenOn.query}), than data (${uri.query}), '
+            'listenOn has a different query segment (${listenOn.query}), than data (${_forLog(uri)}), '
             'skipping the event.',
           );
           return;
@@ -645,13 +657,13 @@ class OidcWebCore {
         if (uri.queryParameters[OidcConstants_Store.requestType] !=
             OidcConstants_Store.frontChannelLogout) {
           logger.finer(
-            'data has no requestType=front-channel-logout in its query segment (${uri.query}), '
+            'data has no requestType=front-channel-logout in its query segment (${_forLog(uri)}), '
             'skipping the event.',
           );
           return;
         }
       }
-      logger.fine('successfully matched data ($uri)');
+      logger.fine('successfully matched data (${_forLog(uri)})');
       sc.add(
         OidcFrontChannelLogoutIncomingRequest.fromJson(uri.queryParameters),
       );
@@ -723,9 +735,7 @@ class OidcWebCore {
       }
       final eventDataJs = event.data;
       if (!eventDataJs.isA<JSString>()) {
-        logger.warning(
-          'Received iframe message was not a string: $eventDataJs',
-        );
+        logger.warning('Received iframe message was not a string.');
         return;
       }
       final eventData = (eventDataJs! as JSString).toDart;
@@ -744,7 +754,7 @@ class OidcWebCore {
             const OidcValidMonitorSessionResult(changed: false),
           );
         default:
-          logger.warning('Received unknown iframe message: $eventData');
+          logger.warning('Received unknown iframe message.');
           streamController.add(
             OidcUnknownMonitorSessionResult(data: eventData),
           );
@@ -804,7 +814,11 @@ class OidcWebCore {
             );
           } catch (e, st) {
             timerSub?.cancel();
-            logger.severe("Failed to send postMessage to OP's iframe", e, st);
+            logger.severe(
+              "Failed to send postMessage to OP's iframe", // ignore: invalid_use_of_internal_member
+              OidcInternalUtilities.errorForLog(e),
+              st,
+            );
           }
         }
 

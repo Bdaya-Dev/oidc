@@ -15,8 +15,8 @@ class JsonWebSignature extends JoseObject {
   factory JsonWebSignature.fromCompactSerialization(String serialization) {
     var parts = serialization.split('.');
     if (parts.length != 3) {
-      throw ArgumentError.value(
-          serialization, 'Compact serialization should have 3 parts.');
+      throw ArgumentError(
+          'Compact serialization should have 3 parts.', 'serialization');
     }
     return JsonWebSignature._(
         decodeBase64EncodedBytes(parts[1]),
