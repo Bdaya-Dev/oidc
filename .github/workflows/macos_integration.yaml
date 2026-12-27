@@ -117,6 +117,8 @@ jobs:
             echo "::error::OIDC_QUEUE_APPLE_RUNNER is hosted: re-run all jobs."
             exit 1
           fi
+          # The $names are GraphQL's, not the shell's.
+          # shellcheck disable=SC2016
           query='query($owner: String!, $name: String!) {
             repository(owner: $owner, name: $name) {
               mergeQueue(branch: "main") {
