@@ -7,14 +7,16 @@
     "darwin-coordinator": ["apple"],
     "darwin-cocoapods": ["apple"],
     "ios": ["apple"],
+    "ios-queue": ["apple"],
     "macos": ["apple"],
+    "macos-queue": ["apple"],
     "linux": ["linux"],
     "windows": ["windows"],
     "web": ["web"]
   },
   "groups": {
     "android": ["android"],
-    "apple": ["darwin-coordinator", "darwin-cocoapods", "ios", "macos"],
+    "apple": ["darwin-coordinator", "darwin-cocoapods", "ios", "ios-queue", "macos", "macos-queue"],
     "linux": ["linux"],
     "windows": ["windows"],
     "web": ["web"]
@@ -33,7 +35,15 @@
     "ci_selection_tests",
     "upload-coverage"
   ],
+  "no_machine": {
+    "jobs": ["ios", "macos"],
+    "skips": ["upload-coverage"]
+  },
   "allowed_skips": {
-    "pull_request": ["unit_jose_chrome", "unit_jose_firefox", "unit_webcore_coverage"]
+    "pull_request": ["unit_jose_chrome", "unit_jose_firefox", "unit_webcore_coverage", "ios-queue", "macos-queue"],
+    "push": ["ios-queue", "macos-queue"],
+    "schedule": ["ios-queue", "macos-queue"],
+    "workflow_dispatch": ["ios-queue", "macos-queue"],
+    "merge_group": ["ios", "macos"]
   }
 }

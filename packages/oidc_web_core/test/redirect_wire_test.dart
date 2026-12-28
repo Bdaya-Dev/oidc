@@ -265,7 +265,7 @@ void main() {
           'issuer': 'https://op.example.com',
           'end_session_endpoint': 'https://op.example.com/logout',
         }),
-        const OidcEndSessionRequest(clientId: 'client-1', state: 'es-state'),
+        OidcEndSessionRequest(clientId: 'client-1', state: 'es-state'),
         options,
         const {},
       );

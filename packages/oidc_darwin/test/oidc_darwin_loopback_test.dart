@@ -773,7 +773,7 @@ void main() {
         var launchAttempted = false;
         final response = await OidcDarwin().getEndSessionResponse(
           metadata,
-          const OidcEndSessionRequest(),
+          OidcEndSessionRequest(),
           OidcPlatformSpecificOptions(
             macos: OidcNativeOptionsApple(
               navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
