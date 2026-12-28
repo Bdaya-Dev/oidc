@@ -41,8 +41,12 @@ abstract class JsonBasedResponse {
   )
   final Map<String, dynamic> src;
 
+  /// The type and the names of the fields in [src]. Values are left out: they
+  /// can be tokens, codes or personal data, under any name a provider chooses.
+  /// Read them from [src].
   @override
-  String toString() => src.toString();
+  String toString() =>
+      '$runtimeType(${src.isEmpty ? 'no fields' : 'fields: ${src.keys.join(', ')}'})';
 
   /// gets a value from the [src] json
   dynamic operator [](String key) => src[key];
