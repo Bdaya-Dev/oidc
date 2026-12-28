@@ -180,7 +180,7 @@ Settings that control the behavior of the instance.
         )
     )
     ```
-> The channel name must match the one in your [redirect.html](oidc-getting-started.md#web) page.
+> The channel name must match the one your [redirect.html](oidc-getting-started.md#web) page uses. If you change it, set `data-request-channel` on the page's `oidc-card` element.
 
 
 - `Duration expiryTolerance`: also known as clock skew. It lengthens the token expiry time slightly to account for communication delays. The default is 1 minute.
@@ -280,7 +280,7 @@ Settings that control the behavior of the instance.
             - `popup`: opens a popup window. Not recommended, because some browsers block popups. `popupWidth` and `popupHeight` set its size.
             - `samePage`: navigates the current tab. Not recommended: your app reloads and loses its UI state.
             - `hiddenIFrame`: loads the request in a hidden iframe. For silent `prompt=none` renewal only; `hiddenIframeTimeout` (default 10 seconds) bounds the wait.
-        - `String broadcastChannel`: the channel the app listens on for the redirect page's message; defaults to `oidc_flutter_web/redirect`. It must match the channel in your [redirect.html](oidc-getting-started.md#web).
+        - `String broadcastChannel`: the channel the app listens on for the redirect page's message; defaults to `oidc_flutter_web/redirect`. It must match the channel your [redirect.html](oidc-getting-started.md#web) uses; if you change it, set `data-redirect-channel` on the page's `oidc-card` element.
         - `int? flowTimeoutSeconds`: for `popup` and `newPage`, fail with an `OidcFlowTimeoutException` (an `OidcException`) after this many seconds if no redirect comes back.
 
 ##### Hooks

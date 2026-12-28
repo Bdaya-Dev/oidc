@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 const clientId = 'same-tab-app';
 export const subject = 'same-tab-person';
 
-async function listen(handler) {
+export async function listen(handler) {
   const server = createServer((req, res) => {
     handler(req, res, new URL(req.url, `http://${req.headers.host}`)).catch(
       (error) => {
@@ -27,7 +27,15 @@ async function listen(handler) {
 }
 
 export async function startApp({ redirectPage, issuer }) {
+  // Where the two example apps' pages load the script from: a Flutter web
+  // build serves it under `assets/`, a `webdev` one without it.
+  const script = [
+    new URL('../../packages/oidc_web_core/lib/redirect.js', import.meta.url),
+    'text/javascript',
+  ];
   const files = {
+    '/assets/packages/oidc_web_core/redirect.js': script,
+    '/packages/oidc_web_core/redirect.js': script,
     '/': [new URL('app/index.html', import.meta.url), 'text/html'],
     '/redirect.html': [redirectPage, 'text/html'],
     '/main.dart.js': [

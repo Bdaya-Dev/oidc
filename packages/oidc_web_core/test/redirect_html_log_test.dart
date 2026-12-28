@@ -45,9 +45,12 @@ Future<String> _consoleOutput(String query) async {
 
   final scripts = frameDocument.querySelectorAll('script');
   for (var i = 0; i < scripts.length; i++) {
-    final copy = frameDocument.createElement('script')
-      ..textContent = scripts.item(i)!.textContent;
+    final original = scripts.item(i)! as web.HTMLScriptElement;
+    final copy = frameDocument.createElement('script') as web.HTMLScriptElement
+      ..src = original.src;
+    final loaded = copy.onLoad.first;
     frameDocument.body!.append(copy);
+    await loaded;
   }
   return logged.join('\n');
 }

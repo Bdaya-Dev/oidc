@@ -10,14 +10,39 @@ Usage: check_web_same_tab_report.py <results.json>
 import json
 import sys
 
-PROJECTS = ("oidc", "oidc_web_core")
-CASES = (
+FLOW_CASES = (
     "sign-in returns to the app, signed in",
     "a second load keeps the session",
     "sign-out returns with nobody signed in and nothing stored",
     "an error from the provider reaches the app",
     "an answer with a state the app didn't issue signs nobody in",
     "coming back without finishing leaves nobody signed in",
+)
+PAGE_CASES = (
+    "relays the whole address and closes once the app says ok",
+    "shows the app's error and stays open",
+    "ignores what it does not know, in a message and beside it",
+    "shows the provider's error at once",
+    "shows an error address of another scheme as text",
+    "passes a front-channel logout on and keeps a marker",
+    "says the tab can be closed when the app does not answer",
+    "says so when the browser has no cross-tab messaging",
+    "works under a strict content security policy",
+    "tells the person to go back when the script is missing",
+    "tells the person to go back when the script is rewritten",
+    "takes its texts from the page's attributes",
+    "works without the elements and attributes of the page",
+    "speaks on the channels the page names",
+    "uses its own texts when the attributes are gone",
+)
+CASES = {
+    "oidc": FLOW_CASES,
+    "oidc_web_core": FLOW_CASES,
+    "redirect_5x": FLOW_CASES,
+    "page": PAGE_CASES,
+}
+EXPECTED = frozenset(
+    (project, case) for project, cases in CASES.items() for case in cases
 )
 
 
@@ -40,10 +65,9 @@ def problems(report):
             results.setdefault(key, []).extend(
                 result.get("status") for result in test.get("results", [])
             )
-    expected = {(project, case) for project in PROJECTS for case in CASES}
-    for key in sorted(expected | set(results)):
+    for key in sorted(EXPECTED | set(results)):
         name = f"[{key[0]}] {key[1]}"
-        if key not in expected:
+        if key not in EXPECTED:
             found.append(f"{name}: not listed in {__file__}")
         elif results.get(key) != ["passed"]:
             found.append(f"{name}: results {results.get(key)}, not one pass")
@@ -56,7 +80,7 @@ def main(argv):
     for problem in found:
         print(f"::error::{problem}")
     if not found:
-        print(f"{len(PROJECTS) * len(CASES)} same-tab cases passed.")
+        print(f"{len(EXPECTED)} same-tab and redirect page cases passed.")
     return 1 if found else 0
 
 

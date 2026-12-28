@@ -152,6 +152,12 @@ or a start-up check that finishes after a sign-in or a sign-out doesn't overwrit
 When a `logout()` fails, for example because the user cancels it, a refresh or start-up check goes on and the user stays
 signed in. A sign-in that was still running ends all the same, unless its session was already being saved.
 
+## Replace `redirect.html` one last time
+
+On the web, the page's logic now ships with the package, so later fixes arrive with a package upgrade. Replace your `web/redirect.html` with [the new one](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc/example/web/redirect.html) (without Flutter, [this one](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_web_core/example/web/redirect.html)), and move your own texts and style into it. If you changed a channel name in the old script, set `data-redirect-channel` or `data-request-channel`; see [Web](oidc-getting-started.md#web).
+
+A page you copied earlier keeps working with 6.0. `oidc_web` now requires Flutter 3.41 or newer, as `oidc` already does.
+
 ## New API
 
 - `OidcUserManagerBase.restoreSession()` and `keptSession`.

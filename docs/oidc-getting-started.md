@@ -207,7 +207,7 @@ Add Keychain Sharing to both entitlements files:
 
 On web, the sign-in happens in a separate tab or popup that lands on a page you serve, `redirect.html`. That page hands the response to your app and closes itself.
 
-1. Copy [redirect.html](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc/example/web/redirect.html) from the example project into your app's `web/` folder. The name and location don't matter, but your `redirect_uri` must point at it.
+1. Copy [redirect.html](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc/example/web/redirect.html) from the example project into your app's `web/` folder. It is a small page with your texts and style; the logic is a script that ships with the package. The name and location don't matter, but your `redirect_uri` must point at it. This page needs `oidc` 6.0 or newer; on 5.x, use [the self-contained page](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_web_core/example/web/redirect_5x.html).
 2. Register the URLs with your provider, then pass them to the manager:
 
     ```dart
@@ -228,7 +228,25 @@ On web, the sign-in happens in a separate tab or popup that lands on a page you 
 
     The `requestType=front-channel-logout` parameter is how the page tells a logout request from a login redirect.
 
-You can restyle the page. Leave the JavaScript alone, because it's tied to the package. All user-visible text lives in one `messages` object near the top of the script, so translating it is safe. If you run several managers on one page, they can all use this same file; see [Multiple managers](oidc-multiple-managers.md).
+You can restyle the page. Keep the `id`s and the script tag. To translate it, change the heading, the sentence under it and the `data-` attributes of the `oidc-card` element. The sentence under the heading is only read when the script didn't load. If you run several managers on one page, they can all use this same file; see [Multiple managers](oidc-multiple-managers.md).
+
+### Where the script comes from
+
+The page loads `redirect.js` from the package, from the same build as your app:
+
+| App | `src` of the script tag |
+|---|---|
+| Flutter web | `assets/packages/oidc_web_core/redirect.js` |
+| Dart web (`webdev`) | `packages/oidc_web_core/redirect.js` |
+
+The address is relative to `redirect.html`, so it works under any base href. Change it in these cases:
+
+- **The page is in a subfolder**, such as `web/auth/redirect.html`: start the address with `../`.
+- **You serve assets from another host**: write the full address there. Serving it from your app's own host, where the build puts it anyway, also works.
+
+The page has no inline script, so it works with `script-src 'self'` in a Content Security Policy (add the other host if the script comes from one). The `<style>` block is inline: if your `style-src` doesn't allow that, move it into a CSS file.
+
+Don't let your host cache the script for longer than your app's own files.
 
 ### How the page talks to the app
 
@@ -239,13 +257,13 @@ The page and the app exchange messages over a `BroadcastChannel`:
 
 The page shows a success state only after an `ok` ack. It shows an error state after an `error` ack, or when the provider put an error in the redirect itself (`error`, `error_description`, `error_uri`; see [RFC 6749 §4.1.2.1](https://datatracker.ietf.org/doc/html/rfc6749#section-4.1.2.1)). If no ack arrives within about 10 seconds, or the browser won't let the script close the tab, the page falls back to a neutral "you can now close this tab" message.
 
-The app still accepts the older bare-URL message, so an outdated page keeps working after you upgrade the package. The reverse isn't true: this v2 page needs a v2-aware package.
+The app and the script stay compatible in both directions, so a browser that still has an older script cached keeps working.
 
 ### Upgrading
 
-`redirect.html` is copied into your project, so `flutter pub upgrade` never updates it. After you upgrade `oidc`, copy the page again from the example so both sides speak the same version.
+`flutter pub upgrade` brings the new script with the package. The page itself is yours and stays as it is.
 
-If you use JARM (`response_mode=jwt` and its variants) with the `samePage` launch mode, you need a copy of the page that can read the `state` from the signed `response` JWT. An older copy finds no `state` in the URL and stores nothing, so the sign-in never completes. Popup and new-tab flows work with any copy.
+A page copied from an earlier version has the script inside it. It keeps working, but it doesn't change when you upgrade: [replace it once](oidc-migrating-to-6.md#replace-redirecthtml-one-last-time).
 
 ### Where a samePage redirect returns to
 
@@ -253,9 +271,11 @@ With the `samePage` launch mode, the page sends the tab back to the `originalUri
 
 `originalUri` is stored as you pass it, so check an address from outside your app before you navigate to it in your own code.
 
-**What you have to do:** copy `redirect.html` again from the example. If you changed its script, port the `sameSiteAddress` function. If you relied on returning to another site, navigate there from your app after the sign-in has completed, to an address you trust.
+If you relied on returning to another site, navigate there from your app after the sign-in has completed, to an address you trust.
 
 ### Troubleshooting
+
+If the page stays on "If this page does not change, close it and return to the app.", its script didn't load. Open the address in the script tag in your browser: it has to answer with the JavaScript, not with a `404` or with your `index.html` (a rewrite rule of a single-page app). See [Where the script comes from](#where-the-script-comes-from).
 
 If the tab stays blank, or your host or proxy shows a `502` or `504`, the `redirect_uri` isn't serving the page, and the app never hears back. Check that your host or reverse proxy serves `redirect.html` at the exact `redirect_uri` path in every environment. Meanwhile, the pending login stays unresolved; return to the app to cancel it, or let it time out, and retry once the page loads.
 

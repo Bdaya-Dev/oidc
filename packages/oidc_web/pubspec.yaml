@@ -10,7 +10,8 @@ topics: ["oidc", "openidconnect", "oauth", "authentication"]
 resolution: workspace
 environment:
   sdk: ">=3.5.0 <4.0.0"
-  flutter: ">=3.22.0"
+  # For the `platforms` of an asset.
+  flutter: ">=3.41.0"
 
 flutter:
   plugin:
@@ -19,6 +20,12 @@ flutter:
       web:
         pluginClass: OidcWeb
         fileName: oidc_web.dart
+  # The script of the app's `redirect.html`, served on the web at
+  # `assets/packages/oidc_web_core/redirect.js`. It lives in `oidc_web_core`,
+  # where apps without Flutter get it too.
+  assets:
+    - path: packages/oidc_web_core/redirect.js
+      platforms: [web]
 
 dependencies:
   flutter:

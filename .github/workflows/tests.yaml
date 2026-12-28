@@ -612,7 +612,8 @@ jobs:
       # Sign-in and sign-out in the same tab leave the page and start the app
       # again, which no in-app test survives: Playwright drives a small app
       # from outside, against a provider the test runs itself. The browser is
-      # the runner's Chrome, so nothing is downloaded.
+      # the runner's Chrome, so nothing is downloaded. The same run tests the
+      # redirect page's script on its own (page.spec.mjs).
       - name: "[Verify step] Same-tab sign-in and sign-out [Chrome]"
         id: same_tab
         if: ${{ matrix.sdk == 'stable' && !cancelled() }}

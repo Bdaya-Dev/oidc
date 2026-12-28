@@ -13,11 +13,20 @@ export default defineConfig({
   ],
   // The installed Chrome, so no browser is downloaded.
   use: { channel: 'chrome' },
-  // One project per copy of the redirect page that apps are told to take.
-  projects: ['oidc', 'oidc_web_core'].map((name) => ({
-    name,
-    use: {
-      redirectPage: `../../packages/${name}/example/web/redirect.html`,
-    },
-  })),
+  projects: [
+    // The flows, with each copy of the redirect page that apps are told to
+    // take: the two that load the package's script, and the self-contained one
+    // an app may still hold from an earlier version.
+    ...[
+      ['oidc', 'oidc/example/web/redirect.html'],
+      ['oidc_web_core', 'oidc_web_core/example/web/redirect.html'],
+      ['redirect_5x', 'oidc_web_core/example/web/redirect_5x.html'],
+    ].map(([name, page]) => ({
+      name,
+      testMatch: 'flows.spec.mjs',
+      use: { redirectPage: `../../packages/${page}` },
+    })),
+    // The shipped page and script on their own.
+    { name: 'page', testMatch: 'page.spec.mjs' },
+  ],
 });
