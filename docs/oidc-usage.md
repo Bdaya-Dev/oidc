@@ -397,7 +397,7 @@ After constructing the manager with the proper settings, you need to call `manag
 3. It retrieves the discovery document, if you used the lazy constructor.
 4. It adds the discovery document's `jwks_uri`, if there is one, to the keystore.
 5. It loads pending logout requests and state results (from `samePage` redirects). If there are none, it tries to load cached tokens.
-6. If the loaded token has expired, it tries to refresh it when a refresh token exists. Otherwise it removes the token from the store.
+6. If the loaded ID token or access token has expired, it refreshes them when a refresh token exists. Without one, it removes the session from the store when the ID token has expired. With `supportOfflineAuth` on, it keeps the session.
 7. It starts listening for incoming front-channel logout requests.
 8. It starts listening for token expiry events, to refresh the token automatically.
 
@@ -501,7 +501,8 @@ For example, to make an API call before the user is logged out:
 manager.events().listen((event) {
   switch (event) {
     case OidcPreLogoutEvent(:final currentUser):
-      // make an api call with the currentUser.
+      // make an api call with the currentUser. It is null when the session
+      // being deleted never signed anybody in.
       break;
     default:
   }
