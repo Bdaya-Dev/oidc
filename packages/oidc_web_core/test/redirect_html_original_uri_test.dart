@@ -79,6 +79,7 @@ void main() {
       ('an absolute one', page.resolve('account?tab=1').toString()),
       ('a path', '/account'),
       ('a relative one', 'account'),
+      ('a hash route', '/#/account'),
     ]) {
       test(name, () async {
         final result = await _return(address);
@@ -96,6 +97,13 @@ void main() {
       ('another port of this host', page.replace(port: 1).toString()),
       ('a javascript address', 'javascript:void(0)'),
       ('a data address', 'data:text/html,landing'),
+      // Its origin is this site's, its protocol isn't http(s).
+      ('a blob address', 'blob:${page.origin}/landing'),
+      // Same host and port, so only the whole origin tells them apart.
+      (
+        'another scheme',
+        page.replace(scheme: 'https', port: page.port).toString(),
+      ),
       ('a value that is no address', 'http://['),
     ]) {
       test(name, () async {
