@@ -985,6 +985,8 @@ abstract class OidcUserManagerBase {
   ///
   /// [originalUri] is the uri you want to be redirected to after authentication is done,
   /// if null, it defaults to `redirectUri`.
+  /// On web `samePage`, `redirect.html` returns only to addresses of its own
+  /// site. Check an address from outside your app before you navigate to it.
   Future<OidcUser?> loginAuthorizationCodeFlow({
     OidcProviderMetadata? discoveryDocumentOverride,
     Uri? redirectUriOverride,
