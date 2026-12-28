@@ -29,6 +29,7 @@ Run:  python3 tool/ci/check_workflow_shell.py [--self-test]
 import pathlib
 import re
 import sys
+import tempfile
 
 import yaml
 
@@ -104,7 +105,9 @@ SHELL_TOKEN = re.compile(r"""
   | (?P<exit>(?<![^\s;&|{})])exit(?![^\s;&|)]))
 """, re.X | re.S)
 # `exit` is a command only after one of these, or at the start of a line.
-BEFORE_COMMAND = re.compile(r"(?:^|[;&|{)!]|(?<![\w-])(?:then|do|else))[ \t]*$")
+# `command`, `builtin` and leading redirections still run it in this shell.
+BEFORE_COMMAND = re.compile(r"(?:^|[;&|{)!]|(?<![\w-])(?:then|do|else))[ \t]*"
+                            r"(?:(?:command|builtin|\d*>&?[ \t]*[^\s;&|()]+)[ \t]+)*$")
 
 
 def login_exits(script: str) -> list[str]:
@@ -124,7 +127,10 @@ def login_exits(script: str) -> list[str]:
             # The bodies of the here documents this line started.
             for end in pending:
                 done = re.compile(rf"^[ \t]*{end}$", re.M).search(script, pos)
-                pos = done.end() if done else len(script)
+                # No end line: not a here document but, say, a shift in
+                # `$((1<<bits))`, so read on.
+                if done:
+                    pos = done.end()
             pending = []
         elif kind == "exit" and not depth:
             start = script.rfind("\n", 0, m.start()) + 1
@@ -174,13 +180,13 @@ def check(doc: dict, label: str) -> list[str]:
     return errors + env_errors(doc, label) + run_errors(doc, label) + login_errors(doc, label)
 
 
-def check_files() -> list[str]:
+def check_files(workflows=WORKFLOWS, actions=ACTIONS) -> list[str]:
     errors: list[str] = []
-    for path in sorted(list(WORKFLOWS.glob("*.yaml")) + list(WORKFLOWS.glob("*.yml"))):
+    for path in sorted(list(workflows.glob("*.yaml")) + list(workflows.glob("*.yml"))):
         if path.name in EXEMPT:
             continue
         errors += check(yaml.safe_load(path.read_text(encoding="utf-8")), path.name)
-    for path in sorted(ACTIONS.glob("*/action.y*ml")):
+    for path in sorted(actions.glob("*/action.y*ml")):
         errors += login_errors(yaml.safe_load(path.read_text(encoding="utf-8")),
                                f"{path.parent.name}/{path.name}")
     return errors
@@ -229,7 +235,9 @@ def self_test() -> int:
                  "if a; then exit 0; fi", "for f in *; do\n  exit 2\ndone",
                  "f() { exit 1; }", "case $x in\n  a) exit 0 ;;\nesac",
                  "cat <<EOF\ntext\nEOF\nexit 0", "x=$(date)\nexit 0",
-                 "echo 'a\n(' \\(\nexit 0"]:
+                 "echo 'a\n(' \\(\nexit 0", "x=$((1<<bits))\nexit 1",
+                 "(( a << n ))\nexit 1", "command exit 1", "builtin exit 1",
+                 ">&2 exit 1", "a || 2>/dev/null exit 1"]:
         if not check(step(text), text):
             print(f"SURVIVED login exit {text!r}")
             bad += 1
@@ -249,6 +257,13 @@ def self_test() -> int:
                        ("composite action", composite)]:
         if not login_errors(doc, label):
             print(f"SURVIVED login exit under a {label}")
+            bad += 1
+    with tempfile.TemporaryDirectory() as d:
+        action = pathlib.Path(d, "x", "action.yaml")
+        action.parent.mkdir()
+        action.write_text(yaml.safe_dump(composite), encoding="utf-8")
+        if not check_files(pathlib.Path(d, "none"), pathlib.Path(d)):
+            print("SURVIVED login exit in a composite action file")
             bad += 1
     for shell in ("bash", "bash -eo pipefail {0}", "pwsh"):
         if check(step("exit 0", shell=shell), shell):
