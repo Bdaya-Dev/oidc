@@ -1307,7 +1307,7 @@ enum LogoutStateOutcome {
 ///
 /// Every non-web platform has exactly one flow waiting in these modules, and
 /// its redirect capture hands that flow the unmatched response, so the
-/// manager's own state check decides (`handleEndSessionResponse`). The web
+/// manager's own state check decides (in `logout`). The web
 /// cannot attribute a redirect to the waiting popup.
 LogoutStateOutcome expectedLogoutStateOutcome(
   String moduleName, {

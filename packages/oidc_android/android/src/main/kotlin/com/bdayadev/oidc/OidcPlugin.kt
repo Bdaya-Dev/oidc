@@ -1340,13 +1340,15 @@ class OidcPlugin :
                 val uri = authResult.resultUri
                 val expected = expectedRedirect
                 if (uri != null) {
+                    // The tab closed with this link, so no other one follows:
+                    // whatever it carries, Dart decides what it means. One that
+                    // goes elsewhere is no answer, but the user didn't close
+                    // the tab either, which would complete a sign-out.
                     val link = RedirectLink(uri)
-                    val mismatch = expected?.let(link::mismatchWith)
-                    if (mismatch != null) {
-                        // The tab closed with this link, so there is no browser
-                        // left to wait for: the same as if the user closed it.
-                        reportIgnored(mismatch)
-                        finishWithCancel()
+                    if (expected != null && !link.goesTo(expected.redirectUri)) {
+                        val message = "The Auth Tab returned to an address other than the redirect URI"
+                        emit("failed", mapOf("error" to mapOf("kind" to "platformError", "message" to message)))
+                        finishPending(Result.failure(FlutterError("OTHER_ADDRESS", message, null)))
                         return
                     }
                     reportReceived(uri, link)
@@ -1401,9 +1403,10 @@ class OidcPlugin :
     )
 
     /**
-     * Tells the app that a link was not the answer to the flow in progress, so
-     * a provider that leaves the `state` out is not mistaken for a user who
-     * gave up. Only the reason: a link can carry an authorization code.
+     * Tells the app that a link was not the answer to the flow in progress,
+     * which goes on. So a provider that leaves the `state` out is not mistaken
+     * for a user who gave up. Only the reason: a link can carry an
+     * authorization code.
      */
     private fun reportIgnored(mismatch: Mismatch) =
         emit("warning", mapOf("code" to "redirectIgnored", "reason" to mismatch.reason))

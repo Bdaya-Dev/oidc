@@ -9,8 +9,8 @@ import java.io.StringReader
 
 /**
  * What the flow in progress waits for: a link to [redirectUri] that answers the
- * request with this [state]. Without a [state], and for a sign-out, only the
- * address is compared.
+ * request with this [state]. For a sign-in without a [state], only the address
+ * is compared.
  */
 internal class ExpectedRedirect(
     val redirectUri: Uri,
@@ -41,8 +41,8 @@ internal enum class Mismatch(val reason: String) {
  * a slash after its scheme ("com.example.app:callback?code=") and throws when
  * asked for one.
  *
- * The rule for [mismatchWith]: a link is turned away only if Dart would
- * certainly reject it. One that is turned away by mistake leaves the user in the
+ * The rule for [mismatchWith]: a link is turned away only if it certainly does
+ * not answer the flow. One that is turned away by mistake leaves the user in the
  * browser, while one that is let through by mistake is still checked by Dart.
  */
 internal class RedirectLink(link: Uri) {
@@ -63,22 +63,42 @@ internal class RedirectLink(link: Uri) {
 
     fun hasParameter(name: String) = name in query || name in fragment
 
-    /** Why this link does not answer the flow that waits for [expected]; null if it does. */
+    /** Whether this link goes to [redirectUri], whatever it carries. */
+    fun goesTo(redirectUri: Uri): Boolean = address == Address.of(redirectUri.toString())
+
+    /**
+     * Why this link does not answer the flow that waits for [expected]; null if
+     * it does. For a link that comes while the browser is open: the flow goes on
+     * after one that is turned away.
+     */
     fun mismatchWith(expected: ExpectedRedirect): Mismatch? {
-        if (address != Address.of(expected.redirectUri.toString())) return Mismatch.OTHER_ADDRESS
-        // The state of a sign-out's answer is Dart's to check: a wrong one makes
-        // logout() fail. Turned away here, the call would end as if the user had
-        // closed the browser, and that signs them out.
-        if (!expected.isSignIn) return null
-        val state = expected.state ?: return null
-        return when {
-            answers.any { it.states.singleOrNull() == state } -> null
+        if (!goesTo(expected.redirectUri)) return Mismatch.OTHER_ADDRESS
+        val state = expected.state
+        val isAnswer = when {
+            state != null && answers.any { it.states.singleOrNull() == state } -> true
+            // The state of a sign-out's answer is Dart's to check: a wrong one
+            // makes logout() fail. Turned away here, the call would end as if
+            // the user had closed the browser, and that signs them out.
+            !expected.isSignIn -> !answersSignIn()
             // Providers leave the state out of an error, and Dart reports it.
-            answers.any { it.hasError && it.states.isEmpty() } -> null
+            else -> state == null || answers.any { it.hasError && it.states.isEmpty() }
+        }
+        return when {
+            isAnswer -> null
             answers.any { it.states.size == 1 } -> Mismatch.OTHER_STATE
             else -> Mismatch.NO_STATE
         }
     }
+
+    /**
+     * Whether this link carries what only the answer to a sign-in has. Sign-in
+     * and sign-out can share one address, and a sign-in that no call waits for
+     * any more can be answered while a sign-out is open.
+     *
+     * An error counts with a state only: that of a sign-out may come without.
+     */
+    private fun answersSignIn() = SIGN_IN_PARAMETERS.any(::hasParameter) ||
+        answers.any { it.hasError && it.states.size == 1 }
 
     /**
      * Whether this link carries the [state] of a sign-in and goes to its
@@ -86,7 +106,7 @@ internal class RedirectLink(link: Uri) {
      * is only of use with the state, by which Dart finds the sign-in.
      */
     fun carries(redirectUri: Uri, state: String): Boolean =
-        answers.any { it.states.singleOrNull() == state } && address == Address.of(redirectUri.toString())
+        answers.any { it.states.singleOrNull() == state } && goesTo(redirectUri)
 
     /** The part before the query, in the form Dart compares (`_isSameEndpoint`). */
     private data class Address(val scheme: String, val host: String, val port: Int, val path: String) {
@@ -116,6 +136,7 @@ internal class RedirectLink(link: Uri) {
         const val STATE = "state"
         const val ERROR = "error"
         const val RESPONSE = "response"
+        val SIGN_IN_PARAMETERS = listOf("code", "access_token", "id_token", RESPONSE)
         val DEFAULT_PORTS = mapOf("https" to 443, "http" to 80)
         val NOTHING = Answer(emptyList(), hasError = false)
 

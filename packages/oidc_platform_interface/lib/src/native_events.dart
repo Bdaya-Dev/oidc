@@ -377,14 +377,15 @@ final class OidcBrowserNativeWarningEvent extends OidcNativeBrowserEvent {
   ///   identify it.
   ///
   /// It reports a link that is not the answer to the running sign-in or logout
-  /// with the code `redirectIgnored`. `details['reason']` is one of:
+  /// with the code `redirectIgnored`. The browser is still open then, and the
+  /// sign-in or logout goes on. `details['reason']` is one of:
   /// - `otherAddress`: the link doesn't go to the redirect URI.
   /// - `otherState`: its `state` belongs to another request.
   /// - `noState`: it has no `state` that can be read, or more than one. A
   ///   provider that leaves the `state` out of its answers causes this one.
   ///
-  /// During a logout only `otherAddress` is reported, because the manager
-  /// checks the `state` of its answer.
+  /// During a logout, the last two are reported only for the answer to a
+  /// sign-in, because the manager checks the `state` of a logout's answer.
   ///
   /// The event holds no part of the link itself.
   final String code;

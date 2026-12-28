@@ -361,8 +361,8 @@ runs again. You don't have to turn anything on, but check these places in your a
   `OidcInterruptedSignInFailedEvent`. Use it if you want to tell the user. To receive it, subscribe before you call
   `init()`.
 - The Android plugin accepts the answer to a sign-in only at your redirect address and with the `state` that was sent. If
-  your provider leaves the `state` out of a successful answer, the call returns `null` once the user closes the browser.
-  This has to be fixed at the provider.
+  your provider leaves the `state` out of a successful answer, the call throws, or returns `null` once the user closes the
+  browser. This has to be fixed at the provider.
 - A class of yours that `implements OidcPlatform`, for example a mock in a test, needs three more methods:
   `pendingRedirects()`, `forgetSignIns()` and `pendingRedirectArrivals()`. A class that extends it needs no change.
 

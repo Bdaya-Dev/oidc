@@ -712,6 +712,40 @@ class InterruptedSignInTest {
     }
 
     @Test
+    fun `an interrupted sign-in gets its answer while a logout with the same address is open`() {
+        val claims = """{"code":"secret","state":"a"}"""
+        val payload = Base64.encodeToString(claims.toByteArray(), Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+        for (rest in listOf(
+            "?code=secret&state=a",
+            "#code=secret&state=a",
+            "#access_token=secret&state=a",
+            "#id_token=secret&state=a",
+            "?error=access_denied&state=a",
+            "?response=e30.$payload.c2ln",
+        )) {
+            val answer = "com.example.app://callback$rest"
+            start(customTab, state = "a")
+            restart()
+            val logout = mutableListOf<Result<String?>>()
+            plugin.endSession(
+                "https://op.example.com/logout?state=out",
+                "com.example.app://callback",
+                "com.example.app",
+                customTab + ("state" to "out"),
+            ) { logout.add(it) }
+            idle()
+
+            finishInBrowser(answer)
+
+            assertEquals(listOf(answer), pending())
+            assertTrue(logout.isEmpty(), "the logout waits for its own answer")
+            finishInBrowser("com.example.app://callback?state=out")
+            assertEquals("com.example.app://callback?state=out", logout.single().getOrNull())
+            forget("a")
+        }
+    }
+
+    @Test
     fun `a logout is not listed and its redirect is not kept`() {
         plugin.endSession(
             "https://op.example.com/logout?state=s",

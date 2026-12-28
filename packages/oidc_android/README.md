@@ -64,22 +64,20 @@ Two paths run side by side, and whichever fires first wins:
 
 ### Links that aren't the answer
 
-While a sign-in is running, the plugin accepts a link only if it goes to your redirect URI and carries the `state` of that request. When it compares the address, it ignores one slash at the end of the path, and upper and lower case in the scheme and host.
+What happens to such a link depends on the path. On both, the plugin compares the address with your redirect URI, or for a logout with your post-logout redirect URI. It ignores one slash at the end of the path, and upper and lower case in the scheme and host.
 
-On the intent-filter path, the plugin ignores any other link. The browser stays open and the user can still finish. If the user comes back to your app without a result, the sign-in ends and the call returns `null`, the same as when the user closes the browser.
+On the intent-filter path the browser is still open, so the plugin ignores a link that isn't the answer, and the user can still finish. If the user comes back to your app without a result, the call ends the same way as when the user closes the browser: a sign-in returns `null`, and a logout signs the user out. These links are the answer:
 
-An Auth Tab closes when it hands over a link, so after a wrong one nothing is left to wait for. The sign-in ends as if the user had closed the tab, and the call returns `null`.
-
-For a logout, the plugin compares only the address, with your post-logout redirect URI. The manager then checks the `state`. If it doesn't know the `state`, `logout()` throws an `OidcException` and doesn't sign the user out.
+- For a sign-in, a link to the redirect URI with the `state` of that request, or with an error and no `state`. Some providers leave the `state` out of an error.
+- For a logout, a link to the post-logout redirect URI, unless it is the answer to a sign-in: one with a code, a token or a signed response, or an error with another `state`. So both URIs can be the same.
 
 Each ignored link is reported as an `OidcBrowserNativeWarningEvent` with the code `redirectIgnored`, in `OidcUserManager.events()` and `OidcFlutter.nativeBrowserEvents()`. The event says why the link was ignored and holds no part of the link.
 
-Two kinds of link are accepted without a `state`:
+An Auth Tab closes with the one link it hands over, so there is nothing left to wait for. The manager gets every link to the right address, and the call throws an `OidcException` if the link isn't the answer. It also throws if the link goes to another address. A logout that throws doesn't sign the user out.
 
-- An error. Some providers leave the `state` out of an error, so such an error ends the sign-in too.
-- The answer to a logout. Some providers don't send the `state` back.
+On both paths, `logout()` accepts only the answer to a logout of the same manager, or one without a `state`, because some providers don't send it back. After any other answer it throws an `OidcException`, and the user stays signed in.
 
-If your provider leaves the `state` out of a successful sign-in, the link is ignored, and the call returns `null` once the user closes the browser. OAuth 2.0 requires the provider to return the `state` it was sent, so this has to be fixed at the provider.
+If your provider leaves the `state` out of a successful sign-in, the call throws after an Auth Tab. On the intent-filter path the link is ignored, and the call returns `null` once the user closes the browser. OAuth 2.0 requires the provider to return the `state` it was sent, so this has to be fixed at the provider.
 
 ### If Android closes your app during the sign-in
 

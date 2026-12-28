@@ -2287,8 +2287,9 @@ abstract class OidcUserManagerBase {
   /// Returns null when the platform returns no response, for example when the
   /// user closes the browser, and when a sign-out ends the sign-in before its
   /// response is used. Throws an [OidcException] when the provider
-  /// returns an error, or when the `iss` parameter of the response does not
-  /// match the provider's issuer.
+  /// returns an error, when the `state` of the response is not that of
+  /// [request], or when its `iss` parameter does not match the provider's
+  /// issuer.
   @protected
   Future<OidcUser?> tryGetAuthResponse({
     required OidcAuthorizeRequest request,
@@ -2339,8 +2340,9 @@ abstract class OidcUserManagerBase {
       if (response == null) {
         rethrow;
       }
-      //if we have a response, remove it from the store.
       final state = response.state;
+      await _checkStateOfAnswer(state, request);
+      //if we have a response, remove it from the store.
       if (state != null) {
         await store.setStateResponseData(state: state, stateData: null);
       }
@@ -2385,6 +2387,7 @@ abstract class OidcUserManagerBase {
       return null;
     }
     final state = response.state;
+    await _checkStateOfAnswer(state, request);
 
     //since we already have a response, remove it from the store.
     if (state != null) {
@@ -2399,10 +2402,28 @@ abstract class OidcUserManagerBase {
     );
   }
 
-  /// Removes what [request], a sign-in that a sign-out has ended, has stored.
-  Future<void> _dropOwnState(OidcAuthorizeRequest request) async {
+  /// Fails the sign-in that sent [request] when its answer has another [state].
+  /// What is stored under that one belongs to another request, and stays.
+  ///
+  /// An answer without a state is left to the caller: an error may come without.
+  Future<void> _checkStateOfAnswer(
+    String? state,
+    OidcAuthorizeRequest request,
+  ) async {
+    if (state == null || state == request.state) {
+      return;
+    }
+    await _dropOwnState(request, reason: 'failed');
+    logAndThrow("Didn't receive correct state value.");
+  }
+
+  /// Removes what [request], a sign-in that has ended, has stored.
+  Future<void> _dropOwnState(
+    OidcAuthorizeRequest request, {
+    String reason = 'signed-out',
+  }) async {
     if (request.state case final state?) {
-      await _removeStoredState(state, reason: 'signed-out');
+      await _removeStoredState(state, reason: reason);
     }
   }
 
@@ -3282,6 +3303,10 @@ abstract class OidcUserManagerBase {
   /// opened. The tokens it got are revoked once the logout has gone through, and
   /// so are those of the stored session, when another tab has saved a newer one.
   ///
+  /// It accepts only the answer to a logout of the same manager, or one without
+  /// a `state`, because some providers don't send it back. After any other
+  /// answer it throws an [OidcException], and the user stays signed in.
+  ///
   /// With nobody signed in, it ends a session that was kept (see [keptSession]).
   /// That one is deleted first, so it is gone even when the logout fails after
   /// that. Without one, nothing is sent and no browser opens.
@@ -3479,7 +3504,20 @@ abstract class OidcUserManagerBase {
       await finish(_forgetAfterLogout);
       return;
     }
-    await finish(() => handleEndSessionResponse(result: result));
+    await finish(() async {
+      final state = result.state;
+      if (state != null && state != stateData.id) {
+        // The answer to an earlier logout of this manager will do as well.
+        final stored = await store.getStateData(state);
+        final other = stored == null
+            ? null
+            : OidcState.fromStorageString(stored);
+        if (other is! OidcEndSessionState || other.managerId != id) {
+          logAndThrow("Didn't receive correct state value.");
+        }
+      }
+      await handleEndSessionResponse(result: result);
+    });
   }
 
   /// Brings [logout] to its end with [forget], in which the user is forgotten.

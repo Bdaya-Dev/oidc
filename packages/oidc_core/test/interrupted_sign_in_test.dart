@@ -1575,25 +1575,119 @@ void main() {
     });
   });
 
-  test('an answer to a logout with another state signs nobody out', () async {
-    await seedSession();
-    final manager = newManager();
-    await manager.init();
-    manager.onEndSession = () async =>
-        OidcEndSessionResponse.fromJson(const {'state': 'other'});
-
-    await expectLater(
-      manager.logout(),
-      throwsA(
-        isA<OidcException>().having(
-          (e) => e.message,
-          'message',
-          contains('correct state value'),
-        ),
+  group('an answer to a sign-in', () {
+    const code = {'code': 'code-1'};
+    const error = {'error': 'access_denied'};
+    final flows = <String, Future<OidcUser?> Function(_Manager)>{
+      'code flow': (manager) => manager.loginAuthorizationCodeFlow(),
+      'implicit flow': (manager) => manager.loginImplicitFlow(
+        responseType: [
+          OidcConstants_AuthorizationEndpoint_ResponseType.idToken,
+        ],
       ),
+    };
+
+    /// Signs in with [flow], and the browser comes back with [answer].
+    Future<(_Manager, OidcAuthorizeRequest, Future<OidcUser?>)> signIn(
+      Future<OidcUser?> Function(_Manager) flow,
+      Map<String, String> answer,
+    ) async {
+      final manager = newManager(id: 'a');
+      await manager.init();
+      final result = flow(manager)..ignore();
+      final request = await manager.browser.future;
+      if (answer.containsKey('error')) {
+        manager.browserAnswer.completeError(
+          OidcException.serverError(
+            errorResponse: OidcErrorResponse.fromJson(answer),
+          ),
+        );
+      } else {
+        manager.browserAnswer.complete(OidcAuthorizeResponse.fromJson(answer));
+      }
+      return (manager, request, result);
+    }
+
+    Matcher failsWith(String message) => throwsA(
+      isA<OidcException>().having((e) => '$e', 'text', contains(message)),
     );
 
-    expect(manager.currentUser?.uid, 'user-0');
+    for (final MapEntry(key: name, value: flow) in flows.entries) {
+      for (final answer in [code, error]) {
+        test('with a state that is not stored fails it '
+            '($name, ${answer.keys.single})', () async {
+          final (manager, request, result) = await signIn(flow, {
+            ...answer,
+            'state': 'other',
+          });
+          await expectLater(result, failsWith('correct state value'));
+          expect(manager.currentUser, isNull);
+          expect(op.tokenRequests, isEmpty);
+          await expectNothingStored(request);
+        });
+      }
+    }
+
+    test('without a state still reports the error of the provider', () async {
+      final (_, _, result) = await signIn(flows.values.first, error);
+      await expectLater(result, failsWith('access_denied'));
+    });
+  });
+
+  group('an answer to a logout', () {
+    late _Manager manager;
+
+    setUp(() async {
+      await seedSession(id: 'a');
+      manager = newManager(id: 'a');
+      await manager.init();
+    });
+
+    void answerWith(String? state) =>
+        manager.onEndSession = () async =>
+            OidcEndSessionResponse.fromJson({'state': ?state});
+
+    test('with a state that is not stored signs nobody out', () async {
+      answerWith('other');
+
+      await expectLater(
+        manager.logout(),
+        throwsA(
+          isA<OidcException>().having(
+            (e) => e.message,
+            'message',
+            contains('correct state value'),
+          ),
+        ),
+      );
+
+      expect(manager.currentUser?.uid, 'user-0');
+    });
+
+    test('with the state of an earlier logout signs the user out', () async {
+      final earlier = OidcEndSessionState(
+        postLogoutRedirectUri: Uri.parse('com.example.app://bye'),
+        originalUri: null,
+        options: const {},
+        managerId: 'a',
+      );
+      await store.setStateData(
+        state: earlier.id,
+        stateData: earlier.toStorageString(),
+      );
+      answerWith(earlier.id);
+
+      await manager.logout();
+
+      expect(manager.currentUser, isNull);
+      expect(await store.getStateData(earlier.id), isNull);
+    });
+
+    test('without a state signs the user out', () async {
+      answerWith(null);
+      await manager.logout();
+      expect(manager.currentUser, isNull);
+    });
   });
 
   test('two managers of one app each finish their own sign-in', () async {

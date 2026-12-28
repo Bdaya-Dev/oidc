@@ -52,6 +52,10 @@ class RedirectMatchTest {
         /** The codes of the warnings that Dart got. */
         val warnings get() = messenger.events.map { it as Map<*, *> }
             .filter { it["type"] == "warning" }.map { it["code"] }
+
+        /** How the flow ended, as Dart hears it, if not with a redirect. */
+        val ends get() = messenger.events.map { (it as Map<*, *>)["type"] }
+            .filter { it == "failed" || it == "cancelled" }
     }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
@@ -155,24 +159,74 @@ class RedirectMatchTest {
                 "com.example.app://callback/",
                 "COM.Example.App://CallBack",
             ),
+            "COM.Example.App://CallBack" to listOf("com.example.app://callback"),
             "com.example.app://callback/" to listOf("com.example.app://callback"),
             "com.example.app:/cb" to listOf("com.example.app:/cb/", "com.example.app:///cb", "COM.EXAMPLE.APP:/cb"),
             "com.example.app:/cb/" to listOf("com.example.app:/cb"),
             "https://app.example.com/cb" to listOf("https://app.example.com:443/cb", "HTTPS://APP.example.com/cb/"),
             "http://app.example.com:80/cb" to listOf("http://app.example.com/cb"),
+            "https://app.example.com" to listOf("https://app.example.com/", "HTTPS://APP.example.com/"),
+            "https://app.example.com/" to listOf("https://app.example.com"),
             "https://app.example.com/cb?tenant=1" to listOf("https://app.example.com/cb?tenant=1&"),
         )
         for ((redirectUri, links) in spellings) {
             for (address in links) {
+                val link = "$address${if ('?' in address) "" else "?"}state=$STATE"
                 for (authTab in listOf(false, true)) {
-                    val link = "$address${if ('?' in address) "" else "?"}state=$STATE&code=secret"
-                    val flow = start(redirectUri, authTab)
-                    if (authTab) returnFromAuthTab(link) else openLink(link)
-                    assertEquals(link, flow.results.singleOrNull()?.getOrNull(), "$redirectUri <- $link")
+                    for (signOut in listOf(false, true)) {
+                        val flow = start(redirectUri, authTab, signOut)
+                        if (authTab) returnFromAuthTab(link) else openLink(link)
+                        assertEquals(link, flow.results.singleOrNull()?.getOrNull(), "$redirectUri <- $link")
+                    }
                 }
             }
         }
     }
+
+    // region Auth Tab
+
+    // An Auth Tab closes with the one link it hands over, so no better one can
+    // follow, and only Dart can say what is wrong with it.
+
+    @Test
+    fun `an Auth Tab gives Dart every link to the redirect URI`() {
+        val redirectUri = "com.example.app://callback"
+        val links = listOf(
+            "",
+            "?code=secret",
+            "?code=secret&state=$STATE&state=other",
+            "?error=access_denied&state=",
+            "?error=access_denied&state=other",
+            "#error=access_denied&state=other",
+            "?response=not-a-jwt",
+            "?response=e30.a2V5.aXY.Y2lwaGVy.dGFn", // encrypted
+            "?response=${jwt("""{"code":"secret"}""")}",
+        )
+        for (rest in links) {
+            for (signOut in listOf(false, true)) {
+                val flow = start(redirectUri, authTab = true, signOut = signOut)
+                returnFromAuthTab(redirectUri + rest)
+                assertEquals(redirectUri + rest, flow.results.single().getOrNull(), "Sign-out: $signOut")
+                assertEquals(emptyList(), flow.warnings)
+            }
+        }
+    }
+
+    @Test
+    fun `an Auth Tab that ends at another address is an error, not a closed tab`() {
+        for (signOut in listOf(false, true)) {
+            val flow = start("com.example.app://callback", authTab = true, signOut = signOut)
+
+            returnFromAuthTab("com.example.app://welcome?state=$STATE&code=secret")
+
+            val error = flow.results.single().exceptionOrNull() as? FlutterError
+            assertEquals("OTHER_ADDRESS", error?.code, "Sign-out: $signOut")
+            assertEquals(listOf("failed"), flow.ends)
+            assertTrue("secret" !in "$error ${flow.messenger.events}")
+        }
+    }
+
+    // endregion
 
     // region Sign-out
 
@@ -181,7 +235,7 @@ class RedirectMatchTest {
     @Test
     fun `a sign-out is completed by its own answer, with or without the state`() {
         for (authTab in listOf(false, true)) {
-            for (rest in listOf("?state=$STATE", "", "/", "?state=$STATE&x=%FF")) {
+            for (rest in listOf("?state=$STATE", "", "/", "?state=$STATE&x=%FF", "?error=e", "?error=e&state=$STATE")) {
                 val flow = start(signOutUri, authTab, signOut = true)
                 if (authTab) returnFromAuthTab(signOutUri + rest) else openLink(signOutUri + rest)
                 assertEquals(signOutUri + rest, flow.results.singleOrNull()?.getOrNull(), "Auth Tab: $authTab")
