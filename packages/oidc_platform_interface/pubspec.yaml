@@ -4,6 +4,8 @@ version: 1.0.4
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_platform_interface
 issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
 documentation: https://bdaya-dev.github.io/oidc/
+funding:
+  - https://github.com/sponsors/Bdaya-Dev
 homepage: https://bdaya-dev.github.io/oidc/
 topics: ["oidc", "openidconnect", "oauth", "authentication"]
 resolution: workspace
