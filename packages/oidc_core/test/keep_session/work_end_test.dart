@@ -4,6 +4,7 @@
 // it is never zero, because each async function returns a microtask later there.
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 import 'package:oidc_core/oidc_core.dart';
@@ -12,8 +13,12 @@ import 'package:test/test.dart';
 import 'harness.dart';
 import 'tabs.dart';
 
-/// Reads the session once, to restore it, and then fails.
+/// Reads the session once, to restore it. After that it fails, or has lost the
+/// session.
 class _FailingStore extends OidcMemoryStore {
+  _FailingStore({this.loses = false});
+
+  final bool loses;
   var _reads = 0;
 
   @override
@@ -23,7 +28,8 @@ class _FailingStore extends OidcMemoryStore {
     String? managerId,
   }) async {
     if (keys.contains(OidcConstants_Store.currentUserInfo) && _reads++ > 0) {
-      throw StateError('the store can not be read');
+      if (!loses) throw StateError('the store can not be read');
+      await removeMany(namespace, keys: keys, managerId: managerId);
     }
     return super.getMany(namespace, keys: keys, managerId: managerId);
   }
@@ -155,6 +161,7 @@ void main() {
           check: (h) async {
             await h.settle();
             expect(users, [isNull]);
+            expect(h.manager.signedInWhenKept, [isNull]);
             expect(sessions, [
               h.events.whereType<OidcStoredSessionKeptEvent>().single,
             ]);
@@ -164,6 +171,70 @@ void main() {
           },
         );
       });
+    }
+
+    // While the session is loaded, another tab saves a newer one. That one is
+    // loaded as well, and then it can't be used for now.
+    for (final mode in OidcInitMode.values) {
+      for (final (moment, first, isRenewed, accessTokens) in [
+        ('before the first refresh', 'rt', true, ['at-2', null]),
+        ('after it', 'rt-2', true, ['at-2', 'at-2', null]),
+        ('after it, and is not renewed', 'rt-2', false, ['at-2', null]),
+      ]) {
+        test(
+          'nobody is signed in either when a newer one is saved $moment, '
+          '${mode.name}',
+          () async {
+            await inFakeTime(() async {
+              final h = Harness(
+                Scenario(
+                  storedKeys: true,
+                  accessTokenExpired: true,
+                  userInfo: UserInfo.rejectsEveryToken,
+                ),
+              )..rotating = true;
+              await h.prepare(mode);
+              h.manager.afterLoad = () => wait(_second);
+              final heard = <OidcUser?>[];
+              h.manager.events().listen((event) {
+                if (event is OidcStoredSessionKeptEvent) {
+                  heard.add(h.manager.currentUser);
+                }
+              });
+              h.onRequest = (request) async {
+                if (request.url.path != '/token') return;
+                final sent = request.bodyFields['refresh_token'];
+                if (sent == first) {
+                  await h.saveInAnotherTab(accessTokenExpired: true);
+                  h.refreshResponse = () => http.Response(
+                    jsonEncode({'error': 'invalid_grant'}),
+                    400,
+                  );
+                } else if (sent == 'rt' || (sent == 'rt-tab' && isRenewed)) {
+                  h.refreshResponse = null;
+                } else {
+                  h.refreshResponse = () => http.Response('', 503);
+                }
+              };
+              await h.manager.init();
+              await h.settle();
+              expect(
+                h.sentRefreshTokens,
+                containsAllInOrder([first, 'rt-tab']),
+              );
+              expect(h.kept, [OidcStoredSessionKeptReason.refreshUnavailable]);
+              expect(heard, [isNull]);
+              expect(h.manager.signedInWhenKept, [isNull]);
+              expect(_accessTokens(h), [
+                null,
+                if (mode == OidcInitMode.cacheFirst) 'at',
+                ...accessTokens,
+              ]);
+              await h.manager.dispose();
+            });
+          },
+        );
+      }
     }
 
     test(
@@ -227,6 +298,93 @@ void main() {
             OidcStoredSessionKeptReason.keysUnavailable,
           );
           expect(h.signedIn, isFalse);
+        },
+      );
+    });
+  });
+
+  group('a session that is gone', () {
+    for (final fails in [false, true]) {
+      for (final (how, scenario, store) in [
+        ('is removed', Scenario(storedSigner: forgedKey), null),
+        ('was lost by the store', Scenario(), _FailingStore(loses: true)),
+      ]) {
+        test('$how: nobody stays signed in and the app hears of no other '
+            'session, override fails: $fails', () async {
+          await _run(
+            scenario,
+            store: store,
+            end: (h) async {
+              expect(h.signedIn, isFalse);
+              await wait(_second);
+              if (fails) throw StateError('app');
+            },
+            check: (h) async {
+              await h.settle();
+              expect(_accessTokens(h), [null, 'at', null]);
+              expect(await h.sessionKept, isFalse);
+              expect(h.kept, isEmpty);
+              expect(h.manager.keptSession, isNull);
+            },
+          );
+        });
+      }
+    }
+
+    for (final mode in OidcInitMode.values) {
+      test('is removed after it was refreshed: nobody stays signed in, '
+          '${mode.name}', () async {
+        await inFakeTime(() async {
+          final h = Harness(
+            Scenario(
+              storedKeys: true,
+              accessTokenExpired: true,
+              userInfo: UserInfo.rejectsEveryToken,
+            ),
+          )..rotating = true;
+          await h.prepare(mode);
+          h.manager.afterLoad = () async {
+            expect(h.signedIn, isFalse);
+            await wait(_second);
+          };
+          h.onRequest = (request) async {
+            if (request.url.path == '/token' &&
+                request.bodyFields['refresh_token'] == 'rt-2') {
+              h.scenario.refresh = Refresh.invalidGrant;
+            }
+          };
+          await h.manager.init();
+          await h.settle();
+          expect(h.sentRefreshTokens, ['rt', 'rt-2']);
+          expect(_accessTokens(h), [
+            null,
+            if (mode == OidcInitMode.cacheFirst) 'at',
+            'at-2',
+            null,
+          ]);
+          expect(await h.sessionKept, isFalse);
+          expect(h.kept, isEmpty);
+          await h.manager.dispose();
+        });
+      });
+    }
+
+    test('the user stays until the next one when another tab signs in before '
+        'the removal', () async {
+      late final Harness harness;
+      await _run(
+        Scenario(
+          storedClaims: const {'aud': 'another client'},
+          shouldRemoveInvalidToken: (_, _) {
+            unawaited(harness.saveInAnotherTab());
+            return true;
+          },
+        ),
+        prepare: (h) => harness = h,
+        end: (h) async {},
+        check: (h) async {
+          await h.settle();
+          expect(_accessTokens(h), [null, 'at', 'at-tab']);
         },
       );
     });
@@ -337,6 +495,107 @@ void main() {
       }
     });
   }
+
+  group('a token that expires before the check has ended, with', () {
+    /// [ask] is called at [asked], while the check runs, and its request takes
+    /// until [answered], both in seconds after the start of the check. The
+    /// expiring event comes after 5 seconds, the check ends after 7, and the
+    /// token expires after 10.
+    Future<void> run(
+      Future<Object?> Function(TestManager manager) ask, {
+      required int answered,
+      required Refresh refresh,
+      required void Function(Harness h) expectations,
+      int asked = 3,
+    }) => _run(
+      Scenario(storedKeys: true, accessTokenExpired: true),
+      prepare: (h) => h
+        ..rotating = true
+        ..refreshAnswer = {'expires_in': 10},
+      end: (h) async {
+        h
+          ..refreshAnswer = const {}
+          ..refreshGate = Completer<void>()
+          ..scenario.refresh = refresh;
+        await wait(const Duration(seconds: 7));
+      },
+      check: (h) async {
+        await wait(Duration(seconds: asked));
+        expect(h.sentRefreshTokens, ['rt']);
+        ask(h.manager).ignore();
+        await wait(Duration(seconds: answered - asked));
+        expect(h.events.whereType<OidcTokenExpiringEvent>(), hasLength(1));
+        expect(h.sentRefreshTokens, ['rt', 'rt-2']);
+        h.refreshGate!.complete();
+        await h.settle();
+        expectations(h);
+      },
+    );
+
+    for (final (what, ask) in <(String, Future<Object?> Function(TestManager))>[
+      ('refreshToken()', (m) => m.refreshToken()),
+      ('getAccessToken()', (m) => m.getAccessToken()),
+    ]) {
+      for (final (asked, answered) in [(3, 9), (3, 12), (6, 12)]) {
+        test('$what: the refresh token is sent once, called after $asked and '
+            'answered after $answered seconds', () async {
+          await run(
+            ask,
+            asked: asked,
+            answered: answered,
+            refresh: Refresh.ok,
+            expectations: (h) {
+              expect(h.sentRefreshTokens, ['rt', 'rt-2']);
+              expect(h.manager.currentUser?.token.refreshToken, 'rt-3');
+              expect(
+                h.events.whereType<OidcTokenRefreshFailedEvent>(),
+                isEmpty,
+              );
+            },
+          );
+        });
+      }
+    }
+
+    test('getAccessToken(): it is tried once when that fails', () async {
+      await run(
+        (m) => m.getAccessToken(forceRefresh: true),
+        answered: 12,
+        refresh: Refresh.status503,
+        expectations: (h) {
+          expect(h.sentRefreshTokens, ['rt', 'rt-2']);
+          expect(h.signedIn, isTrue);
+        },
+      );
+    });
+
+    test('refreshToken(): it is tried again when that fails', () async {
+      await run(
+        (m) => m.refreshToken(),
+        answered: 12,
+        refresh: Refresh.status503,
+        expectations: (h) {
+          expect(h.sentRefreshTokens, ['rt', 'rt-2', 'rt-2']);
+          expect(h.signedIn, isTrue);
+        },
+      );
+    });
+  });
+
+  test('a token that is only about to expire when the check ends is refreshed '
+      'then', () async {
+    await _run(
+      Scenario(storedKeys: true, accessTokenExpired: true),
+      // The expiring event comes after half of it.
+      prepare: (h) => h.refreshAnswer = {'expires_in': 100},
+      end: (h) => wait(const Duration(seconds: 60)),
+      check: (h) async {
+        await wait(const Duration(seconds: 70));
+        expect(h.sentRefreshTokens, ['rt', 'rt-2']);
+        expect(h.events.whereType<OidcTokenExpiredEvent>(), hasLength(1));
+      },
+    );
+  });
 
   test('a token that expires while its own refresh runs is not refreshed again '
       'when that fails', () async {

@@ -4799,6 +4799,7 @@ abstract class OidcUserManagerBase {
     _UnusedSession? unused;
     await _loadStoredSession(
       forceRebuild: true,
+      userMayStay: true,
       onUnused: (session) => unused = session,
     );
     final token = currentUser?.token;
@@ -6110,6 +6111,9 @@ abstract class OidcUserManagerBase {
   /// that event again, so it is acted on once the work has ended, if [token] is
   /// the current one then.
   bool _leaveToRunningWork(OidcToken token) {
+    if (identical(_leftToRunningWork, token)) {
+      return true;
+    }
     final Future<Object?>? work;
     if (_cacheFirstRevalidationInFlight) {
       work = _cacheFirstRevalidationFuture;
@@ -6121,16 +6125,31 @@ abstract class OidcUserManagerBase {
     if (work == null) {
       return false;
     }
-    // The expiring and the expired event may both be left. The second one joins
-    // the refresh of the first.
-    unawaited(
-      work.then((_) {
-        if (!_isDisposed && identical(currentUser?.token, token)) {
-          _refreshOrForget(token);
-        }
-      }),
-    );
+    _leftToRunningWork = token;
+    unawaited(_actAfter(work, token));
     return true;
+  }
+
+  /// The token whose expiry events wait for the end of some work. The expiring
+  /// and the expired one are acted on together, once.
+  OidcToken? _leftToRunningWork;
+
+  /// Acts on the expiry of [token] after the end of [work].
+  Future<void> _actAfter(Future<Object?> work, OidcToken token) async {
+    await work;
+    // A call of [refreshToken] that waited for [work] too sends a request of its
+    // own, and many refresh tokens work once. So it goes first.
+    await _pause(Duration.zero);
+    if (token.refreshToken case final held?
+        when !identical(_autoRefreshReplaces, token)) {
+      await _waitForOpenRefreshes(_latestRefreshToken(held));
+    }
+    if (identical(_leftToRunningWork, token)) {
+      _leftToRunningWork = null;
+    }
+    if (!_isDisposed && identical(currentUser?.token, token)) {
+      _refreshOrForget(token);
+    }
   }
 
   /// The automatic refresh under way that has sent, or will send, a refresh
@@ -9221,10 +9240,11 @@ abstract class OidcUserManagerBase {
   /// stored session meanwhile, and signs in whoever's session is stored then.
   ///
   /// [onUnused] gets a session that is kept without being used, instead of the
-  /// app. The user of before may stay then.
+  /// app. With [userMayStay], the user of before may stay then.
   Future<void> _loadStoredSession({
     required bool forceRebuild,
     void Function(_UnusedSession session)? onUnused,
+    bool userMayStay = false,
   }) async {
     // Nobody is signed in when the app hears that the session is kept. So the
     // user that the cache-first start restored is signed out here, and not once
@@ -9242,7 +9262,7 @@ abstract class OidcUserManagerBase {
           () => _loadStoredSessionOnce(
             forceRebuild: rebuild,
             onUnused: onUnused ?? report,
-            userMayStay: onUnused != null,
+            userMayStay: userMayStay,
           ),
           zoneValues: {_watchKey: watch},
         );
@@ -9320,9 +9340,13 @@ abstract class OidcUserManagerBase {
       while (_otherSessionChange != null) {
         await _otherSessionChange;
       }
-      if (_emptyStoreIsSignOut && !_overtaken && currentUser != null) {
+      if (_overtaken) {
+        return;
+      }
+      if (_emptyStoreIsSignOut && currentUser != null) {
         _signOutAsInStore();
       }
+      _retractUnverifiedUser();
       return;
     }
     _sessionIsStored = true;
@@ -9531,7 +9555,14 @@ abstract class OidcUserManagerBase {
         return;
       }
       if (newer) {
-        await _loadStoredSession(forceRebuild: true, onUnused: onUnused);
+        await _loadStoredSession(
+          forceRebuild: true,
+          onUnused: (session) {
+            retractPublished();
+            onUnused(session);
+          },
+          userMayStay: userMayStay,
+        );
         return retractPublished();
       }
       // Developer control (#205): let callers override the keep/discard
@@ -9572,7 +9603,10 @@ abstract class OidcUserManagerBase {
           currentUser == null ||
           identical(currentUser, userAtStart) ||
           identical(currentUser, publishedByRefresh);
-      OidcUser? staying;
+      // #468: the stored session failed revalidation, so no user may stay
+      // signed in with it, removed or kept. This path owns that decision
+      // (validateAndSaveUser never touches the session), so it retracts the
+      // user a refresh above published. Only that exact object.
       if (answer ?? removeByDefault) {
         final own =
             publishedByRefresh?.token ??
@@ -9607,23 +9641,24 @@ abstract class OidcUserManagerBase {
             );
           }
         });
+        if (!_overtaken) {
+          _retractUnverifiedUser();
+        }
+        retractPublished();
       } else if (ownsUser) {
         final unused = (
           kept: keep ?? _keptAlthoughRejected(error),
           error: error,
           rawToken: rawToken,
         );
-        if (userAtStart case final user?
-            when userMayStay && _mayKeepUser(user, unused)) {
-          staying = user;
-        }
+        retractPublished(
+          inFavorOf: switch (userAtStart) {
+            final user? when userMayStay && _mayKeepUser(user, unused) => user,
+            _ => null,
+          },
+        );
         onUnused(unused);
       }
-      // #468: the stored session failed revalidation, so no user may stay
-      // signed in with it, removed or kept. This path owns that decision
-      // (validateAndSaveUser never touches the session), so it retracts the
-      // user a refresh above published. Only that exact object.
-      retractPublished(inFavorOf: staying);
     } finally {
       if (identical(_tokenOfStartUp, storedToken) &&
           !(storedToken?.isAccessTokenExpired() ?? false)) {

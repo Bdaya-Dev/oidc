@@ -67,6 +67,15 @@ class TestManager extends OidcUserManagerBase {
   /// Publishes [user] as an app may do that has changed its attributes.
   void publish(OidcUser user) => userSubject.add(user);
 
+  /// Who was signed in when each [OidcStoredSessionKeptEvent] was raised.
+  final List<OidcUser?> signedInWhenKept = [];
+
+  @override
+  void emitEvent(OidcEvent event) {
+    if (event is OidcStoredSessionKeptEvent) signedInWhenKept.add(currentUser);
+    super.emitEvent(event);
+  }
+
   /// The authorization requests made.
   int authorizations = 0;
 
