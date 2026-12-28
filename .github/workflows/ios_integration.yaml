@@ -146,12 +146,16 @@ jobs:
     #     both shards hit the 60-minute timeout.
     # So the harness reruns a module once, on a fresh instance, and only when
     # the suite still reports that instance WAITING and its log shows no
-    # authorization request ever arriving (refused requests count as
-    # arrived). The gate is shouldRerunModuleOnFreshInstance in
+    # authorization request arriving in time (refused requests count as
+    # arrived; one that reached the suite only after the client gave up --
+    # the native timeout event's own time -- with no redirect received, does
+    # not). Each rerun is an OIDC_E2E_EVENT line that the "Check conformance
+    # reruns" step annotates and holds to a per-job budget. The gate is
+    # conformanceRerunReason in
     # integration_test/conformance/api.dart. It applies on every platform;
     # only this simulator's stalls have been seen to meet it. The
     # CONFORMANCE_FORCE_STALL_MODULE dart-define (workflow_dispatch input
-    # ios_force_stall_module, empty by default) forces one such stall to
+    # force_stall_module, empty by default) forces one such stall to
     # prove the path end to end.
     #
     # Hosted or the self-hosted Mac: see `apple-runner`. With one runner
@@ -165,7 +169,7 @@ jobs:
       # See "Start iOS diagnostics".
       IOS_HEAVY_DIAGNOSTICS: ${{ inputs.heavy_diagnostics }}
       # Test-only; empty (off) unless set by hand on a workflow_dispatch run.
-      IOS_FORCE_STALL_MODULE: ${{ inputs.force_stall_module }}
+      FORCE_STALL_MODULE: ${{ inputs.force_stall_module }}
     # The first step reads the merge queue, as the guard does.
     permissions:
       contents: read
@@ -454,7 +458,7 @@ jobs:
               --verbose \
               --dart-define=CI=true \
               --dart-define=CONFORMANCE_SHARD="$CONFORMANCE_SHARD_VALUE" \
-              --dart-define=CONFORMANCE_FORCE_STALL_MODULE="${IOS_FORCE_STALL_MODULE:-}" \
+              --dart-define=CONFORMANCE_FORCE_STALL_MODULE="${FORCE_STALL_MODULE:-}" \
               --dart-define=CHAIN_503="$CHAIN_503_VALUE" \
               --dart-define=CHAIN_WAIT_S=60 \
               --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN}
@@ -573,6 +577,20 @@ jobs:
       # Per-shard name: this job is sharded 2 ways (see the job comment
       # above), and actions/upload-artifact requires unique artifact names
       # within one workflow run.
+      # Each conformance module rerun (conformanceRerunReason, api.dart) is
+      # printed by the harness as one OIDC_E2E_EVENT line. This reads them
+      # back from the log, annotates each one with its reason and timing,
+      # adds the count to the step summary, and fails the job past
+      # max_reruns_per_job (tool/conformance_rerun_policy.json).
+      - name: Check conformance reruns
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        shell: bash
+        run: |
+          dart run tool/conformance_reruns.dart \
+            --policy tool/conformance_rerun_policy.json \
+            --json-out conformance-reruns.json \
+            "$RUNNER_TEMP/simlog/runner.log.gz"
       - name: "[Security] Scrub secrets before: Upload iOS diagnostics"
         id: scrub_3
         if: always()
@@ -589,6 +607,7 @@ jobs:
             ${{ runner.temp }}/simlog/ios-sheet-runs.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
+            packages/oidc/example/conformance-reruns.json
             ${{ runner.temp }}/simlog/xcresult-tally.json
       - name: Upload iOS diagnostics
         if: always() && steps.scrub_3.outcome == 'success'
@@ -604,6 +623,7 @@ jobs:
             ${{ runner.temp }}/simlog/ios-sheet-runs.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
+            packages/oidc/example/conformance-reruns.json
             ${{ runner.temp }}/simlog/xcresult-tally.json
           if-no-files-found: warn
       # Diagnostics only: this used to run unconditionally on every job, ahead

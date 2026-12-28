@@ -32,8 +32,8 @@ on:
         description: "iOS job: stream simulator logs and record the screen (adds load)"
         type: boolean
         default: false
-      ios_force_stall_module:
-        description: "iOS job, test-only: conformance module whose first attempt is forced to stall, to prove the gated rerun (empty = off)"
+      force_stall_module:
+        description: "Android and iOS jobs, test-only: conformance module whose first attempt is forced to stall, to prove the gated rerun and its record (empty = off)"
         type: string
         default: ""
 
@@ -1934,6 +1934,7 @@ jobs:
             --dart-define=CI=true \
             --dart-define=CONFORMANCE_SHARD=${CONFORMANCE_SHARD} \
             --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN} \
+            "--dart-define=CONFORMANCE_FORCE_STALL_MODULE=${FORCE_STALL_MODULE:-}" \
             2>&1 | tee patrol-android.log || PATROL_RC=$?
           # Let the stream drain the last lines, then stop it.
           sleep 2
@@ -2053,6 +2054,9 @@ jobs:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           CONFORMANCE_SHARD: ${{ matrix.shard }}
           API_LEVEL: ${{ matrix.api-level }}
+          # Test-only; empty (off) unless set by hand on a workflow_dispatch
+          # run (input force_stall_module, see the ios job).
+          FORCE_STALL_MODULE: ${{ github.event_name == 'workflow_dispatch' && inputs.force_stall_module || '' }}
         with:
           working-directory: packages/oidc/example
           api-level: ${{ matrix.api-level }}
@@ -2065,6 +2069,20 @@ jobs:
           emulator-boot-timeout: 900
           target: ${{ matrix.target }}
           script: ./android_emulator_ci.sh
+      # Each conformance module rerun (conformanceRerunReason, api.dart) is
+      # printed by the harness as one OIDC_E2E_EVENT line. This reads them
+      # back from the log, annotates each one with its reason and timing,
+      # adds the count to the step summary, and fails the job past
+      # max_reruns_per_job (tool/conformance_rerun_policy.json).
+      - name: Check conformance reruns
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        shell: bash
+        run: |
+          dart run tool/conformance_reruns.dart \
+            --policy tool/conformance_rerun_policy.json \
+            --json-out conformance-reruns.json \
+            logcat-android.txt logcat-android-dump.txt
       # A manager's GET that stalls is sent again (ConformanceHttpClient); this
       # annotates each request that failed in transport and fails the job past
       # this platform's budget (tool/conformance_http_policy.json).
@@ -2145,6 +2163,7 @@ jobs:
             packages/oidc/example/patrol-hang-diagnostics
             packages/oidc/example/logcat-android-network.txt
             packages/oidc/example/logcat-android-network.txt.after-reset
+            packages/oidc/example/conformance-reruns.json
             packages/oidc/example/build/app/reports/androidTests/**/*.html
       - name: Upload Android diagnostics
         if: always() && steps.scrub_1.outcome == 'success'
@@ -2162,6 +2181,7 @@ jobs:
             packages/oidc/example/patrol-hang-diagnostics
             packages/oidc/example/logcat-android-network.txt
             packages/oidc/example/logcat-android-network.txt.after-reset
+            packages/oidc/example/conformance-reruns.json
             packages/oidc/example/build/app/reports/androidTests/**/*.html
           if-no-files-found: warn
       - name: "[Coverage] Make source paths repository-relative"
@@ -2244,7 +2264,7 @@ jobs:
       shard: ${{ matrix.shard }}
       runs_on: ${{ needs.apple-runner.outputs.self_hosted == 'true' && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-26"' }}
       heavy_diagnostics: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_heavy_diagnostics }}
-      force_stall_module: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_force_stall_module || '' }}
+      force_stall_module: ${{ github.event_name == 'workflow_dispatch' && inputs.force_stall_module || '' }}
     secrets: inherit
 
   # The merge queue's copy of `ios`: dispatches it on a hosted Mac, adds a copy
@@ -2546,6 +2566,20 @@ jobs:
       # cleanup", and Playwright's own HTML report -- the one artifact that
       # names the tests it killed on timeout, which patrol's summary cannot --
       # died with the runner.
+      # Each conformance module rerun (conformanceRerunReason, api.dart) is
+      # printed by the harness as one OIDC_E2E_EVENT line. This reads them
+      # back from the log, annotates each one with its reason and timing,
+      # adds the count to the step summary, and fails the job past
+      # max_reruns_per_job (tool/conformance_rerun_policy.json).
+      - name: Check conformance reruns
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: ${{ matrix.working-directory }}
+        shell: bash
+        run: |
+          dart run tool/conformance_reruns.dart \
+            --policy tool/conformance_rerun_policy.json \
+            --json-out conformance-reruns.json \
+            patrol-web.log
       - name: "[Security] Scrub secrets before: Upload Web Test Diagnostics"
         id: scrub_5
         if: always()
@@ -2557,6 +2591,7 @@ jobs:
             packages/oidc/example/patrol-web.log
             packages/oidc/example/playwright-report
             packages/oidc/example/test-results
+            packages/oidc/example/conformance-reruns.json
       - name: Upload Web Test Diagnostics
         if: always() && steps.scrub_5.outcome == 'success'
         uses: actions/upload-artifact@v7
@@ -2566,6 +2601,7 @@ jobs:
             packages/oidc/example/patrol-web.log
             packages/oidc/example/playwright-report
             packages/oidc/example/test-results
+            packages/oidc/example/conformance-reruns.json
           include-hidden-files: true
           if-no-files-found: warn
 
@@ -2762,6 +2798,20 @@ jobs:
               --dart-define=CONFORMANCE_SHARD=${{ matrix.shard }} \
               --dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN
           cp coverage/patrol_lcov.info "coverage/linux-${{ matrix.shard }}-coverage.info"
+      # Each conformance module rerun (conformanceRerunReason, api.dart) is
+      # printed by the harness as one OIDC_E2E_EVENT line. This reads them
+      # back from the log, annotates each one with its reason and timing,
+      # adds the count to the step summary, and fails the job past
+      # max_reruns_per_job (tool/conformance_rerun_policy.json).
+      - name: Check conformance reruns
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        shell: bash
+        run: |
+          dart run tool/conformance_reruns.dart \
+            --policy tool/conformance_rerun_policy.json \
+            --json-out conformance-reruns.json \
+            patrol-linux.log
       # A manager's GET that stalls is sent again (ConformanceHttpClient); this
       # annotates each request that failed in transport and fails the job past
       # this platform's budget (tool/conformance_http_policy.json).
@@ -2814,6 +2864,24 @@ jobs:
           name: oidc-client-logs-${{ matrix.shard }}
           path: packages/oidc/example/client-logs/final.zip
           include-hidden-files: true
+          if-no-files-found: warn
+      - name: "[Security] Scrub secrets before: Upload conformance reruns"
+        id: scrub_11
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/conformance-reruns.json
+      # The check's structured record, kept on success too so rerun rates can
+      # be counted across runs.
+      - name: Upload conformance reruns
+        if: ${{ !cancelled() && steps.scrub_11.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.shard }}-conformance-reruns
+          path: packages/oidc/example/conformance-reruns.json
           if-no-files-found: warn
   windows:
     needs: changes
@@ -2876,6 +2944,20 @@ jobs:
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
         shell: bash
+      # Each conformance module rerun (conformanceRerunReason, api.dart) is
+      # printed by the harness as one OIDC_E2E_EVENT line. This reads them
+      # back from the log, annotates each one with its reason and timing,
+      # adds the count to the step summary, and fails the job past
+      # max_reruns_per_job (tool/conformance_rerun_policy.json).
+      - name: Check conformance reruns
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        shell: bash
+        run: |
+          dart run tool/conformance_reruns.dart \
+            --policy tool/conformance_rerun_policy.json \
+            --json-out conformance-reruns.json \
+            patrol-windows.log
       # A manager's GET that stalls is sent again (ConformanceHttpClient); this
       # annotates each request that failed in transport and fails the job past
       # this platform's budget (tool/conformance_http_policy.json).
@@ -2914,6 +2996,24 @@ jobs:
           path: packages/oidc/example/coverage/windows-${{ matrix.shard }}-coverage.info
           include-hidden-files: true
           if-no-files-found: error
+      - name: "[Security] Scrub secrets before: Upload conformance reruns"
+        id: scrub_12
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/conformance-reruns.json
+      # The check's structured record, kept on success too so rerun rates can
+      # be counted across runs.
+      - name: Upload conformance reruns
+        if: ${{ !cancelled() && steps.scrub_12.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-${{ matrix.shard }}-conformance-reruns
+          path: packages/oidc/example/conformance-reruns.json
+          if-no-files-found: warn
 
   upload-coverage:
     runs-on: ubuntu-latest
