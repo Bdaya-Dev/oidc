@@ -157,6 +157,14 @@ Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
 
 A direct subclass of `OidcUserManagerBase`, or a platform that extends `OidcPlatform` and implements only `getAuthorizationResponse`, keeps working, without JARM. See [Customising the sign-in browser step](../oidc-usage.md#customising-the-sign-in-browser-step).
 
+## redirect.html returns only to addresses of the same site
+
+Who is affected: web apps that use the `samePage` launch mode.
+
+`redirect.html` sends the tab back to the `originalUri` of the sign-in or sign-out only if it is an `http` or `https` address on the page's own origin. For anything else it goes to the app's start page, taken to be the folder the page is in, and writes a console warning that names no address.
+
+Copy `redirect.html` again from the example, or port its `sameSiteAddress` function into your customised copy. If you relied on returning to another site, navigate there from your app after the sign-in has completed.
+
 ## Removed deprecated members
 
 | Package | Removed | Use instead |
