@@ -26,6 +26,9 @@ jobs:
         with:
           run-bootstrap: true
           bootstrap-no-example: true
+      # Before anything is tagged: an `oidc_web` that accepts a core without
+      # the redirect page's script breaks every app's `flutter test`.
+      - run: python3 tool/ci/check_redirect_script_release.py
       - uses: bluefireteam/melos-action@main
         with:
           run-bootstrap: false

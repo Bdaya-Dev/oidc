@@ -453,6 +453,7 @@ jobs:
           python3 tool/ci/check_workflow_shell.py
           python3 -m unittest tool/ci/test_check_workflow_permissions.py
           python3 -m unittest tool/ci/test_android_deps_cache.py
+          python3 -m unittest tool/ci/test_check_redirect_script_release.py
           python3 tool/ci/check_workflow_permissions.py
       - name: "[Verify step] ✨ Format"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}

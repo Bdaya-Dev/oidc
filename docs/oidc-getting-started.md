@@ -268,12 +268,9 @@ A page copied from an earlier version has the script inside it. It keeps working
 
 ### Where a samePage redirect returns to
 
-With the `samePage` launch mode, the page sends the tab back to the `originalUri` you passed to the login or logout call. It returns only to addresses of the same site: an `http` or `https` address with the same scheme, host and port as `redirect.html`, written in full or relative to it. For anything else it goes to your app's start page, taken to be the folder `redirect.html` is in, and writes a warning to the browser console that names no address. The sign-in or sign-out still completes there.
+With the `samePage` launch mode, the page sends the tab back to the `originalUri` you passed to the login or logout call. The page returns only to addresses of your own site: an `http` or `https` address with the same scheme, host and port as `redirect.html`, written in full or relative to it. For anything else it goes to your app's start page, taken to be the folder `redirect.html` is in, and writes a warning to the browser console that names no address. The sign-in or sign-out still completes there.
 
 `originalUri` is stored as you pass it, so check an address from outside your app before you navigate to it in your own code.
-
-If you relied on returning to another site, navigate there from your app after the sign-in has completed, to an address you trust.
-
 ### Troubleshooting
 
 If the page stays on "If this page does not change, close it and return to the app.", its script didn't load. Open the address in the script tag in your browser: it has to answer with the JavaScript, not with a `404` or with your `index.html` (a rewrite rule of a single-page app). See [Where the script comes from](#where-the-script-comes-from). `oidc` 5.x has no such script: use [the self-contained page](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_web_core/example/web/redirect_5x.html).
