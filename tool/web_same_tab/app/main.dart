@@ -1,5 +1,6 @@
 // The app under test for flows.spec.mjs: a web app that signs in and out in
 // its own tab, and writes what it knows onto `<body>` for the test to read.
+// tabs.spec.mjs opens it in several tabs.
 // The root workspace resolves these imports; the packages are not dependencies
 // of the workspace itself.
 // ignore_for_file: depend_on_referenced_packages
@@ -40,6 +41,8 @@ Future<void> main() async {
 
   void showUser(OidcUser? user) {
     body.setAttribute('data-user', user?.claims.subject ?? '');
+    body.setAttribute('data-access-token', user?.token.accessToken ?? '');
+    if (user == null) body.setAttribute('data-had-nobody', 'true');
   }
 
   void showError(Object error) {

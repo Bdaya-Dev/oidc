@@ -45,7 +45,7 @@ final Map<String, _Outcome> _expected = {
     row: _kept(OidcStoredSessionKeptReason.refreshUnavailable),
   'refresh: invalid_grant': _deleted,
   'refresh: invalid_client': _kept(OidcStoredSessionKeptReason.refreshRefused),
-  'refresh: bare 4xx': _kept(OidcStoredSessionKeptReason.refreshRefused),
+  'refresh: bare 4xx': _kept(OidcStoredSessionKeptReason.refreshUnavailable),
   'expired ID token, no refresh token': _deleted,
   'wrong claim': _deleted,
   'UserInfo 401, then invalid_grant': _deleted,

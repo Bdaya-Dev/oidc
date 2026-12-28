@@ -3,13 +3,9 @@ library;
 
 import 'package:oidc_web_core/src/oidc_web_crypto.dart';
 import 'package:test/test.dart';
-import 'package:web/web.dart' as web;
 
 void main() {
-  setUp(() {
-    web.window.localStorage.clear();
-    OidcWebCrypto.debugReset();
-  });
+  setUp(OidcWebCrypto.debugReset);
 
   group('OidcWebCrypto.isEncryptedEnvelope', () {
     test('is true for a well-formed envelope prefix', () {

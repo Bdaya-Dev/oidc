@@ -10,7 +10,21 @@ import 'mock_client.dart';
 
 class MockOidcPlatform extends Mock
     with MockPlatformInterfaceMixin
-    implements OidcPlatform {}
+    implements OidcPlatform {
+  /// The names given to [runExclusively], with the time until a take-over.
+  final Map<String, Duration> turns = {};
+
+  // Written out, because mocktail can't answer for every T.
+  @override
+  Future<T> runExclusively<T>(
+    String name,
+    Future<T> Function(bool Function() isExclusive) action, {
+    required Duration takeOverAfter,
+  }) {
+    turns[name] = takeOverAfter;
+    return action(() => false);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -408,6 +422,17 @@ void main() {
         httpClient: createMockOidcClient(),
         keyStore: managerKeyStore,
       );
+    });
+
+    test('runExclusively delegates to the platform', () async {
+      final result = await manager.runExclusively(
+        'a name',
+        (isExclusive) async => 'alone: ${isExclusive()}',
+        takeOverAfter: const Duration(seconds: 7),
+      );
+
+      expect(result, 'alone: false');
+      expect(oidcPlatform.turns, {'a name': const Duration(seconds: 7)});
     });
 
     test('isWeb reflects the current platform', () {

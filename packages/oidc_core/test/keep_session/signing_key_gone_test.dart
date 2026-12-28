@@ -9,6 +9,7 @@ import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
 
 import 'harness.dart';
+import 'tabs.dart';
 
 /// Such a session. By default its refresh brings an ID token signed with the
 /// provider's new key.
@@ -21,6 +22,7 @@ Scenario _gone({
   UserInfo userInfo = UserInfo.off,
   Future<String?> Function(OidcToken token)? getIdToken,
   OidcIsLoadedTokenAcceptableCallback? isLoadedTokenAcceptable,
+  OidcShouldRemoveInvalidTokenCallback? shouldRemoveInvalidToken,
 }) => Scenario(
   keys: Keys.rotated,
   refresh: refresh,
@@ -31,6 +33,7 @@ Scenario _gone({
   userInfo: userInfo,
   getIdToken: getIdToken,
   isLoadedTokenAcceptable: isLoadedTokenAcceptable,
+  shouldRemoveInvalidToken: shouldRemoveInvalidToken,
 );
 
 void main() {
@@ -137,14 +140,33 @@ void main() {
 
       final refused = <String, Scenario Function()>{
         'has no ID token': () => _gone(refreshOmits: {'id_token'}),
-        'has an ID token of somebody else': () =>
-            _gone(refreshClaims: {'sub': 'user-2'}),
-        'has an ID token of another issuer': () =>
-            _gone(refreshClaims: {'iss': 'https://other.example.com'}),
-        'has an ID token for another client': () =>
-            _gone(refreshClaims: {'aud': 'someone-else'}),
         'is invalid_grant': () => _gone(refresh: Refresh.invalidGrant),
       };
+      for (final offlineAuth in [false, true]) {
+        for (final MapEntry(key: name, value: claims) in {
+          'of somebody else': {'sub': 'user-2'},
+          'of another issuer': {'iss': 'https://other.example.com'},
+          'for another client': {'aud': 'someone-else'},
+        }.entries) {
+          test('kept with the new refresh token when the answer has an ID '
+              'token $name (supportOfflineAuth: $offlineAuth)', () async {
+            await withStarted(
+              _gone(refreshClaims: claims, offlineAuth: offlineAuth),
+              mode,
+              (h) async {
+                expect(h.signedIn, isFalse);
+                expectNobodyWasSignedIn(h);
+                expect(h.sentRefreshTokens, ['rt']);
+                expect(await h.storedRefreshToken(), 'rt-2');
+                expect(h.kept, [
+                  OidcStoredSessionKeptReason.newIdTokenRejected,
+                ]);
+                expect(h.events.whereType<OidcPreLogoutEvent>(), isEmpty);
+              },
+            );
+          });
+        }
+      }
       for (final MapEntry(key: name, value: scenario) in refused.entries) {
         test('deleted when the answer $name', () async {
           await withStarted(scenario(), mode, (h) async {
@@ -154,6 +176,34 @@ void main() {
           });
         });
       }
+
+      test('deleted on invalid_grant with other tabs around, when none of them '
+          'has saved a newer session', () async {
+        await inFakeTime(() async {
+          final store = SlowStore();
+          var reads = 0;
+          // The store stops answering after 200 reads, so that the test fails
+          // instead of running on when the manager keeps asking it.
+          store.afterRead = () async {
+            if (++reads == 200) await Completer<void>().future;
+          };
+          final h = Harness(
+            _gone(refresh: Refresh.invalidGrant),
+            store: store,
+          );
+          await h.prepare(mode);
+          h.manager
+            ..web = true
+            ..locks = (FakeLocks()..exist = false);
+          await h.manager.init();
+          await h.settle();
+
+          await expectDeleted(h);
+          expectNobodyWasSignedIn(h);
+          expect(h.sentRefreshTokens, ['rt']);
+          await h.manager.dispose();
+        });
+      });
 
       test('deleted when getIdToken returns the same ID token again', () async {
         String? stored;
@@ -244,18 +294,11 @@ void main() {
         );
       });
 
-      test('with supportOfflineAuth on, a refused session is kept', () async {
+      test('deleted on invalid_grant with supportOfflineAuth on too', () async {
         await withStarted(
           _gone(refresh: Refresh.invalidGrant, offlineAuth: true),
           mode,
-          (h) async {
-            expect(h.signedIn, isFalse);
-            expect(await h.storedRefreshToken(), 'rt');
-            expect(
-              h.manager.keptSession?.reason,
-              OidcStoredSessionKeptReason.sessionRejected,
-            );
-          },
+          expectDeleted,
         );
       });
 
@@ -282,19 +325,6 @@ void main() {
         });
       });
 
-      test('with supportOfflineAuth on, the refresh token that came with '
-          "somebody else's ID token isn't saved", () async {
-        await withStarted(
-          _gone(refreshClaims: {'sub': 'user-2'}, offlineAuth: true),
-          mode,
-          (h) async {
-            expect(h.signedIn, isFalse);
-            expectNobodyWasSignedIn(h);
-            expect(await h.storedRefreshToken(), 'rt');
-          },
-        );
-      });
-
       test(
         'isLoadedTokenAcceptable is asked about the refreshed user',
         () async {
@@ -311,10 +341,167 @@ void main() {
             (h) async {
               expect(asked.map((user) => user.token.accessToken), ['at-2']);
               await expectDeleted(h);
+              expectNobodyWasSignedIn(h);
             },
           );
         },
       );
+
+      test(
+        'kept with the new refresh token when shouldRemoveInvalidToken keeps '
+        'what isLoadedTokenAcceptable turned away',
+        () async {
+          final asked = <OidcUser>[];
+          await withStarted(
+            _gone(
+              isLoadedTokenAcceptable: (_, _) => false,
+              shouldRemoveInvalidToken: (user, errors) {
+                asked.add(user);
+                return false;
+              },
+            ),
+            mode,
+            (h) async {
+              // It is about the user of the answer, as the first question was.
+              expect(asked.map((user) => user.token.accessToken), ['at-2']);
+              expect(h.signedIn, isFalse);
+              expectNobodyWasSignedIn(h);
+              expect(await h.storedRefreshToken(), 'rt-2');
+              expect(h.sentRefreshTokens, ['rt']);
+              expect(h.events.whereType<OidcPreLogoutEvent>(), isEmpty);
+            },
+          );
+        },
+      );
+
+      for (final answer in [true, null]) {
+        test('isLoadedTokenAcceptable is asked once, and $answer signs the '
+            'user in', () async {
+          var asked = 0;
+          await withStarted(
+            _gone(
+              isLoadedTokenAcceptable: (user, errors) {
+                asked++;
+                return answer;
+              },
+            ),
+            mode,
+            (h) async {
+              expect(asked, 1);
+              expect(h.manager.currentUser?.token.accessToken, 'at-2');
+              expect(await h.storedRefreshToken(), 'rt-2');
+              expect(h.kept, isEmpty);
+            },
+          );
+        });
+      }
+
+      for (final answer in [true, false, null]) {
+        test('the new tokens are revoked when isLoadedTokenAcceptable signs '
+            'out without waiting, and answers $answer', () async {
+          late Harness h;
+          await inFakeTime(() async {
+            h = Harness(
+              _gone(
+                isLoadedTokenAcceptable: (_, _) {
+                  unawaited(h.manager.forgetUser());
+                  return answer;
+                },
+              ),
+            );
+            await h.start(mode);
+
+            expect(h.signedIn, isFalse);
+            expect(await h.storedRefreshToken(), isNull);
+            expect(h.revoked, unorderedEquals(['rt-2', 'at-2']));
+            await h.manager.dispose();
+          });
+        });
+      }
+
+      for (final asks in [false, true]) {
+        final how = asks ? ', also when isLoadedTokenAcceptable is set' : '';
+
+        test("the app's validateAndSaveUser() gets the new access "
+            'token$how', () async {
+          await withStarted(
+            _gone(isLoadedTokenAcceptable: asks ? (_, _) => null : null),
+            mode,
+            (h) async {
+              expect(
+                h.manager.contexts
+                    .where((it) => it.source == OidcIdTokenSource.refresh)
+                    .map((it) => it.accessToken),
+                ['at-2'],
+              );
+            },
+          );
+        });
+
+        test('an ID token for another access token is rejected$how', () async {
+          await withStarted(
+            _gone(
+              refreshClaims: {'at_hash': 'b3RoZXIgYWNjZXNzIHRva2Vu'},
+              isLoadedTokenAcceptable: asks ? (_, _) => fail('asked') : null,
+            ),
+            mode,
+            (h) async {
+              expect(h.signedIn, isFalse);
+              expect(h.kept, [OidcStoredSessionKeptReason.newIdTokenRejected]);
+            },
+          );
+        });
+      }
+
+      test('nobody is signed in when isLoadedTokenAcceptable throws', () async {
+        await withStarted(
+          _gone(isLoadedTokenAcceptable: (_, _) => throw StateError('app')),
+          mode,
+          (h) async {
+            expect(h.signedIn, isFalse);
+            expectNobodyWasSignedIn(h);
+            expect(await h.storedRefreshToken(), 'rt-2');
+            expect(h.kept, [OidcStoredSessionKeptReason.checkFailed]);
+            // The refresh itself worked.
+            expect(h.events.whereType<OidcTokenRefreshFailedEvent>(), isEmpty);
+          },
+        );
+      });
+
+      test("isLoadedTokenAcceptable isn't asked about an answer that is "
+          'rejected anyway', () async {
+        await withStarted(
+          _gone(
+            refreshClaims: {'aud': 'someone-else'},
+            isLoadedTokenAcceptable: (_, _) => fail('asked'),
+          ),
+          mode,
+          (h) async {
+            expect(h.signedIn, isFalse);
+            expect(h.kept, [OidcStoredSessionKeptReason.newIdTokenRejected]);
+          },
+        );
+      });
+
+      for (final idTokenExpired in [false, true]) {
+        test("deleted when the app's own validateAndSaveUser() turns the "
+            "refreshed user away and the stored ID token can't be used "
+            '(${idTokenExpired ? 'expired' : 'its key is gone'})', () async {
+          await inFakeTime(() async {
+            final h = Harness(
+              idTokenExpired ? Scenario(idTokenExpired: true) : _gone(),
+            );
+            await h.prepare(mode);
+            h.manager.turnsRefreshedAway = true;
+            await h.manager.init();
+            await h.settle();
+            await expectDeleted(h);
+            expectNobodyWasSignedIn(h);
+            expect(h.sentRefreshTokens, ['rt']);
+            await h.manager.dispose();
+          });
+        });
+      }
 
       test('a sign-out during the refresh wins', () async {
         await inFakeTime(() async {
@@ -332,7 +519,7 @@ void main() {
 
           expect(h.signedIn, isFalse);
           expect(await h.sessionKept, isFalse);
-          expect(h.revoked, ['rt-2']);
+          expect(h.revoked, ['rt-2', 'at-2']);
           await h.manager.dispose();
         });
       });
@@ -432,6 +619,44 @@ void main() {
           OidcStoredSessionKeptReason.keysNotCurrent,
         );
       });
+    });
+  });
+
+  test('another refresh of the manager uses the refresh token first: its user '
+      'stays', () async {
+    await inFakeTime(() async {
+      final h = Harness(
+        Scenario(
+          keys: Keys.rotated,
+          refresh: Refresh.rotatedSigner,
+          httpTimeout: null,
+        ),
+      )..rotating = true;
+      await h.start(OidcInitMode.blockingValidate);
+      expect(await h.storedRefreshToken(), 'rt-2');
+
+      // The provider replaces its key again.
+      h.scenario
+        ..keys = Keys.ok
+        ..refresh = Refresh.ok;
+      final gate = h.refreshGate = Completer<void>();
+      final other = h.manager.refreshToken();
+      await wait(const Duration(seconds: 1));
+      expect(h.sentRefreshTokens, ['rt', 'rt-2']);
+      h.refreshGate = null;
+      final loaded = h.manager.loadCachedTokens(forceRebuild: true);
+      // The provider takes its time for the first answer.
+      await wait(const Duration(seconds: 15));
+      expect(h.sentRefreshTokens, ['rt', 'rt-2', 'rt-2']);
+      expect(await h.storedRefreshToken(), 'rt-2');
+      gate.complete();
+      await loaded;
+
+      expect((await other)?.token.refreshToken, 'rt-3');
+      expect(h.manager.currentUser?.token.refreshToken, 'rt-3');
+      expect(await h.storedRefreshToken(), 'rt-3');
+      expect(h.manager.forgets, 0);
+      await h.manager.dispose();
     });
   });
 

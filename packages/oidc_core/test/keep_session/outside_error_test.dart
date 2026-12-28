@@ -1,6 +1,5 @@
 // An error of the store or of a callback in the app's settings says nothing
-// about the stored session, so start-up keeps it. An answer that is refused
-// does.
+// about the stored session, so start-up keeps it.
 
 import 'dart:async';
 
@@ -83,7 +82,12 @@ void main() {
             expect(h.signedIn, isFalse);
             final kept = h.events.whereType<OidcStoredSessionKeptEvent>();
             expect(kept.single, same(h.manager.keptSession));
-            expect(kept.single.reason, OidcStoredSessionKeptReason.checkFailed);
+            expect(
+              kept.single.reason,
+              name.startsWith('saving')
+                  ? OidcStoredSessionKeptReason.storeWriteFailed
+                  : OidcStoredSessionKeptReason.checkFailed,
+            );
             expect(kept.single.retryMayHelp, isTrue);
 
             store.broken = false;
@@ -134,16 +138,11 @@ void main() {
             ),
             mode,
             (h) async {
-              expect(h.signedIn, offlineAuth);
-              expect(await h.sessionKept, offlineAuth);
-              expect(
-                h.events.whereType<OidcPreLogoutEvent>(),
-                hasLength(offlineAuth ? 0 : 1),
-              );
-              expect(
-                h.events.whereType<OidcUserInfoFailedEvent>(),
-                hasLength(offlineAuth ? 1 : 0),
-              );
+              expect(h.signedIn, isFalse);
+              expect(await h.sessionKept, isTrue);
+              expect(h.kept, [OidcStoredSessionKeptReason.newIdTokenRejected]);
+              expect(h.events.whereType<OidcPreLogoutEvent>(), isEmpty);
+              expect(h.events.whereType<OidcUserInfoFailedEvent>(), isEmpty);
             },
           );
         },

@@ -217,13 +217,16 @@ class OidcEndpoints {
       // rest on web, secure-storage-backed on mobile/desktop) keyed by the
       // state id; `handleSuccessfulAuthResponse` reads it back from there, and
       // from nowhere else.
-      await store.setStateCodeVerifier(
-        state: stateData.id,
-        codeVerifier: codeVerifier,
-      );
+      //
+      // The state goes first: a sign-out that is deleting at this moment reads
+      // from it when the sign-in began, and leaves the verifier of a later one.
       await store.setStateData(
         state: stateData.id,
         stateData: stateData.toStorageString(),
+      );
+      await store.setStateCodeVerifier(
+        state: stateData.id,
+        codeVerifier: codeVerifier,
       );
       // store the current state and nonce.
       // await store.setCurrentState(stateData.id);

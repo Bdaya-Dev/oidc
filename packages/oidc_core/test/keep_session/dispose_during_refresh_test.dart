@@ -109,7 +109,7 @@ void main() {
         await _disposeDuring(h, started);
 
         expect(await h.sessionKept, isFalse);
-        expect(h.revoked, ['rt-2']);
+        expect(h.revoked, ['rt-2', 'at-2']);
       });
     });
   }

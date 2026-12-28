@@ -15,6 +15,8 @@ library;
 // at `integration_test`, so before this file, `oidc_web.dart` was never
 // loaded by any unit test; CI now wires this suite in via
 // test:oidc_web:chrome (#370).
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
@@ -66,5 +68,38 @@ void main() {
         expect(stream.isBroadcast, isFalse);
       },
     );
+
+    test('runExclusively delegates to OidcWebCore: the next one waits',
+        () async {
+      final web = OidcWeb();
+      final log = <String>[];
+      final firstMayEnd = Completer<void>();
+      Future<void> run(String name, {Future<void>? until}) =>
+          web.runExclusively(
+            'oidc-web-library-surface',
+            (isExclusive) async {
+              log.add('$name starts, exclusive: ${isExclusive()}');
+              await until;
+              log.add('$name ends');
+            },
+            takeOverAfter: const Duration(minutes: 1),
+          );
+
+      Future<void> settle() =>
+          Future<void>.delayed(const Duration(milliseconds: 200));
+      final first = run('first', until: firstMayEnd.future);
+      await settle();
+      final second = run('second');
+      await settle();
+      expect(log, ['first starts, exclusive: true']);
+      firstMayEnd.complete();
+      await Future.wait([first, second]);
+      expect(log, [
+        'first starts, exclusive: true',
+        'first ends',
+        'second starts, exclusive: true',
+        'second ends',
+      ]);
+    });
   });
 }

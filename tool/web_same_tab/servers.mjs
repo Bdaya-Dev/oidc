@@ -53,7 +53,15 @@ export async function startApp({ redirectPage, issuer }) {
 
 const base64url = (value) => Buffer.from(value).toString('base64url');
 
-export async function startProvider() {
+/**
+ * Every refresh token works once. One that comes back ends the session it
+ * belongs to (RFC 9700, section 4.14.2), unless `toleratesReuse` is set.
+ */
+export async function startProvider({
+  accessTokenSeconds = 3600,
+  toleratesReuse = false,
+  revocation = false,
+} = {}) {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
   });
@@ -64,9 +72,23 @@ export async function startProvider() {
     kid: 'k1',
   };
   const codes = new Map();
+  // The session of each refresh token.
+  const sessions = new Map();
+  const used = new Set();
   // What the app asked for, so a test can tell a restored session from a new
   // sign-in, and look for the tokens in the browser's storage.
-  const seen = { authorize: 0, token: 0, endSession: 0, tokens: [] };
+  const seen = {
+    authorize: 0,
+    token: 0,
+    endSession: 0,
+    tokens: [],
+    refreshes: 0,
+    reused: 0,
+    revoked: [],
+  };
+  // What a test does before the provider looks at a refresh, and before the app
+  // gets the answer.
+  const hooks = { beforeRefresh: null, beforeRefreshAnswer: null };
   let origin;
 
   const idToken = (nonce) => {
@@ -86,6 +108,41 @@ export async function startProvider() {
       .join('.');
     const signature = sign('sha256', Buffer.from(signingInput), privateKey);
     return `${signingInput}.${base64url(signature)}`;
+  };
+
+  const issue = (session, nonce) => {
+    const tokens = {
+      access_token: `access-${randomUUID()}`,
+      refresh_token: `refresh-${randomUUID()}`,
+      id_token: idToken(nonce),
+      token_type: 'Bearer',
+      expires_in: accessTokenSeconds,
+    };
+    sessions.set(tokens.refresh_token, session);
+    seen.tokens.push(
+      tokens.access_token,
+      tokens.refresh_token,
+      tokens.id_token,
+    );
+    return tokens;
+  };
+
+  const refresh = async (req, res, token) => {
+    await hooks.beforeRefresh?.(req);
+    // The tab was closed.
+    if (req.socket.destroyed) return;
+    const session = sessions.get(token);
+    let answer = [400, { error: 'invalid_grant' }];
+    if (used.has(token)) {
+      seen.reused += 1;
+      if (!toleratesReuse) session.ended = true;
+    } else if (session && !session.ended) {
+      used.add(token);
+      seen.refreshes += 1;
+      answer = [200, issue(session)];
+    }
+    await hooks.beforeRefreshAnswer?.(req);
+    return json(res, ...answer);
   };
 
   const json = (res, status, body) => {
@@ -114,6 +171,7 @@ export async function startProvider() {
           token_endpoint: `${origin}/token`,
           jwks_uri: `${origin}/jwks`,
           end_session_endpoint: `${origin}/end-session`,
+          ...(revocation && { revocation_endpoint: `${origin}/revoke` }),
           response_types_supported: ['code'],
           subject_types_supported: ['public'],
           id_token_signing_alg_values_supported: ['RS256'],
@@ -157,6 +215,9 @@ export async function startProvider() {
         let body = '';
         for await (const chunk of req) body += chunk;
         const form = new URLSearchParams(body);
+        if (form.get('grant_type') === 'refresh_token') {
+          return refresh(req, res, form.get('refresh_token'));
+        }
         const grant = codes.get(form.get('code'));
         codes.delete(form.get('code'));
         const verifier = form.get('code_verifier') ?? '';
@@ -168,19 +229,15 @@ export async function startProvider() {
         ) {
           return json(res, 400, { error: 'invalid_grant' });
         }
-        const tokens = {
-          access_token: `access-${randomUUID()}`,
-          refresh_token: `refresh-${randomUUID()}`,
-          id_token: idToken(grant.nonce),
-          token_type: 'Bearer',
-          expires_in: 3600,
-        };
-        seen.tokens.push(
-          tokens.access_token,
-          tokens.refresh_token,
-          tokens.id_token,
-        );
-        return json(res, 200, tokens);
+        return json(res, 200, issue({ ended: false }, grant.nonce));
+      }
+      case '/revoke': {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        const token = new URLSearchParams(body).get('token');
+        seen.revoked.push(token);
+        used.add(token);
+        return json(res, 200, {});
       }
       case '/end-session':
         seen.endSession += 1;
@@ -192,5 +249,5 @@ export async function startProvider() {
     }
   });
   origin = server.origin;
-  return { ...server, seen };
+  return { ...server, seen, hooks };
 }

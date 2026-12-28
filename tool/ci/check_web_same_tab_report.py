@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Gate on the JSON report of tool/web_same_tab (Playwright's json reporter).
 
-Every case must have passed, once, in every project: a case that was skipped,
-renamed, deleted or filtered out fails as much as a failed one.
+Every case must have passed, once, in each of its projects: a case that was
+skipped, renamed, deleted or filtered out fails as much as a failed one.
 
 Usage: check_web_same_tab_report.py <results.json>
 """
@@ -10,14 +10,25 @@ Usage: check_web_same_tab_report.py <results.json>
 import json
 import sys
 
-PROJECTS = ("oidc", "oidc_web_core")
-CASES = (
+SAME_TAB = (
     "sign-in returns to the app, signed in",
     "a second load keeps the session",
     "sign-out returns with nobody signed in and nothing stored",
     "an error from the provider reaches the app",
     "an answer with a state the app didn't issue signs nobody in",
     "coming back without finishing leaves nobody signed in",
+)
+SEVERAL_TABS = (
+    "tabs that refresh at the same moment stay signed in",
+    "closing a tab while it refreshes lets another one refresh",
+    "a tab that hangs keeps nobody from refreshing",
+    "signing out in one tab wins over a refresh in another",
+    "a tab whose refresh came second uses the session of the first",
+)
+CASES = (
+    *(("oidc", case) for case in SAME_TAB),
+    *(("oidc_web_core", case) for case in SAME_TAB),
+    *(("tabs", case) for case in SEVERAL_TABS),
 )
 
 
@@ -40,10 +51,9 @@ def problems(report):
             results.setdefault(key, []).extend(
                 result.get("status") for result in test.get("results", [])
             )
-    expected = {(project, case) for project in PROJECTS for case in CASES}
-    for key in sorted(expected | set(results)):
+    for key in sorted(set(CASES) | set(results)):
         name = f"[{key[0]}] {key[1]}"
-        if key not in expected:
+        if key not in CASES:
             found.append(f"{name}: not listed in {__file__}")
         elif results.get(key) != ["passed"]:
             found.append(f"{name}: results {results.get(key)}, not one pass")
@@ -56,7 +66,7 @@ def main(argv):
     for problem in found:
         print(f"::error::{problem}")
     if not found:
-        print(f"{len(PROJECTS) * len(CASES)} same-tab cases passed.")
+        print(f"{len(CASES)} browser cases passed.")
     return 1 if found else 0
 
 

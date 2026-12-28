@@ -1,5 +1,8 @@
 import { defineConfig } from '@playwright/test';
 
+const redirectPageOf = (name) =>
+  `../../packages/${name}/example/web/redirect.html`;
+
 export default defineConfig({
   testDir: '.',
   forbidOnly: true,
@@ -14,10 +17,17 @@ export default defineConfig({
   // The installed Chrome, so no browser is downloaded.
   use: { channel: 'chrome' },
   // One project per copy of the redirect page that apps are told to take.
-  projects: ['oidc', 'oidc_web_core'].map((name) => ({
-    name,
-    use: {
-      redirectPage: `../../packages/${name}/example/web/redirect.html`,
+  // What several tabs do doesn't depend on it.
+  projects: [
+    ...['oidc', 'oidc_web_core'].map((name) => ({
+      name,
+      testMatch: 'flows.spec.mjs',
+      use: { redirectPage: redirectPageOf(name) },
+    })),
+    {
+      name: 'tabs',
+      testMatch: 'tabs.spec.mjs',
+      use: { redirectPage: redirectPageOf('oidc_web_core') },
     },
-  })),
+  ],
 });

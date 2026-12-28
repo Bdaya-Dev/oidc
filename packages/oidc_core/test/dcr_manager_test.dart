@@ -2133,8 +2133,8 @@ void main() {
     );
 
     test(
-      'an UNREADABLE store is not an empty store: the read failure is a cache '
-      'miss and the existing record is left exactly as it was',
+      'an UNREADABLE store is not an empty store: start-up registers nothing '
+      'and the existing record is left exactly as it was',
       () async {
         final log = <_Rec>[];
         final store = _SecureReadFailingStore(_registrationKey());
@@ -2149,18 +2149,18 @@ void main() {
           values: {_registrationKey(): seeded},
         );
 
-        // The registration the manager falls back to attempting cannot be
-        // completed either, so nothing overwrites the record — which is the
-        // only way to observe whether the read failure DELETED it.
+        // Registering anew would overwrite the record, so nothing is sent and
+        // the manager starts without a client.
         final manager = _manager(
           store: store,
           client: _client(log, offlineRegistration: true),
           settings: settings,
         );
-        await expectLater(manager.init(), throwsA(isA<Object>()));
+        await manager.init();
 
         expect(store.failedReads, 1);
-        expect(log.registrationHits, 1);
+        expect(log.registrationHits, 0);
+        expect(manager.clientRegistration, isNull);
         await manager.dispose();
 
         // Intact, byte for byte. A store that cannot be read must never be

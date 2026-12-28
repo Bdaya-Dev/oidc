@@ -111,13 +111,15 @@ class OidcException implements Exception {
   /// decide "re-authenticate now" vs. "retry later" WITHOUT string-comparing
   /// RFC 6749 §5.2 error codes:
   ///
-  /// * [OidcTokenRefreshFailureKind.terminal] — the grant is dead
-  ///   (`invalid_grant`, or a `prompt=none` attempt that came back
-  ///   `login_required` / `interaction_required` / `consent_required`).
-  ///   Re-authentication is required; such failures are thrown as
-  ///   [OidcInteractionRequiredException].
+  /// * [OidcTokenRefreshFailureKind.terminal] — the provider refused
+  ///   (`invalid_grant` or another OAuth error, or a `prompt=none` attempt that
+  ///   came back `login_required` / `interaction_required` /
+  ///   `consent_required`). Such failures are thrown as
+  ///   [OidcInteractionRequiredException]. Only `invalid_grant` signs the user
+  ///   out.
   /// * [OidcTokenRefreshFailureKind.transient] — the liveness of the grant is
-  ///   unknown (network / timeout / TLS / 5xx). Retrying can succeed.
+  ///   unknown (network / timeout / TLS / 408 / 429 / 5xx), or the new ID token
+  ///   wasn't accepted. Retrying can succeed.
   ///
   /// `null` on the many paths that raise an [OidcException] without any
   /// refresh-failure classification (validation errors, misconfiguration, …),

@@ -12,7 +12,10 @@ const (bool, String) _signedIn = (true, 'rt');
 /// Nobody signed in, the stored session untouched.
 const (bool, String) _kept = (false, 'rt');
 
-const Map<String, (bool, String)> _expected = {
+/// Nobody signed in and nothing stored.
+const (bool, String?) _deleted = (false, null);
+
+const Map<String, (bool, String?)> _expected = {
   'keys: connection error': _kept,
   'keys: TLS failure': _kept,
   'keys: timeout': _kept,
@@ -26,14 +29,15 @@ const Map<String, (bool, String)> _expected = {
   'refresh: timeout': _signedIn,
   'refresh: 5xx': _signedIn,
   'refresh: 2xx that is not a token response': _signedIn,
-  'refresh: invalid_grant': _kept,
+  'refresh: invalid_grant': _deleted,
   'refresh: invalid_client': _kept,
   'refresh: bare 4xx': _signedIn,
   'expired ID token, no refresh token': (true, ''),
   'wrong claim': _kept,
-  'UserInfo 401, then invalid_grant': _signedIn,
+  // As the same refresh without the 401, see userinfo_401_test.dart.
+  'UserInfo 401, then invalid_grant': _deleted,
   'UserInfo 401, then temporary': _signedIn,
-  'UserInfo 401, then other refusal': _signedIn,
+  'UserInfo 401, then other refusal': _kept,
   'UserInfo 401, refresh works, 401 again': (true, 'rt-2'),
   'UserInfo 401, no refresh token': (true, ''),
 };
@@ -55,11 +59,7 @@ void main() {
   });
 
   group('supportOfflineAuth on, a refresh that fails after a UserInfo 401', () {
-    for (final refresh in [
-      Refresh.status503,
-      Refresh.connectionError,
-      Refresh.invalidGrant,
-    ]) {
+    for (final refresh in [Refresh.status503, Refresh.connectionError]) {
       for (final mode in OidcInitMode.values) {
         test('${refresh.name} says so (${mode.name})', () async {
           await withStarted(
@@ -73,9 +73,10 @@ void main() {
               expect(h.manager.currentUser?.keystore, isNotNull);
               expect(h.manager.keptSession, isNull);
               expect(
-                h.events.whereType<OidcUserInfoFailedEvent>(),
-                hasLength(1),
+                h.events.whereType<OidcTokenRefreshFailedEvent>(),
+                isNotEmpty,
               );
+              expect(h.events.whereType<OidcUserInfoFailedEvent>(), isEmpty);
             },
           );
         });
@@ -91,6 +92,22 @@ void main() {
           expect((h.signedIn, await h.storedRefreshToken()), (true, ''));
           expect(h.events.whereType<OidcUserInfoFailedEvent>(), isNotEmpty);
           expect(h.events.whereType<OidcPreLogoutEvent>(), isEmpty);
+        });
+      });
+    }
+  });
+
+  group('supportOfflineAuth on, UserInfo 401 without a refresh token', () {
+    for (final mode in OidcInitMode.values) {
+      test('stays signed in with the stored session (${mode.name})', () async {
+        final row = startUpRows(
+          offlineAuth: true,
+        )['UserInfo 401, no refresh token']!;
+        await withStarted(row(), mode, (h) async {
+          expect(h.signedIn, isTrue);
+          expect(h.events.whereType<OidcUserInfoFailedEvent>(), hasLength(1));
+          expect(h.manager.keptSession, isNull);
+          expect(h.events.whereType<OidcStoredSessionKeptEvent>(), isEmpty);
         });
       });
     }

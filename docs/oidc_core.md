@@ -253,15 +253,16 @@ compares a hash the kept id_token carries, as before.
 a login or refresh response that fails validation leaves an already signed-in session in place.
 
 A stored session that can't be used during `init()` is handled by the cached-token loader. With
-`supportOfflineAuth` off it is deleted when it was refused, for example with `invalid_grant` or because of a wrong
-signature or claim, and when the ID token has expired and there is no refresh token. When there are no keys to check it
-with, the refresh fails for another reason, or the store or one of your callbacks throws, the session stays in the store,
-no user is signed in, and `keptSession` and `OidcStoredSessionKeptEvent` say why. When the provider no longer publishes
-the key that signed the ID token, the refresh token is used to get a new one. With `supportOfflineAuth` on, the session stays
-in the store in all of these cases. `OidcUserManagerSettings.shouldRemoveInvalidToken` can override the choice; it isn't
-asked when the keys couldn't be checked, or when the store or another callback threw.
-[Migrating to 6.0](oidc-migrating-to-6.md) lists each case. Either way, if `init()` had already signed a user in with
-that session (by refreshing it, or by cache-first restoring it), that user is signed out again.
+`supportOfflineAuth` off it is deleted only on a definite answer: `invalid_grant`, a wrong signature or claim in the stored
+ID token, or an expired ID token without a refresh token. When there are no keys to check it with, the refresh fails for
+another reason or its new ID token isn't accepted, or the store or one of your callbacks throws, the session stays in the
+store, no user is signed in, and `keptSession` and `OidcStoredSessionKeptEvent` say why. When the provider no longer
+publishes the key that signed the ID token, the refresh token is used to get a new one. With `supportOfflineAuth` on, only
+`invalid_grant` deletes the session. After `invalid_grant`, a newer session that another tab has saved is used instead.
+`OidcUserManagerSettings.shouldRemoveInvalidToken` can override the choice; it isn't asked when the keys couldn't be
+checked, or when the store or another callback threw. [Migrating to 6.0](oidc-migrating-to-6.md) lists each case. Either
+way, if `init()` had already signed a user in with that session (by refreshing it, or by cache-first restoring it), that
+user is signed out again.
 
 A key set that can't be loaded (a timeout, a connection error or an error status, with no usable stored copy) is reported
 as an `OidcKeySetUnavailableException`, whose `internalException` is what the fetch failed with.
