@@ -8,8 +8,9 @@ started once its checkout step began, which on the Mac is after the runner's
 job-started hook (disk floor, one job at a time).
 
 A hosted copy that ends without starting (GitHub gave up on it) is dispatched
-once more, and an eligible group gets its Mac copy at the same time. The second
-time, the job fails unless the Mac copy is running.
+again. An eligible group gets its Mac copy at the first give-up, and fails at
+the second unless that copy is running. A group that may not use the Mac gets
+HOSTED_ONLY_TRIES hosted copies.
 
 The verdict passes only on a clear success of the copy that ran, on this run's
 own commit. A test that ran and failed is never replaced by the other copy.
@@ -36,6 +37,13 @@ WAIT_MINUTES = 20
 MAX_WAIT_MINUTES = 300
 # Below the waiter job's own limit, so it can still cancel its runs.
 TIMEOUT_S = 345 * 60
+# Hosted copies dispatched before the job fails. GitHub ends a job no hosted Mac
+# took after about 15 minutes, and arm64 Macs are short: since 2026-12-27 about
+# 3 in 10 of our jobs ended that way. A group that may not use the self-hosted
+# Mac has nothing else to try, and 5 tries fit well within TIMEOUT_S.
+HOSTED_ONLY_TRIES = 5
+# With the Mac as the other way to run, one repeat is enough.
+TRIES_WITH_MAC = 2
 # The dispatched workflow's `runner` input.
 RUNNERS = {"hosted": "hosted", "mac": "self-hosted"}
 # When to say in the log that the Mac copy has not been picked up.
@@ -105,12 +113,16 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
     runs = {}
     states = {}
     record = {"event": "apple_queue", "hosted_wait_s": None,
-              "hosted_started": False, "mac_dispatched": False}
+              "hosted_started": False, "hosted_tries": 0,
+              "mac_dispatched": False}
+    tries = TRIES_WITH_MAC if mac_allowed else HOSTED_ONLY_TRIES
 
     def fail(reason):
         return Result(False, None, reason)
 
     def dispatch(runner):
+        if runner == "hosted":
+            record["hosted_tries"] += 1
         run = api.dispatch(runner)
         if not run:
             raise OSError(f"dispatching the {runner} copy returned no run id")
@@ -131,7 +143,6 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
         mac_tried = first == "mac"
         mac_at = start if mac_tried else None
         noticed = False
-        gave_up = 0
 
         def add_mac(why):
             nonlocal mac_tried, mac_at
@@ -179,15 +190,16 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
                         "guard); not using the Mac")
                     del runs["mac"], states["mac"]
                 # GitHub ends a job no hosted Mac takes well before the
-                # waiter's limit: ask the Mac now and hosted once more.
+                # waiter's limit: ask the Mac now, if allowed, and hosted again.
                 if "hosted" in runs and states["hosted"].completed:
                     del runs["hosted"], states["hosted"]
-                    gave_up += 1
-                    log(f"hosted: ended without running ({gave_up} of 2)")
+                    gave_up = record["hosted_tries"]
+                    log(f"hosted: ended without running ({gave_up} of {tries})")
                     # A running Mac copy was made the winner above; one still
                     # waiting may be on an offline Mac, so it is cancelled.
-                    if gave_up == 2:
-                        return fail("the hosted copy ended without running, twice")
+                    if gave_up >= tries:
+                        return fail("the hosted copy ended without running, "
+                                    f"{gave_up} times")
                     if not mac_tried and mac_allowed:
                         add_mac("hosted gave up")
                     dispatch("hosted")

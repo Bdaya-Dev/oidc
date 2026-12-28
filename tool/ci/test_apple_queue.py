@@ -35,7 +35,8 @@ class Fake:
     """Each copy follows a timeline of (seconds after its dispatch, State)."""
 
     def __init__(self, hosted, mac=(), again=None):
-        """[again] is the second hosted run's timeline, by default the first's."""
+        """[again] is each later hosted run's timeline, by default the first's;
+        set lines["hosted3"] and so on to differ."""
         self.lines = {"hosted": [at(0, QUEUED), *hosted],
                       "hosted2": [at(0, QUEUED),
                                   *(hosted if again is None else again)],
@@ -44,7 +45,8 @@ class Fake:
         self.dispatched, self.cancelled, self.log_lines = {}, [], []
 
     def dispatch(self, runner):
-        run = runner + "2" if runner in self.dispatched else runner
+        n = sum(run.startswith(runner) for run in self.dispatched) + 1
+        run = f"{runner}{n}" if n > 1 else runner
         self.dispatched[run] = self.now
         return run
 
@@ -54,7 +56,8 @@ class Fake:
             return State(started=last.started, completed=True,
                          conclusion="cancelled", failed_step=last.failed_step)
         age = self.now - self.dispatched[run]
-        current = [s for t, s in self.lines[run] if t <= age][-1]
+        line = self.lines.get(run) or self.lines["hosted2"]
+        current = [s for t, s in line if t <= age][-1]
         self.states[run] = current
         return current
 
@@ -145,20 +148,40 @@ class GiveUpTest(unittest.TestCase):
         self.assertEqual((result.ok, result.run_id), (True, "hosted2"))
         self.assertEqual(fake.cancelled, ["mac"])
 
-    def test_without_the_mac_hosted_is_repeated_once(self):
+    def test_without_the_mac_hosted_is_tried_up_to_five_times(self):
         # A Dependabot or fork group, whatever the variable says.
         for mac_only in (False, True):
-            fake = Fake(hosted=[at(52, GAVE_UP)],
-                        again=[at(5, RUNNING), at(30, PASSED)])
-            self.assertTrue(fake.race(mac_allowed=False, mac_only=mac_only).ok)
-            self.assertEqual(list(fake.dispatched), ["hosted", "hosted2"])
+            fake = Fake(hosted=[at(15, GAVE_UP)])
+            fake.lines["hosted5"] = [at(0, QUEUED), at(5, RUNNING),
+                                     at(30, PASSED)]
+            result = fake.race(mac_allowed=False, mac_only=mac_only)
+            self.assertEqual((result.ok, result.run_id), (True, "hosted5"))
+            self.assertEqual(
+                list(fake.dispatched),
+                ["hosted", "hosted2", "hosted3", "hosted4", "hosted5"])
 
-    def test_the_second_fails_when_there_is_no_mac_copy(self):
-        fake = Fake(hosted=[at(52, GAVE_UP)])
+    def test_the_fifth_give_up_fails_when_the_mac_is_not_allowed(self):
+        fake = Fake(hosted=[at(15, GAVE_UP)])
+        result = fake.race(mac_allowed=False)
+        self.assertFalse(result.ok)
+        self.assertIn("5 times", result.reason)
+        self.assertEqual(len(fake.dispatched), 5)
+        self.assertEqual(fake.now, 75 * 60)
+        self.assertEqual(fake.cancelled, [])
+
+    def test_the_waiters_limit_ends_the_tries(self):
+        fake = Fake(hosted=[at(100, GAVE_UP)])
+        result = fake.race(mac_allowed=False)
+        self.assertEqual((result.ok, result.reason), (False, "timed out"))
+        self.assertEqual(len(fake.dispatched), 4)
+        self.assertEqual(fake.cancelled, ["hosted4"])
+
+    def test_a_later_try_that_ran_and_failed_fails_at_once(self):
+        fake = Fake(hosted=[at(15, GAVE_UP)],
+                    again=[at(5, RUNNING), at(9, FAILED)])
         self.assertFalse(fake.race(mac_allowed=False).ok)
         self.assertEqual(list(fake.dispatched), ["hosted", "hosted2"])
-        self.assertEqual(fake.now, 104 * 60)
-        self.assertEqual(fake.cancelled, [])
+        self.assertEqual(fake.now, 24 * 60)
 
     def test_the_second_cancels_a_mac_copy_still_waiting(self):
         # An offline Mac must not hold the queue.
@@ -335,6 +358,17 @@ class RecordTest(unittest.TestCase):
              r["mac_dispatched"], r["winner"], r["ok"]),
             ("apple_queue", 300, True, False, "hosted", True))
         self.assertIn("started first", r["why"])
+
+    def test_the_tries_are_recorded(self):
+        for fake, kw, tries in [
+            (Fake(hosted=[at(5, RUNNING), at(30, PASSED)]), {}, 1),
+            (Fake(hosted=[at(15, GAVE_UP)]), {"mac_allowed": False}, 5),
+            (Fake(hosted=[at(27, GAVE_UP)]), {}, 2),
+            (Fake(hosted=[], mac=[at(1, RUNNING), at(9, PASSED)]),
+             {"mac_only": True}, 0),
+        ]:
+            with self.subTest(tries=tries):
+                self.assertEqual(self.record(fake, **kw)["hosted_tries"], tries)
 
     def test_handover(self):
         r = self.record(Fake(hosted=[], mac=[at(1, RUNNING), at(9, PASSED)]))

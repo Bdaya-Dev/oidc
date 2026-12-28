@@ -3181,6 +3181,12 @@ jobs:
   # below; the "needs every job" step fails until it is.
   ci-gate:
     if: always()
+    # actions and checks: on a pull request, ci_gate.sh reads the records of an
+    # Apple job that got no hosted Mac.
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     needs:
       [
         changes,
@@ -3256,4 +3262,5 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
         run: tool/ci/ci_gate.sh results tool/ci/ci_gate_policy.json "$EVENT" <<< "$NEEDS"

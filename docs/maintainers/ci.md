@@ -46,7 +46,8 @@ Unit, analyze, wasm and browser unit jobs don't depend on these groups. Pushes
 to `main`, nightly runs, manual runs and release tags don't use the pull
 request rule. The job summary of `changes` names the device jobs a pull request
 left to the queue. `ci-gate` accepts those skips and still fails when a
-selected job fails or doesn't run.
+selected job fails or doesn't run. One exception: see
+[A pull request job that got no hosted Mac](#a-pull-request-job-that-got-no-hosted-mac).
 
 The queue is the only run of those tests before the merge. Don't merge around
 it.
@@ -77,10 +78,12 @@ and the other is cancelled. A test that ran and failed stays failed. A Mac that
 is offline never starts its copy, and one that refuses it (the disk floor) is
 ignored, so both cases stay on the hosted copy.
 
-When GitHub ends a hosted job that no hosted Mac took, the waiter dispatches it
-once more, and an eligible group gets its Mac copy at that moment if it has none.
-The second time it fails the group, unless the Mac copy is running; a copy still
-waiting is cancelled, so an offline Mac does not hold the queue.
+GitHub ends a hosted job that no hosted Mac took after about 15 minutes, and
+the waiter dispatches it again. An eligible group gets its Mac copy at the first
+give-up if it has none, and the second give-up fails it unless the Mac copy is
+running; a copy still waiting is cancelled, so an offline Mac does not hold the
+queue. A group that may not use the Mac has no other way to run, so the waiter
+tries a hosted Mac 5 times (`HOSTED_ONLY_TRIES`), within its 345 minutes.
 
 One limit: the waiter stops after 345 minutes, so a job that started very late
 is cancelled and fails the group even while its tests are running.
@@ -93,11 +96,30 @@ fails, the group fails.
 
 The repository variable `OIDC_APPLE_HOSTED_WAIT_MINUTES` changes the 20 minutes;
 an empty or invalid value means 20. Each waiter logs one JSON line, also in the
-job summary, with how long the hosted copy waited, which copy won and why.
+job summary, with how long the hosted copy waited, how many hosted copies it
+dispatched, which copy won and why.
 
 The waiter holds `actions: write`, to dispatch and cancel runs. GitHub grants
 that for the whole repository, release workflows included, so what the waiter
 runs is reviewed like any other change to CI.
+
+### A pull request job that got no hosted Mac
+
+On a pull request, `ci-gate` passes with a warning when an `ios` or `macos` job
+never got a hosted Mac. The merge queue runs both again before anything reaches
+`main`. `tool/ci/ci_gate.sh` reads the run attempt's job records from the API,
+and every record of that job which did not succeed or skip must show all of:
+
+* concluded `cancelled`;
+* no runner and no steps;
+* no failure annotation other than "The job was not acquired by Runner of type
+  hosted even after multiple attempts".
+
+A matrix leg that ran and failed, a job somebody cancelled, or a record that
+cannot be read fails the gate. `upload-coverage` needs those jobs, so it is
+skipped on such a run and the run sends no coverage to Codecov. Merge queue,
+push, nightly and manual runs do not have this exception. The `ci-gate` job
+holds `actions: read` and `checks: read` for it.
 
 ## Dispatched runs
 
