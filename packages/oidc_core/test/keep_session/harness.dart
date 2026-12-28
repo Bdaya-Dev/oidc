@@ -897,43 +897,75 @@ class Harness {
   bool get signedIn => manager.currentUser != null;
 }
 
-/// Runs [body] in fake time. Cancelling a key stream completes on a root-zone
-/// future, so each step also lets the real microtask queue run. It waits for no
-/// real timer: browsers delay those, which made each fake second slow.
-Future<void> inFakeTime(
+/// Runs [body] in fake time, a second at a time.
+Future<void> inFakeTime(Future<void> Function() body, {int seconds = 600}) =>
+    inSteps(
+      body,
+      step: const Duration(seconds: 1),
+      limit: Duration(seconds: seconds),
+      turns: 100,
+    );
+
+/// Runs [body] in fake time, one [step] at a time. Cancelling a key stream
+/// completes on a root-zone future, so after each step the real microtask queue
+/// gets up to [turns] turns. It waits for no real timer: browsers delay those,
+/// which made each fake second slow.
+///
+/// Once nothing of [body] ran for 100 turns, it waits for a timer, and the steps
+/// until that one fires get no turns. Three hours of fake time would take a
+/// million, and `--chain-stack-traces` records a stack trace for each.
+Future<void> inSteps(
   Future<void> Function() body, {
-  int seconds = 600,
+  required Duration step,
+  required Duration limit,
+  required int turns,
 }) async {
   final fake = FakeAsync();
   var done = false;
   Object? error;
   StackTrace? stack;
+  // The turns since anything of the body ran.
+  var quiet = 0;
+  final watched = ZoneSpecification(
+    run: <R>(_, parent, zone, f) {
+      quiet = 0;
+      return parent.run(zone, f);
+    },
+    runUnary: <R, A>(_, parent, zone, f, a) {
+      quiet = 0;
+      return parent.runUnary(zone, f, a);
+    },
+    runBinary: <R, A, B>(_, parent, zone, f, a, b) {
+      quiet = 0;
+      return parent.runBinary(zone, f, a, b);
+    },
+  );
   fake.run(
-    (_) => unawaited(
-      body().then(
-        (_) => done = true,
-        onError: (Object e, StackTrace st) {
-          error = e;
-          stack = st;
-          done = true;
-        },
+    (_) => runZoned(
+      () => unawaited(
+        body().then(
+          (_) => done = true,
+          onError: (Object e, StackTrace st) {
+            error = e;
+            stack = st;
+            done = true;
+          },
+        ),
       ),
+      zoneSpecification: watched,
     ),
   );
-  Future<void> drain() async {
-    for (var i = 0; i < 100 && !done; i++) {
+  final steps = limit.inMicroseconds ~/ step.inMicroseconds;
+  for (var s = 0; s <= steps && !done; s++) {
+    if (s > 0) fake.elapse(step);
+    for (var i = 0; i < turns && quiet < 100 && !done; i++) {
+      quiet++;
       fake.flushMicrotasks();
       await null;
     }
   }
-
-  await drain();
-  for (var s = 0; s < seconds && !done; s++) {
-    fake.elapse(const Duration(seconds: 1));
-    await drain();
-  }
   if (error case final e?) Error.throwWithStackTrace(e, stack!);
-  expect(done, isTrue);
+  expect(done, isTrue, reason: 'It took longer than $limit.');
 }
 
 /// Starts [scenario] in [mode] and hands the harness to [check].

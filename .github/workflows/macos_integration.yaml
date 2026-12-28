@@ -268,12 +268,14 @@ jobs:
           # completed. `flutter test` exits 0 when it is killed, so its status
           # alone let a stuck run pass (run 51112676229). The minimums are the
           # tests each file registers: with the conformance token, app_test has
-          # 14 and desktop_shared_port_test 4; without it (Dependabot, forks)
-          # each registers a single smoke/placeholder test.
+          # 15 (the oidc_darwin registration test and 14 conformance tests)
+          # and desktop_shared_port_test 4; without it (Dependabot, forks)
+          # app_test registers the registration and smoke tests, and
+          # desktop_shared_port_test a single placeholder.
           if [ -n "$OIDC_CONFORMANCE_TOKEN" ]; then
-            APP_MIN=14 SHARED_MIN=4
+            APP_MIN=15 SHARED_MIN=4
           else
-            APP_MIN=1 SHARED_MIN=1
+            APP_MIN=2 SHARED_MIN=1
           fi
           # The harness refuses an unset or unusable CONFORMANCE_BROWSER in CI,
           # and on the self-hosted Mac it must be the CI-owned browser.
@@ -408,3 +410,23 @@ jobs:
           path: packages/oidc/example/coverage/macos-*-coverage.info
           include-hidden-files: true
           if-no-files-found: error
+
+      # The `flutter test --file-reporter json:` reports that tool/run_tallied.sh
+      # tallies: each test by name with its result, so a reader can check
+      # which tests ran without the console output. Uploaded on failure too.
+      - name: "[Security] Scrub secrets before: Upload Test Reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          allow-empty: "true"
+          paths: |
+            packages/oidc/example/build/test-reports
+      - name: Upload Test Reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-test-reports
+          path: packages/oidc/example/build/test-reports
+          if-no-files-found: warn

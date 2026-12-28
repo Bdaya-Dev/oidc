@@ -55,6 +55,54 @@ void main() {
     expect(stallAnnotations(report).single, contains('never got through in'));
   });
 
+  List<String> ids(List<String> ids) => [
+    for (final id in ids) _line(id, 1, 'response'),
+  ];
+
+  test('a hole in the request numbers means lines were lost', () {
+    final report = _check(ids(['1000-1', '1001-2', '1005-5']));
+    expect(report['result'], 'events_lost');
+    expect(report['missing_requests'], [
+      {'after': '1001-2', 'before': '1005-5', 'count': 2},
+    ]);
+  });
+
+  test('lines lost before the first one of an app run are a hole too', () {
+    expect(_check(ids(['1000-2']))['result'], 'events_lost');
+    final report = _check(ids(['1000-1', '1001-2', '2000-3', '3000-2']));
+    expect(report['missing_requests'], [
+      {'after': '2000-3', 'before': '3000-2', 'count': 1},
+    ]);
+  });
+
+  test('each app run numbers its requests from 1, in any line order', () {
+    final report = _check(
+      ids(['1001-2', '1000-1', '2000-1', '2000-2', '3000-1']),
+    );
+    expect(report['result'], 'passed');
+    expect(report['missing_requests'], isEmpty);
+  });
+
+  test("a hole in a request's attempts means lines were lost", () {
+    final report = _check([
+      _line('1000-1', 1, 'response'),
+      _line('1001-2', 2, 'response'),
+      _line('1002-3', 1, 'timeout'),
+      _line('1002-3', 3, 'response'),
+    ]);
+    expect(report['result'], 'events_lost');
+    expect(report['missing_attempts'], [
+      {
+        'request': '1001-2',
+        'attempts': [1],
+      },
+      {
+        'request': '1002-3',
+        'attempts': [2],
+      },
+    ]);
+  });
+
   test('a log without the app output does not pass', () {
     expect(_check(['flutter: something else'])['result'], 'no_app_output');
   });
