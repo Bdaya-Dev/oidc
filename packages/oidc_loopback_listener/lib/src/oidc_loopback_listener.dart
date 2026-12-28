@@ -25,9 +25,11 @@ class OidcLoopbackListener {
   /// The browser loads this page at a URL that can hold the authorization
   /// response, such as `?code=...&state=...`. The listener sends
   /// `Referrer-Policy: no-referrer` with it, so don't loosen that policy
-  /// with a meta tag or a `referrerpolicy` attribute of your own. To drop
-  /// the response from the address bar, copy this line from
-  /// [oidcDefaultHtmlPage]:
+  /// with a meta tag or a `referrerpolicy` attribute of your own. Copy this
+  /// line from [oidcDefaultHtmlPage], for every flow. It drops the response
+  /// from the address bar, and, where the response arrives in a POST
+  /// (implicit and hybrid flows, `response_mode=form_post`), it stops the
+  /// browser from keeping the posted form with the page's history entry:
   ///
   /// ```html
   /// <script>window.history.replaceState(null, '', window.location.pathname);</script>
@@ -103,7 +105,11 @@ class OidcLoopbackListener {
   ///
   /// Flows that share a fixed [port] are told apart by it: each incoming
   /// request (query, form_post body, or relayed fragment) is routed to the flow
-  /// whose [state] equals the request's `state` parameter.
+  /// whose [state] equals the request's `state` parameter. A signed (JARM)
+  /// response carries `state` only inside its `response` JWT, so the listener
+  /// reads that claim, without verifying the JWT, to choose the flow. It
+  /// returns the response unchanged, and you must verify it before using
+  /// anything in it. The `state` of an encrypted response can't be read.
   ///
   /// A flow with a null [state] only receives requests that carry no `state`
   /// (or a `state` no other flow claims).
@@ -573,7 +579,10 @@ class _SharedServer {
       }
     }
 
-    final requestState = res.queryParameters['state'];
+    // Only picks the flow; the flow verifies the response. The signed `state`
+    // wins: a plain parameter next to a JARM response is ignored by the client.
+    final requestState =
+        _unverifiedJarmState(res) ?? res.queryParameters['state'];
     final isRelayHop = res.queryParameters.containsKey(
       kOidcFragmentRelayMarker,
     );
@@ -680,6 +689,26 @@ void _setNoLeakHeaders(HttpHeaders headers) {
   headers
     ..set('referrer-policy', 'no-referrer')
     ..set(HttpHeaders.cacheControlHeader, 'no-store');
+}
+
+/// The `state` claim of a JARM `response` JWT in [uri], WITHOUT verifying the
+/// JWT, or null when there is none to read.
+///
+/// Never trust it: it only chooses which waiting flow gets the response.
+String? _unverifiedJarmState(Uri uri) {
+  final parts = uri.queryParameters['response']?.split('.');
+  if (parts == null || parts.length != 3) {
+    return null;
+  }
+  try {
+    final claims = jsonDecode(
+      utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+    );
+    final state = claims is Map ? claims['state'] : null;
+    return state is String ? state : null;
+  } on FormatException {
+    return null;
+  }
 }
 
 bool _pathMatches(OidcLoopbackListener config, Uri uri) {
@@ -799,7 +828,10 @@ const kOidcFragmentRelayMarker = '_oidc_fragment_relay';
 /// `access_token`, `id_token` and `code`. In a query string they would sit in
 /// the address bar, the session history and the HTTP cache key, and in the
 /// Referer of whatever the next page loads (RFC 9700, sections 4.2 and 4.3).
-/// A request body is in none of those.
+/// A request body is in none of those. The browser does keep it with the
+/// history entry of the page that answers the POST (Chrome writes it to its
+/// session file), so that page has to replace the entry, as
+/// [oidcDefaultHtmlPage] does.
 ///
 /// Before submitting, `history.replaceState` drops the fragment from this
 /// page's history entry and from the address bar. The URL the OP redirected

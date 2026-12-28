@@ -489,6 +489,9 @@ abstract class OidcUserManagerBase {
   /// refresh of its own.
   String? _autoRefreshSends;
 
+  /// The token that [_autoRefreshInFlight] replaces.
+  OidcToken? _autoRefreshReplaces;
+
   /// The refreshes that still may bring a new token.
   final List<_OpenRefresh> _openRefreshes = [];
 
@@ -5035,6 +5038,7 @@ abstract class OidcUserManagerBase {
     _UnusedSession? unused;
     await _loadStoredSession(
       forceRebuild: true,
+      userMayStay: true,
       onUnused: (session) => unused = session,
     );
     final token = currentUser?.token;
@@ -6309,25 +6313,94 @@ abstract class OidcUserManagerBase {
     if (refreshToken == null) {
       return;
     }
-    // #201: during a cache-first cold start the background revalidation owns the
-    // first refresh of the just-restored expired token (source `startupLoad`).
-    // Skipping here keeps that refresh a SINGLE `/token` exchange instead of
-    // racing a second one (see [_cacheFirstRevalidationInFlight]).
-    if (_cacheFirstRevalidationInFlight) {
+    if (_leaveToRunningWork(event)) {
       return;
     }
+    await _refreshUnlessWaiting(event);
+  }
+
+  /// Refreshes [token], which has a refresh token, for an expiry event.
+  Future<void> _refreshUnlessWaiting(OidcToken token) async {
     // Offline backoff: a retry for this token is already scheduled and makes
     // the next attempt. Refreshing here too (the timers can be re-armed for the
     // same token while the retry waits) would bypass the backoff.
-    if (_isOfflineRetryPendingFor(event) || _waitsForProvider(event)) {
+    if (_isOfflineRetryPendingFor(token) || _waitsForProvider(token)) {
       return;
     }
-    // #154: share the refresh with [handleTokenExpired] through the in-flight
-    // latch so a resume that fires both timers exchanges the refresh token
-    // exactly once. All success bookkeeping, failure signalling, and offline
-    // handling happen inside [_performAutoRefresh].
-    await _autoRefresh(event);
+    // #154: [handleTokenExpiring] and [handleTokenExpired] share the refresh
+    // through the in-flight latch so a resume that fires both timers exchanges
+    // the refresh token exactly once. All success bookkeeping, failure
+    // signalling, and offline handling happen inside [_performAutoRefresh].
+    await _autoRefresh(token);
   }
+
+  /// Whether an expiry event of [token] is not acted on now, because of work
+  /// that is still running:
+  ///
+  /// * The cache-first check. #201: during a cache-first cold start the
+  ///   background revalidation owns the first refresh of the just-restored
+  ///   expired token (source `startupLoad`), and decides whether its user stays.
+  ///   Leaving both to it keeps that refresh a SINGLE `/token` exchange instead
+  ///   of racing a second one (see [_cacheFirstRevalidationInFlight]).
+  /// * The automatic refresh that [_autoRefresh] would join, when it replaces
+  ///   another token. It has brought [token] then, so nobody would refresh that.
+  ///
+  /// The token that such work has published can expire before the work has ended,
+  /// in an app's override for example, or have expired already. Nothing raises
+  /// that event again, so it is acted on once the work has ended, if [token] is
+  /// the current one then.
+  bool _leaveToRunningWork(OidcToken token) {
+    if (identical(_leftToRunningWork, token)) {
+      return true;
+    }
+    final Future<Object?>? work;
+    if (_cacheFirstRevalidationInFlight) {
+      work = _cacheFirstRevalidationFuture;
+    } else if (identical(_autoRefreshReplaces, token)) {
+      work = null;
+    } else {
+      work = _refreshToJoin(token)?.future;
+    }
+    if (work == null) {
+      return false;
+    }
+    _leftToRunningWork = token;
+    unawaited(_actAfter(work, token));
+    return true;
+  }
+
+  /// The token whose expiry events wait for the end of some work. The expiring
+  /// and the expired one are acted on together, once.
+  OidcToken? _leftToRunningWork;
+
+  /// Acts on the expiry of [token] after the end of [work].
+  Future<void> _actAfter(Future<Object?> work, OidcToken token) async {
+    await work;
+    // A call of [refreshToken] that waited for [work] too sends a request of its
+    // own, and many refresh tokens work once. So it goes first.
+    await _pause(Duration.zero);
+    if (token.refreshToken case final held?
+        when !identical(_autoRefreshReplaces, token)) {
+      await _waitForOpenRefreshes(_latestRefreshToken(held));
+    }
+    if (identical(_leftToRunningWork, token)) {
+      _leftToRunningWork = null;
+    }
+    if (!_isDisposed && identical(currentUser?.token, token)) {
+      _refreshOrForget(token);
+    }
+  }
+
+  /// The automatic refresh under way that has sent, or will send, a refresh
+  /// token of the session of [token].
+  _SessionWork<_OidcRefreshOutcome>? _refreshToJoin(OidcToken token) =>
+      switch ((_autoRefreshInFlight, token.refreshToken)) {
+        (final work?, final held?)
+            when _isOfThisSession(work) &&
+                _refreshTokenLine(held).contains(_autoRefreshSends) =>
+          work,
+        _ => null,
+      };
 
   /// Returns the in-flight refresh for [event], starting one if none is
   /// running. Concurrent callers ([handleTokenExpiring] and
@@ -6347,12 +6420,11 @@ abstract class OidcUserManagerBase {
     OidcTokenRefreshSource source = OidcTokenRefreshSource.autoExpiry,
     Duration freshFor = Duration.zero,
   }) {
-    final line = _refreshTokenLine(event.refreshToken!);
-    if (_autoRefreshInFlight case final work?
-        when _isOfThisSession(work) && line.contains(_autoRefreshSends)) {
+    if (_refreshToJoin(event) case final work?) {
       return work.future;
     }
-    _autoRefreshSends = line.last;
+    _autoRefreshSends = _latestRefreshToken(event.refreshToken!);
+    _autoRefreshReplaces = event;
     final cleared = _clearedCount;
     final signedIn = _signedInCount;
     late final _SessionWork<_OidcRefreshOutcome> work;
@@ -6369,6 +6441,7 @@ abstract class OidcUserManagerBase {
           if (identical(_autoRefreshInFlight, work)) {
             _autoRefreshInFlight = null;
             _autoRefreshSends = null;
+            _autoRefreshReplaces = null;
           }
         });
     _autoRefreshInFlight = work = _SessionWork(
@@ -6709,43 +6782,7 @@ abstract class OidcUserManagerBase {
       OidcTokenExpiredEvent.now(currentToken: event),
     );
 
-    if (!settings.supportOfflineAuth) {
-      // #154: do NOT forget a still-refreshable session on expiry. On resume
-      // both the `expiring` and `expired` timers can be overdue; the old code
-      // called `forgetUser()` here unconditionally, which raced — and usually
-      // beat — the async refresh kicked off by [handleTokenExpiring], clearing a
-      // user whose refresh token was still valid (the real #154 bug, present at
-      // the DEFAULT supportOfflineAuth=false). Instead, when the expired token
-      // still carries a refresh token, defer the forget decision to the refresh
-      // outcome — latching onto the in-flight refresh, or starting one here when
-      // the expired timer fired first. [_performAutoRefresh] signs the user out
-      // after `invalid_grant` and keeps them after any other failure: a dead
-      // network must not nuke a possibly-valid session.
-      // A token with NO refresh token is unrecoverable, so forget immediately as
-      // before, unless it had expired when start-up signed its user in.
-      //
-      // #201: on a cache-first cold start the background revalidation owns the
-      // keep/discard decision for the just-restored expired token — it runs the
-      // full [loadCachedTokens] pass (refresh-if-possible, then the
-      // shouldRemoveInvalidToken / offline policy) and reconciles the surfaced
-      // user afterwards. Defer to it here so this handler neither races a second
-      // refresh nor forgets a user the background pass may still keep.
-      if (_cacheFirstRevalidationInFlight) {
-        return;
-      }
-      final refreshToken = event.refreshToken;
-      if (refreshToken == null) {
-        if (!identical(event, _tokenOfStartUp)) {
-          unawaited(
-            _asBackgroundPass(() => _forgetUserAndLog(cleanUp: true)),
-          );
-        }
-        return;
-      }
-      if (!_isOfflineRetryPendingFor(event) && !_waitsForProvider(event)) {
-        unawaited(_autoRefresh(event));
-      }
-    } else {
+    if (settings.supportOfflineAuth) {
       // Only emit warning if we're actually in offline mode
       // (not just because offline auth is enabled)
       if (offlineModeStartedAt != null) {
@@ -6764,15 +6801,39 @@ abstract class OidcUserManagerBase {
           tokenExpiredSince: tokenExpiredSince,
         );
       }
+    }
+
+    if (!_leaveToRunningWork(event)) {
+      _refreshOrForget(event);
+    }
+  }
+
+  /// Refreshes the expired [token], or signs its user out if that can't be done.
+  void _refreshOrForget(OidcToken token) {
+    if (token.refreshToken != null) {
+      // #154: do NOT forget a still-refreshable session on expiry. On resume
+      // both the `expiring` and `expired` timers can be overdue; the old code
+      // called `forgetUser()` here unconditionally, which raced — and usually
+      // beat — the async refresh kicked off by [handleTokenExpiring], clearing a
+      // user whose refresh token was still valid (the real #154 bug, present at
+      // the DEFAULT supportOfflineAuth=false). Instead, when the expired token
+      // still carries a refresh token, defer the forget decision to the refresh
+      // outcome — latching onto the in-flight refresh, or starting one here when
+      // the expired timer fired first. [_performAutoRefresh] signs the user out
+      // after `invalid_grant` and keeps them after any other failure: a dead
+      // network must not nuke a possibly-valid session.
+      //
       // This is the first refresh when [OidcUserManagerSettings.refreshBefore]
       // gives null. Otherwise it joins the one of [handleTokenExpiring], or the
       // retry that is waiting makes the next attempt.
-      if (event.refreshToken != null &&
-          !_cacheFirstRevalidationInFlight &&
-          !_isOfflineRetryPendingFor(event) &&
-          !_waitsForProvider(event)) {
-        unawaited(_autoRefresh(event));
-      }
+      unawaited(_refreshUnlessWaiting(token));
+    } else if (!settings.supportOfflineAuth &&
+        !identical(token, _tokenOfStartUp)) {
+      // A token with NO refresh token is unrecoverable, so forget immediately as
+      // before, unless it had expired when start-up signed its user in.
+      unawaited(
+        _asBackgroundPass(() => _forgetUserAndLog(cleanUp: true)),
+      );
     }
   }
 
@@ -9369,11 +9430,20 @@ abstract class OidcUserManagerBase {
   /// stored session meanwhile, and signs in whoever's session is stored then.
   ///
   /// [onUnused] gets a session that is kept without being used, instead of the
-  /// app. The user of before may stay then.
+  /// app. With [userMayStay], the user of before may stay then.
   Future<void> _loadStoredSession({
     required bool forceRebuild,
     void Function(_UnusedSession session)? onUnused,
+    bool userMayStay = false,
   }) async {
+    // Nobody is signed in when the app hears that the session is kept. So the
+    // user that the cache-first start restored is signed out here, and not once
+    // the check has ended: an app's override may take its time after this.
+    void report(_UnusedSession session) {
+      _retractUnverifiedUser();
+      _reportKept(session);
+    }
+
     var rebuild = forceRebuild;
     while (true) {
       final watch = _StoreWatch();
@@ -9381,8 +9451,8 @@ abstract class OidcUserManagerBase {
         await runZoned(
           () => _loadStoredSessionOnce(
             forceRebuild: rebuild,
-            onUnused: onUnused ?? _reportKept,
-            userMayStay: onUnused != null,
+            onUnused: onUnused ?? report,
+            userMayStay: userMayStay,
           ),
           zoneValues: {_watchKey: watch},
         );
@@ -9460,9 +9530,13 @@ abstract class OidcUserManagerBase {
       while (_otherSessionChange != null) {
         await _otherSessionChange;
       }
-      if (_emptyStoreIsSignOut && !_overtaken && currentUser != null) {
+      if (_overtaken) {
+        return;
+      }
+      if (_emptyStoreIsSignOut && currentUser != null) {
         _signOutAsInStore();
       }
+      _retractUnverifiedUser();
       return;
     }
     _sessionIsStored = true;
@@ -9671,7 +9745,14 @@ abstract class OidcUserManagerBase {
         return;
       }
       if (newer) {
-        await _loadStoredSession(forceRebuild: true, onUnused: onUnused);
+        await _loadStoredSession(
+          forceRebuild: true,
+          onUnused: (session) {
+            retractPublished();
+            onUnused(session);
+          },
+          userMayStay: userMayStay,
+        );
         return retractPublished();
       }
       // Developer control (#205): let callers override the keep/discard
@@ -9712,7 +9793,10 @@ abstract class OidcUserManagerBase {
           currentUser == null ||
           identical(currentUser, userAtStart) ||
           identical(currentUser, publishedByRefresh);
-      OidcUser? staying;
+      // #468: the stored session failed revalidation, so no user may stay
+      // signed in with it, removed or kept. This path owns that decision
+      // (validateAndSaveUser never touches the session), so it retracts the
+      // user a refresh above published. Only that exact object.
       if (answer ?? removeByDefault) {
         final own =
             publishedByRefresh?.token ??
@@ -9747,23 +9831,24 @@ abstract class OidcUserManagerBase {
             );
           }
         });
+        if (!_overtaken) {
+          _retractUnverifiedUser();
+        }
+        retractPublished();
       } else if (ownsUser) {
         final unused = (
           kept: keep ?? _keptAlthoughRejected(error),
           error: error,
           rawToken: rawToken,
         );
-        if (userAtStart case final user?
-            when userMayStay && _mayKeepUser(user, unused)) {
-          staying = user;
-        }
+        retractPublished(
+          inFavorOf: switch (userAtStart) {
+            final user? when userMayStay && _mayKeepUser(user, unused) => user,
+            _ => null,
+          },
+        );
         onUnused(unused);
       }
-      // #468: the stored session failed revalidation, so no user may stay
-      // signed in with it, removed or kept. This path owns that decision
-      // (validateAndSaveUser never touches the session), so it retracts the
-      // user a refresh above published. Only that exact object.
-      retractPublished(inFavorOf: staying);
     } finally {
       if (identical(_tokenOfStartUp, storedToken) &&
           !(storedToken?.isAccessTokenExpired() ?? false)) {
@@ -10785,10 +10870,10 @@ abstract class OidcUserManagerBase {
       }
     } finally {
       // Re-arm normal on-expiry auto-refresh now that the background pass has
-      // settled. On success the winning token already re-armed the timers; on
-      // rejection the retraction above unloaded them. Either way subsequent real
-      // expiries must go through [handleTokenExpiring] / [handleTokenExpired]
-      // again.
+      // settled. On success the winning token already re-armed the timers, and
+      // [_leaveToRunningWork] acts on what they raised before now; on rejection
+      // the retraction above unloaded them. Either way subsequent real expiries
+      // must go through [handleTokenExpiring] / [handleTokenExpired] again.
       //
       // A caller that captured the future via
       // [_joinCacheFirstRevalidationIfInFlight] already holds its own

@@ -48,6 +48,7 @@ import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:patrol_plus/patrol.dart';
 
+import '../integration_test/e2e_events/recorder.dart';
 import '../integration_test/platform_semantics.dart';
 import '../integration_test/shared_e2e.dart';
 import '../integration_test/shared_lifecycle_e2e.dart';
@@ -123,6 +124,7 @@ void main() {
   // Before any test can replace it.
   final registered = OidcPlatform.instance;
   ensureLoggingConfigured();
+  e2eHarness = 'patrol';
 
   // Every shard, with or without the conformance token: it needs no server.
   if (registersOidcDarwin) {

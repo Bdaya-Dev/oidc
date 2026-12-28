@@ -78,6 +78,8 @@ MUTANTS = [
     ("JWTs are kept", 'rb"()eyJ', 'rb"()neverJ'),
     ("a form body's first parameter is kept",
      'rb"(\\b(?:code|state)=)"', 'rb"(\\b(?:never)=)"'),
+    ("a trailing sign-in parameter is kept",
+     'rb"(\\b(?:code|state|nonce|', 'rb"(\\b(?:never|'),
     ("gzip is not recompressed after redaction",
      "    if raw.startswith(GZIP_MAGIC):\n        try:\n            inner",
      "    if False:\n        try:\n            inner"),

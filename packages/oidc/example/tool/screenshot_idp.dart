@@ -4,6 +4,7 @@
 //
 //   dart run tool/screenshot_idp.dart --port 8765 \
 //     [--issuer http://127.0.0.1:8765] [--capture-shell /bin/bash --capture-script tool/capture_screenshot.sh]
+//     [--failure-file <path>]
 //
 // What it does beyond a plain provider, so every platform's capture works the
 // same way:
@@ -13,6 +14,8 @@
 //   * GET /capture/<name> runs the capture command with <name> and answers once
 //     it has finished. The app under test calls it to ask for a screenshot of
 //     the screen it is on.
+//   * A capture command that fails writes its name to --failure-file, which
+//     tool/run_screenshots.sh fails on.
 //
 // Pure Dart (dart:io + jose_plus), so it runs unchanged on every runner OS.
 import 'dart:async';
@@ -40,6 +43,7 @@ const _claims = <String, Object>{
 late final JsonWebKey _key;
 late final String _issuer;
 late final List<String> _captureCommand;
+late final String? _failureFile;
 final _random = Random.secure();
 final _codes = <String, Map<String, String>>{};
 final _refreshTokens = <String>{};
@@ -61,6 +65,7 @@ Future<void> main(List<String> args) async {
   _captureCommand = script == null
       ? const []
       : [arg('capture-shell') ?? 'bash', script];
+  _failureFile = arg('failure-file');
 
   final generated = JsonWebKey.generate('RS256');
   _key = JsonWebKey.fromJson({
@@ -166,7 +171,14 @@ Future<bool> _capture(String name) async {
   stdout.writeln(
     'capture "$name": exit ${result.exitCode} ${result.stdout} ${result.stderr}',
   );
-  return result.exitCode == 0;
+  if (result.exitCode == 0) return true;
+  final failureFile = _failureFile;
+  if (failureFile != null) {
+    File(
+      failureFile,
+    ).writeAsStringSync('$name ', mode: FileMode.append, flush: true);
+  }
+  return false;
 }
 
 Future<void> _json(HttpRequest request, Object body) async {

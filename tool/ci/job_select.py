@@ -727,6 +727,31 @@ def wants_device_tests(labels):
     return DEVICE_LABEL in names
 
 
+# What can break the CocoaPods build of oidc_darwin, or changes the check of
+# it. The macos job runs that build when one of these changed, and on every
+# full run, the nightly included; not in every apple group, to save Mac time.
+COCOAPODS_PATHS = (
+    "packages/oidc_darwin/darwin/oidc_darwin.podspec",
+    "packages/oidc_darwin/darwin/oidc_darwin/",
+    "packages/oidc_darwin/pubspec.yaml",
+    "packages/oidc/example/ios/Podfile",
+    "packages/oidc/example/macos/Podfile",
+    "packages/oidc/example/ios/Runner.xcodeproj/",
+    "packages/oidc/example/macos/Runner.xcodeproj/",
+    "packages/oidc/example/pubspec.yaml",
+    ".github/workflows/macos_integration.yaml",
+    "tool/ci/check_podfile_lock.py",
+)
+
+
+def wants_cocoapods(mode, sel):
+    """True when this run's macos job also builds with CocoaPods only."""
+    if mode not in ("pr", "queue") or sel.get("unclear"):
+        return True
+    return any(p["path"] == c or (c.endswith("/") and p["path"].startswith(c))
+               for p in sel.get("paths", []) for c in COCOAPODS_PATHS)
+
+
 def decide(env):
     """Returns ({output: value}, summary lines). `env` holds:
     EVENT, ACTION, REF, REF_TYPE   the github context
@@ -796,6 +821,7 @@ def decide(env):
         code = e2e = "true"
         run = {g: True for g in GROUPS}
     selection = {"mode": mode, "reason": reason, "event": event,
+                 "cocoapods": run["apple"] and wants_cocoapods(mode, sel),
                  "base": (sel or {}).get("base"), "head": (sel or {}).get("head"),
                  "would_run": would_run, "deferred": deferred,
                  "unclear": (sel or {}).get("unclear")}

@@ -336,8 +336,11 @@ class LinkTest(ScrubTest):
         for line, masked in (
             (f"Authorization: Bearer {opaque}", "Authorization: Bearer [REDACTED]"),
             (f"got {JWT} back", "got [REDACTED] back"),
-            (f"body state={STATE}&x=1", "body state=[REDACTED]&x=1"),
-            (f"body code={CODE}&x=1", "body code=[REDACTED]&x=1"),
+            ("body state=abc&x=1", "body state=[REDACTED]&x=1"),
+            ("body code=abc&x=1", "body code=[REDACTED]&x=1"),
+            (f"body code={CODE}", "body code=[REDACTED]"),
+            (f'sent "state={STATE}" on', 'sent "state=[REDACTED]" on'),
+            (f"body nonce={STATE}\nnext", "body nonce=[REDACTED]\nnext"),
         ):
             p = self.write("one.log", line)
             self.assertEqual(run(p).returncode, 0, line)

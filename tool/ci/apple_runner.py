@@ -82,9 +82,27 @@ def merge_group(env, subjects, pull):
     return True, "every PR in the group is from this repo"
 
 
+def cannot_change_the_sheet(path):
+    """Files under a listed directory that the native sign-in sheet ignores.
+
+    A broken pubspec shows in the loopback run, which still builds the plugin
+    on the Mac, and the nightly runs the sheet. Keeping such a change hosted
+    only makes the group, and every group behind it, wait for a hosted Mac.
+    """
+    parts = path.split("/")
+    if parts[-1] in ("pubspec.yaml", "LICENSE") or parts[-1].endswith(".md"):
+        return True
+    # A package's own test/ and example/. The example app of `oidc` is what
+    # runs the sheet, so its files are judged by the list alone.
+    return (len(parts) > 3 and parts[0] == "packages"
+            and parts[2] in ("test", "example")
+            and parts[:3] != ["packages", "oidc", "example"])
+
+
 def touches_native_macos(files):
     return any(
-        f.startswith(path) if path.endswith("/") else f == path
+        f.startswith(path) and not cannot_change_the_sheet(f)
+        if path.endswith("/") else f == path
         for f in files for path in NATIVE_MACOS_PATHS)
 
 
