@@ -143,6 +143,8 @@ void main() {
       Object? clientError,
       int? clientGaveUpAtMs,
       bool clientReceivedRedirect = false,
+      int? loginStartedAtMs = 1798000000000,
+      Duration? flowTimeout = const Duration(seconds: 90),
     }) =>
         conformanceRerunReason(
           loggedIn: loggedIn,
@@ -152,6 +154,8 @@ void main() {
           clientError: clientError,
           clientGaveUpAtMs: clientGaveUpAtMs,
           clientReceivedRedirect: clientReceivedRedirect,
+          loginStartedAtMs: loginStartedAtMs,
+          flowTimeout: flowTimeout,
         ) !=
         null;
 
@@ -224,6 +228,29 @@ void main() {
       expect(lateRerun(clientGaveUpAtMs: null), isFalse);
     });
 
+    test('a timeout that fired before the flow timeout had passed never '
+        'reruns, with the request after it or with none', () {
+      const early = loginStart + 2000;
+      expect(lateRerun(arrivedAfterMs: 2500, clientGaveUpAtMs: early), isFalse);
+      expect(
+        rerun(
+          clientError: const OidcFlowTimeoutException(),
+          clientGaveUpAtMs: early,
+        ),
+        isFalse,
+      );
+    });
+
+    test('a timeout within a second of the flow timeout counts as the whole '
+        'of it', () {
+      bool gaveUpAfter(int ms) => rerun(
+        clientError: const OidcFlowTimeoutException(),
+        clientGaveUpAtMs: loginStart + ms,
+      );
+      expect(gaveUpAfter(89000), isTrue);
+      expect(gaveUpAfter(88999), isFalse);
+    });
+
     test('the reason says which case applied', () {
       ConformanceRerunReason? reason(List<Map<String, dynamic>> log) =>
           conformanceRerunReason(
@@ -234,6 +261,8 @@ void main() {
             clientError: const OidcFlowTimeoutException(),
             clientGaveUpAtMs: gaveUp,
             clientReceivedRedirect: false,
+            loginStartedAtMs: loginStart,
+            flowTimeout: const Duration(seconds: 90),
           );
       expect(reason(noAuthorize), ConformanceRerunReason.noRequest);
       expect(reason(authorizeAt(94820)), ConformanceRerunReason.lateRequest);
@@ -454,7 +483,13 @@ void main() {
     test("the stall's own signatures still rerun: no error, the flow "
         'timeout, and the forced stall', () {
       expect(rerun(), isTrue);
-      expect(rerun(clientError: const OidcFlowTimeoutException()), isTrue);
+      expect(
+        rerun(
+          clientError: const OidcFlowTimeoutException(),
+          clientGaveUpAtMs: 1798000000000 + 90000,
+        ),
+        isTrue,
+      );
       expect(rerun(clientError: const ConformanceForcedStall('m')), isTrue);
     });
 

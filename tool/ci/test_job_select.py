@@ -816,6 +816,9 @@ class DecideTest(unittest.TestCase):
             "packages/oidc_darwin/darwin/oidc_darwin/Sources/a.swift",
             "packages/oidc_darwin/pubspec.yaml",
             "packages/oidc/example/macos/Podfile",
+            "packages/oidc/example/macos/Runner.xcodeproj/project.pbxproj",
+            "packages/oidc/example/ios/Runner.xcodeproj/project.pbxproj",
+            "packages/oidc/example/pubspec.yaml",
             ".github/workflows/macos_integration.yaml",
             "tool/ci/check_podfile_lock.py",
         ]:

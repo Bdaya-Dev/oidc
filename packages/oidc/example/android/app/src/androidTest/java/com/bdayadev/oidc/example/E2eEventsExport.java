@@ -22,8 +22,9 @@ import java.io.OutputStream;
  * package's storage, which clearPackageData does not touch, and Gradle pulls
  * it into {@code build/app/outputs/connected_android_test_additional_output/}.
  *
- * <p>A copy that fails throws: the CI gate would otherwise report the events
- * as missing with nothing pointing here.
+ * <p>A copy that fails throws, so that events don't go missing with nothing
+ * pointing here. A test process that dies before its copy loses that test's
+ * file: fix that before a check depends on these files.
  */
 final class E2eEventsExport {
     private E2eEventsExport() {}

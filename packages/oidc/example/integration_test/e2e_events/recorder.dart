@@ -30,7 +30,7 @@ import 'package:oidc/oidc.dart';
 
 import 'schema.dart';
 
-/// Set by the linux and windows CI jobs to a directory in the workspace.
+/// A directory to write to instead of the default. No CI job sets it.
 const String eventsDirOverride = String.fromEnvironment('OIDC_E2E_EVENTS_DIR');
 
 const String _shard = String.fromEnvironment(

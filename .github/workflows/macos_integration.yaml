@@ -332,7 +332,7 @@ jobs:
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
 
-      # See the ios job in tests.yaml: reads the harness's OIDC_E2E_EVENT rerun
+      # See ios_integration.yaml: reads the harness's OIDC_E2E_EVENT rerun
       # lines back (here from the JSON reporter's print events), annotates them,
       # and fails the job past max_reruns_per_job.
       - name: Check conformance reruns

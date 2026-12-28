@@ -611,9 +611,6 @@ jobs:
           bash "$GITHUB_WORKSPACE/tool/ci/ios_webkit_log.sh" \
             "$RUNNER_TEMP/simlog" "$SIMULATOR_UDID" \
             "${{ steps.integration.outcome }}" "${{ steps.sheet_runs.outcome }}"
-      # Per-shard name: this job is sharded 2 ways (see the job comment
-      # above), and actions/upload-artifact requires unique artifact names
-      # within one workflow run.
       # Each conformance module rerun (conformanceRerunReason, api.dart) is
       # printed by the harness as one OIDC_E2E_EVENT line. This reads them
       # back from the log, annotates each one with its reason and timing,
@@ -626,8 +623,11 @@ jobs:
         run: |
           dart run tool/conformance_reruns.dart \
             --policy tool/conformance_rerun_policy.json \
-            --json-out conformance-reruns.json \
+            --json-out "$RUNNER_TEMP/simlog/conformance-reruns.json" \
             "$RUNNER_TEMP/simlog/runner.log.gz"
+      # Per-shard name: this job is sharded 2 ways (see the job comment
+      # above), and actions/upload-artifact requires unique artifact names
+      # within one workflow run.
       - name: "[Security] Scrub secrets before: Upload iOS diagnostics"
         id: scrub_3
         if: always()
@@ -645,7 +645,7 @@ jobs:
             ${{ runner.temp }}/simlog/ios-sheet-runs.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
-            packages/oidc/example/conformance-reruns.json
+            ${{ runner.temp }}/simlog/conformance-reruns.json
             ${{ runner.temp }}/simlog/xcresult-tally.json
       - name: Upload iOS diagnostics
         if: always() && steps.scrub_3.outcome == 'success'
@@ -662,7 +662,7 @@ jobs:
             ${{ runner.temp }}/simlog/ios-sheet-runs.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
-            packages/oidc/example/conformance-reruns.json
+            ${{ runner.temp }}/simlog/conformance-reruns.json
             ${{ runner.temp }}/simlog/xcresult-tally.json
           if-no-files-found: warn
       # Diagnostics only: this used to run unconditionally on every job, ahead

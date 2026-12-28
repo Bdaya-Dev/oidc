@@ -249,10 +249,19 @@ void main(List<String> args) {
       }, "no log at $path, so the job's conformance reruns cannot be counted.");
     }
     final bytes = file.readAsBytesSync();
-    final text = utf8.decode(
-      path.endsWith('.gz') ? gzip.decode(bytes) : bytes,
-      allowMalformed: true,
-    );
+    final String text;
+    try {
+      text = utf8.decode(
+        path.endsWith('.gz') ? gzip.decode(bytes) : bytes,
+        allowMalformed: true,
+      );
+    } on FormatException catch (e) {
+      _stop(jsonOut, 1, {
+        'schema': reportSchema,
+        'result': 'parse_error',
+        'log': path,
+      }, 'cannot unpack $path: ${e.message}');
+    }
     try {
       extractE2eEvents([text]);
     } on FormatException catch (e) {

@@ -2,12 +2,11 @@
 //
 // The harness writes one JSON object per line (JSONL) for each thing CI needs
 // to decide or show: a plan started or was skipped, a module's login ended, the
-// conformance suite's verdict on a module, and so on. CI reads these files
-// instead of grepping the harness's log text.
+// conformance suite's verdict on a module, and so on. CI collects these files;
+// no check reads them yet.
 //
-// This file is pure Dart (no Flutter imports) so the CI tool that validates and
-// gates on the stream (tool/e2e_events.dart) uses the same definitions as the
-// writer (recorder.dart).
+// This file is pure Dart (no Flutter imports) so that a tool can validate the
+// stream with the same definitions as the writer (recorder.dart).
 //
 // Every event has the envelope fields in [envelopeFields] and the fields its
 // type lists in [eventFields]. Fields marked optional may be absent; no other
@@ -19,7 +18,7 @@ import 'dart:convert';
 const e2eEventSchema = 'oidc.e2e_event/1';
 
 /// Prefix of the stdout mirror of each event: `OIDC_E2E_STREAM <json>`. The
-/// mirror is for people reading a job log; CI decides from the files. It is
+/// mirror is for people reading a job log. It is
 /// not `OIDC_E2E_EVENT`, the marker of the short records that CI tools read
 /// from job logs: a platform log cuts a long mirror line, and those tools fail
 /// on a record they can't parse.

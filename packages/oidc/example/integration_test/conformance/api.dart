@@ -1262,6 +1262,12 @@ const maxModuleReruns = 1;
 /// An empty log means it could not be read, which proves nothing, so it does
 /// not qualify either.
 ///
+/// An [OidcFlowTimeoutException] is the stall's signature only when the client
+/// waited for all of [flowTimeout], counted from [loginStartedAtMs] to
+/// [clientGaveUpAtMs] (a second of tolerance). A timeout that fired earlier is
+/// the client's fault (a wrong unit, a timer left over from the previous
+/// sign-in), and so is one that can't be measured.
+///
 /// Too late: the browser can also stall for the whole budget and then send
 /// the request anyway. In run 51688884935 (ios heavy) the 90s flow timeout
 /// fired at +94.52s and the suite logged the request 94.82s after the
@@ -1296,8 +1302,18 @@ ConformanceRerunReason? conformanceRerunReason({
   required Object? clientError,
   required int? clientGaveUpAtMs,
   required bool clientReceivedRedirect,
+  required int? loginStartedAtMs,
+  required Duration? flowTimeout,
 }) {
+  final timedOutEarly =
+      clientError is OidcFlowTimeoutException &&
+      (loginStartedAtMs == null ||
+          flowTimeout == null ||
+          clientGaveUpAtMs == null ||
+          clientGaveUpAtMs - loginStartedAtMs <
+              flowTimeout.inMilliseconds - 1000);
   if (loggedIn ||
+      timedOutEarly ||
       !isBrowserStallClientError(clientError) ||
       attempt > maxModuleReruns ||
       suiteStatus != 'WAITING' ||

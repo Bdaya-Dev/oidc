@@ -278,6 +278,13 @@ void main() {
       },
     );
 
+    test('a corrupt .gz log fails, and says so in the JSON', () async {
+      final gz = File('${tmp.path}/c.log.gz')..writeAsStringSync('not gzip');
+      final (code, _, json) = await run([gz.path]);
+      expect(code, 1);
+      expect(json!['result'], 'parse_error');
+    });
+
     test('a missing log fails, and says so in the JSON', () async {
       final (code, out, json) = await run(['${tmp.path}/none.log']);
       expect(code, 1, reason: out);

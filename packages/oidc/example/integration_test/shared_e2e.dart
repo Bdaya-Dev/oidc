@@ -565,7 +565,8 @@ Future<void> runManagerSmokeTest(LaunchApp launchApp) async {
 }
 
 /// Skips the current plan with [reason], after recording a `plan_skipped`
-/// event so the CI gate can tell an allowed skip from a plan that never ran.
+/// event, so that a reader of the events can tell an allowed skip from a plan
+/// that never ran.
 void _skipPlan(String planName, String reasonCode, String reason) {
   e2eEvents().emit('plan_skipped', {
     'plan': planName,
@@ -1318,6 +1319,8 @@ Future<void> runOidcConformanceTest(
           clientError: loginException,
           clientGaveUpAtMs: gaveUp?.atMs,
           clientReceivedRedirect: nativeFlow.receivedRedirect,
+          loginStartedAtMs: loginStartedAtMs,
+          flowTimeout: flowTimeoutFor(manager.settings.options, platform),
         );
         if (rerunReason != null) {
           final arrival = switch (rerunReason) {

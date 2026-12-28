@@ -2713,12 +2713,6 @@ jobs:
           dart run tool/conformance_http.dart \
             --policy tool/conformance_http_policy.json --platform web \
             patrol-web.log
-      # if: always() -- these exist to explain a FAILED run, so the step that
-      # uploads them must survive the failure. Without it the job went straight
-      # from "##[error]Process completed with exit code 1" to "Post job
-      # cleanup", and Playwright's own HTML report -- the one artifact that
-      # names the tests it killed on timeout, which patrol's summary cannot --
-      # died with the runner.
       # Each conformance module rerun (conformanceRerunReason, api.dart) is
       # printed by the harness as one OIDC_E2E_EVENT line. This reads them
       # back from the log, annotates each one with its reason and timing,
@@ -2733,6 +2727,12 @@ jobs:
             --policy tool/conformance_rerun_policy.json \
             --json-out conformance-reruns.json \
             patrol-web.log
+      # if: always() -- these exist to explain a FAILED run, so the step that
+      # uploads them must survive the failure. Without it the job went straight
+      # from "##[error]Process completed with exit code 1" to "Post job
+      # cleanup", and Playwright's own HTML report -- the one artifact that
+      # names the tests it killed on timeout, which patrol's summary cannot --
+      # died with the runner.
       - name: "[Security] Scrub secrets before: Upload Web Test Diagnostics"
         id: scrub_5
         if: always()

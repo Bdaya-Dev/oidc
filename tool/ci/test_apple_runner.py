@@ -174,7 +174,9 @@ class MergeGroupTest(unittest.TestCase):
 class NativeMacosTest(unittest.TestCase):
     NATIVE = [
         "packages/oidc_darwin/darwin/oidc_darwin/Sources/oidc_darwin/A.swift",
-        "packages/oidc_darwin/pubspec.yaml",
+        "packages/oidc_darwin/darwin/oidc_darwin/Package.swift",
+        "packages/oidc_darwin/darwin/oidc_darwin.podspec",
+        "packages/oidc_darwin/pigeons/messages.dart",
         "packages/oidc_platform_interface/lib/src/platform.dart",
         "packages/oidc/example/macos/Runner/AppDelegate.swift",
         "packages/oidc/example/integration_test/conformance/browser.dart",
@@ -188,6 +190,25 @@ class NativeMacosTest(unittest.TestCase):
         "packages/oidc_core/lib/src/models/settings/platform_options.dart",
         "packages/oidc_core/lib/src/models/settings/platform_options.g.dart",
     ]
+
+    # Under a listed directory, but nothing the sheet is built from.
+    NOT_THE_SHEET = [
+        "packages/oidc_darwin/pubspec.yaml",
+        "packages/oidc_darwin/README.md",
+        "packages/oidc_darwin/CHANGELOG.md",
+        "packages/oidc_darwin/LICENSE",
+        "packages/oidc_darwin/test/oidc_darwin_test.dart",
+        "packages/oidc_darwin/example/lib/main.dart",
+        "packages/oidc_platform_interface/pubspec.yaml",
+        "packages/oidc_platform_interface/test/a_test.dart",
+    ]
+
+    def test_files_the_sheet_ignores_put_macos_on_the_mac(self):
+        for path in self.NOT_THE_SHEET:
+            with self.subTest(path=path):
+                self.assertFalse(apple_runner.touches_native_macos([path]))
+                self.assertEqual(picks(queue(), files=[*OTHER, path]),
+                                 (True, True))
 
     def test_darwin_diff_keeps_only_macos_hosted(self):
         for path in self.NATIVE:
@@ -304,7 +325,7 @@ class DispatchGuardTest(unittest.TestCase):
 
     def test_switch_and_native_paths(self):
         self.assertFalse(dispatched(QUEUE_RUNNER="hosted"))
-        native = ["packages/oidc_darwin/pubspec.yaml"]
+        native = ["packages/oidc_darwin/darwin/oidc_darwin.podspec"]
         self.assertTrue(dispatched("ios", files=native))
         self.assertFalse(dispatched("macos", files=native))
 
