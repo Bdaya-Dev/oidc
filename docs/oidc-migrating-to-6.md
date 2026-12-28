@@ -2,13 +2,13 @@
 
 ## A stored session is no longer deleted because it couldn't be checked
 
-This applies with `supportOfflineAuth` off, the default. When start-up can't use the stored session, the table says whether
-it is deleted. If it is kept, nobody is signed in, the session stays in the store and the manager raises an
+This applies with `supportOfflineAuth` off, the default. When start-up can't use the stored session, the table says
+whether it is deleted. If it is kept, nobody is signed in, the session stays in the store and the manager raises an
 `OidcStoredSessionKeptEvent`.
 
 | At start-up | Stored session | `reason` | Can a later try succeed? |
 |---|---|---|---|
-| The provider's keys can't be loaded | kept | `keysUnavailable` | yes |
+| The provider's keys can't be loaded, its discovery document has no `jwks_uri`, or its key set is empty | kept | `keysUnavailable` | yes |
 | The keys at hand may be out of date | kept | `keysNotCurrent` | yes |
 | The refresh fails on the network, times out, gets a 5xx, or a 2xx answer that isn't a token response | kept | `refreshUnavailable` | yes |
 | The refresh is refused with an OAuth error other than `invalid_grant`, or gets any other 4xx answer, such as a 403 with an HTML page | kept | `refreshRefused` | no |
@@ -16,10 +16,19 @@ it is deleted. If it is kept, nobody is signed in, the session stays in the stor
 | With the cache-first start, the check that follows `init()` can't read the store, or `shouldRemoveInvalidToken` throws | kept | `checkFailed` | yes |
 | The refresh is refused with `invalid_grant` | deleted | | |
 | The refresh works, but its new ID token has a wrong signature or claim | deleted | | |
-| The stored ID token's signature is wrong, or the key that signed it isn't among the provider's published keys, even if there is a refresh token | deleted | | |
+| The stored ID token's signature is wrong | deleted | | |
+| The provider no longer publishes the key that signed the stored ID token, and there is no refresh token or the refresh brings no new ID token | deleted | | |
 | A claim such as `iss` or `aud` is wrong, or the stored data is malformed | deleted | | |
-| The ID token or the access token has expired and there is no refresh token | deleted | | |
+| The ID token has expired and there is no refresh token | deleted | | |
 | `isLoadedTokenAcceptable` returns `false` | deleted | | |
+
+Providers replace their signing keys from time to time. When the `kid` of the stored ID token isn't among the published
+keys any more, start-up now uses the refresh token. A new ID token for the same user signs the user in. If the refresh
+fails, the session is kept or deleted as in the table.
+
+Without a refresh token, an access token that has expired no longer deletes the session at start-up. If the ID token is
+still valid, the user is signed in, and `getAccessToken()` throws an `OidcInteractionRequiredException`. When the access
+token expires while the app is running and there is no refresh token, the user is signed out, as before.
 
 When `init()` itself can't read the store, it throws, and with the blocking start also when `shouldRemoveInvalidToken`
 throws. `restoreSession()` throws in both cases. The session stays stored.
@@ -42,9 +51,10 @@ When the discovery document can't be loaded and no copy of it is stored, `init()
 stored, but no event is raised, `keptSession` is null and `restoreSession()` throws the same error. Build a new manager
 to try again.
 
-With `supportOfflineAuth` on, start-up keeps and signs in as before. When it keeps a session without signing anybody in,
-it now raises the same event. The reason is `sessionRejected` when the session was refused for good, for example with
-`invalid_grant`.
+With `supportOfflineAuth` on, start-up keeps and signs in as before, except that it also uses the refresh token when the
+signing key is no longer published. If that refresh fails, nobody is signed in and the session is kept. When start-up
+keeps a session without signing anybody in, it now raises the same event. The reason is `sessionRejected` when the
+session was refused for good, for example with `invalid_grant`.
 
 `logout()` now works on a kept session: it deletes it, revokes its tokens and ends the session at the provider. The
 session is deleted first, so it is gone even if the user cancels the provider's page. `logout()` also clears the store
@@ -74,7 +84,8 @@ refresh-failed event changes type the same way.
 
 At start-up it isn't asked any more when the keys couldn't be loaded or aren't current, so returning `true` there no
 longer deletes the session. Before 6.0 this happened when the keys failed during the refresh of a stored session. It
-isn't asked either when the store or another callback threw.
+isn't asked either when the store or another callback threw. As before, it isn't asked when the stored ID token can't be
+verified. That includes a refresh that fails after the signing key was found to be gone.
 
 It is still asked when a user was built from the stored session and then:
 
