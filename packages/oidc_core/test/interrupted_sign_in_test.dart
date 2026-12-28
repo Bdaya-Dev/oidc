@@ -241,6 +241,7 @@ class _Manager extends OidcUserManagerBase {
     Uri? redirectUri,
     bool supportOfflineAuth = true,
     bool registersClient = false,
+    OidcUserManagerHooks? hooks,
     this.isWeb = false,
   }) : super.lazy(
          discoveryDocumentUri: _wellKnown,
@@ -250,6 +251,7 @@ class _Manager extends OidcUserManagerBase {
          ),
          keyStore: JsonWebKeyStore()..addKey(_opKey),
          settings: OidcUserManagerSettings(
+           hooks: hooks,
            redirectUri: redirectUri ?? _redirectUri,
            postLogoutRedirectUri: Uri.parse('com.example.app://bye'),
            initMode: initMode,
@@ -358,10 +360,12 @@ void main() {
     Uri? redirectUri,
     bool supportOfflineAuth = true,
     bool registersClient = false,
+    OidcUserManagerHooks? hooks,
     bool isWeb = false,
   }) {
     final manager = _Manager(
       registersClient: registersClient,
+      hooks: hooks,
       isWeb: isWeb,
       store: store,
       op: op,
@@ -434,12 +438,14 @@ void main() {
         revocationEndpointOverride: Uri.parse('$_issuer/$path'),
       );
 
-  Future<void> expectNothingStored(OidcAuthorizeRequest request) async {
-    final state = request.state!;
+  Future<void> expectNothingStoredFor(String state) async {
     expect(await store.getStateData(state), isNull);
     expect(await store.getStateResponseData(state), isNull);
     expect(await store.getStateCodeVerifier(state), isNull);
   }
+
+  Future<void> expectNothingStored(OidcAuthorizeRequest request) =>
+      expectNothingStoredFor(request.state!);
 
   Uri answer(OidcAuthorizeRequest request, {String code = 'code-1'}) =>
       _redirectUri.replace(
@@ -1578,60 +1584,157 @@ void main() {
   group('an answer to a sign-in', () {
     const code = {'code': 'code-1'};
     const error = {'error': 'access_denied'};
-    final flows = <String, Future<OidcUser?> Function(_Manager)>{
-      'code flow': (manager) => manager.loginAuthorizationCodeFlow(),
-      'implicit flow': (manager) => manager.loginImplicitFlow(
-        responseType: [
-          OidcConstants_AuthorizationEndpoint_ResponseType.idToken,
-        ],
-      ),
-    };
 
-    /// Signs in with [flow], and the browser comes back with [answer].
-    Future<(_Manager, OidcAuthorizeRequest, Future<OidcUser?>)> signIn(
-      Future<OidcUser?> Function(_Manager) flow,
-      Map<String, String> answer,
-    ) async {
-      final manager = newManager(id: 'a');
+    Future<OidcUser?> codeFlow(_Manager manager) =>
+        manager.loginAuthorizationCodeFlow();
+
+    /// Signs in with [flow]. The browser comes back with [answer] to the request
+    /// it was opened with. Also returns the state that is stored for it.
+    Future<(_Manager, String, Future<OidcUser?>)> signIn(
+      Map<String, dynamic> Function(OidcAuthorizeRequest request) answer, {
+      Future<OidcUser?> Function(_Manager)? flow,
+      OidcUserManagerHooks? hooks,
+    }) async {
+      final manager = newManager(id: 'a', hooks: hooks);
       await manager.init();
-      final result = flow(manager)..ignore();
+      final result = (flow ?? codeFlow)(manager)..ignore();
       final request = await manager.browser.future;
-      if (answer.containsKey('error')) {
+      final state = (await store.getAllKeys(OidcStoreNamespace.state)).single;
+      op.issue('code-1', request);
+      final json = answer(request);
+      if (json.containsKey('error')) {
         manager.browserAnswer.completeError(
           OidcException.serverError(
-            errorResponse: OidcErrorResponse.fromJson(answer),
+            errorResponse: OidcErrorResponse.fromJson(json),
           ),
         );
       } else {
-        manager.browserAnswer.complete(OidcAuthorizeResponse.fromJson(answer));
+        manager.browserAnswer.complete(OidcAuthorizeResponse.fromJson(json));
       }
-      return (manager, request, result);
+      return (manager, state, result);
     }
 
     Matcher failsWith(String message) => throwsA(
       isA<OidcException>().having((e) => '$e', 'text', contains(message)),
     );
 
+    Future<void> expectFailedForItsState(
+      (_Manager, String, Future<OidcUser?>) signIn,
+    ) async {
+      final (manager, state, result) = signIn;
+      await expectLater(result, failsWith('correct state value'));
+      expect(manager.currentUser, isNull);
+      expect(op.tokenRequests, isEmpty);
+      await expectNothingStoredFor(state);
+    }
+
+    final flows = {
+      'code flow': codeFlow,
+      'implicit flow': (_Manager manager) => manager.loginImplicitFlow(
+        responseType: [
+          OidcConstants_AuthorizationEndpoint_ResponseType.idToken,
+        ],
+      ),
+    };
     for (final MapEntry(key: name, value: flow) in flows.entries) {
       for (final answer in [code, error]) {
         test('with a state that is not stored fails it '
             '($name, ${answer.keys.single})', () async {
-          final (manager, request, result) = await signIn(flow, {
-            ...answer,
-            'state': 'other',
-          });
-          await expectLater(result, failsWith('correct state value'));
-          expect(manager.currentUser, isNull);
-          expect(op.tokenRequests, isEmpty);
-          await expectNothingStored(request);
+          await expectFailedForItsState(
+            await signIn((_) => {...answer, 'state': 'other'}, flow: flow),
+          );
         });
       }
     }
 
     test('without a state still reports the error of the provider', () async {
-      final (_, _, result) = await signIn(flows.values.first, error);
+      final (_, _, result) = await signIn((_) => error);
       await expectLater(result, failsWith('access_denied'));
     });
+
+    test('with an empty state still reports the error of the provider, and '
+        'fails it otherwise', () async {
+      final (_, _, refused) = await signIn((_) => {...error, 'state': ''});
+      await expectLater(refused, failsWith('access_denied'));
+
+      store = OidcMemoryStore();
+      await expectFailedForItsState(
+        await signIn((_) => {...code, 'state': ''}),
+      );
+    });
+
+    test('with the state from the extra parameters reports the error of the '
+        'provider', () async {
+      final (_, _, result) = await signIn(
+        (request) => {...error, 'state': request.toMap()['state']},
+        flow: (manager) => manager.loginAuthorizationCodeFlow(
+          extraParameters: {'state': 'mine'},
+        ),
+      );
+      await expectLater(result, failsWith('access_denied'));
+    });
+
+    for (final inPlace in [true, false]) {
+      group('whose state a hook wraps '
+          '(${inPlace ? 'same' : 'new'} request)', () {
+        late OidcUserManagerHooks hooks;
+
+        setUp(() {
+          hooks = OidcUserManagerHooks(
+            authorization: OidcHook(
+              modifyRequest: (hookRequest) async {
+                final request = hookRequest.request;
+                final state = 'tenant.${request.state}';
+                if (inPlace) {
+                  request.state = state;
+                } else {
+                  hookRequest.request = OidcAuthorizeRequest(
+                    responseType: request.responseType,
+                    clientId: request.clientId,
+                    redirectUri: request.redirectUri,
+                    scope: request.scope,
+                    nonce: request.nonce,
+                    codeChallenge: request.codeChallenge,
+                    codeChallengeMethod: request.codeChallengeMethod,
+                    state: state,
+                  );
+                }
+                return hookRequest;
+              },
+              modifyResponse: (response) async => response == null
+                  ? null
+                  : OidcAuthorizeResponse.fromJson({
+                      ...response.src,
+                      'state': response.state!.replaceFirst('tenant.', ''),
+                    }),
+            ),
+          );
+        });
+
+        test('completes it once the hook has unwrapped it', () async {
+          final (_, state, result) = await signIn(
+            (request) => {...code, 'state': request.state},
+            hooks: hooks,
+          );
+          expect((await result)?.uid, 'user-1');
+          await expectNothingStoredFor(state);
+        });
+
+        test('reports the error of the provider', () async {
+          final (_, _, result) = await signIn(
+            (request) => {...error, 'state': request.state},
+            hooks: hooks,
+          );
+          await expectLater(result, failsWith('access_denied'));
+        });
+
+        test('fails it with a state that is not stored', () async {
+          await expectFailedForItsState(
+            await signIn((_) => {...code, 'state': 'other'}, hooks: hooks),
+          );
+        });
+      });
+    }
   });
 
   group('an answer to a logout', () {

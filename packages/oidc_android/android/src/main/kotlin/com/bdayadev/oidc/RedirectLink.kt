@@ -80,8 +80,8 @@ internal class RedirectLink(link: Uri) {
             // makes logout() fail. Turned away here, the call would end as if
             // the user had closed the browser, and that signs them out.
             !expected.isSignIn -> !answersSignIn()
-            // Providers leave the state out of an error, and Dart reports it.
-            else -> state == null || answers.any { it.hasError && it.states.isEmpty() }
+            // Providers leave the state out of an error, or empty, and Dart reports it.
+            else -> state == null || answers.any { it.hasError && it.states.all(String::isEmpty) }
         }
         return when {
             isAnswer -> null

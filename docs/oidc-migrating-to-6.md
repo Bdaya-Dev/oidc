@@ -350,6 +350,11 @@ that is still running goes on as if nobody had tried.
 refresh token is still saved in the stored session, so that the next manager can use it. A session that was replaced or
 removed meanwhile is left alone.
 
+## A sign-in checks the `state` of the answer
+
+A sign-in throws an `OidcException` when the `state` of the answer isn't the one it sent. Before, an unknown `state` ended
+it with `null`. If your authorization hook changes the `state` of the request, put the original one back into the response.
+
 ## A sign-in that Android interrupts is finished
 
 Android can end your app while the user is signing in in the browser. The manager now finishes that sign-in when the app
@@ -363,6 +368,8 @@ runs again. You don't have to turn anything on, but check these places in your a
 - The Android plugin accepts the answer to a sign-in only at your redirect address and with the `state` that was sent. If
   your provider leaves the `state` out of a successful answer, the call throws, or returns `null` once the user closes the
   browser. This has to be fixed at the provider.
+- After a logout in an Auth Tab, your provider has to return to your `postLogoutRedirectUri`. If it returns to another
+  address, `logout()` throws and the user stays signed in.
 - A class of yours that `implements OidcPlatform`, for example a mock in a test, needs three more methods:
   `pendingRedirects()`, `forgetSignIns()` and `pendingRedirectArrivals()`. A class that extends it needs no change.
 

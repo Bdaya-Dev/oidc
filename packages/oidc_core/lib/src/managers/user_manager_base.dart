@@ -2287,9 +2287,9 @@ abstract class OidcUserManagerBase {
   /// Returns null when the platform returns no response, for example when the
   /// user closes the browser, and when a sign-out ends the sign-in before its
   /// response is used. Throws an [OidcException] when the provider
-  /// returns an error, when the `state` of the response is not that of
-  /// [request], or when its `iss` parameter does not match the provider's
-  /// issuer.
+  /// returns an error, when the `state` of the response is neither that of
+  /// [request] nor the one a hook or an extra parameter has replaced it with,
+  /// or when its `iss` parameter does not match the provider's issuer.
   @protected
   Future<OidcUser?> tryGetAuthResponse({
     required OidcAuthorizeRequest request,
@@ -2298,10 +2298,13 @@ abstract class OidcUserManagerBase {
     required OidcProviderMetadata metadata,
     required Map<String, dynamic> prep,
   }) async {
+    // Everything of this sign-in is stored under this one. A hook may change the
+    // state of [request].
+    final ownState = request.state;
     if (_overtaken && !isWeb) {
       // Signed out while the request was prepared, so no browser has to open. On
       // the web its window is open already.
-      await _dropOwnState(request);
+      await _dropOwnState(ownState);
       return null;
     }
     // Only the authorization step is inside this `try`: RFC 9207 `iss` is a
@@ -2309,12 +2312,19 @@ abstract class OidcUserManagerBase {
     // so the mix-up check in the `catch` must never see an error from the
     // token endpoint, whose responses carry no `iss`.
     final OidcAuthorizeResponse? response;
-    if ((request.state, _attempt) case (final state?, final attempt?)) {
+    final expectedStates = {ownState};
+    if ((ownState, _attempt) case (final state?, final attempt?)) {
       _openSignIns[state] = attempt.number;
     }
     try {
       response = await (settings.hooks?.authorization).execute(
         defaultExecution: (request) async {
+          // The provider answers with what is sent, which a hook or an extra
+          // parameter may have changed.
+          final sent = request.request.toMap();
+          expectedStates.add(
+            sent[OidcConstants_AuthParameters.state]?.toString(),
+          );
           final redirect = await getAuthorizationRedirect(
             request.metadata,
             request.request,
@@ -2340,8 +2350,12 @@ abstract class OidcUserManagerBase {
       if (response == null) {
         rethrow;
       }
-      final state = response.state;
-      await _checkStateOfAnswer(state, request);
+      // An empty state is a missing one (RFC 6749 appendix A.5).
+      final state = switch (response.state) {
+        '' => null,
+        final state => state,
+      };
+      await _checkStateOfAnswer(state, expectedStates, ownState: ownState);
       //if we have a response, remove it from the store.
       if (state != null) {
         await store.setStateResponseData(state: state, stateData: null);
@@ -2376,18 +2390,18 @@ abstract class OidcUserManagerBase {
       }
       rethrow;
     } finally {
-      _openSignIns.remove(request.state);
+      _openSignIns.remove(ownState);
     }
     if (response == null) {
       return null;
     }
     if (_overtaken) {
       // Signed out while the browser was open. The code stays unused.
-      await _dropOwnState(request);
+      await _dropOwnState(ownState);
       return null;
     }
     final state = response.state;
-    await _checkStateOfAnswer(state, request);
+    await _checkStateOfAnswer(state, expectedStates, ownState: ownState);
 
     //since we already have a response, remove it from the store.
     if (state != null) {
@@ -2402,27 +2416,29 @@ abstract class OidcUserManagerBase {
     );
   }
 
-  /// Fails the sign-in that sent [request] when its answer has another [state].
-  /// What is stored under that one belongs to another request, and stays.
+  /// Fails the sign-in stored under [ownState] when the [state] of its answer is
+  /// none of the [expected] ones. What is stored under that one belongs to
+  /// another request, and stays.
   ///
   /// An answer without a state is left to the caller: an error may come without.
   Future<void> _checkStateOfAnswer(
     String? state,
-    OidcAuthorizeRequest request,
-  ) async {
-    if (state == null || state == request.state) {
+    Set<String?> expected, {
+    required String? ownState,
+  }) async {
+    if (state == null || expected.contains(state)) {
       return;
     }
-    await _dropOwnState(request, reason: 'failed');
+    await _dropOwnState(ownState, reason: 'failed');
     logAndThrow("Didn't receive correct state value.");
   }
 
-  /// Removes what [request], a sign-in that has ended, has stored.
+  /// Removes what a sign-in that has ended has stored under [ownState].
   Future<void> _dropOwnState(
-    OidcAuthorizeRequest request, {
+    String? ownState, {
     String reason = 'signed-out',
   }) async {
-    if (request.state case final state?) {
+    if (ownState case final state?) {
       await _removeStoredState(state, reason: reason);
     }
   }

@@ -160,6 +160,9 @@ class OidcUserManagerHooks {
   /// returns the authorization response. A null response means no response
   /// was received, for example because the user closed the browser; the
   /// manager then returns without a user.
+  ///
+  /// The sign-in is stored under the `state` of the request. A hook that changes
+  /// it has to put the original one back into the response.
   OidcHookMixin<OidcAuthorizationHookRequest, OidcAuthorizeResponse?>?
   authorization;
 

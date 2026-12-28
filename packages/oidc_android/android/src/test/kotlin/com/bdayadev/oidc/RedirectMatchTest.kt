@@ -123,6 +123,7 @@ class RedirectMatchTest {
         "?x=1#state=$STATE&access_token=secret",
         "?state=$STATE&error=access_denied",
         "?error=access_denied",
+        "?error=access_denied&state=",
         "#error=access_denied",
         "?response=${jwt("""{"code":"secret","state":"$STATE"}""")}",
         "#response=${jwt("""{"code":"secret","state":"$STATE"}""")}",
