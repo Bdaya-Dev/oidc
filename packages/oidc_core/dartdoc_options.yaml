@@ -1,0 +1,36 @@
+dartdoc:
+  categories:
+    "Get started":
+      markdown: doc/get-started.md
+      name: Get started
+    "User manager":
+      markdown: doc/user-manager.md
+      name: User manager
+    "Configuration":
+      markdown: doc/configuration.md
+      name: Configuration
+    "Events":
+      markdown: doc/events.md
+      name: Events
+    "Hooks":
+      markdown: doc/hooks.md
+      name: Hooks
+    "Storage":
+      markdown: doc/storage.md
+      name: Storage
+    "Protocol endpoints":
+      markdown: doc/endpoints.md
+      name: Protocol endpoints
+    "Errors":
+      markdown: doc/errors.md
+      name: Errors
+  categoryOrder:
+    - "Get started"
+    - "User manager"
+    - "Configuration"
+    - "Events"
+    - "Hooks"
+    - "Storage"
+    - "Protocol endpoints"
+    - "Errors"
+  showUndocumentedCategories: true

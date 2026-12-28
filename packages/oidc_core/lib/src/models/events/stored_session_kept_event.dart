@@ -4,6 +4,8 @@ import 'package:oidc_core/oidc_core.dart';
 ///
 /// A minor release may add reasons, so give a `switch` over them a default
 /// case. [OidcStoredSessionKeptEvent.retryMayHelp] covers them all.
+///
+/// {@category Events}
 enum OidcStoredSessionKeptReason {
   /// The provider's signing keys could not be loaded, or it publishes none.
   keysUnavailable,
@@ -34,6 +36,8 @@ enum OidcStoredSessionKeptReason {
 /// An event raised when a stored session could not be used and was kept.
 ///
 /// Nobody is signed in. It carries no error object, URL or description.
+///
+/// {@category Events}
 class OidcStoredSessionKeptEvent extends OidcEvent {
   ///
   const OidcStoredSessionKeptEvent({

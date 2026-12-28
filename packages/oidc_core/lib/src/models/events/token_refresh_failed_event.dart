@@ -1,6 +1,8 @@
 import 'package:oidc_core/oidc_core.dart';
 
 /// Identifies which code path attempted the refresh that failed.
+///
+/// {@category Events}
 enum OidcTokenRefreshSource {
   /// The automatic refresh-on-expiry path (the `expiring` timer fired and the
   /// manager tried to exchange the refresh token in the background).
@@ -19,6 +21,8 @@ enum OidcTokenRefreshSource {
 /// The classification reuses the same categorization that drives offline-mode
 /// handling (see [OidcOfflineAuthErrorHandler.categorizeError]); it is surfaced
 /// here so observers can react without re-implementing the mapping.
+///
+/// {@category Events}
 enum OidcTokenRefreshFailureKind {
   /// The failure is potentially recoverable: the liveness of the refresh token
   /// is unknown (network unreachable, timeout, TLS error, or a 5xx / temporary
@@ -61,6 +65,8 @@ enum OidcTokenRefreshFailureKind {
 /// the [OidcException] that `refreshToken()` still throws (the throw is
 /// preserved unchanged). This mirrors the MSAL pattern: the awaiting caller
 /// gets the exception, while background observers of `events()` get the event.
+///
+/// {@category Events}
 class OidcTokenRefreshFailedEvent extends OidcEvent {
   ///
   const OidcTokenRefreshFailedEvent({

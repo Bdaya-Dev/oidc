@@ -143,6 +143,9 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(job["permissions"], {"contents": "read", "issues": "write"})
         self.assertIn("github.event.workflow_run.event == 'schedule'", job["if"])
         self.assertIn("github.event.workflow_run.head_branch == 'main'", job["if"])
+        # Two reports at once could each open the issue. The running one is
+        # never cancelled half-way.
+        self.assertEqual(job.get("concurrency"), {"group": "nightly-report", "cancel-in-progress": False})
         with open(os.path.join(ROOT, ".github", "workflows", "tests.yaml"), encoding="utf-8") as f:
             self.assertEqual(yaml.safe_load(f)["name"], "Test and Code Coverage")
 

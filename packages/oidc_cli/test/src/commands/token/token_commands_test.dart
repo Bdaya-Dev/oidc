@@ -19,6 +19,8 @@ void main() {
     late Logger logger;
     late List<String> infoMessages;
     late List<String> errMessages;
+    // Status lines (stderr), kept apart from infoMessages (stdout).
+    late List<String> statusMessages;
     late PubUpdater pubUpdater;
     late OidcCliCommandRunner runner;
     late Directory tempDir;
@@ -27,6 +29,7 @@ void main() {
     setUp(() {
       infoMessages = [];
       errMessages = [];
+      statusMessages = [];
       logger = _MockLogger();
       when(() => logger.info(any())).thenAnswer((invocation) {
         final message = invocation.positionalArguments.first;
@@ -35,6 +38,16 @@ void main() {
       when(() => logger.err(any())).thenAnswer((invocation) {
         final message = invocation.positionalArguments.first;
         if (message is String) errMessages.add(message);
+      });
+      when(
+        () => logger.warn(
+          any(),
+          tag: any(named: 'tag'),
+          style: any(named: 'style'),
+        ),
+      ).thenAnswer((invocation) {
+        final message = invocation.positionalArguments.first;
+        if (message is String) statusMessages.add(message);
       });
       when(() => logger.success(any())).thenAnswer((invocation) {
         final message = invocation.positionalArguments.first;
@@ -61,7 +74,7 @@ void main() {
     test('get: no config at all -> no active session', () async {
       final result = await runner.run(['--store', storePath, 'token', 'get']);
 
-      expect(result, ExitCode.software.code);
+      expect(result, ExitCode.noPerm.code);
       expect(
         errMessages,
         contains('No active session. Please login first.'),
@@ -76,7 +89,7 @@ void main() {
         'refresh',
       ]);
 
-      expect(result, ExitCode.software.code);
+      expect(result, ExitCode.noPerm.code);
       expect(
         errMessages,
         contains('No active session. Please login first.'),
@@ -108,7 +121,7 @@ void main() {
           'get',
         ]);
 
-        expect(result, ExitCode.software.code);
+        expect(result, ExitCode.noPerm.code);
         expect(
           errMessages,
           contains('No active session. Please login first.'),
@@ -138,7 +151,7 @@ void main() {
           'get',
         ]);
 
-        expect(result, ExitCode.software.code);
+        expect(result, ExitCode.unavailable.code);
         expect(
           errMessages.any((m) => m.startsWith('Error retrieving token: ')),
           isTrue,
@@ -185,7 +198,7 @@ void main() {
           'refresh',
         ]);
 
-        expect(result, ExitCode.software.code);
+        expect(result, ExitCode.unavailable.code);
         expect(
           errMessages.any((m) => m.startsWith('Error refreshing token: ')),
           isTrue,
@@ -259,10 +272,10 @@ void main() {
 
         expect(result, ExitCode.success.code);
         expect(
-          infoMessages,
+          statusMessages,
           contains('Token expired or expiring soon. Refreshing...'),
         );
-        expect(infoMessages, contains('refreshed-access-token'));
+        expect(infoMessages, ['refreshed-access-token']);
       });
 
       test(
@@ -296,8 +309,8 @@ void main() {
         ]);
 
         expect(result, ExitCode.success.code);
-        expect(infoMessages, contains('Refreshing token...'));
-        expect(infoMessages, contains('refreshed-access-token'));
+        expect(statusMessages, contains('Refreshing token...'));
+        expect(infoMessages, ['refreshed-access-token']);
       });
     });
 
@@ -326,7 +339,7 @@ void main() {
           'refresh',
         ]);
 
-        expect(result, ExitCode.software.code);
+        expect(result, ExitCode.noPerm.code);
         expect(
           errMessages,
           contains('No active session. Please login first.'),
@@ -379,11 +392,12 @@ void main() {
             'get',
           ]);
 
-          expect(result, ExitCode.software.code);
+          expect(result, ExitCode.noPerm.code);
           expect(
-            infoMessages,
+            statusMessages,
             contains('Token expired or expiring soon. Refreshing...'),
           );
+          expect(infoMessages, isEmpty);
           expect(errMessages, contains('No access token available.'));
         },
       );
@@ -399,7 +413,7 @@ void main() {
             'refresh',
           ]);
 
-          expect(result, ExitCode.software.code);
+          expect(result, ExitCode.noPerm.code);
           expect(errMessages, contains('No access token available.'));
         },
       );

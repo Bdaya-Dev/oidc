@@ -1,20 +1,28 @@
-/// The type every hook mixes in.
+/// Marker for a hook that handles requests of type [TRequest] and responses
+/// of type [TResponse].
 ///
-/// It has no members of its own: add [OidcRequestModifierHookMixin],
-/// [OidcResponseModifierHookMixin] or `OidcExecutionHookMixin` to say what the
-/// hook does.
+/// Implement [OidcRequestModifierHookMixin], `OidcExecutionHookMixin` and
+/// [OidcResponseModifierHookMixin] to take part in the stages. `OidcHook` and
+/// `OidcHookGroup` are ready-made implementations.
+///
+/// {@category Hooks}
 mixin OidcHookMixin<TRequest, TResponse> {}
 
-/// A hook that changes a request before it runs.
+/// A hook stage that can change the request before it is executed.
+///
+/// {@category Hooks}
 mixin OidcRequestModifierHookMixin<TRequest, TResponse>
     on OidcHookMixin<TRequest, TResponse> {
-  /// Returns the request to run in place of [request].
+  /// Returns the request to execute, either [request] itself or a replacement.
   Future<TRequest> modifyRequest(TRequest request);
 }
 
-/// A hook that changes a response after the request ran.
+/// A hook stage that can change the response after it is produced.
+///
+/// {@category Hooks}
 mixin OidcResponseModifierHookMixin<TRequest, TResponse>
     on OidcHookMixin<TRequest, TResponse> {
-  /// Returns the response to use in place of [response].
+  /// Returns the response to hand back to the caller, either [response] itself
+  /// or a replacement.
   Future<TResponse> modifyResponse(TResponse response);
 }

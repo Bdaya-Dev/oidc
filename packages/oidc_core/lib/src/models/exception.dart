@@ -4,7 +4,33 @@ import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'package:oidc_core/oidc_core.dart';
 
+/// The exception the oidc packages throw when an OpenID Connect operation fails.
+///
+/// It covers errors returned by the identity provider ([errorResponse] is set,
+/// see [OidcException.serverError]), transport and parsing failures
+/// ([internalException] holds the cause), and validation failures, such as a
+/// token response without an id_token. Subclasses such as
+/// [OidcInteractionRequiredException] mark failures that need a specific
+/// reaction.
+///
+/// ```dart
+/// try {
+///   final accessToken = await manager.getAccessToken();
+///   // Send accessToken with the API request.
+/// } on OidcInteractionRequiredException {
+///   // The session can't be renewed silently, so ask the user to sign in.
+/// } on OidcException catch (e) {
+///   print('${e.message} (OAuth error: ${e.errorResponse?.error})');
+/// }
+/// ```
+///
+/// {@category Errors}
 class OidcException implements Exception {
+  /// Creates an exception for a failure that is not an error response from
+  /// the server.
+  ///
+  /// [errorResponse] is always null. Use [OidcException.serverError] when the
+  /// server returned an OAuth `error`.
   const OidcException(
     this.message, {
     this.extra = const {},
@@ -15,6 +41,11 @@ class OidcException implements Exception {
     this.kind,
   }) : errorResponse = null;
 
+  /// Creates an exception for an OAuth error response from the server, such as
+  /// `invalid_grant` from the token endpoint.
+  ///
+  /// [message] defaults to `'Server sent an error response'`.
+  /// [internalException] and [internalStackTrace] are always null.
   const OidcException.serverError({
     required OidcErrorResponse this.errorResponse,
     this.extra = const {},
@@ -45,12 +76,31 @@ class OidcException implements Exception {
     this.kind,
   });
 
+  /// A description of what failed.
   final String message;
+
+  /// Additional details about the failure.
+  ///
+  /// The keys depend on where the exception was thrown. It is empty when
+  /// there are none.
   final Map<String, dynamic> extra;
+
+  /// The parsed OAuth error response (RFC 6749, section 5.2) when the server
+  /// returned one, otherwise null.
   final OidcErrorResponse? errorResponse;
+
+  /// The error that caused this exception, such as a network or parsing
+  /// error, or null when there is none.
   final Object? internalException;
+
+  /// The stack trace of [internalException], when one was captured.
   final StackTrace? internalStackTrace;
+
+  /// The HTTP request that failed, when the failure came from an HTTP call.
   final http.Request? rawRequest;
+
+  /// The HTTP response that was received, when the failure came from an HTTP
+  /// call that got a response.
   final http.Response? rawResponse;
 
   /// The classification of this failure, when the library could derive one.
@@ -165,6 +215,8 @@ class OidcException implements Exception {
 ///
 /// Being a subclass, every existing `on OidcException` catch keeps matching it.
 /// [kind] is always [OidcTokenRefreshFailureKind.terminal].
+///
+/// {@category Errors}
 class OidcInteractionRequiredException extends OidcException {
   ///
   const OidcInteractionRequiredException({
@@ -227,6 +279,8 @@ class OidcInteractionRequiredException extends OidcException {
 /// [errorResponse]: the OP was not asked. Check for this type, or for [code],
 /// to tell "this platform cannot renew silently" apart from "the OP says the
 /// user must sign in again".
+///
+/// {@category Errors}
 class OidcSilentSignInUnavailableException
     extends OidcInteractionRequiredException {
   ///
@@ -262,6 +316,8 @@ class OidcSilentSignInUnavailableException
 ///
 /// It is not an [OidcInteractionRequiredException]: the user does not need to
 /// sign in again, the call can simply be retried once the other flow ends.
+///
+/// {@category Errors}
 class OidcInteractionInProgressException extends OidcException {
   ///
   const OidcInteractionInProgressException({
@@ -298,6 +354,8 @@ class OidcInteractionInProgressException extends OidcException {
 ///
 /// The native plugins also report this (`SUPERSEDED`) if a second native call
 /// ever reaches them while one is still in flight.
+///
+/// {@category Errors}
 class OidcInteractionSupersededException extends OidcException {
   ///
   const OidcInteractionSupersededException({
@@ -331,6 +389,8 @@ class OidcInteractionSupersededException extends OidcException {
 ///
 /// A user who closes the browser still ends the flow with a `null` result;
 /// this exception exists so that a timeout is not mistaken for that.
+///
+/// {@category Errors}
 class OidcFlowTimeoutException extends OidcException {
   ///
   const OidcFlowTimeoutException({
@@ -368,6 +428,8 @@ class OidcFlowTimeoutException extends OidcException {
 ///
 /// `oidc_android` and `oidc_darwin` raise it too when the system cannot start
 /// the browser.
+///
+/// {@category Errors}
 class OidcBrowserLaunchException extends OidcException {
   ///
   const OidcBrowserLaunchException({
@@ -399,6 +461,8 @@ class OidcBrowserLaunchException extends OidcException {
 /// tokens; [uri] keeps the full URL. [kind] is
 /// [OidcTokenRefreshFailureKind.transient]: a timeout says nothing about
 /// whether the grant is still valid, so a retry can succeed.
+///
+/// {@category Errors}
 class OidcHttpTimeoutException extends OidcException {
   /// Creates the exception for a [method] request to [uri] that exceeded
   /// [timeout].
@@ -444,6 +508,8 @@ class OidcHttpTimeoutException extends OidcException {
 /// what JARM exists to prevent, so the redirect is refused. A plain error
 /// response is refused the same way: under JARM errors come back inside the
 /// JWT too.
+///
+/// {@category Errors}
 class OidcJarmResponseMissingException extends OidcException {
   ///
   const OidcJarmResponseMissingException({
@@ -480,6 +546,8 @@ class OidcJarmResponseMissingException extends OidcException {
 /// The message shows the URL without its query, fragment or user info; [uri]
 /// keeps the full URL. [internalException] is the error the fetch failed with.
 /// [kind] is [OidcTokenRefreshFailureKind.transient].
+///
+/// {@category Errors}
 class OidcKeySetUnavailableException extends OidcException {
   /// Wraps [cause], the error that stopped the key set at [uri] from loading.
   OidcKeySetUnavailableException({

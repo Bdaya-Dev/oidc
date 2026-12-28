@@ -30,10 +30,12 @@ GRADLE = os.environ.get("CI_GRADLE") or shutil.which("gradle")
 
 
 class Server:
-    """A Maven repository over HTTP that answers 429 to the first requests."""
+    """A Maven repository over HTTP that answers 429, or another status, to
+    the first requests."""
 
-    def __init__(self, directory, rejected):
+    def __init__(self, directory, rejected, status=429):
         self.requests = []
+        self.fail_after_the_first = None
         server = self
 
         class Handler(http.server.SimpleHTTPRequestHandler):
@@ -42,8 +44,9 @@ class Server:
 
             def send_head(self):
                 server.requests.append(self.path)
-                if len(server.requests) <= rejected:
-                    self.send_error(429)
+                later = len(server.requests) > 1 and server.fail_after_the_first
+                if later or len(server.requests) <= rejected:
+                    self.send_error(later or status)
                     return None
                 return super().send_head()
 
@@ -84,24 +87,27 @@ class InitScript(unittest.TestCase):
         self.repository = self.root / "repository"
         publish(self.repository, "androidx.test", "runner", "1.2.0")
 
-    def serve(self, rejected=0):
-        server = Server(self.repository, rejected)
+    def serve(self, rejected=0, status=429, directory=None):
+        server = Server(directory or self.repository, rejected, status)
         self.addCleanup(server.close)
         return server
 
-    def gradle(self, build, task, name="fixture", offline=False, init=INIT):
-        project = self.root / "project"
-        project.mkdir()
-        (project / "settings.gradle").write_text(f"rootProject.name = '{name}'\n")
+    def gradle(self, build, task, name="fixture", offline=False, init=INIT,
+               settings="", mirror="", central=""):
+        project = pathlib.Path(tempfile.mkdtemp(dir=self.root, prefix="project"))
+        (project / "settings.gradle").write_text(
+            textwrap.dedent(settings) + f"rootProject.name = '{name}'\n")
         (project / "build.gradle").write_text(textwrap.dedent(build))
-        # A home of its own, so no run resolves from another run's cache.
+        # A home of the test's own, so no test resolves from another's cache.
         command = [GRADLE, "--no-daemon", "--quiet",
                    "--gradle-user-home", str(self.root / "home"),
                    "--init-script", str(init), task]
         if offline:
             command.append("--offline")
         # Short backoff: the six tries the script asks for wait 31x this long.
-        environment = dict(os.environ, CI_REPOSITORY_BACKOFF_MS="20")
+        # No mirror unless a test serves one, so nothing leaves this machine.
+        environment = dict(os.environ, CI_REPOSITORY_BACKOFF_MS="20",
+                           CI_CENTRAL_MIRROR_URL=mirror, CI_CENTRAL_URL=central)
         return subprocess.run(command, cwd=project, capture_output=True,
                               text=True, timeout=600, env=environment)
 
@@ -128,14 +134,126 @@ class InitScript(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertEqual(len(server.requests), 6, server.requests)
 
-    # Why no mirror is listed beside Maven Central: Gradle does not move on to
-    # the next repository when one keeps answering 429.
+    # Why the mirror is listed before Maven Central and not after it: Gradle
+    # does not move on to the next repository when one keeps answering 429.
     def test_a_rate_limited_repository_does_not_fall_through(self):
         limited = self.serve(rejected=1000)
         healthy = self.serve()
         done = self.gradle(self.resolve(limited.url, healthy.url), "resolve")
         self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertEqual(healthy.requests, [])
+
+    def test_the_mirror_is_asked_before_central(self):
+        self.probe_file()
+        central = self.serve(rejected=1000)
+        mirror = self.serve()
+        done = self.gradle(self.resolve(central.url), "resolve",
+                           central=central.url, mirror=mirror.url)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("runner-1.2.0.jar", done.stdout)
+        self.assertEqual(central.requests, [])
+
+    def test_central_is_asked_for_what_the_mirror_does_not_have(self):
+        empty = self.root / "empty"
+        empty.mkdir()
+        mirror = self.serve(directory=empty)
+        # The mirror has the one file it is asked for before it is listed.
+        probe = empty / "junit/junit/4.13.2"
+        probe.mkdir(parents=True)
+        (probe / "junit-4.13.2.pom").write_text("<project/>")
+        central = self.serve()
+        done = self.gradle(self.resolve(central.url), "resolve",
+                           central=central.url, mirror=mirror.url)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("/androidx/test/runner/1.2.0/runner-1.2.0.pom", mirror.requests)
+        self.assertIn("/androidx/test/runner/1.2.0/runner-1.2.0.jar", central.requests)
+
+    def test_a_mirror_that_is_down_is_left_out(self):
+        for status in (429, 503):
+            with self.subTest(status=status):
+                central = self.serve()
+                mirror = self.serve(rejected=1000, status=status)
+                done = self.gradle(self.resolve(central.url), "resolve",
+                                   central=central.url, mirror=mirror.url)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(set(mirror.requests),
+                                 {"/junit/junit/4.13.2/junit-4.13.2.pom"})
+                shutil.rmtree(self.root / "home", ignore_errors=True)
+
+    def test_a_mirror_nothing_listens_on_is_left_out(self):
+        central = self.serve()
+        gone = Server(self.repository, 0)
+        gone.close()
+        done = self.gradle(self.resolve(central.url), "resolve",
+                           central=central.url, mirror=gone.url)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def probe_file(self):
+        publish(self.repository, "junit", "junit", "4.13.2")
+
+    # What the script's comment warns about: once listed, a failing mirror is
+    # not passed over.
+    def test_a_mirror_that_fails_during_a_build_fails_it(self):
+        self.probe_file()
+        central = self.serve()
+        mirror = Server(self.repository, 0)
+        self.addCleanup(mirror.close)
+        mirror.fail_after_the_first = 503
+        done = self.gradle(self.resolve(central.url), "resolve",
+                           central=central.url, mirror=mirror.url)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(central.requests, [])
+
+    def test_the_mirror_comes_first_wherever_central_is_listed(self):
+        self.probe_file()
+        publish(self.repository, "example", "settings-buildscript", "1.0")
+        publish(self.repository, "example", "project-buildscript", "1.0")
+        publish(self.repository, "example", "managed", "1.0")
+        publish(self.repository, "fixture.plugin", "fixture.plugin.gradle.plugin", "1.0")
+        central = self.serve(rejected=1000)
+        mirror = self.serve()
+        maven = f"maven {{ url = '{central.url}'; allowInsecureProtocol = true }}"
+        for name, settings, build in (
+            ("settings buildscript", f"""\
+                buildscript {{
+                    repositories {{ {maven} }}
+                    dependencies {{ classpath 'example:settings-buildscript:1.0' }}
+                }}
+                """, ""),
+            ("project buildscript", "", f"""\
+                buildscript {{
+                    repositories {{ {maven} }}
+                    dependencies {{ classpath 'example:project-buildscript:1.0' }}
+                }}
+                """),
+            ("dependencyResolutionManagement", f"""\
+                dependencyResolutionManagement {{ repositories {{ {maven} }} }}
+                """, """\
+                configurations { probe }
+                dependencies { probe 'example:managed:1.0' }
+                configurations.probe.files
+                """),
+        ):
+            with self.subTest(name):
+                done = self.gradle(build + "\ntasks.register('resolve')\n", "resolve",
+                                   settings=settings, central=central.url,
+                                   mirror=mirror.url)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(central.requests, [])
+        for artifact in ("settings-buildscript", "project-buildscript", "managed"):
+            self.assertIn(f"/example/{artifact}/1.0/{artifact}-1.0.jar", mirror.requests)
+        with self.subTest("pluginManagement"):
+            # The fixture plugin is an empty jar, so applying it is not tried.
+            done = self.gradle(
+                "tasks.register('resolve')\n", "resolve", central=central.url,
+                mirror=mirror.url, settings=f"""\
+                    pluginManagement {{ repositories {{ {maven} }} }}
+                    plugins {{ id 'fixture.plugin' version '1.0' apply false }}
+                    """)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("/fixture/plugin/fixture.plugin.gradle.plugin/1.0/"
+                          "fixture.plugin.gradle.plugin-1.0.pom", mirror.requests)
+            self.assertEqual(central.requests, [])
 
     def test_a_dynamic_version_fails_the_build(self):
         build = self.resolve(self.repository.as_uri(), version="1.2+")

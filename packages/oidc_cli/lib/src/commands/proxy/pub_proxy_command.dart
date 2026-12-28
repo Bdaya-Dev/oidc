@@ -63,7 +63,7 @@ class PubProxyCommand extends OidcBaseCommand {
           'No active session/token found for pub. '
           'Run `oidc login --add-to-dart-pub <hostedUrl>` first.',
         );
-        return ExitCode.software.code;
+        return ExitCode.noPerm.code;
       }
 
       // coverage:ignore-start

@@ -67,6 +67,8 @@ class OidcState {
   )
   final String operationDiscriminator;
 
+  /// The id of the manager that created this state, or null when it was created
+  /// without one.
   @JsonKey(
     name: OidcConstants_Store.managerId,
     includeToJson: true,

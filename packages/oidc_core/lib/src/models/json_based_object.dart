@@ -6,7 +6,13 @@ Map<dynamic, dynamic> readSrcMap(Map<dynamic, dynamic> src, String key) {
   return src;
 }
 
-/// The base class of the request models that carry extra parameters.
+/// A base class for a request whose parameters are serialized to a json map.
+///
+/// Subclasses add their own fields to [toMap], next to the entries of [extra].
+/// When a field and [extra] use the same key, the subclass decides which value
+/// is sent: authorization, token, device authorization and end session requests
+/// send the value from [extra]; introspection, revocation and client
+/// registration requests send the field.
 abstract class JsonBasedRequest {
   /// Creates a request with a copy of the given [extra] parameters, so
   /// parameters can be added to it and no two requests share a map.
@@ -21,10 +27,11 @@ abstract class JsonBasedRequest {
   )
   final Map<String, dynamic> extra;
 
-  /// Sets an extra parameter.
+  /// Sets the extra parameter [key] to [value].
   void operator []=(String key, dynamic value) => extra[key] = value;
 
-  /// The parameters to send, including [extra].
+  /// Returns the request parameters as a json map, starting with everything in
+  /// [extra].
   @mustCallSuper
   @mustBeOverridden
   Map<String, dynamic> toMap() => {...extra};

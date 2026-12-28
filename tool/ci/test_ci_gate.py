@@ -403,6 +403,11 @@ class NoMachineTest(unittest.TestCase):
         self.assertIn("ios ended cancelled", out)
         self.assertNotIn("macos ended", out)
 
+    def test_another_unexplained_skip_is_not_forgiven(self):
+        out, _ = self.check(self.MACOS, macos="cancelled", unit_core="skipped")
+        self.assertIn("unit_core was skipped although", out)
+        self.assertNotIn("upload-coverage was skipped", out)
+
     def test_nothing_forgiven_keeps_the_coverage_upload_required(self):
         out, _ = self.check(self.MACOS, notes={1: []}, macos="cancelled")
         self.assertIn("upload-coverage was skipped", out)

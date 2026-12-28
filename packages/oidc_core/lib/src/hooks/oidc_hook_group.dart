@@ -17,18 +17,30 @@ import 'oidc_hook_mixin.dart';
 ///   executionHook: myExecutionHook,
 /// );
 /// ```
+///
+/// {@category Hooks}
 class OidcHookGroup<TRequest, TResponse>
     with
         OidcHookMixin<TRequest, TResponse>,
         OidcResponseModifierHookMixin<TRequest, TResponse>,
         OidcRequestModifierHookMixin<TRequest, TResponse>,
         OidcExecutionHookMixin<TRequest, TResponse> {
+  /// Creates a group that runs [hooks] in order, with an optional
+  /// [executionHook] that wraps the default execution.
   OidcHookGroup({
     required this.hooks,
     this.executionHook,
   });
 
+  /// The hooks whose request and response stages run, in list order.
+  ///
+  /// Request modifiers run first to last, and response modifiers run first to
+  /// last as well. The execution stage of these hooks is ignored; only
+  /// [executionHook] takes part in it.
   List<OidcHookMixin<TRequest, TResponse>> hooks;
+
+  /// The hook that wraps the default execution, or null to run the default
+  /// execution unchanged.
   OidcExecutionHookMixin<TRequest, TResponse>? executionHook;
 
   @override
