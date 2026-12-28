@@ -568,3 +568,23 @@ class OidcKeySetUnavailableException extends OidcException {
   /// The key set URL that was requested.
   final Uri uri;
 }
+
+/// Thrown when a key set URL is not requested at all, because it uses `http`
+/// and its host is not loopback (`localhost`, `127.0.0.0/8` or `::1`).
+///
+/// Trying again doesn't help: the key set has to be served over `https`. A
+/// redirect to such a URL is a failed fetch instead, which is reported as an
+/// [OidcKeySetUnavailableException].
+///
+/// {@category Errors}
+class OidcKeySetUrlRefusedException extends OidcKeySetUnavailableException {
+  /// Wraps [cause], which says why [uri] was refused.
+  OidcKeySetUrlRefusedException({
+    required super.uri,
+    required super.cause,
+    super.causeStackTrace,
+  });
+
+  @override
+  String get _label => 'OidcKeySetUrlRefusedException';
+}

@@ -130,7 +130,7 @@ void main() {
       throwsA(
         // A failed fetch of the `https` or loopback URL, not a refusal of it.
         allOf(
-          isNot(isA<JoseException>()),
+          isNot(isA<OidcKeySetUrlRefusedException>()),
           isA<OidcKeySetUnavailableException>().having(
             (e) => e.internalException,
             'internalException',

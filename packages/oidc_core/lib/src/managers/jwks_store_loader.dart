@@ -34,8 +34,9 @@ final _logger = Logger('Oidc.JwksStoreLoader');
 /// JSON object with a `keys` array). None of these replaces the stored copy.
 /// The copy is served only while it is no older than [staleCacheMaxAge]. Without
 /// a usable copy, the read throws [OidcKeySetUnavailableException], which carries
-/// that error. An `http` URL whose host is not loopback is refused:
-/// nothing is fetched and no stored copy is served.
+/// that error. An `http` URL whose host is not loopback is refused with an
+/// [OidcKeySetUrlRefusedException]: nothing is fetched and no stored copy is
+/// served.
 ///
 /// Every successful read replaces the stored copy and restarts its age, even
 /// when the in-memory cache answered it. A failed store write is logged, and
@@ -98,7 +99,14 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
     final sidecarKey = '$key$_fetchedAtSuffix';
     // Refused before the fallback below, so that a stored copy of a key set
     // that may not be fetched is not served either.
-    checkKeySetUri(uri);
+    try {
+      checkKeySetUri(uri);
+    } on JoseException catch (e, st) {
+      Error.throwWithStackTrace(
+        OidcKeySetUrlRefusedException(uri: uri, cause: e, causeStackTrace: st),
+        st,
+      );
+    }
     final String result;
     try {
       result = await super.readAsString(

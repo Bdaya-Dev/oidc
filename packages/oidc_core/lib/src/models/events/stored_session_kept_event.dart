@@ -13,6 +13,11 @@ enum OidcStoredSessionKeptReason {
   /// The keys at hand may be out of date, so the ID token could not be checked.
   keysNotCurrent,
 
+  /// The provider's `jwks_uri`, or a key set URL in the app's own key store, is
+  /// an `http` URL that is not loopback, so no keys were requested from it. The
+  /// key set has to be served over `https`.
+  keyUrlRefused,
+
   /// The refresh request failed in a way that may pass.
   refreshUnavailable,
 
@@ -103,6 +108,7 @@ class OidcStoredSessionKeptEvent extends OidcEvent {
     OidcStoredSessionKeptReason.storeUnavailable ||
     OidcStoredSessionKeptReason.storeWriteFailed ||
     OidcStoredSessionKeptReason.checkFailed => true,
+    OidcStoredSessionKeptReason.keyUrlRefused ||
     OidcStoredSessionKeptReason.refreshRefused ||
     OidcStoredSessionKeptReason.sessionRejected => false,
   };

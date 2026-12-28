@@ -287,7 +287,15 @@ void main() {
           store: store,
           httpClient: jwks,
         ).readAsString(insecure),
-        throwsA(isA<JoseException>()),
+        throwsA(
+          isA<OidcKeySetUrlRefusedException>()
+              .having((e) => e.uri, 'uri', insecure)
+              .having(
+                (e) => e.internalException,
+                'internalException',
+                isA<JoseException>(),
+              ),
+        ),
       );
       expect(jwks.count, 0);
     });

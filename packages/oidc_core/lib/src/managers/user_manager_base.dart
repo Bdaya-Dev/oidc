@@ -1630,6 +1630,8 @@ abstract class OidcUserManagerBase {
     final OidcStoredSessionKeptReason reason;
     if (oidcIsMarked(_sessionWriteErrors, error)) {
       reason = OidcStoredSessionKeptReason.storeWriteFailed;
+    } else if (error is OidcKeySetUrlRefusedException) {
+      reason = OidcStoredSessionKeptReason.keyUrlRefused;
     } else if (error is OidcKeySetUnavailableException ||
         oidcIsMarked(oidcNoKeys, error)) {
       reason = OidcStoredSessionKeptReason.keysUnavailable;
