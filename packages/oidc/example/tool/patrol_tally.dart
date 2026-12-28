@@ -263,6 +263,8 @@ PatrolTallyResult reconcilePatrolTally(
   final started = <String>[];
   final reported = <String>[];
   final skippedNames = <String>{};
+  // Tests with a passed or failed line, named as [skippedNames] names them.
+  final ranNames = <String>{};
   // Every result line per test name (without its file token), in order.
   final outcomes = <String, List<String>>{};
   void outcome(String name, String what) => (outcomes[name] ??= []).add(what);
@@ -272,6 +274,7 @@ PatrolTallyResult reconcilePatrolTally(
       rawLine.replaceAll(_ansi, '').trimRight(),
     );
     if (desktop != null) {
+      ranNames.add(_normalizeName(desktop.group(2)!, hasFileToken: false));
       outcome(
         _normalizeName(desktop.group(2)!, hasFileToken: true),
         desktop.group(1) == '✓' ? 'passed' : 'failed',
@@ -296,6 +299,7 @@ PatrolTallyResult reconcilePatrolTally(
         hasFileToken: false,
       );
       reported.add(name);
+      ranNames.add(name);
       outcome(name, 'passed');
     } else if (line.startsWith(_failureMarker)) {
       final name = _normalizeName(
@@ -303,6 +307,7 @@ PatrolTallyResult reconcilePatrolTally(
         hasFileToken: false,
       );
       reported.add(name);
+      ranNames.add(name);
       outcome(name, 'failed');
     } else if (line.startsWith(_skipMarker)) {
       // `skip` is not `isFinished`, so patrol prints the unmodified name.
@@ -347,7 +352,7 @@ PatrolTallyResult reconcilePatrolTally(
     skippedNames: skippedNames.toList(),
     staleAllowedSkips: [
       ...?expectations?.allowedSkips.keys.where(
-        (name) => !skippedNames.contains(name),
+        (name) => ranNames.contains(name) && !skippedNames.contains(name),
       ),
     ],
   );
