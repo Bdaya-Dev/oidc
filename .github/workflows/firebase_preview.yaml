@@ -2,11 +2,10 @@ name: Firebase Hosting Previews (Docs + Example)
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened]
     paths:
       - ".github/workflows/firebase_preview.yaml"
       - ".github/scripts/firebase_channel_deploy.sh"
-      - ".github/scripts/firebase_channel_delete.sh"
       - "firebase.json"
       - ".firebaserc"
       - "docs/**"
@@ -19,35 +18,10 @@ permissions:
 
 concurrency:
   group: "firebase-preview-${{ github.event.pull_request.number }}"
-  # Closing a PR waits for a deploy that is running, so that the deploy cannot
-  # create a channel after the cleanup has looked for it.
-  cancel-in-progress: ${{ github.event.action != 'closed' }}
+  cancel-in-progress: true
 
 jobs:
-  # Sites allow a limited number of preview channels, so a closed PR's are
-  # deleted instead of waiting to expire.
-  delete-previews:
-    # Forks and Dependabot have no secrets, and forks never get a preview.
-    if: >-
-      github.event.action == 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.user.login != 'dependabot[bot]'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-      - name: Delete this PR's preview channels
-        env:
-          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_BDAYA_OIDC }}
-          PROJECT_ID: bdaya-oidc
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: bash .github/scripts/firebase_channel_delete.sh
-
   build-and-preview:
-    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

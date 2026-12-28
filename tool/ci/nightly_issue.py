@@ -35,8 +35,9 @@ LABEL_COLOR = "b60205"
 # Attempts of the nightly run, the first one included.
 TRIES = 5
 POLL_S = 60
-# Below the report job's own limit.
-TIMEOUT_S = 345 * 60
+# When to stop waiting for a rerun. Well below the report job's own limit: the
+# reads that follow, with their retries, and the report need time too.
+TIMEOUT_S = 320 * 60
 # The ci-gate step that only judges the other jobs (tests.yaml).
 VERDICT_STEP = "Every needed job succeeded or skipped where the policy allows"
 # GitHub's annotation on a job that no hosted runner took (also in ci_gate.sh).
@@ -74,12 +75,17 @@ def apple(job):
                for j in ("ios", "macos"))
 
 
+def looks_unstarted(job):
+    """What a job's own record says; the annotation is what proves it."""
+    return (apple(job) and job.get("conclusion") == "cancelled"
+            and not job.get("runner_name") and job.get("steps") == [])
+
+
 def never_started(call, base, job, proven, sleep):
     """Whether this Apple job never got a machine. A job that a rerun left alone
     comes back as a copy with a new id and no annotations, but the same start
     time, so [proven] keeps the records already shown to be such a job."""
-    if not (apple(job) and job.get("conclusion") == "cancelled"
-            and not job.get("runner_name") and job.get("steps") == []):
+    if not looks_unstarted(job):
         return False
     record = (job["name"], job.get("started_at"))
     if record not in proven:
@@ -133,7 +139,13 @@ def retry(call, base, run_id, sleep=time.sleep, clock=time.monotonic):
             if run["conclusion"] == "success":
                 out.update(names=[], only=False)
                 return out
+            # Until this attempt is judged, nothing says only the machine made
+            # it red.
+            out["only"] = False
             jobs = jobs_of(call, base, run_id, attempt, sleep)
+            # A name that has since run is dropped before the reads that can fail.
+            still = {j["name"] for j in jobs if looks_unstarted(j)}
+            out["names"] = [n for n in out["names"] if n in still]
             waiting = [j for j in jobs if never_started(call, base, j, proven, sleep)]
             names = [j["name"] for j in waiting]
             # "Failed jobs" includes every job that ran and failed, so it is

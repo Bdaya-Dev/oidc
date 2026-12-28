@@ -263,6 +263,25 @@ class RetryTest(unittest.TestCase):
         self.assertEqual(self.outcome(out), ("failure", ["macos / macos"], True))
         self.assertIn("OSError", out["error"])
 
+    def test_an_unreadable_annotation_does_not_keep_what_has_since_run(self):
+        heavy = job("ios (heavy) / ios", "cancelled", 10)
+        run = FakeRun([heavy, NO_MAC, GATE],
+                      [job("ios (heavy) / ios"), job("macos / macos", "failure")])
+
+        def call(method, url, body=None):
+            if run.current > 1 and "/check-runs/" in url:
+                raise OSError("502")
+            # The second copy started elsewhere, so it must be read again.
+            got = run(method, url, body)
+            if run.current > 1 and "/attempts/2/" in url:
+                got = {"jobs": [dict(j, started_at="t9") for j in got["jobs"]]}
+            return got
+
+        run.later = [[job("ios (heavy) / ios"), NO_MAC]]
+        out = self.retry(call)
+        self.assertEqual((out["names"], out["only"]), (["macos / macos"], False))
+        self.assertIn("OSError", out["error"])
+
     def test_a_rerun_that_takes_too_long_keeps_what_is_known(self):
         times = iter([0, nightly_issue.TIMEOUT_S])
         out = self.retry(FakeRun([NO_MAC, GATE]), clock=lambda: next(times))
