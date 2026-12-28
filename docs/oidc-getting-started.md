@@ -251,7 +251,7 @@ If you use JARM (`response_mode=jwt` and its variants) with the `samePage` launc
 
 With the `samePage` launch mode, the page sends the tab back to the `originalUri` you passed to the login or logout call. It returns only to addresses of the same site: an `http` or `https` address with the same scheme, host and port as `redirect.html`, written in full or relative to it. For anything else it goes to your app's start page, taken to be the folder `redirect.html` is in, and writes a warning to the browser console that names no address. The sign-in or sign-out still completes there.
 
-Your app may take `originalUri` from a link into it, such as a "return to" query parameter. `originalUri` itself is stored as you pass it, so if your app navigates to it in its own code, check it there ([RFC 9700 §4.11](https://datatracker.ietf.org/doc/html/rfc9700#section-4.11)).
+`originalUri` is stored as you pass it, so check an address from outside your app before you navigate to it in your own code.
 
 **What you have to do:** copy `redirect.html` again from the example. If you changed its script, port the `sameSiteAddress` function. If you relied on returning to another site, navigate there from your app after the sign-in has completed, to an address you trust.
 
