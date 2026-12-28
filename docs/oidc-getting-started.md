@@ -247,6 +247,14 @@ The app still accepts the older bare-URL message, so an outdated page keeps work
 
 If you use JARM (`response_mode=jwt` and its variants) with the `samePage` launch mode, you need a copy of the page that can read the `state` from the signed `response` JWT. An older copy finds no `state` in the URL and stores nothing, so the sign-in never completes. Popup and new-tab flows work with any copy.
 
+### Where a samePage redirect returns to
+
+With the `samePage` launch mode, the page sends the tab back to the `originalUri` you passed to the login or logout call. It returns only to addresses of the same site: an `http` or `https` address with the same scheme, host and port as `redirect.html`, written in full or relative to it. For anything else it goes to your app's start page, taken to be the folder `redirect.html` is in, and writes a warning to the browser console that names no address. The sign-in or sign-out still completes there.
+
+This matters when `originalUri` comes from a link into your app, such as a "return to" query parameter: it can't be used to send your user to another site ([RFC 9700 §4.11](https://datatracker.ietf.org/doc/html/rfc9700#section-4.11)). `originalUri` itself is stored as you pass it, so if your app navigates to it in its own code, check it there too.
+
+**What you have to do:** copy `redirect.html` again from the example. If you changed its script, port the `sameSiteAddress` function. If you relied on returning to another site, navigate there from your app after the sign-in has completed, to an address you trust.
+
 ### Troubleshooting
 
 If the tab stays blank, or your host or proxy shows a `502` or `504`, the `redirect_uri` isn't serving the page, and the app never hears back. Check that your host or reverse proxy serves `redirect.html` at the exact `redirect_uri` path in every environment. Meanwhile, the pending login stays unresolved; return to the app to cancel it, or let it time out, and retry once the page loads.
