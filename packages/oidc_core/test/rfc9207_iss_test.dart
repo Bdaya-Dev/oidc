@@ -140,7 +140,10 @@ void main() {
         ),
         throwsA(
           predicate(
-            (e) => e is OidcException && e.toString().contains('mix-up'),
+            (e) =>
+                e is OidcException &&
+                e.toString().contains('mix-up') &&
+                !e.toString().contains('attacker.example'),
           ),
         ),
       );
@@ -247,7 +250,10 @@ void main() {
             manager.loginAuthorizationCodeFlow(),
             throwsA(
               predicate(
-                (e) => e is OidcException && e.toString().contains('mix-up'),
+                (e) =>
+                    e is OidcException &&
+                    e.toString().contains('mix-up') &&
+                    !e.toString().contains('attacker.example'),
               ),
             ),
           );

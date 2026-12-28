@@ -299,7 +299,7 @@ void main() {
 
     test('iss mismatches expected issuer => rejected (strict)', () async {
       final signed = _sign({
-        'iss': 'https://attacker.example',
+        'iss': 'https://marker-7f3a.example',
         'token_endpoint': 'https://op.example.com/token-signed',
       });
       final m = _manager(
@@ -309,7 +309,16 @@ void main() {
           hits: <Uri>[],
         ),
       );
-      await expectLater(m.init(), throwsA(isA<OidcException>()));
+      await expectLater(
+        m.init(),
+        throwsA(
+          isA<OidcException>().having(
+            (e) => e.toString(),
+            'text',
+            isNot(contains('marker-7f3a')),
+          ),
+        ),
+      );
     });
 
     test(
