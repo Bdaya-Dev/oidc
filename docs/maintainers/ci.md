@@ -181,7 +181,8 @@ broken pubspec shows in the loopback run. Add to that list any new code the
 native sheet depends on. `test_apple_runner.py` fails when a Dart file names
 something macOS-specific and is neither listed nor excluded there with a
 reason. A labelled PR runs loopback whatever it changes;
-the merge queue still runs the native sheet before it merges.
+when the change counts as above, the merge queue still runs the native sheet
+before it merges.
 
 The `ios` job uses the native sheet on the simulator on either runner.
 

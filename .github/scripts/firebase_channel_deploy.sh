@@ -72,6 +72,12 @@ elif [ "$deploy_code" -eq 0 ]; then
 else
   if [ "$deploy_status" = "error" ]; then
     echo "firebase reported: $(jq -r '.error // ""' "$work/deploy.json")"
+    # No channel was created, so there is nothing to read back.
+    if jq -e '.error | tostring | test("HTTP Error: 429,.*channel quota reached")' \
+      "$work/deploy.json" >/dev/null; then
+      echo "::error title=Firebase preview channel quota reached::${TARGET} has no room for channel ${CHANNEL}. Deleting channels of closed PRs frees up space; they also expire 7 days after their last deploy."
+      exit 1
+    fi
   fi
   list_code=0
   "${FIREBASE[@]}" hosting:channel:list --site "$TARGET" --project "$PROJECT_ID" --json \

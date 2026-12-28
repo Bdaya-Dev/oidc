@@ -2,10 +2,11 @@ name: Firebase Hosting Previews (Docs + Example)
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, closed]
     paths:
       - ".github/workflows/firebase_preview.yaml"
       - ".github/scripts/firebase_channel_deploy.sh"
+      - ".github/scripts/firebase_channel_delete.sh"
       - "firebase.json"
       - ".firebaserc"
       - "docs/**"
@@ -18,10 +19,35 @@ permissions:
 
 concurrency:
   group: "firebase-preview-${{ github.event.pull_request.number }}"
-  cancel-in-progress: true
+  # Closing a PR waits for a deploy that is running, so that the deploy cannot
+  # create a channel after the cleanup has looked for it.
+  cancel-in-progress: ${{ github.event.action != 'closed' }}
 
 jobs:
+  # Sites allow a limited number of preview channels, so a closed PR's are
+  # deleted instead of waiting to expire.
+  delete-previews:
+    # Forks and Dependabot have no secrets, and forks never get a preview.
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Delete this PR's preview channels
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_BDAYA_OIDC }}
+          PROJECT_ID: bdaya-oidc
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash .github/scripts/firebase_channel_delete.sh
+
   build-and-preview:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -154,7 +180,7 @@ jobs:
           | Example | ${EXAMPLE_URL} |"; fi
           body="${body}
 
-          _Channels expire 7 days after their last deploy._"
+          _Channels are deleted when the PR closes, and expire 7 days after their last deploy._"
           cids="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --paginate \
             --jq ".[] | select(.body | startswith(\"${marker}\")) | .id")"
           cid="$(head -1 <<<"${cids}")"
