@@ -176,6 +176,12 @@ class NativeMacosTest(unittest.TestCase):
         "packages/oidc_darwin/darwin/oidc_darwin/Sources/oidc_darwin/A.swift",
         "packages/oidc_darwin/darwin/oidc_darwin/Package.swift",
         "packages/oidc_darwin/darwin/oidc_darwin.podspec",
+        "packages/oidc_darwin/darwin/oidc_darwin/Package.resolved",
+        "packages/oidc_darwin/pubspec.yaml",
+        "packages/oidc_darwin/pubspec.lock",
+        "packages/oidc_platform_interface/pubspec.yaml",
+        "packages/oidc/example/macos/Podfile",
+        "packages/oidc/example/macos/Podfile.lock",
         "packages/oidc_darwin/pigeons/messages.dart",
         "packages/oidc_platform_interface/lib/src/platform.dart",
         "packages/oidc/example/macos/Runner/AppDelegate.swift",
@@ -193,13 +199,12 @@ class NativeMacosTest(unittest.TestCase):
 
     # Under a listed directory, but nothing the sheet is built from.
     NOT_THE_SHEET = [
-        "packages/oidc_darwin/pubspec.yaml",
         "packages/oidc_darwin/README.md",
         "packages/oidc_darwin/CHANGELOG.md",
         "packages/oidc_darwin/LICENSE",
         "packages/oidc_darwin/test/oidc_darwin_test.dart",
         "packages/oidc_darwin/example/lib/main.dart",
-        "packages/oidc_platform_interface/pubspec.yaml",
+        "packages/oidc_darwin/example/pubspec.yaml",
         "packages/oidc_platform_interface/test/a_test.dart",
     ]
 

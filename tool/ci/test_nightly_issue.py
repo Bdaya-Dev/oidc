@@ -97,7 +97,8 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(self.report(gh, "failure")["action"], "opened")
 
     def test_api_errors_fail_the_job(self):
-        env = dict(os.environ, GH_TOKEN="t", GITHUB_REPOSITORY="o/r", CONCLUSION="failure",
+        env = dict(os.environ, GH_TOKEN="t", GITHUB_REPOSITORY="o/r", CONCLUSION="success",
+                   RUN_ID="9",
                    GITHUB_API_URL="http://127.0.0.1:9")
         saved = os.environ.copy()
         try:
@@ -118,7 +119,7 @@ class ReportTest(unittest.TestCase):
     def test_missing_inputs_fail_the_job(self):
         saved = os.environ.copy()
         try:
-            for key in ["GH_TOKEN", "GITHUB_REPOSITORY", "CONCLUSION"]:
+            for key in ["GH_TOKEN", "GITHUB_REPOSITORY", "CONCLUSION", "RUN_ID"]:
                 os.environ.pop(key, None)
             sys.stdout, real = io.StringIO(), sys.stdout
             try:
@@ -128,6 +129,107 @@ class ReportTest(unittest.TestCase):
         finally:
             os.environ.clear()
             os.environ.update(saved)
+
+
+def job(name, conclusion="success", number=1):
+    ran = conclusion != "cancelled"
+    return {"id": number, "name": name, "conclusion": conclusion,
+            "runner_name": "runner" if ran else "", "steps": [{}] if ran else []}
+
+
+NO_MAC = job("macos / macos", "cancelled", 2)
+GATE = job("ci-gate", "failure", 3)
+
+
+class FakeRun:
+    """A nightly run: [attempts] lists each attempt's jobs."""
+
+    def __init__(self, *attempts, note=nightly_issue.NOT_ACQUIRED):
+        self.attempts, self.note = attempts, note
+        self.current = 1
+        self.posts = []
+
+    def __call__(self, method, url, body=None):
+        path = url.replace(BASE, "")
+        jobs = self.attempts[min(self.current, len(self.attempts)) - 1]
+        if method == "POST":
+            self.posts.append(path)
+            self.current += 1
+            return None
+        if path.startswith("/check-runs/"):
+            return [{"annotation_level": "failure", "message": self.note}]
+        if "/attempts/" in path:
+            return {"jobs": jobs}
+        red = any(j["conclusion"] not in ("success", "skipped") for j in jobs)
+        return {"run_attempt": self.current, "status": "completed",
+                "conclusion": "failure" if red else "success"}
+
+
+class RetryTest(unittest.TestCase):
+    def retry(self, run):
+        return nightly_issue.retry(run, BASE, 9, sleep=lambda _: None, clock=lambda: 0)
+
+    def test_a_job_that_never_started_is_rerun_until_it_runs(self):
+        run = FakeRun([NO_MAC, GATE], [job("macos / macos"), job("ci-gate")])
+        self.assertEqual(self.retry(run), ("success", []))
+        self.assertEqual(run.posts, ["/actions/runs/9/rerun-failed-jobs"])
+
+    def test_it_stops_after_five_attempts(self):
+        run = FakeRun([NO_MAC, GATE])
+        self.assertEqual(self.retry(run), ("failure", ["macos / macos"]))
+        self.assertEqual(run.current, nightly_issue.TRIES)
+        self.assertEqual(len(run.posts), 4)
+
+    def test_a_job_that_ran_and_failed_is_not_rerun(self):
+        for name in ["macos / macos", "ios (light) / ios", "linux (rest)"]:
+            with self.subTest(name=name):
+                run = FakeRun([job(name, "failure"), GATE])
+                self.assertEqual(self.retry(run), ("failure", []))
+                self.assertEqual(run.posts, [])
+
+    def test_beside_a_real_failure_only_the_unstarted_job_is_rerun(self):
+        failed = job("linux (rest)", "failure", 4)
+        run = FakeRun([NO_MAC, failed, GATE], [job("macos / macos"), failed, GATE])
+        self.assertEqual(self.retry(run), ("failure", []))
+        self.assertEqual(run.posts, ["/actions/jobs/2/rerun"])
+
+    def test_a_cancelled_job_without_githubs_annotation_is_not_rerun(self):
+        run = FakeRun([NO_MAC, GATE], note="The run was canceled by @someone.")
+        self.assertEqual(self.retry(run), ("failure", []))
+        self.assertEqual(run.posts, [])
+
+    def test_only_no_machine(self):
+        for extra, expected in [([], True), ([job("web", "failure")], False)]:
+            run = FakeRun([NO_MAC, GATE, *extra])
+            self.assertEqual(nightly_issue.only_no_machine(
+                run, BASE, 9, 1, ["macos / macos"]), expected)
+
+
+class NoMachineReportTest(unittest.TestCase):
+    def report(self, gh, only):
+        return nightly_issue.report(gh, BASE, "failure", "https://run/1", "a" * 40,
+                                    ["macos / macos"], only)
+
+    def test_the_open_issue_says_macos_was_not_tested(self):
+        gh = FakeGitHub([OPEN])
+        self.report(gh, True)
+        comment = gh.calls[1][2]["body"]
+        self.assertTrue(comment.startswith(nightly_issue.NO_MACHINE), comment)
+        self.assertNotIn("selection rule", comment)
+        self.assertEqual(gh.issues[0]["title"], nightly_issue.NO_MACHINE_TITLE)
+
+    def test_a_real_failure_beside_it_keeps_the_failing_title(self):
+        gh = FakeGitHub([dict(OPEN, title=nightly_issue.NO_MACHINE_TITLE)])
+        self.report(gh, False)
+        self.assertEqual(gh.issues[0]["title"], nightly_issue.TITLE)
+        self.assertIn(nightly_issue.NO_MACHINE, gh.calls[1][2]["body"])
+
+    def test_the_new_title_is_found_again_and_closed(self):
+        gh = FakeGitHub(label=True)
+        self.report(gh, True)
+        self.assertEqual(gh.issues[0]["title"], nightly_issue.NO_MACHINE_TITLE)
+        out = nightly_issue.report(gh, BASE, "success", "https://run/2", "b" * 40)
+        self.assertEqual(out["action"], "closed")
 
 
 class WorkflowTest(unittest.TestCase):
@@ -140,7 +242,10 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(on["workflow_run"]["types"], ["completed"])
         self.assertEqual(wf["permissions"], {})
         (job,) = wf["jobs"].values()
-        self.assertEqual(job["permissions"], {"contents": "read", "issues": "write"})
+        self.assertEqual(job["permissions"], {"actions": "write", "checks": "read",
+                                              "contents": "read", "issues": "write"})
+        self.assertIn("triggering_actor.login != 'github-actions[bot]'", job["if"])
+        self.assertGreater(job["timeout-minutes"] * 60, nightly_issue.TIMEOUT_S)
         self.assertIn("github.event.workflow_run.event == 'schedule'", job["if"])
         self.assertIn("github.event.workflow_run.head_branch == 'main'", job["if"])
         # Two reports at once could each open the issue. The running one is
