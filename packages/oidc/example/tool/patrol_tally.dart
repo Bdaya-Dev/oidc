@@ -319,6 +319,13 @@ PatrolTallyResult reconcilePatrolTally(
     }
   }
 
+  // Whether [name], as an allowlist writes it, has a passed or failed line.
+  // Some result lines carry its file token and some (web's) don't.
+  bool ran(String name) => [
+    name,
+    _normalizeName(name, hasFileToken: true),
+  ].any((key) => outcomes[key]?.any((o) => o != 'skipped') ?? false);
+
   var total = _lastCount(lines, 'Total');
   var successful = _lastCount(lines, 'Successful');
   var failed = _lastCount(lines, 'Failed');
@@ -347,7 +354,7 @@ PatrolTallyResult reconcilePatrolTally(
     skippedNames: skippedNames.toList(),
     staleAllowedSkips: [
       ...?expectations?.allowedSkips.keys.where(
-        (name) => !skippedNames.contains(name),
+        (name) => ran(name) && !skippedNames.contains(name),
       ),
     ],
   );

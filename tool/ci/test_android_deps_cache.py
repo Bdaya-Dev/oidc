@@ -1,7 +1,10 @@
 """Tests that main gets the Android dependency cache whatever tests.yaml does."""
 
+import os
 import pathlib
 import re
+import subprocess
+import tempfile
 import unittest
 
 import yaml
@@ -60,6 +63,58 @@ class OneDefinition(unittest.TestCase):
         java, patrol = versions(FILL_STEPS)
         self.assertTrue(java and patrol)
         self.assertEqual((java, patrol), versions(ANDROID_STEPS))
+
+
+class NoPartialSet(unittest.TestCase):
+    """What keeps a partial set, or a branch's set, out of the cache."""
+
+    def save_steps(self):
+        return {s["name"]: s for s in CACHE["runs"]["steps"]}
+
+    def test_only_main_saves(self):
+        guard = self.save_steps()["Save the Android dependency caches"]["if"]
+        self.assertIn("github.ref == 'refs/heads/main'", guard)
+        self.assertIn("steps.complete.outputs.complete == 'true'", guard)
+        self.assertNotIn("||", guard)
+
+    def test_the_fill_job_does_not_save_after_a_cancel(self):
+        [save] = [s for s in FILL_STEPS if s.get("id") == "save"]
+        self.assertIn("!cancelled()", save["if"])
+        self.assertNotIn("always()", save["if"])
+
+    def test_the_fill_job_can_only_read(self):
+        self.assertEqual(FILL["permissions"], {"contents": "read"})
+        self.assertNotIn("permissions", FILL["jobs"]["fill"])
+
+    # The unit tests resolve dependencies and Robolectric's jar that the device
+    # tests don't.
+    def test_both_jobs_run_the_native_unit_tests_before_saving(self):
+        for steps in (ANDROID_STEPS, FILL_STEPS):
+            runs = [str(s.get("run", "")) + str(s.get("with", {}).get("script", ""))
+                    for s in steps]
+            self.assertTrue(
+                any(":oidc_android:testDebugUnitTest" in run for run in runs))
+
+    @unittest.skipUnless(os.name == "posix", "runs the step's bash script")
+    def test_one_test_case_makes_the_set_complete(self):
+        script = self.save_steps()["[Deps] Is the dependency set complete?"]["run"]
+        for cases, expected in ((0, ""), (1, "complete=true\n")):
+            with tempfile.TemporaryDirectory() as directory:
+                root = pathlib.Path(directory)
+                results = root / "build/app/outputs/androidTest-results/connected"
+                results.mkdir(parents=True)
+                (results / "TEST-a.xml").write_text(
+                    "<testsuite>" + "<testcase/>" * cases + "</testsuite>",
+                    encoding="utf-8")
+                output = root / "output"
+                output.write_text("", encoding="utf-8")
+                subprocess.run(
+                    ["bash", "-c", script], cwd=root, check=True,
+                    capture_output=True,
+                    env={**os.environ, "HOME": directory,
+                         "GITHUB_OUTPUT": str(output)})
+                self.assertEqual(
+                    output.read_text(encoding="utf-8"), expected, cases)
 
 
 class NeverCancelled(unittest.TestCase):

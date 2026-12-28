@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:clock/clock.dart';
 import 'package:http/http.dart' as http;
 
+import '../e2e_events/recorder.dart';
+import '../e2e_events/schema.dart';
 import 'observed_client_stub.dart'
     if (dart.library.io) 'observed_client_io.dart';
 
@@ -93,7 +95,7 @@ class ConformanceHttpClient extends http.BaseClient {
     void Function(String message)? log,
   }) : retryableTimeout = retryableTimeout ?? timeout,
        _innerFactory = innerFactory ?? createObservedClient,
-       _log = log ?? print;
+       _record = _recorder(log);
 
   /// The bound on a request that is sent once.
   final Duration timeout;
@@ -109,7 +111,7 @@ class ConformanceHttpClient extends http.BaseClient {
   final Duration retryDelay;
 
   final http.Client Function(void Function() onConnected) _innerFactory;
-  final void Function(String message) _log;
+  final void Function(String type, Map<String, Object?> fields) _record;
 
   /// Numbers the requests, so the events of one can be told from another's.
   static var _requests = 0;
@@ -176,9 +178,7 @@ class ConformanceHttpClient extends http.BaseClient {
     required Duration elapsed,
     Object? detail,
   }) {
-    final event = {
-      'schema': 'oidc.e2e_event/1',
-      'type': 'conformance_http_attempt',
+    _record('conformance_http_attempt', {
       'request': id,
       'method': request.method,
       // Without the query, which is where a secret would be.
@@ -188,8 +188,23 @@ class ConformanceHttpClient extends http.BaseClient {
       'phase': phase,
       'elapsed_ms': elapsed.inMilliseconds,
       if (outcome == 'response') 'status': detail else 'error': _short(detail),
+    });
+  }
+
+  /// Hands the marker line that tool/conformance_http.dart reads to [log], or
+  /// prints it and writes the attempt to this process's event stream.
+  static void Function(String type, Map<String, Object?> fields) _recorder(
+    void Function(String line)? log,
+  ) {
+    return (type, fields) {
+      (log ?? print)(
+        '$conformanceEventMarker '
+        '${jsonEncode({'schema': e2eEventSchema, 'type': type, ...fields})}',
+      );
+      if (log == null) {
+        e2eEvents().emit(type, fields);
+      }
     };
-    _log('$conformanceEventMarker ${jsonEncode(event)}');
   }
 
   /// The error without any URL's query, which is where a secret would be, and

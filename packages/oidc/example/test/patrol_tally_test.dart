@@ -384,8 +384,12 @@ Results: 1 passed, 0 failed, 1 skipped (2 total)
 
     test('reports an allowlisted test that ran as stale, without failing', () {
       final result = reconcilePatrolTally(
-        desktopSkip,
-        expectations: leg(2, {
+        desktopSkip.replaceFirst(
+          'Results: 1 passed, 0 failed, 1 skipped (2 total)',
+          '  ✓ app_test OIDC Conformance: Session Management\n'
+              'Results: 2 passed, 0 failed, 1 skipped (3 total)',
+        ),
+        expectations: leg(3, {
           'app_test OIDC Conformance: Back-Channel Logout':
               'needs a public host',
           'app_test OIDC Conformance: Session Management':
@@ -401,6 +405,31 @@ Results: 1 passed, 0 failed, 1 skipped (2 total)
         formatWarnings(result),
         contains('app_test OIDC Conformance: Session Management'),
       );
+    });
+
+    test('a passed line without the file token, as web prints it, is stale '
+        'too', () {
+      final result = reconcilePatrolTally(
+        _healthyRun,
+        expectations: leg(3, {
+          'app_test OIDC Conformance: Dynamic RP': 'needs a public host',
+          'app_test OIDC Conformance: Basic RP': 'needs a public host',
+        }),
+      );
+      expect(result.staleAllowedSkips, ['app_test OIDC Conformance: Basic RP']);
+    });
+
+    test('an allowlisted test that never ran is not stale', () {
+      final result = reconcilePatrolTally(
+        desktopSkip,
+        expectations: leg(2, {
+          'app_test OIDC Conformance: Back-Channel Logout':
+              'needs a public host',
+          'app_test OIDC Conformance: Session Management':
+              'needs a public host',
+        }),
+      );
+      expect(result.staleAllowedSkips, isEmpty);
     });
 
     // With an exact count, one test reported twice plus one test that never
