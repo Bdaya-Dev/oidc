@@ -383,6 +383,9 @@ final class OidcBrowserNativeWarningEvent extends OidcNativeBrowserEvent {
   /// - `noState`: it has no `state` that can be read, or more than one. A
   ///   provider that leaves the `state` out of its answers causes this one.
   ///
+  /// During a logout only `otherAddress` is reported, because the manager
+  /// checks the `state` of its answer.
+  ///
   /// The event holds no part of the link itself.
   final String code;
 

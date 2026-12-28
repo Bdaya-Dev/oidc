@@ -190,6 +190,18 @@ class RedirectMatchTest {
     }
 
     @Test
+    fun `an answer to a sign-out with another state goes to Dart, which reports it`() {
+        for (authTab in listOf(false, true)) {
+            for (rest in listOf("?state=other", "?state=", "?state=$STATE&state=other")) {
+                val flow = start(signOutUri, authTab, signOut = true)
+                if (authTab) returnFromAuthTab(signOutUri + rest) else openLink(signOutUri + rest)
+                assertEquals(signOutUri + rest, flow.results.singleOrNull()?.getOrNull(), "Auth Tab: $authTab")
+                assertEquals(emptyList(), flow.warnings)
+            }
+        }
+    }
+
+    @Test
     fun `a sign-out is not listed as a sign-in that can be resumed`() {
         val flow = start(signOutUri, signOut = true)
         OidcPlugin.resetProcessState()

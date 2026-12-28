@@ -64,11 +64,13 @@ Two paths run side by side, and whichever fires first wins:
 
 ### Links that aren't the answer
 
-While a sign-in or logout is running, the plugin accepts a link only if it goes to your redirect URI and carries the `state` of that request. When it compares the address, it ignores one slash at the end of the path, and upper and lower case in the scheme and host.
+While a sign-in is running, the plugin accepts a link only if it goes to your redirect URI and carries the `state` of that request. When it compares the address, it ignores one slash at the end of the path, and upper and lower case in the scheme and host.
 
 On the intent-filter path, the plugin ignores any other link. The browser stays open and the user can still finish. If the user comes back to your app without a result, the sign-in ends and the call returns `null`, the same as when the user closes the browser.
 
 An Auth Tab closes when it hands over a link, so after a wrong one nothing is left to wait for. The sign-in ends as if the user had closed the tab, and the call returns `null`.
+
+For a logout, the plugin compares only the address, with your post-logout redirect URI. The manager then checks the `state`. If it doesn't know the `state`, `logout()` throws an `OidcException` and doesn't sign the user out.
 
 Each ignored link is reported as an `OidcBrowserNativeWarningEvent` with the code `redirectIgnored`, in `OidcUserManager.events()` and `OidcFlutter.nativeBrowserEvents()`. The event says why the link was ignored and holds no part of the link.
 

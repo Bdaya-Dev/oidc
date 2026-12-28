@@ -9,7 +9,8 @@ import java.io.StringReader
 
 /**
  * What the flow in progress waits for: a link to [redirectUri] that answers the
- * request with this [state]. Without a [state] only the address is compared.
+ * request with this [state]. Without a [state], and for a sign-out, only the
+ * address is compared.
  */
 internal class ExpectedRedirect(
     val redirectUri: Uri,
@@ -65,17 +66,11 @@ internal class RedirectLink(link: Uri) {
     /** Why this link does not answer the flow that waits for [expected]; null if it does. */
     fun mismatchWith(expected: ExpectedRedirect): Mismatch? {
         if (address != Address.of(expected.redirectUri.toString())) return Mismatch.OTHER_ADDRESS
+        // The state of a sign-out's answer is Dart's to check: a wrong one makes
+        // logout() fail. Turned away here, the call would end as if the user had
+        // closed the browser, and that signs them out.
+        if (!expected.isSignIn) return null
         val state = expected.state ?: return null
-        if (!expected.isSignIn) {
-            // Dart reads a sign-out's answer from the query alone, and accepts
-            // it without a state: some providers do not send it back.
-            val states = query[STATE] ?: return null
-            return when (states.singleOrNull()) {
-                state -> null
-                null -> Mismatch.NO_STATE
-                else -> Mismatch.OTHER_STATE
-            }
-        }
         return when {
             answers.any { it.states.singleOrNull() == state } -> null
             // Providers leave the state out of an error, and Dart reports it.

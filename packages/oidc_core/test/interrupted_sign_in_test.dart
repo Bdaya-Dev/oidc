@@ -1575,6 +1575,27 @@ void main() {
     });
   });
 
+  test('an answer to a logout with another state signs nobody out', () async {
+    await seedSession();
+    final manager = newManager();
+    await manager.init();
+    manager.onEndSession = () async =>
+        OidcEndSessionResponse.fromJson(const {'state': 'other'});
+
+    await expectLater(
+      manager.logout(),
+      throwsA(
+        isA<OidcException>().having(
+          (e) => e.message,
+          'message',
+          contains('correct state value'),
+        ),
+      ),
+    );
+
+    expect(manager.currentUser?.uid, 'user-0');
+  });
+
   test('two managers of one app each finish their own sign-in', () async {
     final first = await interruptSignIn(id: 'a');
     final second = await interruptSignIn(id: 'b');
