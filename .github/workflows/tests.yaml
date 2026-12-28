@@ -500,7 +500,7 @@ jobs:
           cache-disabled: true
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_host_probe.py tool/ci/test_relativize_lcov.py tool/ci/test_merge_lcov.py tool/ci/test_junit_tally.py tool/ci/test_android_manifest_redirects.py tool/ci/test_host_sampler.py tool/ci/test_check_swift_tests_ran.py tool/ci/test_android_patrol_watchdog.py tool/ci/test_android_network_wait.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_host_probe.py tool/ci/test_relativize_lcov.py tool/ci/test_merge_lcov.py tool/ci/test_junit_tally.py tool/ci/test_android_manifest_redirects.py tool/ci/test_host_sampler.py tool/ci/test_check_swift_tests_ran.py tool/ci/test_android_patrol_watchdog.py tool/ci/test_android_network_wait.py tool/ci/test_ios_webkit_log.py
       - name: "[Verify step] Self-hosted Mac runner config tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: bash tool/ci/test_self_hosted_mac.sh
@@ -2520,25 +2520,25 @@ jobs:
           #
           # Nothing in patrol asserts successful + failed + skipped == total.
           # Do it here, over patrol's own output, so a vanished test is a NAMED
-          # failure. The floor depends on which path the harness took:
-          #   * token present  -> 13: patrol_test/app_test.dart declares 13
-          #     conformance tests, and patrol reports a run that executed
-          #     nothing as a clean pass.
-          #   * token absent   -> 1: the harness runs its smoke path ("Running
-          #     smoke test path (no OIDC token supplied)"). This is the only
-          #     path a dependabot-triggered run can take: dependabot PRs get a
-          #     separate secret store ("Secret source: Dependabot") that does
-          #     not contain OIDC_CONFORMANCE_TOKEN, so demanding 13 made every
-          #     dependabot PR structurally red here. The floor stays POSITIVE
-          #     (never 0): a smoke run that executed nothing still fails.
+          # failure. It also holds the run to its leg in
+          # tool/patrol_expected_tests.json: the exact test count, and no skip
+          # the leg doesn't allow. Which leg depends on which path the harness
+          # took:
+          #   * token present  -> web: every conformance plan.
+          #   * token absent   -> web-no-token: the harness runs its smoke path
+          #     ("Running smoke test path (no OIDC token supplied)"). This is
+          #     the only path a dependabot-triggered run can take: dependabot
+          #     PRs get a separate secret store ("Secret source: Dependabot")
+          #     that does not contain OIDC_CONFORMANCE_TOKEN.
           if [ -n "$OIDC_CONFORMANCE_TOKEN" ]; then
-            MIN_TESTS=13
+            EXPECTED_LEG=web
           else
-            MIN_TESTS=1
-            echo "::notice::OIDC_CONFORMANCE_TOKEN is not available in this trigger context (e.g. a dependabot PR). Live conformance did not run; the harness ran its smoke path and the tally floor is $MIN_TESTS."
+            EXPECTED_LEG=web-no-token
+            echo "::notice::OIDC_CONFORMANCE_TOKEN is not available in this trigger context (e.g. a dependabot PR). Live conformance did not run; the harness ran its smoke path and the tally checks leg $EXPECTED_LEG."
           fi
           set +e
-          dart run tool/patrol_tally.dart patrol-web.log --minimum-tests "$MIN_TESTS"
+          dart run tool/patrol_tally.dart patrol-web.log \
+            --expectations tool/patrol_expected_tests.json --leg "$EXPECTED_LEG"
           TALLY_RC=$?
           set -e
 
@@ -2639,12 +2639,13 @@ jobs:
     #    7m51s (17:08:52 -> 17:16:43), far below ios's ~29min for the same 13
     #    plans. Most of the plans that make ios slow are either quick here or
     #    (per integration_test/shared_e2e.dart's skip logic) not runnable on
-    #    macOS's native sheet at all -- e.g. the 4 logout plans skip because
-    #    the com.bdayadev.oidc.example:/oauth2redirect custom scheme has no
-    #    authority for GenerateSessionState to build an origin from, and the
-    #    3 form-post plans skip because a custom scheme can't receive an HTTP
-    #    POST. (The self-hosted Mac's loopback mode runs those plans, as
-    #    linux and windows do.) Sharding has nothing worth parallelizing here.
+    #    macOS's native sheet at all -- e.g. the 3 form-post plans skip
+    #    because a custom scheme can't receive an HTTP POST, and front-channel
+    #    logout skips everywhere but the web, where package:oidc implements
+    #    it. (The RP-initiated logout plan runs, with the scheme given an
+    #    authority; see docs/maintainers/conformance_redirect_uris.md. The
+    #    self-hosted Mac's loopback mode runs the form-post plans, as linux
+    #    and windows do.) Sharding has nothing worth parallelizing here.
     # 2. It would actively hurt. This job and `ios` are the consumers, in
     #    this workflow, of GitHub's *concurrent macOS jobs* pool (darwin-
     #    coordinator runs on Linux), which is capped at 5 on Free/Pro/Team regardless of the
@@ -2771,8 +2772,13 @@ jobs:
           # default: a failing test reports only "1 test(s) failed", with the
           # reason, the module name, and even plain print() output all dropped.
           # The ios job already runs verbose for the same reason.
-          # run_tallied.sh: see the ios job. At least app_test + 3 offline.
-          bash tool/run_tallied.sh patrol 4 patrol-linux.log -- \
+          # run_tallied.sh: see the ios job. The leg in
+          # tool/patrol_expected_tests.json is <os>-<shard>, or <os>-no-token
+          # when the token is absent (the harness then ignores the shard).
+          EXPECTED_LEG="linux-${{ matrix.shard }}"
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG=linux-no-token; fi
+          bash tool/run_tallied.sh patrol "$EXPECTED_LEG" patrol-linux.log \
+            --expectations tool/patrol_expected_tests.json -- \
             xvfb-run --auto-servernum patrol_plus test \
               --coverage \
               --coverage-ignore="**/*.g.dart" \
@@ -2877,8 +2883,13 @@ jobs:
           # --verbose to match ios/web/linux: without it patrol drops all test
           # stdout, so windows reports "Results: 4 passed" with no "[e2e]" line
           # and its conformance login count is unobservable.
-          # run_tallied.sh: see the ios job. At least app_test + 3 offline.
-          bash tool/run_tallied.sh patrol 4 patrol-windows.log -- \
+          # run_tallied.sh: see the ios job. The leg in
+          # tool/patrol_expected_tests.json is <os>-<shard>, or <os>-no-token
+          # when the token is absent (the harness then ignores the shard).
+          EXPECTED_LEG="windows-${{ matrix.shard }}"
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG=windows-no-token; fi
+          bash tool/run_tallied.sh patrol "$EXPECTED_LEG" patrol-windows.log \
+            --expectations tool/patrol_expected_tests.json -- \
             patrol_plus.bat test \
               --coverage \
               --coverage-ignore="**/*.g.dart" \

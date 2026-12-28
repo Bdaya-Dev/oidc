@@ -45,11 +45,13 @@
 import 'package:bdaya_shared_value/bdaya_shared_value.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
+import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:patrol_plus/patrol.dart';
 
 import '../integration_test/platform_semantics.dart';
 import '../integration_test/shared_e2e.dart';
 import '../integration_test/shared_lifecycle_e2e.dart';
+import '../integration_test/shared_registration.dart';
 
 Future<void> _launch(PatrolIntegrationTester $) async {
   // Mirror the part of example main() the OIDC flow relies on, without
@@ -118,7 +120,17 @@ void _registerPlan(
 
 void main() {
   guardPlatformSemantics();
+  // Before any test can replace it.
+  final registered = OidcPlatform.instance;
   ensureLoggingConfigured();
+
+  // Every shard, with or without the conformance token: it needs no server.
+  if (registersOidcDarwin) {
+    patrolTest(
+      oidcDarwinRegistrationTest,
+      ($) async => expectOidcDarwinRegistered(registered),
+    );
+  }
 
   if (_requestedShardSet != null &&
       _requestedShardSet!.any((tag) => !_knownShards.contains(tag))) {
