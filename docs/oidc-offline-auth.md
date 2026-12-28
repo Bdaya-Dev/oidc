@@ -59,7 +59,9 @@ settings: OidcUserManagerSettings(
 ),
 ```
 
-Shorter retry delays make the app recover sooner when the connection returns. Longer ones save battery and server load.
+A retry only sends a request once the token is due for a refresh, `refreshBefore` its expiry. Until then the app has a valid token, and offline mode goes on although the connection may be back. If the provider didn't say when the access token expires, no retry sends a request. To leave offline mode sooner, call `getAccessToken(forceRefresh: true)`, for example when the device is online again.
+
+Once the token is due, shorter retry delays make the app recover sooner when the connection returns. Longer ones save battery and server load.
 
 The manager keeps one retry scheduled at a time, and never waits less than 1 second between retries. A successful refresh, a refusal by the provider, a sign-out or `dispose()` cancels the scheduled retry.
 
@@ -81,11 +83,11 @@ While the network is available, the user signs in with the provider. The manager
 
 ### Offline mode
 
-If a refresh fails because of a network or server error, offline mode starts: the manager keeps using the cached tokens, even expired ones, and the user stays authenticated with cached data. It emits an `OidcOfflineModeEnteredEvent`.
+If a refresh fails because of a network or server error, offline mode starts: the manager keeps using the cached tokens, even expired ones, and the user stays authenticated with cached data. It emits an `OidcOfflineModeEnteredEvent`. Offline mode also starts when the refresh works but the new user can't be saved, for example because the store or your own `saveUser()` throws.
 
 ### Network recovery
 
-When connectivity returns, the manager refreshes the tokens, validates them with the server and updates the user data. It then emits an `OidcOfflineModeExitedEvent`. Offline mode also ends when the provider answers but refuses the refresh, because it can be reached again.
+When connectivity returns and the access token is due for a refresh, the next retry refreshes the tokens, validates them with the server and updates the user data. Once the new user is saved and `currentUser` has the new token, offline mode ends and the manager emits an `OidcOfflineModeExitedEvent`. If saving the user fails, offline mode goes on and the refresh is tried again as usual. Offline mode also ends when the provider refuses the refresh, or when its answer isn't accepted, because the provider can be reached again. `newToken` of the event is `null` then, and the refresh isn't tried again until your app asks for a token.
 
 ## Monitor offline mode
 

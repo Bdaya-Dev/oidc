@@ -13,6 +13,9 @@ enum _How {
   atExpiry,
   getAccessToken,
   refreshToken,
+
+  /// With fields of the app, which never shares a refresh.
+  refreshTokenWithFields,
   signInSilent;
 
   bool get isCall => this != beforeExpiry && this != atExpiry;
@@ -28,6 +31,8 @@ Future<Object?> _refresh(Harness h, _How how) async {
         await h.manager.getAccessToken(forceRefresh: true);
       case _How.refreshToken:
         await h.manager.refreshToken();
+      case _How.refreshTokenWithFields:
+        await h.manager.refreshToken(extraBodyFields: {'tenant': 'a'});
       case _How.signInSilent:
         await h.manager.signInSilent();
     }
@@ -46,6 +51,7 @@ Future<void> _run(
   bool offlineAuth = false,
   Refresh refresh = Refresh.ok,
   bool storesIdToken = true,
+  Duration? httpTimeout = const Duration(seconds: 5),
 }) => inFakeTime(seconds: 12000, () async {
   final h = Harness(
     Scenario(
@@ -55,6 +61,7 @@ Future<void> _run(
       refreshOnlyAtExpiry: how != _How.beforeExpiry,
       storesIdToken: storesIdToken,
       getIdToken: storesIdToken ? null : (_) async => _appIdToken,
+      httpTimeout: httpTimeout,
     ),
   );
   if (!storesIdToken) _appIdToken = h.idToken(signingKey);
@@ -68,6 +75,10 @@ Future<void> _run(
 });
 
 late String _appIdToken;
+
+/// How long a refresh waits for one that has no answer yet, and a bit. Both run
+/// side by side after that.
+const _untilBothRun = Duration(seconds: 32);
 
 /// Another tab renews the session, or signs in as [subject], while this one
 /// refreshes.
@@ -106,7 +117,7 @@ void main() {
               switch (how) {
                 case _How.getAccessToken || _How.signInSilent:
                   expect(thrown, isA<OidcInteractionRequiredException>());
-                case _How.refreshToken:
+                case _How.refreshToken || _How.refreshTokenWithFields:
                   expect(
                     (thrown! as OidcException).errorResponse?.error,
                     'invalid_grant',
@@ -238,23 +249,26 @@ void main() {
     );
   });
 
-  // Many providers accept a refresh token once. The call that is refused must
-  // not end the session that the other one renews.
+  // Many providers accept a refresh token once. When two refreshes run side by
+  // side, the one that is refused must not end the session that the other one
+  // renews.
   for (final (first, second) in [
-    (_How.refreshToken, _How.refreshToken),
-    (_How.refreshToken, _How.getAccessToken),
-    (_How.getAccessToken, _How.refreshToken),
+    (_How.refreshTokenWithFields, _How.refreshTokenWithFields),
+    (_How.refreshTokenWithFields, _How.refreshToken),
+    (_How.refreshToken, _How.refreshTokenWithFields),
+    (_How.refreshTokenWithFields, _How.getAccessToken),
+    (_How.getAccessToken, _How.refreshTokenWithFields),
   ]) {
     test('${first.name}() and ${second.name}() at the same time renew the '
         'session', () async {
-      await _run(_How.atExpiry, (h) async {
+      await _run(_How.atExpiry, httpTimeout: null, (h) async {
         h
           ..rotating = true
           ..refreshGate = Completer<void>();
         final calls = [
           for (final how in [first, second]) _refresh(h, how),
         ];
-        await Future<void>.delayed(const Duration(seconds: 1));
+        await Future<void>.delayed(_untilBothRun);
         expect(h.sentRefreshTokens, ['rt', 'rt']);
         // The check of the new ID token takes longer than the refusal.
         h
@@ -280,41 +294,49 @@ void main() {
 
   test('a refused call says to try again when the other one brought a new '
       'refresh token but no user', () async {
-    await _run(_How.atExpiry, refresh: Refresh.forgedSigner, (h) async {
-      h
-        ..rotating = true
-        ..refreshGate = Completer<void>();
-      final other = _refresh(h, _How.refreshToken);
-      final call = _refresh(h, _How.getAccessToken);
-      await Future<void>.delayed(const Duration(seconds: 1));
-      h.refreshGate!.complete();
+    await _run(
+      _How.atExpiry,
+      refresh: Refresh.forgedSigner,
+      httpTimeout: null,
+      (
+        h,
+      ) async {
+        h
+          ..rotating = true
+          ..refreshGate = Completer<void>();
+        final other = _refresh(h, _How.refreshTokenWithFields);
+        final call = _refresh(h, _How.getAccessToken);
+        await Future<void>.delayed(_untilBothRun);
+        h.refreshGate!.complete();
 
-      expect(await other, isNotNull);
-      expect(
-        (await call)! as OidcException,
-        isA<OidcException>().having(
-          (e) => e.kind,
-          'kind',
-          OidcTokenRefreshFailureKind.transient,
-        ),
-      );
-      expect(h.sentRefreshTokens, ['rt', 'rt']);
-      expect(h.signedIn, isTrue);
-      expect(await h.storedRefreshToken(), 'rt-2');
+        expect(await other, isNotNull);
+        expect(
+          (await call)! as OidcException,
+          isA<OidcException>().having(
+            (e) => e.kind,
+            'kind',
+            OidcTokenRefreshFailureKind.transient,
+          ),
+        );
+        expect(h.sentRefreshTokens, ['rt', 'rt']);
+        expect(h.signedIn, isTrue);
+        expect(await h.storedRefreshToken(), 'rt-2');
 
-      // The automatic refresh still comes at the expiry.
-      h.scenario.refresh = Refresh.ok;
-      await Future<void>.delayed(const Duration(hours: 1));
-      expect(h.sentRefreshTokens, ['rt', 'rt', 'rt-2']);
-      expect(h.manager.currentUser?.token.accessToken, 'at-2');
-    });
+        // The automatic refresh still comes at the expiry.
+        h.scenario.refresh = Refresh.ok;
+        await Future<void>.delayed(const Duration(hours: 1));
+        expect(h.sentRefreshTokens, ['rt', 'rt', 'rt-2']);
+        expect(h.manager.currentUser?.token.accessToken, 'at-2');
+      },
+    );
   });
 
-  test('two refused calls at the same time both throw', () async {
+  test('refused calls at the same time all throw', () async {
     await _run(_How.atExpiry, refresh: Refresh.invalidGrant, (h) async {
       final thrown = await Future.wait([
         _refresh(h, _How.refreshToken),
         _refresh(h, _How.refreshToken),
+        _refresh(h, _How.refreshTokenWithFields),
         _refresh(h, _How.getAccessToken),
       ]);
       expect(thrown, everyElement(isA<OidcException>()));

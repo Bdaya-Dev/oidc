@@ -264,6 +264,10 @@ void _tokenCalls() {
     ),
     'signInSilent()': ((m) => m.signInSilent(), 'rt'),
     'refreshToken()': ((m) => m.refreshToken(), 'rt'),
+    'refreshToken(extraBodyFields: ...)': (
+      (m) => m.refreshToken(extraBodyFields: {'tenant': 'a'}),
+      'rt',
+    ),
     "refreshToken(overrideRefreshToken: 'mine')": (
       (m) => m.refreshToken(overrideRefreshToken: 'mine'),
       'mine',
@@ -278,6 +282,8 @@ void _tokenCalls() {
         m.getAccessToken(forceRefresh: true),
     'signInSilent()': (m) => m.signInSilent(),
     'refreshToken()': (m) => m.refreshToken(),
+    'refreshToken(extraBodyFields: ...)': (m) =>
+        m.refreshToken(extraBodyFields: {'tenant': 'a'}),
     "refreshToken(overrideRefreshToken: 'rt')": (m) =>
         m.refreshToken(overrideRefreshToken: 'rt'),
     'restoreSession()': (m) => m.restoreSession(),

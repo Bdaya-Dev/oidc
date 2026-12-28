@@ -176,7 +176,13 @@ class OidcTokenRefreshFailedEvent extends OidcEvent {
 
   /// Whether the offline machinery scheduled an automatic retry for this
   /// failure. `false` when offline support is disabled, when the failure is
-  /// terminal, or on paths that do not schedule retries (manual / startup).
+  /// terminal, or on paths that do not schedule retries (manual / startup). A
+  /// `refreshToken()` call does schedule one when the automatic refresh,
+  /// `getAccessToken()` or `signInSilent()` has joined it.
+  ///
+  /// The retry sends a request only once the token is due for a refresh, which
+  /// [OidcUserManagerSettings.refreshBefore] decides. For a token without an
+  /// expiry time it sends none.
   final bool willRetry;
 
   /// The RFC 6749 §5.2 `error` code parsed from the token-endpoint response
