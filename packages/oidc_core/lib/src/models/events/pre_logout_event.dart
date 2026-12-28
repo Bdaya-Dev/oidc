@@ -4,6 +4,8 @@ import 'package:oidc_core/oidc_core.dart';
 ///
 /// It is not raised when a session is kept, so an app can safely remove the
 /// user's local data when it arrives.
+///
+/// {@category Events}
 class OidcPreLogoutEvent extends OidcEvent {
   ///
   const OidcPreLogoutEvent({
