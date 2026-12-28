@@ -130,7 +130,8 @@ class OidcEndSessionRequest extends JsonBasedRequest {
   /// Returns [endpoint] with this request's parameters added to its query.
   ///
   /// Query parameters already on [endpoint] are kept, and a parameter of this
-  /// request with the same name replaces them.
+  /// request with the same name replaces them. A parameter that repeats on
+  /// [endpoint] keeps only its last value.
   Uri generateUri(Uri endpoint) => endpoint.replace(
     queryParameters: {
       ...endpoint.queryParameters,

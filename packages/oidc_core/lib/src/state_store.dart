@@ -170,8 +170,8 @@ extension OidcReadOnlyStoreExt on OidcReadOnlyStore {
     key: OidcConstants_Store.frontChannelLogout,
   );
 
-  /// Returns every saved state that has an authorization response, keyed by
-  /// state id.
+  /// Returns every saved state that has an authorization or end session
+  /// response, keyed by state id.
   ///
   /// Each entry pairs the state data with the unprocessed response saved for
   /// it. Response entries whose state data no longer exists are left out.

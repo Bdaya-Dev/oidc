@@ -32,7 +32,8 @@ class OidcTokenHookRequest {
   OidcTokenRequest request;
 
   /// How the client authenticates to the token endpoint (RFC 6749, section
-  /// 2.3), or null to send no client authentication.
+  /// 2.3), or null to add none. An `Authorization` header in [headers] and a
+  /// client secret in [request] are still sent.
   OidcClientAuthentication? credentials;
 
   /// Extra HTTP headers sent with the request, or null for none.
@@ -112,8 +113,9 @@ class OidcRevocationHookRequest {
   /// The HTTP client used for the request, or null to use the default.
   Client? client;
 
-  /// How the client authenticates to the revocation endpoint, or null to send
-  /// no client authentication.
+  /// How the client authenticates to the revocation endpoint, or null to add
+  /// none. An `Authorization` header in [headers] and client credentials among
+  /// the parameters of [request] are still sent.
   OidcClientAuthentication? credentials;
 
   /// Extra HTTP headers sent with the request, or null for none.
@@ -159,8 +161,9 @@ class OidcUserManagerHooks {
   ///
   /// It runs when the manager revokes the access token or the refresh token.
   /// The default execution sends the request to the revocation endpoint. When
-  /// the final response is null, the manager treats the revocation as failed
-  /// and does not forget the user.
+  /// the final response is null, the manager treats the revocation as failed,
+  /// and `revokeAccessToken` and `revokeRefreshToken` do not forget the user.
+  /// A `logout` goes on regardless.
   OidcHookMixin<OidcRevocationHookRequest, OidcRevocationResponse?>? revocation;
 
   /// Runs a token endpoint call through the [token] hook.
