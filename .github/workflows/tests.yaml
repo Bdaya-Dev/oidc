@@ -608,6 +608,30 @@ jobs:
         if: ${{ github.event_name != 'pull_request' }}
         timeout-minutes: 150
         run: melos run test:web:chrome
+      # Sign-in and sign-out in the same tab leave the page and start the app
+      # again, which no in-app test survives: Playwright drives a small app
+      # from outside, against a provider the test runs itself. The browser is
+      # the runner's Chrome, so nothing is downloaded.
+      - name: "[Verify step] Same-tab sign-in and sign-out [Chrome]"
+        id: same_tab
+        if: ${{ matrix.sdk == 'stable' && !cancelled() }}
+        timeout-minutes: 10
+        working-directory: tool/web_same_tab
+        run: |
+          python3 ../ci/test_check_web_same_tab_report.py
+          npm ci --no-audit --no-fund
+          npm run build
+          rc=0
+          npm test || rc=$?
+          python3 ../ci/check_web_same_tab_report.py report/results.json
+          exit "$rc"
+      - name: Upload same-tab results
+        if: ${{ !cancelled() && matrix.sdk == 'stable' && steps.same_tab.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-same-tab-results
+          path: tool/web_same_tab/report/results.json
+          if-no-files-found: error
 
   # Dart Web tests in Firefox -- mirrors unit_chrome. The PR-scope Firefox
   # step keeps continue-on-error: true (unchanged): forensics on the #372

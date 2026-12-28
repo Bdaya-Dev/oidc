@@ -1,0 +1,12 @@
+{
+  "name": "web-same-tab",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "dart compile js -o build/main.dart.js app/main.dart",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}
