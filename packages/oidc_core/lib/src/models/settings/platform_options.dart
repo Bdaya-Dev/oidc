@@ -293,6 +293,9 @@ class OidcNativeOptionsAndroid implements OidcPlatformOptionsMarker {
   final OidcAuthTabMode useAuthTab;
 
   /// Partial (bottom-sheet) Custom Tab configuration.
+  ///
+  /// A sign-in in such a tab can keep waiting after the user closed it, so set
+  /// [flowTimeoutSeconds] to limit the wait.
   final OidcPartialCustomTabs? partialCustomTabs;
 
   /// Optional Custom Tabs service pre-warming.

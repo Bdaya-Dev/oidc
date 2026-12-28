@@ -117,6 +117,11 @@ protocol OidcAndroidHostApi {
   func endSession(url: String, redirectUri: String?, callbackScheme: String?, options: [String: Any?], completion: @escaping (Result<String?, Error>) -> Void)
   /// Cancels any in-flight native session.
   func cancel() throws
+  /// The redirects the native side captured with no flow waiting for them,
+  /// oldest first. They stay stored until [ackPendingRedirect].
+  func listPendingRedirects(completion: @escaping (Result<[String], Error>) -> Void)
+  /// Deletes one of [listPendingRedirects].
+  func ackPendingRedirect(redirect: String, completion: @escaping (Result<Void, Error>) -> Void)
 }
 
 /// Generated setup class from Pigeon to handle messages through the `binaryMessenger`.
@@ -189,6 +194,41 @@ class OidcAndroidHostApiSetup {
       }
     } else {
       cancelChannel.setMessageHandler(nil)
+    }
+    /// The redirects the native side captured with no flow waiting for them,
+    /// oldest first. They stay stored until [ackPendingRedirect].
+    let listPendingRedirectsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.listPendingRedirects\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      listPendingRedirectsChannel.setMessageHandler { _, reply in
+        api.listPendingRedirects { result in
+          switch result {
+          case .success(let res):
+            reply(wrapResult(res))
+          case .failure(let error):
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      listPendingRedirectsChannel.setMessageHandler(nil)
+    }
+    /// Deletes one of [listPendingRedirects].
+    let ackPendingRedirectChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.ackPendingRedirect\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      ackPendingRedirectChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let redirectArg = args[0] as! String
+        api.ackPendingRedirect(redirect: redirectArg) { result in
+          switch result {
+          case .success:
+            reply(wrapResult(nil))
+          case .failure(let error):
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      ackPendingRedirectChannel.setMessageHandler(nil)
     }
   }
 }

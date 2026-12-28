@@ -121,6 +121,31 @@ abstract class OidcPlatform extends PlatformInterface {
   ///
   /// A no-op on platforms without a native browser queue.
   Future<void> cancelAllInteractions() async {}
+
+  /// The redirects that came back from the browser when no flow was waiting for
+  /// them, because the system had ended the app during the sign-in. Oldest
+  /// first.
+  ///
+  /// Only the redirects of sign-ins that were still open belong here. When the
+  /// app cancelled a sign-in, or it timed out, its browser tab can still send a
+  /// redirect; the platform has to leave that one out, because the caller can't
+  /// tell and would sign the user in.
+  ///
+  /// Their content is not verified. The platform keeps each of them until
+  /// [ackPendingRedirect], or until it is too old to be of use.
+  ///
+  /// Empty on platforms where a sign-in can't outlive the app.
+  Future<List<Uri>> pendingRedirects() async => const [];
+
+  /// Deletes [redirect], one of [pendingRedirects].
+  ///
+  /// A no-op on platforms without pending redirects.
+  Future<void> ackPendingRedirect(Uri redirect) async {}
+
+  /// Fires when [pendingRedirects] got a new entry while the app is running.
+  ///
+  /// Never fires on platforms without pending redirects.
+  Stream<void> pendingRedirectArrivals() => const Stream.empty();
 }
 
 /// an implementation of [OidcPlatform] that throws [UnimplementedError].

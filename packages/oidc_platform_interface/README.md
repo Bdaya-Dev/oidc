@@ -82,6 +82,8 @@ class MyOidcPlatform extends OidcPlatform {
 
 Declare the class in your `pubspec.yaml` under `flutter: plugin: implements: oidc`, with `dartPluginClass` for your platform. `nativeBrowserEvents()` is optional and defaults to an empty stream.
 
+If the system can end the app while the browser is open, also override `pendingRedirects()`, `ackPendingRedirect()` and `pendingRedirectArrivals()`. They hand over the redirects that came back while no call was waiting, so `OidcUserManager` can finish those sign-ins. Leave out the redirect of a sign-in that the app cancelled or that timed out: the manager can't tell those apart and would sign the user in. Keep each redirect until it's acknowledged, and don't log it: it can carry an authorization code. By default there are none.
+
 `getAuthorizationRedirect` returns the redirect as the browser delivered it, wrapped in `OidcAuthorizeRedirect.uri`. Put anything only your platform knows in `overrides`, such as the `redirect_uri` a loopback listener actually bound. `OidcUserManager` parses the redirect itself, so it can verify a JARM (`response_mode=jwt`) `response` JWT with the provider's keys; a platform has no key store to do that with. `getAuthorizationResponse` is the older entry point. An implementation that only overrides `getAuthorizationResponse` still works, because the default `getAuthorizationRedirect` calls it, but it can't support JARM.
 
 The existing implementations are good references: [`oidc_desktop`](https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_desktop) for a Dart-only one, [`oidc_web`](https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_web) for a thin wrapper.

@@ -113,6 +113,15 @@ class _UnverifiedOidcPlatform implements OidcPlatform {
 
   @override
   Future<void> cancelAllInteractions() async {}
+
+  @override
+  Future<List<Uri>> pendingRedirects() async => const [];
+
+  @override
+  Future<void> ackPendingRedirect(Uri redirect) async {}
+
+  @override
+  Stream<void> pendingRedirectArrivals() => const Stream.empty();
 }
 
 /// A third-party platform written before `getAuthorizationRedirect` existed:
@@ -229,6 +238,18 @@ void main() {
       await expectLater(fake.cancelInteraction('owner'), completes);
       await expectLater(fake.cancelAllInteractions(), completes);
     });
+
+    test(
+        'a platform has no pending redirects by default, so one where a '
+        'sign-in ends with the app needs no override', () async {
+      final fake = _FakeOidcPlatform();
+      expect(await fake.pendingRedirects(), isEmpty);
+      await expectLater(
+        fake.ackPendingRedirect(Uri.parse('com.example.app://cb')),
+        completes,
+      );
+      expect(await fake.pendingRedirectArrivals().isEmpty, isTrue);
+    });
   });
 
   group(
@@ -332,6 +353,11 @@ void main() {
         () async {
       final events = await platform.nativeBrowserEvents().toList();
       expect(events, isEmpty);
+    });
+
+    test('has no pending redirects, so a manager without a platform can init',
+        () async {
+      expect(await platform.pendingRedirects(), isEmpty);
     });
   });
 }

@@ -119,6 +119,8 @@ defaultConfig {
 
 Auth Tab returns the redirect through the Activity Result API, which needs Chrome 137 or newer and a host activity that extends `ComponentActivity` (`FlutterFragmentActivity`, not the default `FlutterActivity`). Without both, sign-in falls back to a plain Custom Tab and the plugin's receiver catches the redirect instead. Either way, the placeholder above is what makes login work.
 
+Android can close your app while the user is in the browser. The login call is then gone, but the next `init()` finishes the sign-in, so check `currentUser` after `init()` or listen to `userChanges()`. See [If Android closes your app during the sign-in](https://pub.dev/packages/oidc_android#if-android-closes-your-app-during-the-sign-in) for what this needs.
+
 An `https://` redirect URI additionally needs a verified [Android App Link](https://developer.android.com/training/app-links/verify-android-applinks) (you host an `assetlinks.json`). Custom schemes need no verification and are simpler for most apps.
 
 If you're upgrading from a `flutter_appauth`-based setup, delete the old `appAuthRedirectScheme` placeholder and any redirect `<intent-filter>` you added to `MainActivity`. `package:oidc` no longer depends on `flutter_appauth`.

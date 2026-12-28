@@ -56,12 +56,44 @@ Two paths run side by side, and whichever fires first wins:
 | Chrome 137+ with a `ComponentActivity` host | Auth Tab's Activity Result API, which survives a configuration change such as a rotation |
 | Any other browser or host | The `OidcRedirectActivity` intent-filter, delivered in memory |
 
-If Android kills your app's process while the browser is open, the sign-in isn't resumed on either path for now. The result is dropped when the app comes back, and the user has to sign in again.
+### Links that aren't the answer
+
+While a sign-in or logout is running, the plugin accepts a link only if it goes to your redirect URI and carries the `state` of that request. When it compares the address, it ignores one slash at the end of the path, and upper and lower case in the scheme and host.
+
+On the intent-filter path, the plugin ignores any other link. The browser stays open and the user can still finish. If the user comes back to your app without a result, the sign-in ends and the call returns `null`, the same as when the user closes the browser.
+
+An Auth Tab closes when it hands over a link, so after a wrong one nothing is left to wait for. The sign-in ends as if the user had closed the tab, and the call returns `null`.
+
+Each ignored link is reported as an `OidcBrowserNativeWarningEvent` with the code `redirectIgnored`, in `OidcUserManager.events()` and `OidcFlutter.nativeBrowserEvents()`. The event says why the link was ignored and holds no part of the link.
+
+Two kinds of link are accepted without a `state`:
+
+- An error. Some providers leave the `state` out of an error, so such an error ends the sign-in too.
+- The answer to a logout. Some providers don't send the `state` back.
+
+If your provider leaves the `state` out of a successful sign-in, the link is ignored, and the call returns `null` once the user closes the browser. OAuth 2.0 requires the provider to return the `state` it was sent, so this has to be fixed at the provider.
+
+### If Android closes your app during the sign-in
+
+Android can end your app's process to free memory while the user is in the browser. On both paths, the sign-in is finished when the app runs again: the plugin keeps the redirect in a private file that backups leave out, and `OidcUserManager.init()` picks it up. The user is signed in when `init()` returns. If the redirect arrives after `init()`, the manager finishes the sign-in then, and `userChanges()` emits the user.
+
+Only a sign-in that was still open when the process ended is finished this way. If your app had cancelled it, or its `flowTimeoutSeconds` has passed, a redirect from a tab that is still open is ignored. So is any link that doesn't match the `redirect_uri` and `state` of an open sign-in. The plugin writes each sign-in to the same file before it opens the browser, so it knows which ones are open. Without `flowTimeoutSeconds`, a sign-in counts as open for 24 hours at most.
+
+If your app calls `logout()` or `forgetUser()` before the sign-in is finished, that ends it too: the user stays signed out, and there is no event.
+
+The `loginAuthorizationCodeFlow()` call that opened the browser ended with the old process and never returns. Read the user from `currentUser` after `init()`, or listen to `userChanges()`.
+
+This needs a store that survives the process, such as `OidcDefaultStore`, and a manager with the same `id` as before. The plugin keeps a redirect for 24 hours at most, but the provider's authorization code usually expires much sooner. When the sign-in can't be finished, `init()` still succeeds and `events()` emits an `OidcInterruptedSignInFailedEvent`.
+
+On the intent-filter path the browser stays open after such a sign-in, and the user has to close it to get back to your app.
 
 ## Limits
 
 - A Custom Tab that the user minimizes into Chrome's floating window and then closes from there is detected only when the user allows Chrome usage reporting. Otherwise the flow keeps waiting. Set `flowTimeoutSeconds` on `OidcNativeOptionsAndroid` to bound the wait; the next sign-in from the same manager also replaces it.
-- If a Flutter engine detaches while a sign-in is pending, the pending call ends as cancelled and a redirect that arrives afterwards is ignored.
+- If a Flutter engine detaches while a sign-in is pending, the pending call ends as cancelled. A redirect that arrives afterwards is kept for the next engine, as if Android had closed the app.
+- An Auth Tab hands its result to your activity. If the process dies in the moment before the tab covers that activity, Android drops the activity, and the user has to sign in again. The intent-filter path doesn't have this limit.
+- A logout that Android interrupts isn't resumed. If you use a `postLogoutRedirectUri`, the user is still signed in when the app runs again, even though the session at the provider may have ended. Call `logout()` or `forgetUser()` again.
+- If you embed Flutter in an activity that is neither a `FlutterActivity` nor a `ComponentActivity`, forward its `onNewIntent` to Flutter. Otherwise the plugin can miss that the user closed the browser within five seconds after your app cancelled an earlier sign-in.
 
 ## Documentation
 

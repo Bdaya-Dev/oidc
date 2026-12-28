@@ -22,10 +22,11 @@ import android.os.Bundle
  * so finishing this transparent activity returns the user to the host
  * `FlutterActivity`.
  *
- * The redirect is delivered in-memory, so a host process killed while the
- * browser was open has no in-flight flow to receive it and
- * [OidcPlugin.handleRedirect] returns false. Auth Tab's result API survives
- * process death, which is why it remains the preferred path.
+ * The redirect is delivered in memory. When Android killed the app's process
+ * while the browser was open, this activity starts a new process in which no
+ * flow is waiting. If the redirect answers a sign-in that was still open, it is
+ * then stored, and Dart finishes that sign-in when the app runs again
+ * ([OidcPlugin.keepRedirect]). Any other redirect is dropped.
  */
 class OidcRedirectActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,7 +41,13 @@ class OidcRedirectActivity : Activity() {
     }
 
     private fun deliver(intent: Intent?) {
-        intent?.data?.let { OidcPlugin.handleRedirect(it) }
-        finish()
+        val redirect = intent?.data
+        if (redirect == null || OidcPlugin.handleRedirect(redirect)) {
+            finish()
+        } else {
+            // Stays in front until the redirect is stored, so the process can't
+            // be killed for its memory before that.
+            OidcPlugin.keepRedirect(this, redirect, ::finish)
+        }
     }
 }

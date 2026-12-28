@@ -146,6 +146,47 @@ class OidcAndroidHostApi {
       isNullValid: true,
     );
   }
+
+  /// The redirects the native side captured with no flow waiting for them,
+  /// oldest first. They stay stored until [ackPendingRedirect].
+  Future<List<String>> listPendingRedirects() async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.listPendingRedirects$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: false,
+    );
+    return (pigeonVar_replyValue! as List<Object?>).cast<String>();
+  }
+
+  /// Deletes one of [listPendingRedirects].
+  Future<void> ackPendingRedirect(String redirect) async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.ackPendingRedirect$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture =
+        pigeonVar_channel.send(<Object?>[redirect]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: true,
+    );
+  }
 }
 
 /// iOS / macOS `ASWebAuthenticationSession` host API (implemented by

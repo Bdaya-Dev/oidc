@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:oidc/src/facade.dart';
 import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
 /// The flutter implementation of [OidcUserManagerBase].
 ///
@@ -170,6 +171,18 @@ class OidcUserManager extends OidcUserManagerBase {
       OidcFlutter.nativeBrowserEvents().where(
         (e) => e.ownerId == interactionOwnerId,
       );
+
+  /// Hands the redirects that the platform kept while the app was not running
+  /// (Android ended it during the sign-in) to [storeInterruptedRedirects].
+  @override
+  Future<int> restoreInterruptedRedirects() async => storeInterruptedRedirects(
+    await OidcPlatform.instance.pendingRedirects(),
+    acknowledge: OidcPlatform.instance.ackPendingRedirect,
+  );
+
+  @override
+  Stream<void> interruptedRedirectArrivals() =>
+      OidcPlatform.instance.pendingRedirectArrivals();
 
   @override
   Future<void> cancelPlatformInteraction(String ownerId) =>

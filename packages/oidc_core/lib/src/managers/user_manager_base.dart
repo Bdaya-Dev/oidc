@@ -31,6 +31,19 @@ typedef _OidcRefreshOutcome = ({
   StackTrace? stackTrace,
 });
 
+/// What a manager made of a redirect that was captured with no sign-in waiting.
+enum _InterruptedRedirectClaim {
+  /// It answers a sign-in of this manager and is stored as its response.
+  stored,
+
+  /// No manager can ever use it: it is not an authorization response, it does
+  /// not fit the sign-in its `state` names, or a sign-out ended that sign-in.
+  unusable,
+
+  /// This manager's store does not know its `state`; another manager's may.
+  unknown,
+}
+
 /// Why a persisted client registration cannot simply be re-used as it is.
 enum _OidcClientRegistrationStaleness {
   /// Usable as-is: it still matches what this build registers for and its
@@ -601,12 +614,13 @@ abstract class OidcUserManagerBase {
   Future<T> _runAttempt<T>(
     Future<T> Function() body, {
     required bool isSignIn,
+    int? signOuts,
   }) {
     final attempt = _SessionAttempt(
       // The session that is being cleared is still in the store, and a pass
       // that starts now must not bring it back.
       cleared: !isSignIn && _signOutsClearing > 0 ? -1 : _clearedCount,
-      signOuts: _signOutCount,
+      signOuts: signOuts ?? _signOutCount,
       signedIn: _signedInCount,
       isSignIn: isSignIn,
     );
@@ -981,6 +995,25 @@ abstract class OidcUserManagerBase {
   /// web/desktop).
   @protected
   Stream<OidcEvent> listenToNativeBrowserEvents() => const Stream.empty();
+
+  /// Picks up the redirects of sign-ins that an earlier run of the app started
+  /// and could not finish, because the system ended the app while the user was
+  /// in the browser. Returns how many it put into the [store].
+  ///
+  /// [init] calls it before it looks for a stored response, and calls
+  /// it again for every event of [interruptedRedirectArrivals]. A platform
+  /// manager overrides it to pass what its platform kept to
+  /// [storeInterruptedRedirects]. The default does nothing.
+  @protected
+  Future<int> restoreInterruptedRedirects() async => 0;
+
+  /// Fires when the platform captured another redirect that
+  /// [restoreInterruptedRedirects] can pick up, for example because the user
+  /// finished the sign-in only after the app was running again.
+  ///
+  /// Never fires by default.
+  @protected
+  Stream<void> interruptedRedirectArrivals() => const Stream.empty();
 
   /// The current authenticated user.
   OidcUser? get currentUser => userSubject.value;
@@ -7214,6 +7247,218 @@ abstract class OidcUserManagerBase {
     return false;
   }
 
+  /// Stores each of [redirects] that answers a sign-in of this manager as that
+  /// sign-in's response, the way the redirect page does on the web, so
+  /// [loadStateResult] can verify and finish it. Returns how many it stored.
+  ///
+  /// A redirect answers a sign-in when its `state` belongs to one that this
+  /// manager started and still has in its [store], and when it points at that
+  /// sign-in's `redirect_uri`. For a JARM
+  /// response the `state` is read from the unverified JWT and is only used to
+  /// find the sign-in; [loadStateResult] verifies the JWT.
+  ///
+  /// [acknowledge] tells the platform to forget a redirect. It is called at once
+  /// for one that no manager can ever use, and for a stored one only after its
+  /// sign-in ended: if the app is killed again before that, the next start still
+  /// knows it as an interrupted sign-in. A redirect whose `state` this manager
+  /// does not know is left alone, because it may belong to another manager.
+  @protected
+  Future<int> storeInterruptedRedirects(
+    Iterable<Uri> redirects, {
+    required Future<void> Function(Uri redirect) acknowledge,
+  }) async {
+    var stored = 0;
+    for (final redirect in redirects) {
+      try {
+        switch (await _claimInterruptedRedirect(redirect)) {
+          case _InterruptedRedirectClaim.stored:
+            stored++;
+            _acknowledgeWhenFinished.add(() => acknowledge(redirect));
+          case _InterruptedRedirectClaim.unusable:
+            await acknowledge(redirect);
+          case _InterruptedRedirectClaim.unknown:
+            break;
+        }
+      } on Object catch (e) {
+        // One bad entry must not hide the others. Only the type is logged: the
+        // redirect holds the authorization code, and an error may quote it.
+        logger.warning(
+          'Could not pick up an interrupted sign-in (${e.runtimeType}).',
+        );
+      }
+    }
+    return stored;
+  }
+
+  /// The platform's copies of the redirects that [storeInterruptedRedirects]
+  /// stored, to be dropped once [_finishInterruptedSignIns] is done with them.
+  final _acknowledgeWhenFinished = <Future<void> Function()>[];
+
+  Future<_InterruptedRedirectClaim> _claimInterruptedRedirect(
+    Uri redirect,
+  ) async {
+    final String? state;
+    try {
+      state = OidcAuthorizeRedirect.lookupState(
+        OidcEndpoints.resolveAuthorizeResponseParameters(
+          responseUri: redirect,
+        ).parameters,
+      );
+    } on Object {
+      // Not an authorization response at all.
+      return _InterruptedRedirectClaim.unusable;
+    }
+    if (state == null) {
+      return _InterruptedRedirectClaim.unusable;
+    }
+    final rawState = await store.getStateData(state);
+    if (rawState == null) {
+      return _InterruptedRedirectClaim.unknown;
+    }
+    final OidcState stateData;
+    try {
+      stateData = OidcState.fromStorageString(rawState);
+    } on Object {
+      // The stale-state sweep removes it.
+      return _InterruptedRedirectClaim.unknown;
+    }
+    if (stateData.managerId != id) {
+      return _InterruptedRedirectClaim.unknown;
+    }
+    if (stateData is! OidcAuthorizeState ||
+        !_isSameEndpoint(stateData.redirectUri, redirect)) {
+      return _InterruptedRedirectClaim.unusable;
+    }
+    if (_signOutCount > 0) {
+      // The user signed out after the sign-in had begun.
+      await _removeStoredState(state, reason: 'signed-out');
+      return _InterruptedRedirectClaim.unusable;
+    }
+    await store.setStateResponseData(
+      state: state,
+      stateData: redirect.toString(),
+    );
+    return _InterruptedRedirectClaim.stored;
+  }
+
+  /// Whether [a] and [b] have the same scheme, host, port and path. The query
+  /// and fragment are where the response parameters are.
+  ///
+  /// One slash at the end of the path makes no difference, because a server
+  /// that rebuilds the address may add or drop it. `RedirectLink.kt` in
+  /// oidc_android has the same rule.
+  static bool _isSameEndpoint(Uri a, Uri b) {
+    String path(Uri uri) => uri.path.endsWith('/')
+        ? uri.path.substring(0, uri.path.length - 1)
+        : uri.path;
+    return a.scheme == b.scheme &&
+        a.host == b.host &&
+        a.port == b.port &&
+        path(a) == path(b);
+  }
+
+  /// [restoreInterruptedRedirects], but a platform that fails (or has no such
+  /// feature) counts as having nothing to restore: it must not fail [init].
+  Future<int> _tryRestoreInterruptedRedirects() async {
+    try {
+      return await restoreInterruptedRedirects();
+    } on Object catch (e) {
+      logger.warning(
+        'Could not look for interrupted sign-ins (${e.runtimeType}).',
+      );
+      return 0;
+    }
+  }
+
+  /// Subscribes to [interruptedRedirectArrivals]. Called before the first look,
+  /// so a redirect that arrives while [init] runs is not missed.
+  void _listenForInterruptedRedirects() {
+    try {
+      toDispose.add(
+        interruptedRedirectArrivals().listen(
+          (_) => _resumeInterruptedSignIns(),
+          onError: (Object e) => logger.warning(
+            'Listening for interrupted sign-ins failed (${e.runtimeType}).',
+          ),
+        ),
+      );
+    } on Object catch (e) {
+      logger.warning(
+        'Could not listen for interrupted sign-ins (${e.runtimeType}).',
+      );
+    }
+  }
+
+  /// The last [_resumeInterruptedSignIns] pass; the next one waits for it, so
+  /// two arrivals never redeem the same authorization code twice.
+  Future<void> _interruptedSignInPass = Future.value();
+
+  /// Finishes a sign-in whose redirect arrived after [init] looked for one.
+  void _resumeInterruptedSignIns() {
+    _interruptedSignInPass = _interruptedSignInPass.then((_) async {
+      try {
+        await initFuture;
+      } on Object {
+        // Without a discovery document nothing can be finished. The platform
+        // still has the redirect for the next manager.
+        return;
+      }
+      final restored = await _tryRestoreInterruptedRedirects();
+      // What a disposed manager leaves unfinished is not acknowledged, so the
+      // next one finds it.
+      if (!_isDisposed) {
+        await _finishInterruptedSignIns(restored);
+      }
+    });
+  }
+
+  /// Runs [loadStateResult] for the [count] redirects that
+  /// [restoreInterruptedRedirects] just stored. Returns whether one of them
+  /// was finished.
+  ///
+  /// Each of them is a sign-in like any other: it wins over the check of the
+  /// stored session. It began before this manager existed, so every sign-out of
+  /// this manager wins over it.
+  ///
+  /// Never throws: nobody asked for these sign-ins in this run of the app, so a
+  /// failure is reported as an [OidcInterruptedSignInFailedEvent].
+  Future<bool> _finishInterruptedSignIns(int count) async {
+    var finished = false;
+    for (var i = 0; i < count; i++) {
+      try {
+        if (!await _runAttempt(loadStateResult, isSignIn: true, signOuts: 0)) {
+          break;
+        }
+        finished = true;
+      } on Object catch (e, st) {
+        if (_signOutCount > 0) {
+          // Ended by a sign-out, so there is no failure to report.
+          continue;
+        }
+        logger.warning(
+          'An interrupted sign-in could not be finished (${e.runtimeType}).',
+        );
+        emitEvent(
+          OidcInterruptedSignInFailedEvent.now(error: e, stackTrace: st),
+        );
+      }
+    }
+    final acknowledgements = _acknowledgeWhenFinished.toList();
+    _acknowledgeWhenFinished.clear();
+    for (final acknowledge in acknowledgements) {
+      try {
+        await acknowledge();
+      } on Object catch (e) {
+        // Harmless: its state is gone, so it matches nothing any more and the
+        // platform expires it.
+        logger.warning(
+          'Could not drop a finished sign-in (${e.runtimeType}).',
+        );
+      }
+    }
+    return finished;
+  }
+
   /// Removes a stored state and everything keyed by it, dependents (response
   /// data, code verifier) first and the state key (the one the stale sweep
   /// enumerates) last, so a failed delete leaves something to retry from.
@@ -7519,6 +7764,10 @@ abstract class OidcUserManagerBase {
     ensureMtlsEndpointAliasesSupportedOnWeb();
     await store.init();
     _storeReady = true;
+    // Before both init paths: a restored response sends cache-first init to the
+    // blocking path, which finishes the sign-in.
+    _listenForInterruptedRedirects();
+    final interrupted = await _tryRestoreInterruptedRedirects();
     if (settings.initMode == OidcInitMode.cacheFirst &&
         await _asBackgroundPass(_tryCacheFirstInit)) {
       attachLifecycleListeners();
@@ -7536,7 +7785,10 @@ abstract class OidcUserManagerBase {
     unawaited(clearUnusedStates());
     if (!await loadLogoutRequests()) {
       //no logout requests.
-      if (!await loadStateResult()) {
+      final hasResult = interrupted > 0
+          ? await _finishInterruptedSignIns(interrupted)
+          : await loadStateResult();
+      if (!hasResult) {
         //no state results.
         await _asBackgroundPass(loadCachedTokens);
       }
