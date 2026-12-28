@@ -466,6 +466,22 @@ void main() {
       },
     );
 
+    test("another user's valid override of a response without an ID token is "
+        'rejected', () async {
+      String? override;
+      final (manager, provider) = await _restored(
+        getIdToken: (_) async => override,
+      );
+      await _endBackgroundCheck(manager, provider);
+      override = _sign(_claims(subject: 'user-2'));
+      provider
+        ..idToken = ((_) => null)
+        // Its answer names user-1 and would refuse the override as well.
+        ..userInfoAvailable = false;
+      await _expectRejected(manager, manager.refreshToken);
+      await _close(manager, provider);
+    });
+
     test('a good override of a bad response is accepted', () async {
       String? override;
       final (manager, provider) = await _restored(
@@ -480,7 +496,7 @@ void main() {
     });
   });
 
-  group('a refresh of the restored user', () {
+  group('a refresh after a cache-first start', () {
     test('rejects a new ID token signed with another key', () async {
       final (manager, provider) = await _restored();
       await _endBackgroundCheck(manager, provider);
