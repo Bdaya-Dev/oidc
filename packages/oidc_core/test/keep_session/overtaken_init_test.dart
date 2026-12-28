@@ -49,10 +49,13 @@ class _GatedStore extends OidcMemoryStore {
 const _endings = <String, Scenario Function()>{
   'signed in': Scenario.new,
   'deleted': _forged,
-  'kept': _refreshDown,
+  'kept': _keysDown,
+  'kept by the refresh': _refreshDown,
 };
 
 Scenario _forged() => Scenario(storedSigner: forgedKey);
+
+Scenario _keysDown() => Scenario(keys: Keys.connectionError);
 
 Scenario _refreshDown() =>
     Scenario(refresh: Refresh.status503, accessTokenExpired: true);
@@ -69,7 +72,10 @@ void main() {
             : 'deleted';
       });
     }
-    expect(found, {for (final ending in _endings.keys) ending: ending});
+    expect(found, {
+      for (final ending in _endings.keys)
+        ending: ending.startsWith('kept') ? 'kept' : ending,
+    });
   });
 
   for (final MapEntry(key: ending, value: scenario) in _endings.entries) {
@@ -110,7 +116,10 @@ void main() {
 
         // Only the start's own key request waits.
         h.keysGate = null;
+        final keysOfStart = h.scenario.keys;
+        h.scenario.keys = Keys.ok;
         final user = await h.signInAsOther();
+        h.scenario.keys = keysOfStart;
         keys.complete();
         await started;
         await h.settle();

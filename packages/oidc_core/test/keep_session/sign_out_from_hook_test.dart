@@ -171,6 +171,24 @@ void main() {
     }
   }
 
+  test('revokeAccessToken() leaves a user alone who signed in after a '
+      'sign-out meanwhile', () async {
+    await withStarted(Scenario(), OidcInitMode.blockingValidate, (h) async {
+      final gate = h.revocationGate = Completer();
+      final revoking = h.manager.revokeAccessToken();
+      await Future<void>.delayed(const Duration(seconds: 1));
+      expect(h.revoked, ['at']);
+      h.revocationGate = null;
+      await h.manager.forgetUser();
+      await h.signInAsOther();
+      gate.complete();
+      await revoking;
+
+      expect(h.manager.currentUser?.uid, 'user-2');
+      expect(await h.storedRefreshToken(), 'rt-pw');
+    });
+  });
+
   test('forgetUser() from a timer of a finished sign-in signs out', () async {
     await inFakeTime(() async {
       late Harness h;
