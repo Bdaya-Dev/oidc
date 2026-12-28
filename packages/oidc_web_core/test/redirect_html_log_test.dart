@@ -16,8 +16,9 @@ const _otherState = 'secret-state-page-b8c3';
 const _indexKey = 'oidc.keys.response.state';
 
 /// Loads the real page, then runs its script again with the console captured:
-/// the first run can't be observed from outside.
-Future<String> _consoleOutput(String query) async {
+/// the first run can't be observed from outside. [setUp] is a script that runs
+/// in the page in between.
+Future<String> _consoleOutput(String query, {String? setUp}) async {
   final iframe = web.document.createElement('iframe') as web.HTMLIFrameElement
     ..style.visibility = 'hidden'
     ..src = '$_redirectPage$query';
@@ -44,9 +45,12 @@ Future<String> _consoleOutput(String query) async {
   }
 
   final scripts = frameDocument.querySelectorAll('script');
-  for (var i = 0; i < scripts.length; i++) {
-    final copy = frameDocument.createElement('script')
-      ..textContent = scripts.item(i)!.textContent;
+  final sources = [
+    ?setUp,
+    for (var i = 0; i < scripts.length; i++) scripts.item(i)!.textContent,
+  ];
+  for (final source in sources) {
+    final copy = frameDocument.createElement('script')..textContent = source;
     frameDocument.body!.append(copy);
   }
   return logged.join('\n');
@@ -68,11 +72,22 @@ void main() {
   });
 
   test('a corrupt key index is reported without its content', () async {
-    web.window.localStorage
-      ..setItem('oidc.state.$_state', '{}')
-      ..setItem(_indexKey, '{"key":"$_otherState"}');
+    web.window.localStorage.setItem('oidc.state.$_state', '{}');
 
-    final output = await _consoleOutput('?code=c&state=$_state');
+    // The index has one name for every test file, and they share this origin's
+    // localStorage, so only this page reads a corrupt one.
+    final output = await _consoleOutput(
+      '?code=c&state=$_state',
+      setUp:
+          '''
+        const read = Storage.prototype.getItem;
+        Storage.prototype.getItem = function (key) {
+          return key === '$_indexKey'
+              ? '{"key":"$_otherState"}'
+              : read.call(this, key);
+        };
+      ''',
+    );
 
     expect(output, contains('parsedKeys is not an array'));
     expect(output, isNot(contains(_otherState)));

@@ -1,50 +1,15 @@
 // Sign-in and sign-out in one browser tab: the page is left for the provider
 // and the app starts again on the way back, which no in-app test survives.
-import { test as base, expect } from '@playwright/test';
-
-import { startApp, startProvider, subject } from './servers.mjs';
-
-const test = base.extend({
-  redirectPage: ['', { option: true }],
-  provider: async ({}, use) => {
-    const provider = await startProvider();
-    await use(provider);
-    await provider.close();
-  },
-  app: async ({ provider, redirectPage }, use) => {
-    const app = await startApp({
-      redirectPage: new URL(redirectPage, import.meta.url),
-      issuer: provider.origin,
-    });
-    await use(app);
-    await app.close();
-  },
-});
-
-const body = (page) => page.locator('body');
-
-/** Waits for a started app, and for who it says is signed in ('' is nobody). */
-async function expectApp(page, user) {
-  await expect(body(page)).toHaveAttribute('data-ready', 'true');
-  await expect(body(page)).toHaveAttribute('data-user', user);
-}
-
-/** The page of the app the person was on when they left. */
-const startPage = (app) => `${app.origin}/?page=account`;
-
-async function openSignIn(page, app) {
-  await page.goto(startPage(app));
-  await expectApp(page, '');
-  await page.click('#login');
-  await expect(page.locator('#approve')).toBeVisible();
-}
-
-async function signIn(page, app) {
-  await openSignIn(page, app);
-  await page.click('#approve');
-  await expect(page).toHaveURL(startPage(app));
-  await expectApp(page, subject);
-}
+import {
+  body,
+  expect,
+  expectApp,
+  openSignIn,
+  signIn,
+  startPage,
+  subject,
+  test,
+} from './fixtures.mjs';
 
 /** Every entry of both web storages, as `[area, key, value]`. */
 const storage = (page) =>

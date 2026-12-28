@@ -1,3 +1,4 @@
+import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_platform_interface/src/native_events.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
@@ -121,6 +122,22 @@ abstract class OidcPlatform extends PlatformInterface {
   ///
   /// A no-op on platforms without a native browser queue.
   Future<void> cancelAllInteractions() async {}
+
+  /// Runs [action] while no other running copy of the app runs one with the same
+  /// [name], such as the app in another browser tab. If one copy keeps its turn
+  /// for [takeOverAfter], another one takes over.
+  ///
+  /// `isExclusive` tells [action] whether it is really alone at that moment.
+  ///
+  /// The default implementation takes this copy for the only one and runs
+  /// [action] at once.
+  @experimental
+  Future<T> runExclusively<T>(
+    String name,
+    Future<T> Function(bool Function() isExclusive) action, {
+    required Duration takeOverAfter,
+  }) =>
+      action(() => true);
 }
 
 /// an implementation of [OidcPlatform] that throws [UnimplementedError].

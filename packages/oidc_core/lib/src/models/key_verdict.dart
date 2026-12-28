@@ -10,6 +10,15 @@ import 'exception.dart';
 /// hand were out of date, or that there were none. Read it with [oidcIsMarked].
 final Expando<bool> oidcKeysNotCurrent = Expando<bool>();
 
+/// Holds true for an error that says an ID token failed a check: its
+/// signature with current keys, its encoding or a claim. An error that stopped
+/// the check from happening is not one.
+final Expando<bool> oidcTokenRejected = Expando<bool>();
+
+/// Holds true for the error of a refresh answer that failed verification. The
+/// provider could be reached, and the refresh token was not refused.
+final Expando<bool> oidcAnswerRejected = Expando<bool>();
+
 /// Holds true for those of [oidcKeysNotCurrent] where there was no key at all.
 /// Read it with [oidcIsMarked].
 final Expando<bool> oidcNoKeys = Expando<bool>();
@@ -24,9 +33,13 @@ final Expando<String> _unknownSigner = Expando<String>();
 bool _canMark(Object error) =>
     error is! String && error is! num && error is! bool && error is! Record;
 
+/// The mark that [error] carries in [marks], if any.
+T? oidcMarkOf<T extends Object>(Expando<T> marks, Object error) =>
+    _canMark(error) ? marks[error] : null;
+
 /// Whether [error] carries a mark in [marks].
 bool oidcIsMarked(Expando<bool> marks, Object error) =>
-    _canMark(error) && (marks[error] ?? false);
+    oidcMarkOf(marks, error) ?? false;
 
 /// The ID token that [error] says was signed with a key other than those at
 /// hand, or null when [error] says something else.
@@ -88,12 +101,10 @@ class OidcKeyAttempt {
     required String idToken,
     required bool refetched,
   }) {
-    final definite = isDefinite(refetched: refetched);
-    if (definite && !_signerUnknown) {
-      return error;
-    }
     final marked = oidcMarkable(error, stackTrace);
-    if (!definite) {
+    if (isDefinite(refetched: refetched)) {
+      oidcTokenRejected[marked] = true;
+    } else {
       oidcKeysNotCurrent[marked] = true;
       if (!failed && !storedCopyUsed && !offered && !anyKey) {
         oidcNoKeys[marked] = true;

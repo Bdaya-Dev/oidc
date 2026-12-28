@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:oidc/src/facade.dart';
 import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
 /// The flutter implementation of [OidcUserManagerBase].
 ///
@@ -161,6 +162,20 @@ class OidcUserManager extends OidcUserManagerBase {
   ) {
     return OidcFlutter.prepareForRedirectFlow(options);
   }
+
+  @override
+  Future<T> runExclusively<T>(
+    String name,
+    Future<T> Function(bool Function() isExclusive) action, {
+    required Duration takeOverAfter,
+  }) =>
+      // Released together with it.
+      // ignore: experimental_member_use
+      OidcPlatform.instance.runExclusively(
+        name,
+        action,
+        takeOverAfter: takeOverAfter,
+      );
 
   /// The native browser events of this manager's own flows: the platform
   /// tags each event with the owner of the flow that produced it (see

@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'package:oidc_core/oidc_core.dart';
 
+import '../models/key_verdict.dart';
+
 import '_io_error_checker_stub.dart'
     if (dart.library.io) '_io_error_checker_io.dart'
     as io_checker;
@@ -19,6 +21,11 @@ import '_io_error_checker_stub.dart'
 class OidcOfflineAuthErrorHandler {
   /// Categorizes an error to determine how it should be handled in offline mode.
   static OfflineAuthErrorType categorizeError(Object error) {
+    // The provider answered, and the answer failed verification.
+    if (oidcIsMarked(oidcAnswerRejected, error)) {
+      return OfflineAuthErrorType.authenticationError;
+    }
+
     // A failed key fetch is classified by what made it fail. A refusal of that
     // request says nothing about the session, so it is never taken as one.
     if (error case OidcKeySetUnavailableException(:final internalException?)) {
@@ -61,6 +68,8 @@ class OidcOfflineAuthErrorHandler {
       if (_isTemporaryStatus(error.rawResponse?.statusCode)) {
         return OfflineAuthErrorType.serverError;
       }
+      // Without an OAuth error the answer may come from a proxy or a captive
+      // portal, so it says nothing about the session.
       final errorResponse = error.errorResponse;
       if (errorResponse != null) {
         return categorizeOidcError(errorResponse);

@@ -33,9 +33,9 @@ class _FailingStore extends OidcMemoryStore {
   }
 }
 
-void _expectOneFailedCheck(Harness h) {
+void _expectOneFailedCheck(Harness h, OidcStoredSessionKeptReason reason) {
   final kept = h.events.whereType<OidcStoredSessionKeptEvent>().single;
-  expect(kept.reason, OidcStoredSessionKeptReason.checkFailed);
+  expect(kept.reason, reason);
   expect(kept.retryMayHelp, isTrue);
   expect(kept.oauthErrorCode, isNull);
   expect(kept.httpStatusCode, isNull);
@@ -44,7 +44,7 @@ void _expectOneFailedCheck(Harness h) {
 }
 
 Future<void> _expectKeptThenRestored(Harness h) async {
-  _expectOneFailedCheck(h);
+  _expectOneFailedCheck(h, OidcStoredSessionKeptReason.checkFailed);
   expect(h.signedIn, isFalse);
   expect(h.users.last, isNull);
   expect(await h.sessionKept, isTrue);
@@ -73,7 +73,8 @@ void main() {
         expect(h.users.whereType<OidcUser>(), isNotEmpty);
         expect(h.signedIn, isFalse);
         expect(h.events.whereType<OidcPreLogoutEvent>(), isEmpty);
-        _expectOneFailedCheck(h);
+        expect(h.users.last, isNull);
+        _expectOneFailedCheck(h, OidcStoredSessionKeptReason.storeUnavailable);
         final restored = await h.manager.restoreSession();
         expect(restored?.keystore, isNotNull);
         await h.manager.dispose();

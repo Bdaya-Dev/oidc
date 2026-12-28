@@ -145,6 +145,12 @@ class OidcUserManagerHooks {
   /// grants, refresh (manual and automatic) and token exchange. The default
   /// execution sends the request through the token endpoint client, including
   /// client authentication and DPoP proofs.
+  ///
+  /// When it throws during a refresh after the provider has answered, the
+  /// refresh fails for now and the session is kept. The old refresh token may
+  /// be spent by then, so the one in the provider's answer is saved as it came,
+  /// without what the hook would have changed. A hook that replaces the refresh
+  /// token has to accept that one in the next request.
   OidcHookMixin<OidcTokenHookRequest, OidcTokenResponse>? token;
 
   /// The hook around the interactive authorization step.

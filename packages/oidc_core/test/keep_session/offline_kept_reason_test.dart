@@ -8,14 +8,12 @@ import 'harness.dart';
 
 const Map<String, OidcStoredSessionKeptReason> _reasons = {
   'keys: connection error': OidcStoredSessionKeptReason.keysUnavailable,
-  'refresh: invalid_grant': OidcStoredSessionKeptReason.sessionRejected,
   'refresh: invalid_client': OidcStoredSessionKeptReason.refreshRefused,
   'wrong claim': OidcStoredSessionKeptReason.sessionRejected,
 };
 
 /// The OAuth error code and HTTP status that come with the reason.
 const Map<String, (String, int)> _answers = {
-  'refresh: invalid_grant': ('invalid_grant', 400),
   'refresh: invalid_client': ('invalid_client', 401),
 };
 
