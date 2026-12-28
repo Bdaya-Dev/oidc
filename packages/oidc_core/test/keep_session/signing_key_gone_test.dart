@@ -435,6 +435,33 @@ void main() {
     });
   });
 
+  test('once the key is published again, a refresh needs no new ID '
+      'token', () async {
+    await withStarted(
+      _gone(refresh: Refresh.status503),
+      OidcInitMode.blockingValidate,
+      (h) async {
+        expect(
+          h.manager.keptSession?.reason,
+          OidcStoredSessionKeptReason.refreshUnavailable,
+        );
+
+        h.scenario
+          ..keys = Keys.ok
+          ..refresh = Refresh.noIdToken;
+        // The keys are fetched again only after a while.
+        await Future<void>.delayed(const Duration(minutes: 6));
+        final user = await h.manager.restoreSession();
+        expect(user?.keystore, isNotNull);
+        expect(user?.token.accessToken, 'at');
+
+        await h.manager.refreshToken();
+        expect(h.manager.currentUser?.token.accessToken, 'at-2');
+        expect(await h.storedRefreshToken(), 'rt-2');
+      },
+    );
+  });
+
   test('no refresh is sent when the keys come from a stored copy', () async {
     await withStarted(
       Scenario(

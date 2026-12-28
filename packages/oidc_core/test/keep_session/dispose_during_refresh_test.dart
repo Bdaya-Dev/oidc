@@ -81,6 +81,22 @@ void main() {
       });
     });
 
+    test('a refresh that is refused deletes nothing (${mode.name})', () async {
+      await inFakeTime(() async {
+        final h = Harness(
+          Scenario(accessTokenExpired: true, refresh: Refresh.invalidGrant),
+        )..refreshGate = Completer();
+        await h.prepare(mode);
+        await _disposeDuring(h, h.manager.init());
+
+        // The next start gets the same answer, and decides.
+        expect(await h.storedRefreshToken(), 'rt');
+        await h.restart(mode);
+        expect(await h.sessionKept, isFalse);
+        await h.manager.dispose();
+      });
+    });
+
     test('a sign-out before it still wins (${mode.name})', () async {
       await inFakeTime(() async {
         final h = Harness(Scenario(accessTokenExpired: true))

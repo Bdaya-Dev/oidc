@@ -1,5 +1,6 @@
-// HTTP 408 and 429, and OAuth errors that say the server is busy, pass. They
-// keep the session, and a later try can succeed.
+// HTTP 408, 429 and 5xx, whatever OAuth error comes with them, and OAuth errors
+// that say the server is busy, pass. They keep the session, and a later try can
+// succeed.
 
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
@@ -9,6 +10,7 @@ import 'harness.dart';
 const _refreshes = <Refresh, ({String? code, int status})>{
   Refresh.status408: (code: null, status: 408),
   Refresh.status429: (code: null, status: 429),
+  Refresh.status503WithInvalidGrant: (code: 'invalid_grant', status: 503),
   Refresh.status429WithError: (code: 'slow_down', status: 429),
   Refresh.temporarilyUnavailable: (
     code: 'temporarily_unavailable',

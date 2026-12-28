@@ -158,6 +158,32 @@ void main() {
     });
   });
 
+  test('a cancelled logout() ends a sign-in whose request was under '
+      'way', () async {
+    await inFakeTime(() async {
+      final h = Harness(Scenario())
+        ..signInSubject = 'user-1'
+        ..signInGate = Completer();
+      await h.start(OidcInitMode.blockingValidate);
+      h.manager.endSessionError = _cancelled;
+      final signedIn = h.signInAsOther().then<Object?>(
+        (user) => user,
+        onError: (Object _) => null,
+      );
+      await Future<void>.delayed(const Duration(seconds: 1));
+
+      await expectLater(_logout(h), throwsA(same(_cancelled)));
+      h.signInGate!.complete();
+
+      expect(await signedIn, isNull);
+      await h.settle();
+      // The user from before stays signed in.
+      expect(h.manager.currentUser?.token.accessToken, 'at');
+      expect(await h.storedRefreshToken(), 'rt');
+      await h.manager.dispose();
+    });
+  });
+
   test('a logout() that goes through ends the check', () async {
     await inFakeTime(() async {
       final (h, _, gate) = await _checking(signatureOk: true);
@@ -270,6 +296,32 @@ void main() {
       expect(await h.storedRefreshToken(), 'rt-pw');
       expect(h.users.last?.uid, 'user-2');
       expect(h.revoked, ['rt-2']);
+      await h.manager.dispose();
+    });
+  });
+
+  test('a token that expires does not delete a sign-in that is being '
+      'saved', () async {
+    await inFakeTime(seconds: 5000, () async {
+      final store = _Store();
+      // Without a refresh token, an expired token ends the session.
+      final h = Harness(Scenario(refreshToken: null))..signInSubject = 'user-1';
+      await h.prepare(OidcInitMode.blockingValidate, secureStore: store);
+      await h.manager.init();
+      await Future<void>.delayed(const Duration(minutes: 59, seconds: 50));
+      expect(h.events.whereType<OidcTokenExpiredEvent>(), isEmpty);
+
+      final gate = store.writeGate = Completer();
+      final signedIn = h.signInAsOther();
+      await Future<void>.delayed(const Duration(seconds: 30));
+      expect(h.events.whereType<OidcTokenExpiredEvent>(), hasLength(1));
+      store.writeGate = null;
+      gate.complete();
+
+      expect((await signedIn)?.token.accessToken, 'at-pw');
+      await h.settle();
+      expect(h.manager.currentUser?.token.accessToken, 'at-pw');
+      expect(await h.storedRefreshToken(), 'rt-pw');
       await h.manager.dispose();
     });
   });

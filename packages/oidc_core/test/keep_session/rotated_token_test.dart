@@ -238,6 +238,76 @@ void main() {
     );
   }
 
+  // Each refresh token works once here, so sending `rt` twice ends the session.
+  for (final mode in OidcInitMode.values) {
+    test('${mode.name}: restoreSession() after a write that failed sends the '
+        'new refresh token', () async {
+      await inFakeTime(() async {
+        final store = _BrokenStore();
+        final h = Harness(Scenario(accessTokenExpired: true))..rotating = true;
+        await h.prepare(mode, secureStore: store);
+        store.broken = true;
+        await h.manager.init();
+        await h.settle();
+        expect(
+          h.manager.keptSession?.reason,
+          OidcStoredSessionKeptReason.checkFailed,
+        );
+        expect(await h.storedRefreshToken(), 'rt');
+
+        store.broken = false;
+        expect((await h.manager.restoreSession())?.uid, 'user-1');
+        expect(h.sentRefreshTokens, ['rt', 'rt-2']);
+        expect(await h.storedRefreshToken(), 'rt-3');
+        await h.manager.dispose();
+      });
+    });
+
+    test('${mode.name}: the one after it is saved, when only the write before '
+        'failed', () async {
+      await inFakeTime(() async {
+        final store = _BrokenStore();
+        final h = Harness(_atStart(offlineAuth: false))..rotating = true;
+        await h.prepare(mode, secureStore: store);
+        store.broken = true;
+        await h.manager.init();
+        await h.settle();
+        expect(await h.storedRefreshToken(), 'rt');
+
+        // The new ID token still can't be checked.
+        store.broken = false;
+        expect(await h.manager.restoreSession(), isNull);
+        expect(h.sentRefreshTokens, ['rt', 'rt-2']);
+        expect(await h.storedRefreshToken(), 'rt-3');
+
+        _recoverKeys(h);
+        await h.restart(mode);
+        expect(h.manager.currentUser?.uid, 'user-1');
+        await h.manager.dispose();
+      });
+    });
+
+    test('${mode.name}: also when the signing key of the stored ID token is '
+        'gone', () async {
+      await inFakeTime(() async {
+        final store = _BrokenStore();
+        final h = Harness(
+          Scenario(keys: Keys.rotated, refresh: Refresh.rotatedSigner),
+        )..rotating = true;
+        await h.prepare(mode, secureStore: store);
+        store.broken = true;
+        await h.manager.init();
+        await h.settle();
+        expect(h.manager.keptSession?.retryMayHelp, isTrue);
+
+        store.broken = false;
+        expect((await h.manager.restoreSession())?.uid, 'user-1');
+        expect(h.sentRefreshTokens, ['rt', 'rt-2']);
+        await h.manager.dispose();
+      });
+    });
+  }
+
   test(
     'a sign-in made after a sign-out, while the write is held, stays stored',
     () async {

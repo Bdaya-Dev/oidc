@@ -155,6 +155,9 @@ enum Refresh {
   status408,
   status429,
 
+  /// A 503 whose body holds the OAuth error `invalid_grant`.
+  status503WithInvalidGrant,
+
   /// A 429 whose body holds an OAuth error.
   status429WithError,
 
@@ -411,6 +414,9 @@ class Harness {
           Refresh.bare400 => http.Response('', 400),
           Refresh.status408 => http.Response('', 408),
           Refresh.status429 => http.Response('', 429),
+          Refresh.status503WithInvalidGrant => json({
+            'error': 'invalid_grant',
+          }, 503),
           Refresh.status429WithError => json({'error': 'slow_down'}, 429),
           Refresh.temporarilyUnavailable => json({
             'error': 'temporarily_unavailable',

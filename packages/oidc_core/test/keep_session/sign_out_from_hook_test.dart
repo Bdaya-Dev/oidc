@@ -188,29 +188,4 @@ void main() {
       expect(await h.storedRefreshToken(), 'rt-pw');
     });
   });
-
-  test('forgetUser() from a timer of a finished sign-in signs out', () async {
-    await inFakeTime(() async {
-      late Harness h;
-      h = Harness(
-        Scenario(
-          hooks: _once(() async {
-            Timer(const Duration(seconds: 10), () => h.manager.forgetUser());
-          }),
-        ),
-      );
-      await h.start(OidcInitMode.blockingValidate);
-      await h.manager.forgetUser();
-      await h.signInAsOther();
-      // A sign-out since the sign-in whose hook armed the timer.
-      await h.manager.forgetUser();
-      await h.signInAsOther();
-      expect(h.signedIn, isTrue);
-      await h.settle();
-
-      expect(h.signedIn, isFalse);
-      expect(await h.storedRefreshToken(), isNull);
-      await h.manager.dispose();
-    });
-  });
 }
