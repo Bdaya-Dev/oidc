@@ -546,6 +546,8 @@ class OidcJarmResponseMissingException extends OidcException {
 /// The message shows the URL without its query, fragment or user info; [uri]
 /// keeps the full URL. [internalException] is the error the fetch failed with.
 /// [kind] is [OidcTokenRefreshFailureKind.transient].
+///
+/// {@category Errors}
 class OidcKeySetUnavailableException extends OidcException {
   /// Wraps [cause], the error that stopped the key set at [uri] from loading.
   OidcKeySetUnavailableException({
