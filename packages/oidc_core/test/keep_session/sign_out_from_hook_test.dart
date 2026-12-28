@@ -171,6 +171,34 @@ void main() {
     }
   }
 
+  for (final MapEntry(key: name, value: signOut) in _signOuts.entries) {
+    test('$name in a hook of a sign-in that an override of forgetUser() makes '
+        'after an expired token', () async {
+      await inFakeTime(seconds: 5000, () async {
+        late Harness h;
+        var called = false;
+        h = Harness(
+          Scenario(
+            refreshToken: null,
+            hooks: _once(() async {
+              await signOut(h.manager);
+              called = true;
+            }),
+          ),
+        );
+        await h.start(OidcInitMode.blockingValidate);
+        expect(h.signedIn, isTrue);
+        h.manager.afterForgetUser = h.signInAsOther;
+        await Future<void>.delayed(const Duration(hours: 1, minutes: 5));
+
+        expect(called, isTrue);
+        expect(h.signedIn, isFalse);
+        expect(await h.storedRefreshToken(), isNull);
+        await h.manager.dispose();
+      });
+    });
+  }
+
   test('revokeAccessToken() leaves a user alone who signed in after a '
       'sign-out meanwhile', () async {
     await withStarted(Scenario(), OidcInitMode.blockingValidate, (h) async {

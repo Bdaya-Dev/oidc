@@ -53,6 +53,39 @@ void main() {
     });
   });
 
+  for (final (name, signOut) in [
+    ('nothing', null),
+    ('forgetUser()', (OidcUserManagerBase m) => m.forgetUser()),
+    ('logout()', (OidcUserManagerBase m) => m.logout()),
+  ]) {
+    test('$name while the browser page of a sign-in is open', () async {
+      await withStarted(Scenario(), OidcInitMode.blockingValidate, (h) async {
+        h.signInSubject = 'user-1';
+        final page = h.manager.authorizationGate = Completer();
+        final signingIn = h.manager.loginAuthorizationCodeFlow();
+        await Future<void>.delayed(const Duration(seconds: 1));
+        expect(h.manager.authorizations, 1);
+        await signOut?.call(h.manager);
+        page.complete();
+        final user = await signingIn;
+        await h.settle();
+
+        final signsIn = signOut == null;
+        expect(user?.token.accessToken, signsIn ? 'at-pw' : null);
+        expect(
+          h.manager.currentUser?.token.accessToken,
+          user?.token.accessToken,
+        );
+        expect(await h.storedRefreshToken(), signsIn ? 'rt-pw' : null);
+        // After a sign-out nobody holds what the sign-in got.
+        expect(
+          h.revoked,
+          signsIn ? isEmpty : containsAll(['rt-pw', 'at-pw']),
+        );
+      });
+    });
+  }
+
   test('logout() revokes what a refresh got while it ran', () async {
     await inFakeTime(() async {
       final h = Harness(Scenario());

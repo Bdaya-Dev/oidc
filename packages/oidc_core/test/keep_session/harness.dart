@@ -50,6 +50,24 @@ class TestManager extends OidcUserManagerBase {
   /// The authorization requests made.
   int authorizations = 0;
 
+  /// Holds the browser page of a sign-in open, and then lets it return a code.
+  /// Without it the page returns nothing.
+  Completer<void>? authorizationGate;
+
+  /// The nonce of the last sign-in whose page returned a code.
+  String? nonce;
+
+  /// Runs once at the end of [forgetUser], like code in an app's override.
+  Future<void> Function()? afterForgetUser;
+
+  @override
+  Future<void> forgetUser() async {
+    await super.forgetUser();
+    final after = afterForgetUser;
+    afterForgetUser = null;
+    await after?.call();
+  }
+
   @override
   bool get isWeb => web;
 
@@ -61,7 +79,14 @@ class TestManager extends OidcUserManagerBase {
     Map<String, dynamic> preparationResult,
   ) async {
     authorizations++;
-    return null;
+    final gate = authorizationGate;
+    if (gate == null) return null;
+    await gate.future;
+    nonce = request.nonce;
+    return OidcAuthorizeResponse.fromJson({
+      'code': 'code',
+      'state': request.state,
+    });
   }
 
   @override
@@ -285,11 +310,11 @@ class Harness {
   var _rotations = 1;
   final Set<String> _spent = {};
 
-  /// What a password sign-in's id_token holds.
+  /// What the id_token of a sign-in holds.
   String signInSubject = 'user-2';
   JsonWebKey signInSigner = signingKey;
 
-  /// While set, a password sign-in request waits for it.
+  /// While set, the token request of a sign-in waits for it.
   Completer<void>? signInGate;
   late TestManager manager;
 
@@ -366,7 +391,7 @@ class Harness {
         if (revocationFails) down();
         return http.Response('', 200);
       case '/token':
-        if (request.bodyFields['grant_type'] == 'password') {
+        if (request.bodyFields['grant_type'] != 'refresh_token') {
           await signInGate?.future;
           return json({
             'access_token': 'at-pw',
@@ -375,7 +400,7 @@ class Harness {
             'refresh_token': 'rt-pw',
             'id_token': idToken(
               signInSigner,
-              claims: {'sub': signInSubject},
+              claims: {'sub': signInSubject, 'nonce': ?manager.nonce},
             ),
           });
         }

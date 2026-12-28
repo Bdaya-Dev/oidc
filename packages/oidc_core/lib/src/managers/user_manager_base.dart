@@ -612,7 +612,12 @@ abstract class OidcUserManagerBase {
     );
     return runZoned(
       body,
-      zoneValues: {this: attempt},
+      zoneValues: {
+        this: attempt,
+        // A sign-in that an override of [forgetUser] makes during the manager's
+        // own cleanup isn't part of that cleanup.
+        _cleanupKey: null,
+      },
     ).whenComplete(() => attempt.ended = true);
   }
 
