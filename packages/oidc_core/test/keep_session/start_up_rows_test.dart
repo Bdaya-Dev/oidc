@@ -173,13 +173,15 @@ void main() {
       'a forced refetch held back by its rate limit keeps the session',
       () async {
         await inFakeTime(() async {
-          final h = Harness(Scenario(storedSigner: rotatedKey));
+          final h = Harness(
+            Scenario(storedSigner: rotatedKey, refreshToken: null),
+          );
           await h.start(OidcInitMode.blockingValidate);
           // The first pass did refetch, so its answer was definite.
           expect(await h.sessionKept, isFalse);
 
           final again = Harness(
-            Scenario(storedSigner: rotatedKey),
+            Scenario(storedSigner: rotatedKey, refreshToken: null),
             issuer: h.issuer,
           );
           await again.start(OidcInitMode.blockingValidate);

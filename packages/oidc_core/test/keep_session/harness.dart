@@ -115,6 +115,12 @@ enum Keys {
   timeout,
   status503,
   notAKeySet,
+
+  /// A key set without keys.
+  empty,
+
+  /// The discovery document has no `jwks_uri`.
+  noUrl,
 }
 
 /// What the token endpoint does.
@@ -158,10 +164,23 @@ class Scenario {
     this.getExpiresIn,
     this.isLoadedTokenAcceptable,
     this.staleDiscovery = false,
+    this.clientCredentials = const OidcClientAuthentication.none(
+      clientId: 'client-1',
+    ),
+    this.refreshClaims = const {},
+    this.refreshOmits = const {},
   });
 
   Keys keys;
   Refresh refresh;
+
+  /// Claims that replace the valid ones in the id_token of a refresh.
+  final Map<String, dynamic> refreshClaims;
+
+  /// What a refresh answers without.
+  final Set<String> refreshOmits;
+
+  final OidcClientAuthentication clientCredentials;
   final UserInfo userInfo;
   final bool accessTokenExpired;
   final bool idTokenExpired;
@@ -306,6 +325,8 @@ class Harness {
           Keys.timeout => await stall(),
           Keys.status503 => http.Response('{}', 503),
           Keys.notAKeySet => http.Response('<html>portal</html>', 200),
+          Keys.empty => http.Response('{"keys":[]}', 200),
+          Keys.noUrl => throw StateError('no jwks_uri was published'),
         };
       case '/revoke':
         revoked.add(request.bodyFields['token']!);
@@ -332,13 +353,15 @@ class Harness {
         await refreshGate?.future;
         if (reused) return json({'error': 'invalid_grant'}, 400);
         final next = rotating ? 'rt-${++_rotations}' : 'rt-2';
-        http.Response tokens(JsonWebKey signer) => json({
-          'access_token': 'at-2',
-          'token_type': 'Bearer',
-          'expires_in': 3600,
-          'refresh_token': next,
-          'id_token': idToken(signer),
-        });
+        http.Response tokens(JsonWebKey signer) => json(
+          {
+            'access_token': 'at-2',
+            'token_type': 'Bearer',
+            'expires_in': 3600,
+            'refresh_token': next,
+            'id_token': idToken(signer, claims: scenario.refreshClaims),
+          }..removeWhere((name, _) => scenario.refreshOmits.contains(name)),
+        );
         return switch (scenario.refresh) {
           Refresh.ok => tokens(signingKey),
           Refresh.noIdToken => json({
@@ -407,7 +430,7 @@ class Harness {
             'token_endpoint': '$issuer/token',
             'revocation_endpoint': '$issuer/revoke',
             'end_session_endpoint': '$issuer/logout',
-            'jwks_uri': jwksUri,
+            if (scenario.keys != Keys.noUrl) 'jwks_uri': jwksUri,
             if (scenario.userInfo != UserInfo.off)
               'userinfo_endpoint': '$issuer/userinfo',
             'id_token_signing_alg_values_supported': ['RS256'],
@@ -459,9 +482,7 @@ class Harness {
   void _build(OidcInitMode mode, OidcStore target) {
     manager = TestManager.lazy(
       discoveryDocumentUri: wellKnown,
-      clientCredentials: const OidcClientAuthentication.none(
-        clientId: 'client-1',
-      ),
+      clientCredentials: scenario.clientCredentials,
       store: target,
       keyStore: scenario.keyStore,
       httpClient: MockClient(_answer),

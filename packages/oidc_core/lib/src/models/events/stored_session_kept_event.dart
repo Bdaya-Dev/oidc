@@ -5,7 +5,7 @@ import 'package:oidc_core/oidc_core.dart';
 /// A minor release may add reasons, so give a `switch` over them a default
 /// case. [OidcStoredSessionKeptEvent.retryMayHelp] covers them all.
 enum OidcStoredSessionKeptReason {
-  /// The provider's signing keys could not be loaded.
+  /// The provider's signing keys could not be loaded, or it publishes none.
   keysUnavailable,
 
   /// The keys at hand may be out of date, so the ID token could not be checked.

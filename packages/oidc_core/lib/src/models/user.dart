@@ -151,37 +151,46 @@ class OidcUser {
       var attempt = OidcKeyAttempt();
       Future<JsonWebToken> attemptVerify({required bool forceFreshJwks}) {
         final seen = attempt = OidcKeyAttempt();
+        final keys = OidcRecordingKeyStore(keystore, seen);
+        final loader = cacheStore == null
+            ? (forceFreshJwks
+                  // No OidcStore to persist an offline fallback to: force a
+                  // brand-new, cache-busted loader instance so the retry
+                  // bypasses BOTH this call's own cache AND the long-lived
+                  // process-wide default loader's TTL cache (which can
+                  // otherwise mask a just-rotated key for its full TTL).
+                  ? OidcForceFreshJwksLoader(httpClient: jwksClient)
+                  // First attempt: preserve existing behavior (the
+                  // process-wide default loader) unless a caller supplied
+                  // an explicit httpClient (e.g. for testing).
+                  : (jwksClient == null
+                        ? null
+                        : DefaultJsonWebKeySetLoader(httpClient: jwksClient)))
+            : OidcJwksStoreLoader(
+                store: cacheStore,
+                staleCacheMaxAge: jwksCacheMaxAge,
+                forceFresh: forceFreshJwks,
+                httpClient: jwksClient,
+                onStoredCopyUsed: () => seen.storedCopyUsed = true,
+              );
         return JsonWebKeySetLoader.runZoned(
-          // Wrapped here too, because the mark set below has to be on the error
-          // the caller gets.
-          () => OidcInternalUtilities.readingJwt(
-            () => JsonWebToken.decodeAndVerify(
-              idToken,
-              OidcRecordingKeyStore(keystore, seen),
-              allowedArguments: algs,
-            ),
-          ),
-          loader: cacheStore == null
-              ? (forceFreshJwks
-                    // No OidcStore to persist an offline fallback to: force a
-                    // brand-new, cache-busted loader instance so the retry
-                    // bypasses BOTH this call's own cache AND the long-lived
-                    // process-wide default loader's TTL cache (which can
-                    // otherwise mask a just-rotated key for its full TTL).
-                    ? OidcForceFreshJwksLoader(httpClient: jwksClient)
-                    // First attempt: preserve existing behavior (the
-                    // process-wide default loader) unless a caller supplied
-                    // an explicit httpClient (e.g. for testing).
-                    : (jwksClient == null
-                          ? null
-                          : DefaultJsonWebKeySetLoader(httpClient: jwksClient)))
-              : OidcJwksStoreLoader(
-                  store: cacheStore,
-                  staleCacheMaxAge: jwksCacheMaxAge,
-                  forceFresh: forceFreshJwks,
-                  httpClient: jwksClient,
-                  onStoredCopyUsed: () => seen.storedCopyUsed = true,
+          () async {
+            try {
+              // Wrapped here too, because the marks set below have to be on
+              // the error the caller gets.
+              return await OidcInternalUtilities.readingJwt(
+                () => JsonWebToken.decodeAndVerify(
+                  idToken,
+                  keys,
+                  allowedArguments: algs,
                 ),
+              );
+            } on Object {
+              await keys.lookForAnyKey();
+              rethrow;
+            }
+          },
+          loader: OidcRecordingKeySetLoader(loader, seen),
         );
       }
 
@@ -199,22 +208,18 @@ class OidcUser {
         // (OpenID Connect Core §3.1.3.7 / §5.3.2, OAuth 2.0 Security BCP RFC
         // 9700) — there is no unverified-fallback opt-out.
         if (!_shouldForceJwksRefetch(idToken)) {
-          if (!attempt.isDefinite(refetched: false)) {
-            final error = oidcMarkable(e, st);
-            oidcKeysNotCurrent[error] = true;
-            Error.throwWithStackTrace(error, st);
-          }
-          rethrow;
+          Error.throwWithStackTrace(
+            attempt.mark(e, st, idToken: idToken, refetched: false),
+            st,
+          );
         }
         try {
           webToken = await attemptVerify(forceFreshJwks: true);
         } on Object catch (e, st) {
-          if (!attempt.isDefinite(refetched: true)) {
-            final error = oidcMarkable(e, st);
-            oidcKeysNotCurrent[error] = true;
-            Error.throwWithStackTrace(error, st);
-          }
-          rethrow;
+          Error.throwWithStackTrace(
+            attempt.mark(e, st, idToken: idToken, refetched: true),
+            st,
+          );
         }
       }
     }

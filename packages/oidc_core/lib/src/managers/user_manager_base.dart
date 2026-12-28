@@ -1061,7 +1061,8 @@ abstract class OidcUserManagerBase {
         : null;
     final code = error is OidcException ? error.errorResponse?.error : null;
     final OidcStoredSessionKeptReason reason;
-    if (error is OidcKeySetUnavailableException) {
+    if (error is OidcKeySetUnavailableException ||
+        oidcIsMarked(oidcNoKeys, error)) {
       reason = OidcStoredSessionKeptReason.keysUnavailable;
     } else if (oidcIsMarked(oidcKeysNotCurrent, error)) {
       reason = OidcStoredSessionKeptReason.keysNotCurrent;
@@ -2965,6 +2966,12 @@ abstract class OidcUserManagerBase {
         jwksCacheMaxAge: settings.jwksCacheMaxAge,
         httpClient: requestClient,
       );
+      if (_hasLostKey(newUser)) {
+        // The answer brought no new id_token, and the one from the store can't
+        // be checked any more.
+        final lost = _lostKey!;
+        Error.throwWithStackTrace(lost.error, lost.stackTrace);
+      }
       // A user restored from the store has no key store, so it is built again
       // with the keys, whether the id_token is new or the one it had.
       if (currentUser.keystore == null &&
@@ -3055,6 +3062,43 @@ abstract class OidcUserManagerBase {
 
   /// The user the cache-first start restored, which nobody has checked.
   OidcUser? _restoredUser;
+
+  /// The stored id_token that was signed with a key other than those the
+  /// provider publishes, and the error that said so.
+  ({String idToken, Object error, StackTrace stackTrace})? _lostKey;
+
+  /// Whether [user] is unchecked and has the id_token in [_lostKey].
+  bool _hasLostKey(OidcUser? user) =>
+      user != null &&
+      user.keystore == null &&
+      user.idToken == _lostKey?.idToken;
+
+  /// The user of the stored session [token], unchecked, when [error] says that
+  /// the provider doesn't publish the key that signed its id_token and there is
+  /// a refresh token to try. Otherwise null.
+  Future<OidcUser?> _userWithLostKey(
+    Object error,
+    StackTrace stackTrace, {
+    required OidcToken token,
+    required Map<String, dynamic>? attributes,
+    required Map<String, dynamic>? userInfo,
+  }) async {
+    final idToken = oidcUnknownSignerOf(error);
+    if (idToken == null || token.refreshToken == null) {
+      return null;
+    }
+    // An unchecked error means that no forced refetch was allowed yet. What an
+    // earlier one said about the same id_token still counts then.
+    if (idToken != _lostKey?.idToken || !_isUnchecked(error)) {
+      _lostKey = (idToken: idToken, error: error, stackTrace: stackTrace);
+    }
+    return OidcUser.fromIdToken(
+      token: token,
+      idTokenOverride: idToken,
+      attributes: attributes,
+      userInfo: userInfo,
+    );
+  }
 
   /// The refresh tokens that replaced one a user in memory still holds, by the
   /// token they replaced. See [_replaceStoredRefreshToken].
@@ -3764,12 +3808,15 @@ abstract class OidcUserManagerBase {
         ),
       );
 
-      // Handle errors based on offline auth settings
-      final handledOffline = handleOfflineEligibleFailure(
-        error: e,
-        fallbackToken: existingUser?.token,
-        emitRepeatFailureWarning: true,
-      );
+      // Handle errors based on offline auth settings. A user whose id_token
+      // can't be checked any more isn't signed in offline either.
+      final handledOffline =
+          !_hasLostKey(existingUser) &&
+          handleOfflineEligibleFailure(
+            error: e,
+            fallbackToken: existingUser?.token,
+            emitRepeatFailureWarning: true,
+          );
 
       if (handledOffline) {
         // Return the same user - callers will continue with cached state
@@ -4247,7 +4294,7 @@ abstract class OidcUserManagerBase {
       //                         transient / offline-disabled failure); a dead
       //                         network must not nuke a possibly-valid session.
       // A token with NO refresh token is unrecoverable, so forget immediately as
-      // before.
+      // before, unless it had expired when start-up signed its user in.
       //
       // #201: on a cache-first cold start the background revalidation owns the
       // keep/discard decision for the just-restored expired token — it runs the
@@ -4260,7 +4307,9 @@ abstract class OidcUserManagerBase {
       }
       final refreshToken = event.refreshToken;
       if (refreshToken == null) {
-        unawaited(_asBackgroundPass(forgetUser));
+        if (!identical(event, _tokenOfStartUp)) {
+          unawaited(_asBackgroundPass(forgetUser));
+        }
         return;
       }
       unawaited(
@@ -6783,6 +6832,7 @@ abstract class OidcUserManagerBase {
     // The user a refresh below published as [currentUser], if any. Retracted
     // again if this load ends up removing the stored session.
     OidcUser? publishedByRefresh;
+    OidcToken? storedToken;
     try {
       final decodedAttributes = rawAttributes == null
           ? null
@@ -6791,18 +6841,43 @@ abstract class OidcUserManagerBase {
           ? null
           : jsonDecode(rawUserInfo) as Map<String, dynamic>;
       final decodedToken = jsonDecode(rawToken) as Map<String, dynamic>;
-      final token = OidcToken.fromJson(decodedToken);
+      final token = storedToken = OidcToken.fromJson(decodedToken);
+      _tokenOfStartUp = token;
       final metadata = discoveryDocument;
-      var loadedUser = await createUserFromToken(
-        token: token,
-        // nonce is only checked for new tokens.
-        nonce: null,
-        attributes: decodedAttributes,
-        userInfo: decodedUserInfo,
-        metadata: metadata,
-        validateAndSave: false,
-        ignoreCurrentUser: forceRebuild,
-      );
+      OidcUser? loadedUser;
+      try {
+        loadedUser = await createUserFromToken(
+          token: token,
+          // nonce is only checked for new tokens.
+          nonce: null,
+          attributes: decodedAttributes,
+          userInfo: decodedUserInfo,
+          metadata: metadata,
+          validateAndSave: false,
+          ignoreCurrentUser: forceRebuild,
+        );
+      } on Object catch (error, stackTrace) {
+        final unchecked = await _userWithLostKey(
+          error,
+          stackTrace,
+          token: token,
+          attributes: decodedAttributes,
+          userInfo: decodedUserInfo,
+        );
+        if (unchecked == null) {
+          rethrow;
+        }
+        // Providers replace their keys, so this says nothing about the session.
+        // The refresh token does, and brings an id_token that can be checked.
+        loadedUser = publishedByRefresh = await _refreshToken(
+          overrideRefreshToken: token.refreshToken,
+          currentUserOverride: unchecked,
+          source: OidcTokenRefreshSource.startupLoad,
+        );
+        if (_overtaken) {
+          return;
+        }
+      }
       if (loadedUser != null) {
         final validationErrors = validateUser(
           user: loadedUser,
@@ -6837,7 +6912,8 @@ abstract class OidcUserManagerBase {
               .whereType<JoseException>()
               .any((element) => element.message.startsWith('JWT expired'));
 
-          if (token.refreshToken != null &&
+          if (publishedByRefresh == null &&
+              token.refreshToken != null &&
               (idTokenNeedsRefresh || token.isAccessTokenExpired())) {
             // #120: _refreshToken owns the failure signalling and offline
             // handling for this path now. Passing source: startupLoad makes the
@@ -6928,8 +7004,17 @@ abstract class OidcUserManagerBase {
           identical(currentUser, publishedByRefresh)) {
         userSubject.add(null);
       }
+    } finally {
+      if (!(storedToken?.isAccessTokenExpired() ?? false)) {
+        _tokenOfStartUp = null;
+      }
     }
   }
+
+  /// The stored token while [loadCachedTokens] checks its session, and after
+  /// that if its access token had expired by then. Its id_token decides whether
+  /// the user is signed in, so the expiry of its access token signs nobody out.
+  OidcToken? _tokenOfStartUp;
 
   static const _storedSessionContext = OidcIdTokenValidationContext(
     source: OidcIdTokenSource.storedSession,

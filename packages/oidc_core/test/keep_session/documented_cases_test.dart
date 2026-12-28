@@ -27,12 +27,18 @@ class _UnreadableStore extends OidcMemoryStore {
 
 /// Starts that delete the session.
 final Map<String, Scenario Function()> _deleting = {
-  'the key that signed the ID token is no longer published': () =>
-      Scenario(keys: Keys.rotated),
+  'the signing key is no longer published and there is no refresh token': () =>
+      Scenario(keys: Keys.rotated, refreshToken: null),
+  'the signing key is no longer published and the refresh brings no ID token':
+      () => Scenario(
+        keys: Keys.rotated,
+        refresh: Refresh.rotatedSigner,
+        refreshOmits: {'id_token'},
+      ),
   'the new ID token of the refresh has a wrong signature': () =>
       Scenario(accessTokenExpired: true, refresh: Refresh.forgedSigner),
-  'the access token has expired and there is no refresh token': () =>
-      Scenario(accessTokenExpired: true, refreshToken: null),
+  'the ID token has expired and there is no refresh token': () =>
+      Scenario(idTokenExpired: true, refreshToken: null),
   'isLoadedTokenAcceptable returns false': () =>
       Scenario(isLoadedTokenAcceptable: (_, _) => false),
 };
@@ -49,13 +55,6 @@ void main() {
         });
       });
     }
-
-    test('a session whose signing key is gone is not refreshed '
-        '(${mode.name})', () async {
-      await withStarted(Scenario(keys: Keys.rotated), mode, (h) async {
-        expect(h.sentRefreshTokens, isEmpty);
-      });
-    });
 
     Future<void> endsWithAnError(
       Harness h, {
