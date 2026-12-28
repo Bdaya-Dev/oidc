@@ -79,8 +79,8 @@ and the other is cancelled. A test that ran and failed stays failed. A Mac that
 is offline never starts its copy, and one that refuses it (the disk floor) is
 ignored, so both cases stay on the hosted copy.
 
-GitHub ends a hosted job that no hosted Mac took after about 15 minutes, and
-the waiter dispatches it again. An eligible group gets its Mac copy at the first
+GitHub ends a hosted job that no hosted Mac took, 18 to 38 minutes after
+creating it in the jobs measured, and the waiter dispatches it again. An eligible group gets its Mac copy at the first
 give-up if it has none, and the second give-up fails it unless the Mac copy is
 running; a copy still waiting is cancelled, so an offline Mac does not hold the
 queue. A group that may not use the Mac has no other way to run, so the waiter
