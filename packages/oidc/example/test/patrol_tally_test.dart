@@ -407,6 +407,18 @@ Results: 1 passed, 0 failed, 1 skipped (2 total)
       );
     });
 
+    test('a passed line without the file token, as web prints it, is stale '
+        'too', () {
+      final result = reconcilePatrolTally(
+        _healthyRun,
+        expectations: leg(3, {
+          'app_test OIDC Conformance: Dynamic RP': 'needs a public host',
+          'app_test OIDC Conformance: Basic RP': 'needs a public host',
+        }),
+      );
+      expect(result.staleAllowedSkips, ['app_test OIDC Conformance: Basic RP']);
+    });
+
     test('an allowlisted test that never ran is not stale', () {
       final result = reconcilePatrolTally(
         desktopSkip,

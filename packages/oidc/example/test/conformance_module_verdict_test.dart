@@ -241,6 +241,17 @@ void main() {
       );
     });
 
+    test('a timeout with no known flow timeout is not rerun', () {
+      expect(
+        rerun(
+          clientError: const OidcFlowTimeoutException(),
+          clientGaveUpAtMs: gaveUp,
+          flowTimeout: null,
+        ),
+        isFalse,
+      );
+    });
+
     test('a timeout within a second of the flow timeout counts as the whole '
         'of it', () {
       bool gaveUpAfter(int ms) => rerun(

@@ -57,9 +57,9 @@ it.
 The last steps of `macos` build the example for the iOS simulator and for macOS
 with Swift Package Manager off, and check that `oidc_darwin` came from its
 podspec. They run when the podspec, the plugin's native sources or
-`Package.swift`, its `pubspec.yaml`, the example's Podfiles, the check or
-`macos_integration.yaml` changed, and on every nightly and other full run
-(`tool/ci/job_select.py`).
+`Package.swift`, its `pubspec.yaml`, the example's `pubspec.yaml`, Podfiles or
+Xcode projects, the check or `macos_integration.yaml` changed, and on every
+nightly and other full run (`tool/ci/job_select.py`).
 
 ## Where the Apple jobs run
 
@@ -174,7 +174,10 @@ So a merge group keeps `macos` hosted when it changes a path in
 `NATIVE_MACOS_PATHS` (`tool/ci/apple_runner.py`): `oidc_darwin`,
 `oidc_platform_interface`, the platform options in `oidc_core`, the example's
 `macos` project, `app_state.dart` and `pages/auth.dart`, the conformance harness
-and test helpers, or `macos_integration.yaml`. Add to that list any new code the
+and test helpers, or `macos_integration.yaml`. In those folders, a
+`pubspec.yaml`, a `*.md`, a `LICENSE` and a package's `test/` or `example/`
+don't count (not the `oidc` example's): the sheet isn't built from them, and a
+broken pubspec shows in the loopback run. Add to that list any new code the
 native sheet depends on. `test_apple_runner.py` fails when a Dart file names
 something macOS-specific and is neither listed nor excluded there with a
 reason. A labelled PR runs loopback whatever it changes;
