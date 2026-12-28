@@ -16,6 +16,7 @@ CASES = (
     "a second load keeps the session",
     "sign-out returns with nobody signed in and nothing stored",
     "an error from the provider reaches the app",
+    "an answer with a state the app didn't issue signs nobody in",
     "coming back without finishing leaves nobody signed in",
 )
 
