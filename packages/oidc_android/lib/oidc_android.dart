@@ -252,11 +252,18 @@ class OidcAndroid extends OidcPlatform {
     );
   }
 
+  // A native error message can quote the URL that could not be opened.
+  static String? _redacted(String? text) => text == null
+      ? null
+      // ignore: invalid_use_of_internal_member
+      : OidcInternalUtilities.redactUrlsInText(text);
+
   /// Invokes a native [OidcAndroidHostApi] call and normalizes its failure
   /// modes: a `USER_CANCELLED` error becomes `null` (the null-means-cancelled
   /// contract shared by all platforms), `TIMEOUT` becomes an
   /// [OidcFlowTimeoutException], `SUPERSEDED` an
-  /// [OidcInteractionSupersededException], a missing native plugin (Pigeon's
+  /// [OidcInteractionSupersededException], `START_FAILED` (no browser could be
+  /// started) an [OidcBrowserLaunchException], a missing native plugin (Pigeon's
   /// `channel-error`, or a [MissingPluginException]) becomes a clear
   /// [OidcException], and any other [PlatformException] is rethrown wrapped.
   Future<String?> _guard(String method, Future<String?> Function() call) async {
@@ -276,7 +283,7 @@ class OidcAndroid extends OidcPlatform {
       }
       if (e.code == OidcNativeErrorCodes.timeout) {
         throw OidcFlowTimeoutException(
-          message: 'Native $method timed out: ${e.message}',
+          message: 'Native $method timed out: ${_redacted(e.message)}',
           internalException: e,
           internalStackTrace: st,
         );
@@ -285,7 +292,15 @@ class OidcAndroid extends OidcPlatform {
         throw OidcInteractionSupersededException(
           message:
               'Native $method was replaced by another native call: '
-              '${e.message}',
+              '${_redacted(e.message)}',
+          internalException: e,
+          internalStackTrace: st,
+        );
+      }
+      // The same type as on desktop when no browser can be started.
+      if (e.code == 'START_FAILED') {
+        throw OidcBrowserLaunchException(
+          message: 'Native $method failed (${e.code}): ${_redacted(e.message)}',
           internalException: e,
           internalStackTrace: st,
         );
@@ -300,7 +315,7 @@ class OidcAndroid extends OidcPlatform {
         );
       }
       throw OidcException(
-        'Native $method failed (${e.code}): ${e.message}',
+        'Native $method failed (${e.code}): ${_redacted(e.message)}',
         internalException: e,
         internalStackTrace: st,
       );
