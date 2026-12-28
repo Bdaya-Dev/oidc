@@ -49,6 +49,10 @@ EXAMPLE = "packages/oidc/example/"
 # Files that match MACOS_DART but can't break only the native sheet, and why.
 # Everything else that matches must be under NATIVE_MACOS_PATHS.
 NOT_NATIVE_ONLY = {
+    EXAMPLE + "integration_test/e2e_events/recorder.dart":
+        "names the platform in the harness's events; opens no sheet",
+    EXAMPLE + "integration_test/e2e_events/schema.dart":
+        "lists the platform names an event may carry",
     "packages/oidc_core/lib/src/managers/user_manager_base.dart":
         "iOS runs its native event plumbing; dropping the macos option it "
         "carries over breaks the Mac's loopback run",
