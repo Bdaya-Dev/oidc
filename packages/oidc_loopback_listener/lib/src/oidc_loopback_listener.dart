@@ -25,9 +25,11 @@ class OidcLoopbackListener {
   /// The browser loads this page at a URL that can hold the authorization
   /// response, such as `?code=...&state=...`. The listener sends
   /// `Referrer-Policy: no-referrer` with it, so don't loosen that policy
-  /// with a meta tag or a `referrerpolicy` attribute of your own. To drop
-  /// the response from the address bar, copy this line from
-  /// [oidcDefaultHtmlPage]:
+  /// with a meta tag or a `referrerpolicy` attribute of your own. Copy this
+  /// line from [oidcDefaultHtmlPage], for every flow. It drops the response
+  /// from the address bar, and, where the response arrives in a POST
+  /// (implicit and hybrid flows, `response_mode=form_post`), it stops the
+  /// browser from keeping the posted form with the page's history entry:
   ///
   /// ```html
   /// <script>window.history.replaceState(null, '', window.location.pathname);</script>
@@ -826,7 +828,10 @@ const kOidcFragmentRelayMarker = '_oidc_fragment_relay';
 /// `access_token`, `id_token` and `code`. In a query string they would sit in
 /// the address bar, the session history and the HTTP cache key, and in the
 /// Referer of whatever the next page loads (RFC 9700, sections 4.2 and 4.3).
-/// A request body is in none of those.
+/// A request body is in none of those. The browser does keep it with the
+/// history entry of the page that answers the POST (Chrome writes it to its
+/// session file), so that page has to replace the entry, as
+/// [oidcDefaultHtmlPage] does.
 ///
 /// Before submitting, `history.replaceState` drops the fragment from this
 /// page's history entry and from the address bar. The URL the OP redirected
