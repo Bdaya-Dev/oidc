@@ -43,10 +43,16 @@ import 'package:oidc_core/oidc_core.dart';
 /// emitted. When the recovery refresh itself fails, an
 /// [OidcTokenRefreshFailedEvent] is also emitted (by the refresh path).
 ///
+/// At start-up with `supportOfflineAuth` off, a refresh that fails does not
+/// raise this event, and nobody is signed in. The stored session is deleted
+/// when the provider answers `invalid_grant` or when the new ID token is
+/// refused, for example because its signature is wrong. After any other failure
+/// it is kept, which raises [OidcStoredSessionKeptEvent].
+///
 /// The manager deliberately does **not** call `forgetUser` in reaction to this
-/// event (mirroring the terminal-retention default for refresh failures): the
-/// cached session is retained and the decision — sign the user out, launch an
-/// RFC 9470 step-up, or ignore a transient blip — is left to the application.
+/// event: the cached session is retained and the decision — sign the user out,
+/// launch an RFC 9470 step-up, or ignore a transient blip — is left to the
+/// application.
 ///
 /// ### Recommended application recipe
 ///

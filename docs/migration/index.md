@@ -4,6 +4,7 @@ Each major release of `oidc` has a page that lists its breaking changes and what
 
 | Upgrading to | Main changes |
 | --- | --- |
+| [oidc 6.0](../oidc-migrating-to-6.md) | A stored session stays when start-up can't check it, and `restoreSession()` tries again; `OidcPreLogoutEvent.currentUser` can be null. |
 | [oidc 5.0](oidc-5.md) | Discovery documents with a mismatched issuer are rejected; `oidc_default_store` moves to `flutter_secure_storage` 11 (Android `minSdkVersion` 24); id_token validation methods take a context object. |
 | [oidc 4.0](oidc-4.md) | Android Custom Tabs options take effect; the registered `token_endpoint_auth_method` wins; the PKCE verifier only comes from secure storage. |
 | [oidc 3.0](oidc-3.md) | Android needs the `oidcRedirectScheme` placeholder again and `minSdkVersion` 23. |
