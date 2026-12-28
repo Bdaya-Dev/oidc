@@ -452,6 +452,7 @@ jobs:
           python3 tool/ci/check_workflow_shell.py --self-test
           python3 tool/ci/check_workflow_shell.py
           python3 -m unittest tool/ci/test_check_workflow_permissions.py
+          python3 -m unittest tool/ci/test_android_deps_cache.py
           python3 tool/ci/check_workflow_permissions.py
       - name: "[Verify step] ✨ Format"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
@@ -1391,56 +1392,6 @@ jobs:
           gradle-home-cache-excludes: caches/modules-2
       - name: Run flutter precache
         run: flutter precache -v
-      # Everything a leg downloads from Maven Central or Google Maven lives in
-      # three places, cached together under one exact key (hash of the Gradle
-      # files): ~/.gradle/caches/modules-2 (dependencies and plugins),
-      # ~/.m2/repository (Robolectric's android-all-instrumented jar) and
-      # ~/.gradle/wrapper. Maven Central answers 429 when the shared runner
-      # IPs hit it too often (runs 50671596287, 50677926981, 51002660574), so
-      # a leg that restores an exact-key hit must download (almost) nothing.
-      # The Flutter engine's embedding jars (io.flutter:flutter_embedding_*) are
-      # resolved into modules-2 by the engine revision, which the Gradle files
-      # do not mention: a Flutter bump changes it with no Gradle file changing,
-      # so the key needs it too or a stale entry restores and the new jars
-      # download from the network again.
-      - name: Read the Flutter engine revision
-        id: flutter-engine
-        shell: bash
-        run: |
-          file="$FLUTTER_ROOT/bin/internal/engine.version"
-          rev=""
-          # Read only if the file exists, so a missing file reaches the error
-          # below instead of ending the step through set -e with no message.
-          if [ -r "$file" ]; then
-            rev="$(tr -d '[:space:]' < "$file")"
-          fi
-          if [ -z "$rev" ]; then
-            echo "::error::no Flutter engine revision found in $file"
-            exit 1
-          fi
-          echo "revision=${rev:0:12}" >> "$GITHUB_OUTPUT"
-      # The versions of the Flutter plugins the example resolves (patrol_plus,
-      # url_launcher_android, ...) decide which Android artifacts Gradle
-      # downloads, and a pubspec.lock change moves them without touching any
-      # Gradle file. Hash each plugin's name and path (the pub cache path carries
-      # the version); date_created and the other fields change on every
-      # `flutter pub get`, so they stay out.
-      - name: Hash the resolved Flutter plugin versions
-        id: flutter-plugins
-        shell: bash
-        working-directory: packages/oidc/example
-        run: |
-          file=".flutter-plugins-dependencies"
-          if [ ! -r "$file" ]; then
-            echo "::error::$file not found in packages/oidc/example; flutter pub get did not run"
-            exit 1
-          fi
-          entries="$(jq -r '.plugins.android[] | "\(.name) \(.path)"' "$file" | sort)"
-          if [ -z "$entries" ]; then
-            echo "::error::$file lists no Android plugins; cannot key the cache on their versions"
-            exit 1
-          fi
-          echo "hash=$(printf '%s\n' "$entries" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       # Two SDK packages are not on the runner image (ubuntu-26.04 carries NDK
       # 27.3, 29.0 and 30.0, CMake 3.31.5 and 4.1.2) and AGP downloads them
       # itself, during configuration or the native build, and unzips them
@@ -1642,17 +1593,12 @@ jobs:
         with:
           path: ${{ steps.emulator-dir.outputs.dir }}
           key: android-emulator-${{ runner.os }}-${{ env.EMULATOR_REVISION }}
+      # Key, paths and the reason for them: .github/actions/android_deps_cache.
       - name: Restore Android dependency caches
         id: android-deps-cache
-        uses: actions/cache/restore@v6
+        uses: ./.github/actions/android_deps_cache
         with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/wrapper
-            ~/.m2/repository
-          key: android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml', 'tool/ci/gradle/*.gradle') }}
-          restore-keys: |
-            android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-
+          operation: restore
       - name: "[Deps] Count restored artifacts"
         run: |
           count=0
@@ -2118,52 +2064,14 @@ jobs:
             fi
           done
           echo "dependency files before the build: ${DEPS_BEFORE:-?}, after: $after, newly downloaded: $((after - ${DEPS_BEFORE:-0}))"
-      # Save at the END of the job: the androidTest and test-services
-      # dependencies are only resolved by connectedDebugAndroidTest, so an
-      # earlier save (run 51043682795: 1662 restored, 185 more downloaded) is
-      # incomplete. Gradle prints "Starting N tests on <device>" only after it
-      # has resolved everything, which marks a complete set even when a test
-      # then fails. The evidence is structured: connectedDebugAndroidTest's
-      # JUnit XML holding at least one test case, which it only writes once
-      # tests ran. Saved only from main and only by the basic shard: PR-scoped
-      # saves are not shared with other PRs and push main's large Flutter caches
-      # out of the repository quota. PR runs restore main's entry.
-      - name: "[Deps] Is the dependency set complete?"
-        id: deps-complete
-        if: always() && steps.android-deps-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          set -eo pipefail
-          cases="$(python3 - <<'PY'
-          import glob
-          import xml.etree.ElementTree as ET
-          total = 0
-          for path in glob.glob(
-              'build/app/outputs/androidTest-results/connected/**/*.xml',
-              recursive=True,
-          ):
-              try:
-                  root = ET.parse(path).getroot()
-              except ET.ParseError:
-                  continue
-              total += sum(1 for _ in root.iter('testcase'))
-          print(total)
-          PY
-          )"
-          echo "JUnit test cases from connectedDebugAndroidTest: $cases"
-          if [ "$cases" -gt 0 ]; then
-            echo "complete=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "the run never reached test execution; not saving a partial dependency set"
-          fi
+      # Saved at the END of the job, on main and by the basic shard only; the
+      # action checks that the device tests ran. android_deps_cache.yaml saves
+      # it too, so a push to main that runs no Android job still gets it.
       - name: Save Android dependency caches
-        if: always() && steps.deps-complete.outputs.complete == 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
-        uses: actions/cache/save@v6
+        if: always() && steps.android-deps-cache.outputs.cache-hit != 'true' && matrix.shard == 'basic'
+        uses: ./.github/actions/android_deps_cache
         with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/wrapper
-            ~/.m2/repository
+          operation: save
           key: ${{ steps.android-deps-cache.outputs.cache-primary-key }}
       # Diagnostics only, same reasoning as the iOS job: moved off the normal
       # path and gated on failure so it no longer costs anything when the run
