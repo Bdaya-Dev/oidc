@@ -1,3 +1,15 @@
+## 3.0.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(oidc_default_store): keep the web session key index in sessionStorage. ([894bcf96](https://github.com/Bdaya-Dev/oidc/commit/894bcf96acadff1bf184324e91459698caa75269))
+ - **DOCS**: add migration guides, package examples and the conformance comparison ([#530](https://github.com/Bdaya-Dev/oidc/issues/530)). ([573e1326](https://github.com/Bdaya-Dev/oidc/commit/573e1326e24b13d982d368249a007ff6ef5ed98d))
+ - **DOCS**: fix default-store token claims, web redirect snippet and advisories. ([5e1adc2a](https://github.com/Bdaya-Dev/oidc/commit/5e1adc2ab6a6e56e1edcc7f646586843051c5b4b))
+ - **DOCS**: rewrite library package READMEs and docs pages (batch F). ([9669b240](https://github.com/Bdaya-Dev/oidc/commit/9669b240a9429768e394964dd8e9b5f4845d81c9))
+ - **DOCS**: lengthen short pubspec descriptions for pub.dev. ([b37ff60d](https://github.com/Bdaya-Dev/oidc/commit/b37ff60d7bfd2211d10cd2a043fcd93a0e52c242))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_web_core,oidc_core,oidc_android,oidc_platform_interface,oidc_cli,oidc_default_store,jose_plus): log lines and error messages keep less detail ([#694](https://github.com/Bdaya-Dev/oidc/issues/694)). ([52e0346b](https://github.com/Bdaya-Dev/oidc/commit/52e0346b1828180780eec7e3fc65c8f0ad16f360))
+ - **BREAKING** **FEAT**(crypto_keys_plus): make the oidc packages WASM-ready ([#516](https://github.com/Bdaya-Dev/oidc/issues/516)). ([dc0ef808](https://github.com/Bdaya-Dev/oidc/commit/dc0ef8088842b8672ea2595bd44d8c553fea8d9b))
+
 ## 2.0.0
 
 > Upgrading? See [Upgrading to oidc 5.0](https://bdaya-dev.github.io/oidc/migration/oidc-5/).

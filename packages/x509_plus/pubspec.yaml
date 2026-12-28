@@ -1,6 +1,6 @@
 name: x509_plus
 description: Dart library for parsing and working with X.509 certificates.
-version: 1.0.0
+version: 1.0.1
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/x509_plus
 issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
 documentation: https://github.com/Bdaya-Dev/oidc/blob/main/packages/x509_plus/README.md
@@ -16,7 +16,7 @@ environment:
 dependencies:
   asn1lib: ^1.0.0
   collection: ^1.14.13
-  crypto_keys_plus: ^1.0.0
+  crypto_keys_plus: ^2.0.0
 
 dev_dependencies:
   lints: ">=4.0.0 <7.0.0"
