@@ -985,6 +985,8 @@ abstract class OidcUserManagerBase {
   ///
   /// [originalUri] is the uri you want to be redirected to after authentication is done,
   /// if null, it defaults to `redirectUri`.
+  /// On web `samePage`, `redirect.html` returns only to addresses of its own
+  /// site. Check an address from outside your app before you navigate to it.
   Future<OidcUser?> loginAuthorizationCodeFlow({
     OidcProviderMetadata? discoveryDocumentOverride,
     Uri? redirectUriOverride,
@@ -2025,7 +2027,7 @@ abstract class OidcUserManagerBase {
   /// On web every monitor listens to the same `window.onMessage` and shares
   /// one iframe id, so a still-alive regular monitor would receive the
   /// probe's `changed` answer and react to it as a mid-session change --
-  /// calling [reAuthorizeUser], i.e. a `prompt=none` sign-in in the middle of
+  /// calling `_reAuthorizeUser`, i.e. a `prompt=none` sign-in in the middle of
   /// logout. The probe's own answer is only reported, never acted on (see
   /// [OidcEndSessionConfirmationEvent] for why §3.1's `prompt=none` rule does
   /// not apply after an RP-initiated logout).
@@ -2625,7 +2627,7 @@ abstract class OidcUserManagerBase {
               if (changed) {
                 unawaited(sessionSub?.cancel());
                 unawaited(
-                  reAuthorizeUser().then<void>(
+                  _reAuthorizeUser().then<void>(
                     (_) {},
                     onError: (Object e, StackTrace st) => logger.warning(
                       'Session re-authorization failed.',
@@ -7073,18 +7075,17 @@ abstract class OidcUserManagerBase {
     }
   }
 
-  /// Attempts a `prompt=none` re-authorization, forgetting the user when the OP
-  /// answers with an error response.
+  /// Attempts a `prompt=none` re-authorization after the session monitor
+  /// reports a change, forgetting the user when the OP answers with an error
+  /// response.
   ///
-  /// Prefer the public [signInSilent], which additionally tries the
-  /// refresh-token grant first, lets the caller override the iframe timeout, and
-  /// reports an interaction requirement as a typed
-  /// [OidcInteractionRequiredException] instead of a bare `null`. This method is
-  /// retained because the session-monitor reaction wants the
-  /// forget-on-error behaviour rather than a throw.
-  @Deprecated('use signInSilent')
-  @protected
-  Future<OidcUser?> reAuthorizeUser() async {
+  /// Apps call [signInSilent] instead, which also tries the refresh-token grant
+  /// first, lets the caller override the iframe timeout, and reports an
+  /// interaction requirement as a typed [OidcInteractionRequiredException]
+  /// instead of a bare `null`. The session-monitor reaction keeps this private
+  /// variant because it wants the forget-on-error behaviour rather than a
+  /// throw.
+  Future<OidcUser?> _reAuthorizeUser() async {
     // The user this check was started for. The prompt=none round trip can take
     // a while, and a different session may be signed in by the time it fails.
     final startedFor = currentUser;
