@@ -348,14 +348,16 @@ jobs:
         # even with --verbose (the other jobs all show it), so a conformance
         # module that fails here had only its failure line to go on (#469).
         #
-        # Cheap by default, because the host is the thing under suspicion: a
-        # 3s ps/vm_stat sampler (host-load.log) and nothing else while the
-        # tests run. The app's "flutter: " lines and runningboardd's WebKit
-        # launch lines are read back from the simulator's persisted unified
-        # log AFTER the tests ("Collect iOS diagnostics"), which adds no load
-        # during them. The debug-level live stream this replaces cost "log"
-        # plus diagnosticd 40-60% CPU on a host already at load 200-500 (run
-        # 37430662455).
+        # Cheap by default, because the host is the thing under suspicion:
+        # tool/ci/host_sampler.py writes one JSON line every 3s
+        # (host-load.jsonl: load, runnable threads, total %CPU, CPU seconds
+        # per program since the last sample, memory) and nothing else runs
+        # while the tests do. The app's "flutter: " lines and runningboardd's
+        # WebKit launch lines are read back from the simulator's persisted
+        # unified log AFTER the tests ("Collect iOS diagnostics"), which adds
+        # no load during them. The debug-level live stream this replaces cost
+        # "log" plus diagnosticd 40-60% CPU on a host already at load 200-500
+        # (run 37430662455).
         #
         # IOS_HEAVY_DIAGNOSTICS (workflow_dispatch input) brings back live
         # streams of the app, SafariViewService and SpringBoard/backboardd/
@@ -369,23 +371,13 @@ jobs:
           touch "$D/tests-start"
           # On the self-hosted Mac the machine is the owner's laptop, so the
           # sampler records machine-wide load and memory only, never its
-          # process list (names, paths, personal apps).
+          # process list (names, paths, personal apps): --no-processes.
           if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then SAMPLE_PROCESSES=0; else SAMPLE_PROCESSES=1; fi
-          SAMPLE_PROCESSES="$SAMPLE_PROCESSES" nohup bash -c '
-            while true; do
-              echo "=== $(date -u +%H:%M:%S)"
-              sysctl -n vm.loadavg
-              if [ "$SAMPLE_PROCESSES" = 1 ]; then
-                # ps, not top: top -l costs about a CPU-second per sample on a
-                # 3-vCPU runner, enough to perturb what it measures.
-                ps -Ao pcpu,rss,comm -r | head -8
-                echo "-- top RSS"
-                ps -Ao rss,pcpu,comm -m | head -8
-              fi
-              vm_stat | grep -E "Pages (free|active|wired|compressed)|Pageouts|Swapouts"
-              sleep 3
-            done
-          ' > "$D/host-load.log" 2>&1 &
+          if [ "$SAMPLE_PROCESSES" = 1 ]; then SAMPLER_FLAGS=""; else SAMPLER_FLAGS="--no-processes"; fi
+          # SAMPLER_FLAGS is empty or one word, so it is left unquoted.
+          nohup python3 "$GITHUB_WORKSPACE/tool/ci/host_sampler.py" \
+            --out "$D/host-load.jsonl" --interval 3 $SAMPLER_FLAGS \
+            > "$D/host-sampler.log" 2>&1 &
           echo $! >> "$D/pids"
           # Whether the host reaches the conformance suite while the tests
           # run: one JSON line every 15s, to set beside the app's own
@@ -525,12 +517,12 @@ jobs:
             | sort | uniq -c | sort -rn | head -20 || true
           python3 "$GITHUB_WORKSPACE/.github/scripts/ios_ci_metrics.py" \
             --runner-log "$D/runner.log" --launch-log "$D/launches.log" \
-            --host-load "$D/host-load.log" | tee "$D/metrics.txt" || true
+            --host-load "$D/host-load.jsonl" | tee "$D/metrics.txt" || true
           # Conformance lines only, so the job log answers the common question
           # without downloading the artifact.
           grep -E 'flutter: .*(\[e2e\]|Suite verdict|Login flow threw)' \
             "$D/runner.log" | cut -c1-400 || true
-          gzip -9 "$D"/*.log || true
+          gzip -9 "$D"/*.log "$D"/*.jsonl || true
       # A manager's GET that stalls is sent again (ConformanceHttpClient), and
       # each attempt is one OIDC_E2E_EVENT line. This annotates every request
       # that failed in transport and fails the job past
@@ -590,6 +582,7 @@ jobs:
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             ${{ runner.temp }}/simlog/*.log.gz
+            ${{ runner.temp }}/simlog/*.jsonl.gz
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/host-probe.jsonl
             ${{ runner.temp }}/simlog/conformance-http.json
@@ -604,6 +597,7 @@ jobs:
           name: ios-${{ inputs.shard }}-diagnostics
           path: |
             ${{ runner.temp }}/simlog/*.log.gz
+            ${{ runner.temp }}/simlog/*.jsonl.gz
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/host-probe.jsonl
             ${{ runner.temp }}/simlog/conformance-http.json
