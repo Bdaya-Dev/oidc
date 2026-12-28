@@ -426,6 +426,10 @@ jobs:
         include:
           - group: core
             packages: oidc_core oidc_loopback_listener oidc_test_support
+            # Seconds per package. oidc_core is expected to take 4-5.5m, worked
+            # out from the times of its 181 test files in this job's logs, so
+            # it gets about twice that. The other legs keep the script's 480.
+            package_timeout: 600
           - group: crypto
             packages: pointycastle_plus x509_plus crypto_keys_plus
           - group: cli-jose
@@ -522,9 +526,11 @@ jobs:
       # end naming the packages that failed. It also prints per-package wall
       # time and the peak memory over the run.
       - name: "[Verify step] Test Dart packages [VM]"
-        # 3 packages x the 480s per-package bound = 24m worst case on the
-        # crypto leg; normal runs take 1.5-3m.
-        timeout-minutes: 30
+        # 3 packages x the 600s per-package bound = 30m worst case on the core
+        # leg; normal runs take 1.5-6m.
+        timeout-minutes: 32
+        env:
+          PACKAGE_TIMEOUT: ${{ matrix.package_timeout }}
         run: bash tool/ci/run_vm_tests.sh ${{ matrix.packages }}
       - name: "[Coverage] Format VM coverage for each package"
         if: ${{ matrix.sdk == 'stable' }}
@@ -986,7 +992,10 @@ jobs:
       - run: |
           echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
       - name: "[Verify step] Test Dart packages [Chrome, dart2wasm]"
-        timeout-minutes: 25
+        # About twice the expected 14-17m: 5-6m for the crypto packages, 7-9m for
+        # oidc_core (103 test files, most of it compiling them) and 2m for
+        # oidc_web_core, worked out from the times per file in this job's logs.
+        timeout-minutes: 30
         run: |
           set -e
           for pkg in pointycastle_plus crypto_keys_plus x509_plus oidc_core oidc_web_core; do

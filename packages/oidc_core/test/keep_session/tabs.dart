@@ -4,7 +4,6 @@
 import 'dart:async';
 
 import 'package:clock/clock.dart';
-import 'package:fake_async/fake_async.dart';
 import 'package:http/http.dart' as http;
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
@@ -24,34 +23,7 @@ Future<void> wait(Duration time) => Future<void>.delayed(time);
 Future<void> inFineTime(
   Future<void> Function() body, {
   Duration limit = const Duration(minutes: 5),
-}) async {
-  final fake = FakeAsync();
-  var done = false;
-  Object? error;
-  StackTrace? stack;
-  fake.run(
-    (_) => unawaited(
-      body().then(
-        (_) => done = true,
-        onError: (Object e, StackTrace st) {
-          error = e;
-          stack = st;
-          done = true;
-        },
-      ),
-    ),
-  );
-  final end = limit.inMicroseconds ~/ tick.inMicroseconds;
-  for (var i = 0; i < end && !done; i++) {
-    for (var k = 0; k < 20 && !done; k++) {
-      fake.flushMicrotasks();
-      await null;
-    }
-    fake.elapse(tick);
-  }
-  if (error case final e?) Error.throwWithStackTrace(e, stack!);
-  expect(done, isTrue, reason: 'It took longer than $limit.');
-}
+}) => inSteps(body, step: tick, limit: limit, turns: 20);
 
 /// A store that takes a [tick] for everything, as one in a browser does.
 class SlowStore extends OidcMemoryStore {
