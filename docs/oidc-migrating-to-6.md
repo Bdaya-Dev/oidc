@@ -352,8 +352,8 @@ removed meanwhile is left alone.
 
 ## A sign-in checks the `state` of the answer
 
-A sign-in throws an `OidcException` when the `state` of the answer isn't the one it sent. Before, an unknown `state` ended
-it with `null`. If your authorization hook changes the `state` of the request, put the original one back into the response.
+A sign-in now throws an `OidcException` instead of returning `null` when the `state` of the answer isn't the one it sent.
+If your authorization hook changes the `state` of the request, put the original one back into the response.
 
 ## A sign-in that Android interrupts is finished
 
