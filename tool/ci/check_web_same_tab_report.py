@@ -27,6 +27,8 @@ PAGE_CASES = (
     "passes a front-channel logout on and keeps a marker",
     "says the tab can be closed when the app does not answer",
     "says so when the browser has no cross-tab messaging",
+    "stays on the page for a sign-in in another tab",
+    "reads the page even from a script tag above it",
     "works under a strict content security policy",
     "tells the person to go back when the script is missing",
     "tells the person to go back when the script is rewritten",

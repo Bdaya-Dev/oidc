@@ -239,9 +239,10 @@ The page loads `redirect.js` from the package, from the same build as your app:
 | Flutter web | `assets/packages/oidc_web_core/redirect.js` |
 | Dart web (`webdev`) | `packages/oidc_web_core/redirect.js` |
 
-The address is relative to `redirect.html`, so it works under any base href. Change it in these cases:
+The address is relative to your `redirect_uri`, the address the page is served at, so it works under any base href. Change it in these cases:
 
 - **The page is in a subfolder**, such as `web/auth/redirect.html`: start the address with `../`.
+- **A rewrite rule serves the page at another path**, such as `/auth/callback`: write the address from the root, such as `/assets/packages/oidc_web_core/redirect.js`.
 - **You serve assets from another host**: write the full address there. Serving it from your app's own host, where the build puts it anyway, also works.
 
 The page has no inline script, so it works with `script-src 'self'` in a Content Security Policy (add the other host if the script comes from one). The `<style>` block is inline: if your `style-src` doesn't allow that, move it into a CSS file.
@@ -275,7 +276,7 @@ If you relied on returning to another site, navigate there from your app after t
 
 ### Troubleshooting
 
-If the page stays on "If this page does not change, close it and return to the app.", its script didn't load. Open the address in the script tag in your browser: it has to answer with the JavaScript, not with a `404` or with your `index.html` (a rewrite rule of a single-page app). See [Where the script comes from](#where-the-script-comes-from).
+If the page stays on "If this page does not change, close it and return to the app.", its script didn't load. Open the address in the script tag in your browser: it has to answer with the JavaScript, not with a `404` or with your `index.html` (a rewrite rule of a single-page app). See [Where the script comes from](#where-the-script-comes-from). `oidc` 5.x has no such script: use [the self-contained page](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_web_core/example/web/redirect_5x.html).
 
 If the tab stays blank, or your host or proxy shows a `502` or `504`, the `redirect_uri` isn't serving the page, and the app never hears back. Check that your host or reverse proxy serves `redirect.html` at the exact `redirect_uri` path in every environment. Meanwhile, the pending login stays unresolved; return to the app to cancel it, or let it time out, and retry once the page loads.
 

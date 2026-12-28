@@ -156,7 +156,9 @@ signed in. A sign-in that was still running ends all the same, unless its sessio
 
 On the web, the page's logic now ships with the package, so later fixes arrive with a package upgrade. Replace your `web/redirect.html` with [the new one](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc/example/web/redirect.html) (without Flutter, [this one](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_web_core/example/web/redirect.html)), and move your own texts and style into it. If you changed a channel name in the old script, set `data-redirect-channel` or `data-request-channel`; see [Web](oidc-getting-started.md#web).
 
-A page you copied earlier keeps working with 6.0. `oidc_web` now requires Flutter 3.41 or newer, as `oidc` already does.
+If a rewrite rule serves your page at another path, such as `/auth/callback`, give the script tag an address from the root; see [where the script comes from](oidc-getting-started.md#where-the-script-comes-from). To use JARM with the `samePage` launch mode, use the new page.
+
+A page you copied earlier keeps working with 6.0, so you can replace it at any time after the upgrade. `oidc_web` now requires Flutter 3.41 or newer, as `oidc` already does.
 
 ## New API
 

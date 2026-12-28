@@ -24,7 +24,17 @@
 //     and message types they don't know;
 //   - a change that can't follow this needs a new `v`, and both sides keep
 //     understanding the old one for a major version.
-(function () {
+(function (start) {
+    'use strict';
+
+    // The texts and channel names are on the page, so a script tag in the head
+    // without `defer` waits for it.
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start);
+    } else {
+        start();
+    }
+})(function () {
     'use strict';
 
     // --- protocol / storage constants (keep in sync with the plugin) ---
@@ -377,4 +387,4 @@
         localStorage.setItem(keysEntryKey, JSON.stringify(parsedKeys));
         localStorage.setItem('oidc.' + namespace + '.' + key, value);
     }
-})();
+});

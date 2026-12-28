@@ -158,6 +158,12 @@ test("shows the provider's error at once", async ({ app }) => {
     'href',
     'https://op.example/why',
   );
+  await expect(tab.locator('#oidc-error-uri a')).toHaveAttribute(
+    'rel',
+    'noopener noreferrer',
+  );
+  // The app hears of the refusal too.
+  await expect.poll(async () => (await app.received('redirect')).length).toBe(1);
   expect(await closeAsked(tab)).toBe(true);
 });
 
@@ -186,6 +192,9 @@ test('passes a front-channel logout on and keeps a marker', async ({
       localStorage.getItem('oidc.request.front-channel-logout'),
     ),
   ).toBe(address);
+  expect(
+    await tab.evaluate(() => localStorage.getItem('oidc.keys.request')),
+  ).toBe('["front-channel-logout"]');
 });
 
 test('says the tab can be closed when the app does not answer', async ({
@@ -204,11 +213,57 @@ test('says the tab can be closed when the app does not answer', async ({
 
 test('says so when the browser has no cross-tab messaging', async ({ app }) => {
   const tab = await app.open('?code=c&state=s', () => {
-    window.close = () => {};
+    window.close = () => {
+      window.closeAsked = true;
+    };
     // The app's tab is loaded already, so it keeps its own.
     delete window.BroadcastChannel;
   });
   await expect(detail(tab)).toHaveText(/does not support cross-tab messaging/);
+  expect(await closeAsked(tab)).toBe(true);
+});
+
+test('stays on the page for a sign-in in another tab', async ({
+  page,
+  app,
+}) => {
+  await page.evaluate(() =>
+    localStorage.setItem(
+      'oidc.state.s',
+      JSON.stringify({
+        options: { webLaunchMode: 'newPage' },
+        original_uri: '/elsewhere',
+      }),
+    ),
+  );
+  await app.answerWith(ack({ status: 'ok' }));
+  const tab = await app.open('?code=c&state=s', stayOpen);
+  await expect(title(tab)).toHaveText(/^All done/);
+  expect(new URL(tab.url()).pathname).toBe('/redirect.html');
+  expect(await app.received('redirect')).toHaveLength(1);
+  expect(
+    await page.evaluate(() => localStorage.getItem('oidc.response.state.s')),
+  ).toBe(tab.url());
+});
+
+test('reads the page even from a script tag above it', async ({
+  page,
+  site,
+  app,
+}) => {
+  site.edit = (html) => {
+    const tag = /<script[^>]*><\/script>/.exec(html)[0];
+    return html
+      .replace(tag, '')
+      .replace('</head>', `${tag.replace(' defer', '')}</head>`)
+      .replace('id="oidc-card"', 'id="oidc-card" data-redirect-channel="mine"');
+  };
+  await page.evaluate(() => {
+    window.mine = 0;
+    new BroadcastChannel('mine').onmessage = () => window.mine++;
+  });
+  await app.open('?code=c&state=s', stayOpen);
+  await expect.poll(() => page.evaluate(() => window.mine)).toBe(1);
 });
 
 test('works under a strict content security policy', async ({ site, app }) => {
