@@ -343,11 +343,13 @@ test('speaks on the channels the page names', async ({ page, site, app }) => {
       new BroadcastChannel(name).onmessage = () => window.mine.push(name);
     }
   });
+  const heard = () => page.evaluate(() => window.mine);
   await app.open('?code=c&state=s', stayOpen);
+  // Before the next tab: Chrome can lose a message which is still on its way
+  // when the app's tab opens another one.
+  await expect.poll(heard).toEqual(['mine/redirect']);
   await app.open('?requestType=front-channel-logout', stayOpen);
-  await expect
-    .poll(() => page.evaluate(() => window.mine.sort()))
-    .toEqual(['mine/redirect', 'mine/request']);
+  await expect.poll(heard).toEqual(['mine/redirect', 'mine/request']);
 });
 
 test('uses its own texts when the attributes are gone', async ({
