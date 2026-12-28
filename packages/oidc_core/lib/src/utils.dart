@@ -4,7 +4,15 @@ import 'package:http/http.dart' as http;
 import 'package:json_annotation/json_annotation.dart';
 import 'package:oidc_core/oidc_core.dart';
 
+/// Helpers shared by the request, response and model classes in this package.
+///
+/// They are public so generated code can reference them. They are not meant to
+/// be called from application code.
 class OidcInternalUtilities {
+  /// Sends [request] with [client] and returns the full response.
+  ///
+  /// When [client] is null, a temporary client is created for this call and
+  /// closed afterwards. A client that is passed in is left open.
   static Future<http.Response> sendWithClient({
     required http.Client? client,
     required http.Request request,
@@ -199,18 +207,31 @@ class OidcInternalUtilities {
     return number.clamp(-_maxDurationSeconds, _maxDurationSeconds).toInt();
   }
 
+  /// Reads the entry [p2] of [p1] as a whole number of seconds.
+  ///
+  /// Converts a number or a numeric string as [durationFromJson] does, and
+  /// returns null for anything else, including a missing entry. Use it as a
+  /// `readValue` for json fields such as `expires_in`.
   static Object? readDurationSeconds(Map<dynamic, dynamic> p1, String p2) =>
       _durationSeconds(p1[p2]);
 
+  /// Converts a json number of seconds, or a string holding one, to a
+  /// [Duration].
+  ///
+  /// A fraction of a second is dropped, and the result is capped by
+  /// [capDurationSeconds]. Returns null for anything else, including null.
   static Duration? durationFromJson(dynamic json) {
     final seconds = _durationSeconds(json);
     return seconds == null ? null : Duration(seconds: seconds);
   }
 
+  /// Converts [value] to a whole number of seconds, or returns null when
+  /// [value] is null.
   static int? durationToJson(Duration? value) {
     return value?.inSeconds;
   }
 
+  /// Like [splitSpaceDelimitedString], but returns null when [value] is null.
   static List<String>? splitSpaceDelimitedStringNullable(Object? value) {
     if (value == null) {
       return null;
@@ -218,6 +239,10 @@ class OidcInternalUtilities {
     return splitSpaceDelimitedString(value);
   }
 
+  /// Converts a space-delimited string, or a list, to a list of strings.
+  ///
+  /// A null or empty string gives an empty list. A list keeps only its string
+  /// elements. Throws an [ArgumentError] for any other type.
   static List<String> splitSpaceDelimitedString(Object? value) {
     if (value == null) {
       return [];
@@ -238,6 +263,8 @@ class OidcInternalUtilities {
     );
   }
 
+  /// Converts [value] to an ISO 8601 string, or returns null when [value] is
+  /// null.
   static String? dateTimeToJson(DateTime? value) {
     if (value == null) {
       return null;
@@ -245,6 +272,11 @@ class OidcInternalUtilities {
     return value.toIso8601String();
   }
 
+  /// Converts [rawValue] to a [DateTime].
+  ///
+  /// A string is parsed as ISO 8601. An integer is read as milliseconds since
+  /// the epoch, in UTC. A [DateTime] is returned as it is. Throws an
+  /// [ArgumentError] for any other type.
   static DateTime dateTimeFromJsonRequired(dynamic rawValue) {
     if (rawValue is String) {
       return DateTime.parse(rawValue);
@@ -259,6 +291,7 @@ class OidcInternalUtilities {
     throw ArgumentError.value(rawValue, "Value can't be converted to DateTime");
   }
 
+  /// Like [dateTimeFromJsonRequired], but returns null when [rawValue] is null.
   static DateTime? dateTimeFromJson(dynamic rawValue) {
     if (rawValue == null) {
       return null;
@@ -282,11 +315,19 @@ class OidcInternalUtilities {
     return Uri.tryParse(value); // never throws; null where Uri.parse would fail
   }
 
+  /// The json converters that generated code applies to the request,
+  /// response, state and error models: [OidcNumericDateConverter] and
+  /// [OidcDurationSecondsConverter].
   static const commonConverters = <JsonConverter<dynamic, dynamic>>[
     OidcNumericDateConverter(),
     OidcDurationSecondsConverter(),
   ];
 
+  /// Converts [input] to values that can be used as the query parameters of a
+  /// [Uri].
+  ///
+  /// Entries with a null value are dropped. An [Iterable] becomes a list of
+  /// strings, and any other value becomes its string form.
   static Map<String, Object> serializeQueryParameters(
     Map<String, Object?> input,
   ) {
@@ -307,8 +348,13 @@ class OidcInternalUtilities {
   }
 }
 
+/// Conversions between [DateTime] and whole seconds since the epoch.
 extension OidcDateTime on DateTime {
+  /// The number of whole seconds since the epoch, with any fraction of a second
+  /// cut off.
   int get secondsSinceEpoch => millisecondsSinceEpoch ~/ 1000;
+
+  /// Creates a [DateTime] in the local time zone from [seconds] since the epoch.
   static DateTime fromSecondsSinceEpoch(int seconds) {
     return DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
   }

@@ -9,6 +9,8 @@ part 'response.g.dart';
 ///
 /// All registered client metadata is echoed back and available via [src]; the
 /// registration-specific members below are surfaced as typed accessors.
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: true,
   createToJson: false,

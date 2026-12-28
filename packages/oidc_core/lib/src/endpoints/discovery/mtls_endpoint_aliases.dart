@@ -7,6 +7,8 @@ import 'package:oidc_core/oidc_core.dart';
 /// Only the endpoints the server chooses to alias are present; any absent
 /// endpoint means the client should fall back to the corresponding top-level
 /// endpoint. Each getter returns `null` when the alias is absent or malformed.
+///
+/// {@category Protocol endpoints}
 class OidcMtlsEndpointAliases extends JsonBasedResponse {
   ///
   const OidcMtlsEndpointAliases({required super.src});

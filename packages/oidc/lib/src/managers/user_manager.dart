@@ -50,6 +50,8 @@ import 'package:oidc_core/oidc_core.dart';
 /// await subscription.cancel();
 /// await manager.dispose();
 /// ```
+///
+/// {@category Get started}
 class OidcUserManager extends OidcUserManagerBase {
   /// Creates a manager from an already loaded [discoveryDocument].
   ///
