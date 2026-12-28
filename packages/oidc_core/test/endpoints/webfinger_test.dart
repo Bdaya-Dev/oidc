@@ -666,6 +666,31 @@ void main() {
   });
 
   group('OidcEndpoints.getIssuerViaWebFinger', () {
+    test('the no-issuer error does not print the user or subject', () async {
+      final client = MockClient(
+        (req) async => _jsonResponse(
+          _jrd(subject: 'acct:marker-9c1d@example.com', links: const []),
+        ),
+      );
+
+      await expectLater(
+        OidcEndpoints.getIssuerViaWebFinger(
+          'marker-7f3a@example.com',
+          client: client,
+        ),
+        throwsA(
+          isA<OidcException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              isNot(contains('marker-7f3a')),
+              isNot(contains('marker-9c1d')),
+            ),
+          ),
+        ),
+      );
+    });
+
     test(
       'normalizes, queries the derived host, and returns the issuer',
       () async {
@@ -756,11 +781,9 @@ void main() {
           isA<OidcException>().having(
             (e) => e.message,
             'message',
-            // Not `contains('example.com')`: that is a substring of the
-            // resource clause above and pins nothing of its own. The rel is
-            // what the message must name, so the reader learns which link the
-            // lookup wanted.
-            allOf(contains('acct:joe@example.com'), contains(_issuerRel)),
+            // The host and the rel tell the reader which lookup failed and
+            // which link it wanted.
+            allOf(contains('host "example.com"'), contains(_issuerRel)),
           ),
         ),
       );

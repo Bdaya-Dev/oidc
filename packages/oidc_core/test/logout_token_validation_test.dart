@@ -325,4 +325,28 @@ void main() {
       },
     );
   });
+
+  test('claim errors name the claim, not its value', () async {
+    final replayed = _sign(_base({'jti': 'marker-7f3a'}));
+    final seen = <String>{};
+    await _validate(replayed, seenJtis: seen);
+
+    for (final attempt in [
+      () => _validate(replayed, seenJtis: seen),
+      () => _validate(
+        _sign(_base({'iss': 'https://marker-7f3a.example'})),
+      ),
+    ]) {
+      await expectLater(
+        attempt(),
+        throwsA(
+          isA<OidcException>().having(
+            (e) => e.message,
+            'message',
+            isNot(contains('marker-7f3a')),
+          ),
+        ),
+      );
+    }
+  });
 }

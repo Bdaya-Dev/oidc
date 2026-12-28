@@ -1,4 +1,5 @@
 import 'package:json_annotation/json_annotation.dart';
+import 'package:oidc_core/src/utils.dart';
 
 ///
 class OidcNumericDateConverter extends JsonConverter<DateTime, int> {
@@ -26,7 +27,7 @@ class OidcDurationSecondsConverter extends JsonConverter<Duration, int> {
 
   @override
   Duration fromJson(int json) {
-    return Duration(seconds: json);
+    return Duration(seconds: OidcInternalUtilities.capDurationSeconds(json));
   }
 
   @override
