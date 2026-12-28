@@ -458,11 +458,11 @@ String describeNativeBrowserEvent(OidcNativeBrowserEvent event) =>
 /// The hosted OpenID conformance suite.
 const conformanceBaseUrl = 'https://www.certification.openid.net/';
 
-/// A [Dio] for the conformance suite's REST API, authenticated with
-/// [oidcConformanceToken] (and routed through the CORS proxy on web).
 /// How long the suite-log read for the sign_in_timing records may take.
 const _signInTimingLogRead = Duration(seconds: 20);
 
+/// A [Dio] for the conformance suite's REST API, authenticated with
+/// [oidcConformanceToken] (and routed through the CORS proxy on web).
 Dio createConformanceDio() {
   const baseUrl = conformanceBaseUrl;
 

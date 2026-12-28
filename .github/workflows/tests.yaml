@@ -500,7 +500,7 @@ jobs:
           cache-disabled: true
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_host_probe.py tool/ci/test_relativize_lcov.py tool/ci/test_merge_lcov.py tool/ci/test_junit_tally.py tool/ci/test_android_manifest_redirects.py tool/ci/test_host_sampler.py tool/ci/test_check_swift_tests_ran.py tool/ci/test_android_patrol_watchdog.py tool/ci/test_android_network_wait.py tool/ci/test_ios_webkit_log.py tool/ci/test_ios_sim_levers.py tool/ci/test_check_test_reports.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_host_probe.py tool/ci/test_relativize_lcov.py tool/ci/test_merge_lcov.py tool/ci/test_junit_tally.py tool/ci/test_android_manifest_redirects.py tool/ci/test_host_sampler.py tool/ci/test_check_swift_tests_ran.py tool/ci/test_android_patrol_watchdog.py tool/ci/test_android_network_wait.py tool/ci/test_ios_webkit_log.py tool/ci/test_ios_sim_levers.py tool/ci/test_check_test_reports.py tool/ci/test_check_podfile_lock.py
       - name: "[Verify step] Self-hosted Mac runner config tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: bash tool/ci/test_self_hosted_mac.sh
@@ -2921,6 +2921,7 @@ jobs:
     uses: ./.github/workflows/macos_integration.yaml
     with:
       runs_on: ${{ needs.apple-runner.outputs.macos_self_hosted == 'true' && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-latest"' }}
+      cocoapods: ${{ fromJSON(needs.changes.outputs.selection).cocoapods }}
     secrets: inherit
     # The called workflow's guard asks for these.
     permissions:
@@ -2953,7 +2954,7 @@ jobs:
           REF: ${{ github.ref }}
           WORKFLOW: macos_integration.yaml
           JOB_NAME: macos
-          INPUTS: '{"parent_run":"${{ github.run_id }}"}'
+          INPUTS: '{"parent_run":"${{ github.run_id }}","cocoapods":"${{ fromJSON(needs.changes.outputs.selection).cocoapods }}"}'
           MAC_ALLOWED: ${{ needs.apple-runner.outputs.macos_self_hosted }}
           QUEUE_RUNNER: ${{ vars.OIDC_QUEUE_APPLE_RUNNER }}
           WAIT_MINUTES: ${{ vars.OIDC_APPLE_HOSTED_WAIT_MINUTES }}

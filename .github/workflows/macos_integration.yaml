@@ -27,6 +27,10 @@ on:
         description: JSON for runs-on, e.g. '"macos-latest"' or a label array.
         type: string
         required: true
+      cocoapods:
+        description: Also build the example with CocoaPods only.
+        type: boolean
+        default: false
   # The merge queue's waiter (tool/ci/apple_queue.py) dispatches one run per
   # copy, so it can cancel the one that loses.
   workflow_dispatch:
@@ -40,6 +44,10 @@ on:
         description: The run that dispatched this one.
         type: string
         required: false
+      cocoapods:
+        description: Also build the example with CocoaPods only.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -499,3 +507,42 @@ jobs:
           name: macos-conformance-reruns
           path: packages/oidc/example/conformance-reruns.json
           if-no-files-found: warn
+      # The example for the iOS simulator and for macOS again, with Swift
+      # Package Manager turned off for this app only, so that every plugin,
+      # oidc_darwin included, comes from its podspec. Every other build has
+      # SwiftPM on and never reads the podspec, so a broken one would ship
+      # unnoticed. The switch is the app's pubspec, not `flutter config`, which
+      # would change the setting for every later job on the self-hosted Mac.
+      # Last in this job, so it needs no Mac of its own; tool/ci/job_select.py
+      # says when it runs.
+      - name: Turn Swift Package Manager off for this app only
+        if: ${{ inputs.cocoapods }}
+        run: |
+          python3 - pubspec.yaml <<'PY'
+          import sys
+          path = sys.argv[1]
+          lines = open(path, encoding="utf-8").read().split("\n")
+          idx = [i for i, l in enumerate(lines) if l == "flutter:"]
+          if len(idx) != 1:
+              sys.exit(f"expected one top-level 'flutter:' key in {path}, found {len(idx)}")
+          if any(l.strip().startswith("config:") for l in lines):
+              sys.exit(f"{path} already has a config section; merge by hand")
+          lines[idx[0] + 1:idx[0] + 1] = ["  config:", "    enable-swift-package-manager: false"]
+          open(path, "w", encoding="utf-8").write("\n".join(lines))
+          PY
+          git diff -- pubspec.yaml
+          flutter clean
+          flutter pub get
+      - name: Build for the iOS simulator (CocoaPods only)
+        if: ${{ inputs.cocoapods }}
+        run: flutter build ios --simulator --debug
+      - name: Build for macOS (CocoaPods only)
+        if: ${{ inputs.cocoapods }}
+        run: flutter build macos --debug
+      - name: "[Verify step] oidc_darwin came from its podspec"
+        if: ${{ inputs.cocoapods }}
+        run: |
+          # Each platform's podhelper links the plugins from its own dir:
+          # ios/.symlinks/plugins and macos/Flutter/ephemeral/.symlinks/plugins.
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_podfile_lock.py" ios/Podfile.lock .symlinks/plugins oidc_darwin
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_podfile_lock.py" macos/Podfile.lock Flutter/ephemeral/.symlinks/plugins oidc_darwin

@@ -803,6 +803,38 @@ class DecideTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     job_select.decide(env(**kw))
 
+    def test_cocoapods_runs_when_the_pod_build_can_have_changed(self):
+        def cocoapods(path, **kw):
+            selected = json.loads(sel(*job_select.GROUPS))
+            selected["paths"] = [{"path": path}]
+            kw = {"EVENT": "merge_group", "SELECT": json.dumps(selected), **kw}
+            return self.answers(**kw)[1]["cocoapods"]
+
+        for path in [
+            "packages/oidc_darwin/darwin/oidc_darwin.podspec",
+            "packages/oidc_darwin/darwin/oidc_darwin/Package.swift",
+            "packages/oidc_darwin/darwin/oidc_darwin/Sources/a.swift",
+            "packages/oidc_darwin/pubspec.yaml",
+            "packages/oidc/example/macos/Podfile",
+            ".github/workflows/macos_integration.yaml",
+            "tool/ci/check_podfile_lock.py",
+        ]:
+            with self.subTest(path=path):
+                self.assertIs(cocoapods(path), True)
+        for path in [
+            "packages/oidc_darwin/lib/oidc_darwin.dart",
+            "packages/oidc_darwin/darwin/coordinator_tests/Package.swift",
+            "packages/oidc_darwin/darwin/oidc_darwin.podspec.bak",
+            "packages/oidc_core/lib/oidc_core.dart",
+        ]:
+            with self.subTest(path=path):
+                self.assertIs(cocoapods(path), False)
+
+    def test_cocoapods_runs_on_every_full_run(self):
+        for event in ["schedule", "workflow_dispatch", "merge_group"]:
+            with self.subTest(event=event):
+                self.assertIs(self.answers(EVENT=event, SELECT="")[1]["cocoapods"], True)
+
     def test_cli_decide_writes_outputs(self):
         e = dict(os.environ, **env(SELECT=sel("linux")))
         e.pop("GITHUB_STEP_SUMMARY", None)

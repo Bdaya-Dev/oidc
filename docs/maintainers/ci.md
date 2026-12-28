@@ -52,6 +52,15 @@ selected job fails or doesn't run. One exception: see
 The queue is the only run of those tests before the merge. Don't merge around
 it.
 
+## The CocoaPods build
+
+The last steps of `macos` build the example for the iOS simulator and for macOS
+with Swift Package Manager off, and check that `oidc_darwin` came from its
+podspec. They run when the podspec, the plugin's native sources or
+`Package.swift`, its `pubspec.yaml`, the example's Podfiles, the check or
+`macos_integration.yaml` changed, and on every nightly and other full run
+(`tool/ci/job_select.py`).
+
 ## Where the Apple jobs run
 
 `ios` and `macos` run on a hosted image or on the maintainers' self-hosted Mac.
