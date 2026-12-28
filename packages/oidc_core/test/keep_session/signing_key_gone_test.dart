@@ -259,6 +259,42 @@ void main() {
         );
       });
 
+      test('with supportOfflineAuth on, an answer without an ID token keeps '
+          'the session with the new refresh token', () async {
+        await inFakeTime(() async {
+          final h = Harness(
+            _gone(refreshOmits: {'id_token'}, offlineAuth: true),
+          )..rotating = true;
+          await h.start(mode);
+
+          expect(h.signedIn, isFalse);
+          expectNobodyWasSignedIn(h);
+          expect(await h.storedRefreshToken(), 'rt-2');
+          expect(
+            h.manager.keptSession?.reason,
+            OidcStoredSessionKeptReason.sessionRejected,
+          );
+
+          h.scenario.refreshOmits = {};
+          expect((await h.manager.restoreSession())?.uid, 'user-1');
+          expect(h.sentRefreshTokens, ['rt', 'rt-2']);
+          await h.manager.dispose();
+        });
+      });
+
+      test('with supportOfflineAuth on, the refresh token that came with '
+          "somebody else's ID token isn't saved", () async {
+        await withStarted(
+          _gone(refreshClaims: {'sub': 'user-2'}, offlineAuth: true),
+          mode,
+          (h) async {
+            expect(h.signedIn, isFalse);
+            expectNobodyWasSignedIn(h);
+            expect(await h.storedRefreshToken(), 'rt');
+          },
+        );
+      });
+
       test(
         'isLoadedTokenAcceptable is asked about the refreshed user',
         () async {

@@ -3782,7 +3782,11 @@ abstract class OidcUserManagerBase {
       return refreshed;
     } on Object catch (e, st) {
       await _sessionChangesDone();
-      if (rotated != null && !_overtaken && _isUnchecked(e)) {
+      // The error in _lostKey is about the stored id_token. The answer brought
+      // none, so nothing speaks against its refresh token.
+      if (rotated != null &&
+          !_overtaken &&
+          (_isUnchecked(e) || identical(e, _lostKey?.error))) {
         await _replaceStoredRefreshToken(sent: refreshToken, rotated: rotated);
       }
       if (_overtaken) {

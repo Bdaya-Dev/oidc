@@ -178,7 +178,7 @@ class Scenario {
   final Map<String, dynamic> refreshClaims;
 
   /// What a refresh answers without.
-  final Set<String> refreshOmits;
+  Set<String> refreshOmits;
 
   final OidcClientAuthentication clientCredentials;
   final UserInfo userInfo;

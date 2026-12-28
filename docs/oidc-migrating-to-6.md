@@ -52,9 +52,9 @@ stored, but no event is raised, `keptSession` is null and `restoreSession()` thr
 to try again.
 
 With `supportOfflineAuth` on, start-up keeps and signs in as before, except that it also uses the refresh token when the
-signing key is no longer published. If that refresh fails, nobody is signed in and the session is kept. When start-up
-keeps a session without signing anybody in, it now raises the same event. The reason is `sessionRejected` when the
-session was refused for good, for example with `invalid_grant`.
+signing key is no longer published. If that refresh fails or brings no new ID token, nobody is signed in and the session
+is kept. When start-up keeps a session without signing anybody in, it now raises the same event. The reason is
+`sessionRejected` when the session was refused for good, for example with `invalid_grant`.
 
 `logout()` now works on a kept session: it deletes it, revokes its tokens and ends the session at the provider. The
 session is deleted first, so it is gone even if the user cancels the provider's page. `logout()` also clears the store
