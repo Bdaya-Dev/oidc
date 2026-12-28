@@ -566,7 +566,13 @@ abstract class OidcUserManagerBase {
   /// The sign-in or background pass the current code runs for, if any. A zone
   /// value, so it reaches [saveUser] and the other overridable members without
   /// a change to their signatures.
-  _SessionAttempt? get _attempt => Zone.current[this] as _SessionAttempt?;
+  ///
+  /// A timer or an unawaited call keeps the zone after the attempt has ended.
+  /// From then on it is like any other call of the app.
+  _SessionAttempt? get _attempt {
+    final attempt = Zone.current[this] as _SessionAttempt?;
+    return attempt == null || attempt.ended ? null : attempt;
+  }
 
   /// Whether the current attempt must not go on, because somebody signed in or
   /// out since or, for a background pass, the manager was disposed. Once true
@@ -592,31 +598,35 @@ abstract class OidcUserManagerBase {
         (!attempt.isSignIn && attempt.signedIn != _signedInCount);
   }
 
-  T _runAttempt<T>(T Function() body, {required bool isSignIn}) => runZoned(
-    body,
-    zoneValues: {
-      this: _SessionAttempt(
-        // The session that is being cleared is still in the store, and a pass
-        // that starts now must not bring it back.
-        cleared: !isSignIn && _signOutsClearing > 0 ? -1 : _clearedCount,
-        signOuts: _signOutCount,
-        signedIn: _signedInCount,
-        isSignIn: isSignIn,
-      ),
-    },
-  );
+  Future<T> _runAttempt<T>(
+    Future<T> Function() body, {
+    required bool isSignIn,
+  }) {
+    final attempt = _SessionAttempt(
+      // The session that is being cleared is still in the store, and a pass
+      // that starts now must not bring it back.
+      cleared: !isSignIn && _signOutsClearing > 0 ? -1 : _clearedCount,
+      signOuts: _signOutCount,
+      signedIn: _signedInCount,
+      isSignIn: isSignIn,
+    );
+    return runZoned(
+      body,
+      zoneValues: {this: attempt},
+    ).whenComplete(() => attempt.ended = true);
+  }
 
   /// Runs [body] as a new sign-in. Never as part of the caller's: a hook of a
   /// sign-in may sign the user out and start another one.
-  T _asSignIn<T>(T Function() body) => _runAttempt(body, isSignIn: true);
+  Future<T> _asSignIn<T>(Future<T> Function() body) =>
+      _runAttempt(body, isSignIn: true);
 
   /// Runs [body] as part of the sign-in under way, or as a new one.
-  T _withinSignIn<T>(T Function() body) =>
+  Future<T> _withinSignIn<T>(Future<T> Function() body) =>
       (_attempt?.isSignIn ?? false) ? body() : _asSignIn(body);
 
-  /// Runs [body] as a new background pass. Never the pass of the caller: a
-  /// timer keeps the zone of the pass that created it.
-  T _asBackgroundPass<T>(T Function() body) =>
+  /// Runs [body] as a new background pass, never as part of the caller's.
+  Future<T> _asBackgroundPass<T>(Future<T> Function() body) =>
       _runAttempt(body, isSignIn: false);
 
   /// The last change to the stored session by a sign-in or a background pass
@@ -3121,8 +3131,8 @@ abstract class OidcUserManagerBase {
     );
   }
 
-  /// The refresh tokens that replaced one a user in memory still holds, by the
-  /// token they replaced. See [_replaceStoredRefreshToken].
+  /// The refresh tokens that replaced one a user in memory or the stored session
+  /// still holds, by the token they replaced. See [_replaceStoredRefreshToken].
   final Map<String, String> _rotatedRefreshTokens = {};
 
   /// The refresh token to use where [refreshToken] is held.
@@ -3146,6 +3156,9 @@ abstract class OidcUserManagerBase {
     required String sent,
     required String rotated,
   }) async {
+    // Also when it can't be saved: a provider that replaces refresh tokens
+    // doesn't take [sent] again, and ends the session if it gets it.
+    _rotatedRefreshTokens[sent] = rotated;
     try {
       await _changeSession(() async {
         final stored = await store.get(
@@ -3153,9 +3166,11 @@ abstract class OidcUserManagerBase {
           key: OidcConstants_Store.currentToken,
           managerId: id,
         );
-        final token = _readToken(stored);
         // Somebody else's session, or none, is left alone.
-        if (token == null || token.refreshToken != sent || _superseded) {
+        final held = _readToken(stored)?.refreshToken;
+        if (held == null ||
+            _latestRefreshToken(held) != rotated ||
+            _superseded) {
           return;
         }
         await store.setMany(
@@ -3176,9 +3191,7 @@ abstract class OidcUserManagerBase {
             keys: {OidcConstants_Store.currentToken},
             managerId: id,
           );
-          return;
         }
-        _rotatedRefreshTokens[sent] = rotated;
       });
     } on Object catch (e) {
       // The caller gets the refresh's own error, not the store's.
@@ -6868,6 +6881,10 @@ abstract class OidcUserManagerBase {
       final decodedToken = jsonDecode(rawToken) as Map<String, dynamic>;
       final token = storedToken = OidcToken.fromJson(decodedToken);
       _tokenOfStartUp = token;
+      final refreshToken = switch (token.refreshToken) {
+        final stored? => _latestRefreshToken(stored),
+        null => null,
+      };
       final metadata = discoveryDocument;
       OidcUser? loadedUser;
       try {
@@ -6895,7 +6912,7 @@ abstract class OidcUserManagerBase {
         // Providers replace their keys, so this says nothing about the session.
         // The refresh token does, and brings an id_token that can be checked.
         loadedUser = publishedByRefresh = await _refreshToken(
-          overrideRefreshToken: token.refreshToken,
+          overrideRefreshToken: refreshToken,
           currentUserOverride: unchecked,
           source: OidcTokenRefreshSource.startupLoad,
         );
@@ -6938,7 +6955,7 @@ abstract class OidcUserManagerBase {
               .any((element) => element.message.startsWith('JWT expired'));
 
           if (publishedByRefresh == null &&
-              token.refreshToken != null &&
+              refreshToken != null &&
               (idTokenNeedsRefresh || token.isAccessTokenExpired())) {
             // #120: _refreshToken owns the failure signalling and offline
             // handling for this path now. Passing source: startupLoad makes the
@@ -6951,7 +6968,7 @@ abstract class OidcUserManagerBase {
             // (#205). This removes the previous double-signal (two events + two
             // offline-handling passes) per startup refresh failure.
             final refreshedUser = await _refreshToken(
-              overrideRefreshToken: token.refreshToken,
+              overrideRefreshToken: refreshToken,
               currentUserOverride: loadedUser,
               source: OidcTokenRefreshSource.startupLoad,
             );
@@ -8094,6 +8111,10 @@ class _SessionAttempt {
   /// Whether a sign-in has begun to save its session, which replaces the one
   /// before. From then on only a sign-out that clears the session ends it.
   bool saving = false;
+
+  /// Whether its work is over, so that it says nothing about the code that
+  /// still runs in its zone.
+  bool ended = false;
 }
 
 /// A [OidcUserManagerBase.userChangesAfterInit] listener waiting on
