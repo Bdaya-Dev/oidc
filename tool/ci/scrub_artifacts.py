@@ -62,7 +62,7 @@ B64_CHARS = rb"[A-Za-z0-9+/_\-]"
 
 # Text files whose links and sign-in parameters are masked. Not HTML or zip
 # reports: rewriting their scripts and embedded blobs would break them.
-LINK_SUFFIXES = (".log", ".txt", ".json", ".jsonl", ".xml")
+LINK_SUFFIXES = (".log", ".txt", ".json", ".jsonl", ".xml", ".after-reset")
 
 _KEPT = rb"(?!\[REDACTED\])"
 _PARAMS = (

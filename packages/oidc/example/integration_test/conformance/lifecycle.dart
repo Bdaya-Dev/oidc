@@ -393,13 +393,21 @@ String lifecycleNativeEventTrace(
   return dropped == 0 ? trace : '($dropped earlier events dropped) $trace';
 }
 
-/// A failed scenario's message: its native event trace first, then [detail].
-/// The detail can end in a long stack trace, and a truncated log or xcresult
-/// message must not lose the trace behind it.
+/// A failed scenario's message: the first line of [detail], which says why it
+/// failed and is what its `lifecycle_outcomes` record keeps, then its native
+/// event trace, then the rest. The detail can end in a long stack trace, and a
+/// truncated log or xcresult message must not lose the trace behind it.
 String lifecycleFailureDetail(
   String detail,
   List<OidcNativeBrowserEvent> events,
-) => 'native events: ${lifecycleNativeEventTrace(events)}\n$detail';
+) {
+  final [reason, ...rest] = detail.split('\n');
+  return [
+    reason,
+    'native events: ${lifecycleNativeEventTrace(events)}',
+    ...rest,
+  ].join('\n');
+}
 
 /// Native event records (the debug hook's `takeCoordinatorTrace`) whose
 /// warning code is [code], optionally for [flow].

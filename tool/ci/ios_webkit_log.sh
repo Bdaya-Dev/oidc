@@ -58,4 +58,12 @@ fi
 # The newest lines: the failure is near the end of the run.
 tail -n 4000 "$dir/webkit.log" | gzip -9 > "$dir/webkit.log.gz"
 rm "$dir/webkit.log"
-echo "WebKit lines kept: $(gzip -dc "$dir/webkit.log.gz" | wc -l)"
+# `log show` prints a column header even when nothing matches, so only the
+# lines that start with a date are WebKit's.
+count="$(gzip -dc "$dir/webkit.log.gz" |
+  awk '/^[0-9][0-9][0-9][0-9]-/ { n++ } END { print n + 0 }')"
+if [ "$count" -eq 0 ]; then
+  echo "::warning::the simulator's log holds none of WebKit's named lines"
+else
+  echo "WebKit lines kept: $count"
+fi

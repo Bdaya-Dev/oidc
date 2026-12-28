@@ -331,6 +331,23 @@ class LinkTest(ScrubTest):
             self.assertIn("redirect https://app.example.com/cb?[REDACTED] ok", out)
             self.assertIn("com.example.app:/oauth2redirect?[REDACTED]", out)
 
+    def test_each_pattern_masks_a_line_no_other_pattern_covers(self):
+        opaque = "mF9.B5f4-3kqXhwEexample"
+        for line, masked in (
+            (f"Authorization: Bearer {opaque}", "Authorization: Bearer [REDACTED]"),
+            (f"got {JWT} back", "got [REDACTED] back"),
+            (f"body state={STATE}&x=1", "body state=[REDACTED]&x=1"),
+            (f"body code={CODE}&x=1", "body code=[REDACTED]&x=1"),
+        ):
+            p = self.write("one.log", line)
+            self.assertEqual(run(p).returncode, 0, line)
+            self.assertEqual(self.content(p).decode(), masked)
+
+    def test_the_log_kept_across_an_adb_reset_is_masked(self):
+        p = self.write("logcat-android-network.txt.after-reset", LINKED)
+        self.assertEqual(run(p).returncode, 0)
+        self.assertNotIn(CODE, self.content(p).decode())
+
     def test_a_gzipped_log_is_masked(self):
         p = self.write("runner.log.gz", gzip.compress(LINKED.encode()))
         self.assertEqual(run(p).returncode, 0)

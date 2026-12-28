@@ -365,16 +365,32 @@ void main() {
       );
     });
 
-    test('the failure detail puts the trace first, so a long stack trace '
-        'cannot push it out of a truncated log', () {
+    test('the failure detail has the reason, then the trace, so a long '
+        'stack trace cannot push either out of a truncated log', () {
       final detail = lifecycleFailureDetail(
         'threw OidcFlowTimeoutException\n#0 frame\n#1 frame',
         [OidcBrowserOpeningEvent(at: at, flowId: '1')],
       );
       expect(
         detail,
+        'threw OidcFlowTimeoutException\n'
         'native events: +0ms opening#1\n'
-        'threw OidcFlowTimeoutException\n#0 frame\n#1 frame',
+        '#0 frame\n#1 frame',
+      );
+    });
+
+    test("a failed scenario's record keeps the reason, not the trace", () {
+      final records = lifecycleRecords('android', [
+        LifecycleOutcome.failed(
+          LifecycleScenario.handOver,
+          lifecycleFailureDetail('B did not proceed after A was cancelled', [
+            OidcBrowserOpeningEvent(at: at, flowId: '1'),
+          ]),
+        ),
+      ]);
+      expect(
+        records.first['detail'],
+        'B did not proceed after A was cancelled',
       );
     });
 
