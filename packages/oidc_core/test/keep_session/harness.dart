@@ -161,15 +161,23 @@ class TestManager extends OidcUserManagerBase {
     bool reactToUserInfoUnauthorized = false,
   }) {
     contexts.add(context);
-    return turnsRefreshedAway && context.source == OidcIdTokenSource.refresh
-        ? Future.value()
-        : super.validateAndSaveUser(
-            user: user,
-            metadata: metadata,
-            context: context,
-            reactToUserInfoUnauthorized: reactToUserInfoUnauthorized,
-          );
+    if (turnsRefreshedAway && context.source == OidcIdTokenSource.refresh) {
+      return Future.value();
+    }
+    final saved = super.validateAndSaveUser(
+      user: user,
+      metadata: metadata,
+      context: context,
+      reactToUserInfoUnauthorized: reactToUserInfoUnauthorized,
+    );
+    return switch (afterValidateAndSave) {
+      final after? => saved.then((user) => after().then((_) => user)),
+      null => saved,
+    };
   }
+
+  /// Runs at the end of [validateAndSaveUser], like code in an app's override.
+  Future<void> Function()? afterValidateAndSave;
 
   /// Runs once in an app's own [saveUser] or [cleanUpStore], before the
   /// manager's, or after it with [overrideRunsLast].
@@ -199,6 +207,18 @@ class TestManager extends OidcUserManagerBase {
       toDelete: toDelete,
       preserveKeyPrefixes: preserveKeyPrefixes,
     );
+  }
+
+  /// Runs at the end of [loadCachedTokens], like code in an app's override.
+  Future<void> Function()? afterLoad;
+
+  @override
+  Future<void> loadCachedTokens({bool forceRebuild = false}) {
+    final loaded = super.loadCachedTokens(forceRebuild: forceRebuild);
+    return switch (afterLoad) {
+      final after? => loaded.then((_) => after()),
+      null => loaded,
+    };
   }
 
   /// How often [forgetUser] ran, as an app's override sees it.

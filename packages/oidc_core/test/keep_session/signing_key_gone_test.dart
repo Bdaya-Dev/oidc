@@ -644,7 +644,6 @@ void main() {
       await wait(const Duration(seconds: 1));
       expect(h.sentRefreshTokens, ['rt', 'rt-2']);
       h.refreshGate = null;
-      // ignore: invalid_use_of_protected_member
       final loaded = h.manager.loadCachedTokens(forceRebuild: true);
       // The provider takes its time for the first answer.
       await wait(const Duration(seconds: 15));
