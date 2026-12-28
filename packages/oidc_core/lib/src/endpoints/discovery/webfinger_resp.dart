@@ -1,5 +1,4 @@
 import 'package:oidc_core/oidc_core.dart';
-import 'package:oidc_core/src/models/json_based_object.dart';
 
 /// Reads a RFC 7033 map-of-strings member (`properties`, `titles`).
 ///

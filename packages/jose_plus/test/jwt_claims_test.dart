@@ -196,4 +196,22 @@ void main() {
       expect(jwt.isVerified, isFalse);
     });
   });
+
+  test('validation errors name the claim, not its value', () {
+    final claims = JsonWebTokenClaims.fromJson({
+      'iss': 'https://marker-7f3a.example.com',
+      'exp': 1000000000,
+    });
+
+    final text = claims
+        .validate(issuer: Uri.parse('https://expected-9c1d.example.com'))
+        .map((e) => e.toString())
+        .join('\n');
+
+    expect(text, contains('JWT expired'));
+    expect(text, contains('Issuer does not match'));
+    expect(text, isNot(contains('marker-7f3a')));
+    expect(text, isNot(contains('expected-9c1d')));
+    expect(text, isNot(contains('2001-09-09')));
+  });
 }

@@ -14,11 +14,11 @@ Map<dynamic, dynamic> readSrcMap(Map<dynamic, dynamic> src, String key) {
 /// send the value from [extra]; introspection, revocation and client
 /// registration requests send the field.
 abstract class JsonBasedRequest {
-  /// Creates a request with the given [extra] parameters, or none when it is
-  /// null.
-  const JsonBasedRequest({
+  /// Creates a request with a copy of the given [extra] parameters, so
+  /// parameters can be added to it and no two requests share a map.
+  JsonBasedRequest({
     Map<String, dynamic>? extra,
-  }) : extra = extra ?? const {};
+  }) : extra = {...?extra};
 
   /// Extra parameters to add to the request.
   @JsonKey(
@@ -28,10 +28,6 @@ abstract class JsonBasedRequest {
   final Map<String, dynamic> extra;
 
   /// Sets the extra parameter [key] to [value].
-  ///
-  /// This writes to [extra], so it needs a modifiable map passed to the
-  /// constructor. The default map can't be modified, and writing to it throws
-  /// an [UnsupportedError].
   void operator []=(String key, dynamic value) => extra[key] = value;
 
   /// Returns the request parameters as a json map, starting with everything in
@@ -43,7 +39,7 @@ abstract class JsonBasedRequest {
 
 /// A utility for holding an object that is generated from a json map.
 abstract class JsonBasedResponse {
-  ///
+  /// Creates a response that wraps [src].
   const JsonBasedResponse({
     required this.src,
   });
@@ -57,8 +53,12 @@ abstract class JsonBasedResponse {
   )
   final Map<String, dynamic> src;
 
+  /// The type and the names of the fields in [src]. Values are left out: they
+  /// can be tokens, codes or personal data, under any name a provider chooses.
+  /// Read them from [src].
   @override
-  String toString() => src.toString();
+  String toString() =>
+      '$runtimeType(${src.isEmpty ? 'no fields' : 'fields: ${src.keys.join(', ')}'})';
 
   /// gets a value from the [src] json
   dynamic operator [](String key) => src[key];

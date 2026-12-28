@@ -1,6 +1,5 @@
 import 'package:json_annotation/json_annotation.dart';
 import 'package:oidc_core/oidc_core.dart';
-import 'package:oidc_core/src/models/json_based_object.dart';
 
 part 'request.g.dart';
 
@@ -18,7 +17,7 @@ part 'request.g.dart';
 )
 class OidcEndSessionRequest extends JsonBasedRequest {
   /// Creates an end session request. Every parameter is optional.
-  const OidcEndSessionRequest({
+  OidcEndSessionRequest({
     this.idTokenHint,
     this.logoutHint,
     this.clientId,

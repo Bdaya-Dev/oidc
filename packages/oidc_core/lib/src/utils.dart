@@ -189,41 +189,40 @@ class OidcInternalUtilities {
     return value.join(' ');
   }
 
-  /// Reads the entry [p2] of [p1] as a whole number of seconds.
-  ///
-  /// Returns an int as is, and parses a string holding an integer. Returns null
-  /// for anything else, including a missing entry or a double. On the web, a
-  /// double with no fraction, such as `3600.0`, is an int and is returned. Use
-  /// it as a `readValue` for json fields such as `expires_in`.
-  static Object? readDurationSeconds(Map<dynamic, dynamic> p1, String p2) {
-    final res = p1[p2];
-    if (res == null) {
+  // 100 years. A longer duration overflows `Duration`, or takes a date past
+  // the range of `DateTime`, which throws.
+  static const int _maxDurationSeconds = 36500 * 86400;
+
+  /// [seconds] within 100 years either way.
+  static int capDurationSeconds(int seconds) =>
+      seconds.clamp(-_maxDurationSeconds, _maxDurationSeconds);
+
+  /// Whole seconds from a number or a numeric string, capped by
+  /// [capDurationSeconds]. `null` for anything else.
+  static int? _durationSeconds(Object? value) {
+    final number = value is num ? value : num.tryParse('$value');
+    if (number == null || number.isNaN) {
       return null;
     }
-    if (res is int) {
-      return res;
-    }
-    return int.tryParse(res.toString());
+    return number.clamp(-_maxDurationSeconds, _maxDurationSeconds).toInt();
   }
+
+  /// Reads the entry [p2] of [p1] as a whole number of seconds.
+  ///
+  /// Converts a number or a numeric string as [durationFromJson] does, and
+  /// returns null for anything else, including a missing entry. Use it as a
+  /// `readValue` for json fields such as `expires_in`.
+  static Object? readDurationSeconds(Map<dynamic, dynamic> p1, String p2) =>
+      _durationSeconds(p1[p2]);
 
   /// Converts a json number of seconds, or a string holding one, to a
   /// [Duration].
   ///
-  /// Returns an int as is, and parses a string holding an integer. Returns null
-  /// for anything else, including null or a double. On the web, a double with
-  /// no fraction, such as `3600.0`, is an int and is returned.
+  /// A fraction of a second is dropped, and the result is capped by
+  /// [capDurationSeconds]. Returns null for anything else, including null.
   static Duration? durationFromJson(dynamic json) {
-    if (json == null) {
-      return null;
-    }
-    if (json is int) {
-      return Duration(seconds: json);
-    }
-    final seconds = int.tryParse(json.toString());
-    if (seconds == null) {
-      return null;
-    }
-    return Duration(seconds: seconds);
+    final seconds = _durationSeconds(json);
+    return seconds == null ? null : Duration(seconds: seconds);
   }
 
   /// Converts [value] to a whole number of seconds, or returns null when

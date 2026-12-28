@@ -573,8 +573,7 @@ class OidcEndpoints {
     final issuer = response.getIssuer(rel: rel);
     if (issuer == null) {
       throw OidcException(
-        'The WebFinger response for resource "${normalized.resource}" from '
-        'host "${normalized.host}" (subject: ${response.subject}) contains no '
+        'The WebFinger response from host "${normalized.host}" contains no '
         'link with rel "$rel" and a valid https Issuer location.',
       );
     }
@@ -678,10 +677,9 @@ class OidcEndpoints {
     // when one can be derived (skip only when no expected issuer is known).
     if (expectedIssuer != null &&
         !OidcUtils.issuersAreIdentical(expectedIssuer, iss)) {
-      throw OidcException(
-        'Discovery `signed_metadata` JWT `iss` ($iss) does not match the '
-        'expected issuer ($expectedIssuer); possible mix-up attack '
-        '(RFC 8414 §2.1).',
+      throw const OidcException(
+        'Discovery `signed_metadata` JWT `iss` does not match the expected '
+        'issuer; possible mix-up attack (RFC 8414 §2.1).',
       );
     }
 
@@ -915,9 +913,9 @@ class OidcEndpoints {
     if (iss != null &&
         expectedIssuer != null &&
         iss.toString() != expectedIssuer.toString()) {
-      throw OidcException(
-        'Authorization response `iss` ($iss) does not match the provider '
-        'issuer ($expectedIssuer); possible mix-up attack (RFC 9207).',
+      throw const OidcException(
+        'Authorization response `iss` does not match the provider issuer; '
+        'possible mix-up attack (RFC 9207).',
       );
     }
     if (p.containsKey(OidcConstants_AuthParameters.error)) {
@@ -1023,9 +1021,8 @@ class OidcEndpoints {
     final aud = claims.audience;
     if (expectedAudience != null &&
         (aud == null || !aud.contains(expectedAudience))) {
-      throw OidcException(
-        'JARM `response` JWT `aud` ($aud) does not contain the client_id '
-        '($expectedAudience).',
+      throw const OidcException(
+        'JARM `response` JWT `aud` does not contain the client_id.',
       );
     }
     return claims.toJson();
@@ -1174,8 +1171,8 @@ class OidcEndpoints {
     // 9. jti replay (§2.6 step 8, OPTIONAL).
     final jti = claims.jwtId;
     if (seenJtis != null && jti != null && !seenJtis.add(jti)) {
-      throw OidcException(
-        'logout_token `jti` ($jti) has already been seen (replay).',
+      throw const OidcException(
+        'logout_token `jti` has already been seen (replay).',
       );
     }
 
@@ -1404,9 +1401,9 @@ class OidcEndpoints {
           // Simple-string compare (consistent with the repo's RFC 9207 `iss`
           // handling), NOT `Uri==`.
           if (expectedIssuer != null && iss != expectedIssuer.toString()) {
-            throw OidcException(
-              'Signed UserInfo `iss` ($iss) does not match the provider issuer '
-              '($expectedIssuer) — OIDC Core 5.3.4.',
+            throw const OidcException(
+              'Signed UserInfo `iss` does not match the provider issuer — '
+              'OIDC Core 5.3.4.',
             );
           }
         } else if (requireSignedResponseIssAud) {
@@ -1418,9 +1415,9 @@ class OidcEndpoints {
         final aud = ret.aud;
         if (aud.isNotEmpty) {
           if (clientId != null && !aud.contains(clientId)) {
-            throw OidcException(
-              'Signed UserInfo `aud` ($aud) does not contain the client_id '
-              '($clientId) — OIDC Core 5.3.2.',
+            throw const OidcException(
+              'Signed UserInfo `aud` does not contain the client_id — '
+              'OIDC Core 5.3.2.',
             );
           }
         } else if (requireSignedResponseIssAud) {
@@ -1433,8 +1430,8 @@ class OidcEndpoints {
         if (exp != null &&
             clock.now().difference(exp) > claimsExpiryTolerance) {
           throw OidcException(
-            'Signed UserInfo JWT expired at $exp (tolerance '
-            '$claimsExpiryTolerance) — RFC 7519 4.1.4.',
+            'Signed UserInfo JWT expired (tolerance $claimsExpiryTolerance) — '
+            'RFC 7519 4.1.4.',
           );
         }
       }

@@ -408,7 +408,7 @@ After constructing the manager with the proper settings, you need to call `manag
 If you provided the [settings](#settings) earlier, there are no required parameters here, so you can just call `manager.loginAuthorizationCodeFlow()`.
 These parameters are also available:
 
-- `originalUri`: mainly used for `samePage` navigation on web; this is the Uri the user will navigate to after they are redirected to the `redirect.html` page
+- `originalUri`: mainly used for `samePage` navigation on web; this is the Uri the user will navigate to after they are redirected to the `redirect.html` page. It must be an [address of your app's own site](oidc-getting-started.md#where-a-samepage-redirect-returns-to).
 - `extraStateData`: arbitrary data that you want to persist in the state parameter, it must be JSON serializable.
 - `idTokenHintOverride`: pass an `id_token_hint`.
 - `includeIdTokenHintFromCurrentUser`: if true, will include the current `id_token` as the `idTokenHint` parameter.
@@ -459,7 +459,7 @@ This can be done by calling `logout` with the following optional parameters:
 
 - `logoutHint`: can be the email/username or any documented value.
 - `postLogoutRedirectUriOverride`: if assigned, overrides the value passed in `settings.postLogoutRedirectUri`.
-- `originalUri`: mainly used for `samePage` navigation on web; this is the Uri the user will navigate to after they are redirected to the `redirect.html` page.
+- `originalUri`: mainly used for `samePage` navigation on web; this is the Uri the user will navigate to after they are redirected to the `redirect.html` page. It must be an [address of your app's own site](oidc-getting-started.md#where-a-samepage-redirect-returns-to).
 - `extraStateData`: arbitrary data to persist in the state parameter. It must be JSON serializable.
 - `uiLocalesOverride`: overrides the value passed in `settings.uiLocales`.
 - `options`: platform-specific navigation options, which are the same as `settings.options`.

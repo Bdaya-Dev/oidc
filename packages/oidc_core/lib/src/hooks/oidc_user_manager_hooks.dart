@@ -1,6 +1,5 @@
 import 'package:http/http.dart';
 import 'package:oidc_core/oidc_core.dart';
-import 'package:oidc_core/src/hooks/oidc_hook_mixin.dart';
 
 /// The input of the token hook: everything needed for one request to the
 /// token endpoint.

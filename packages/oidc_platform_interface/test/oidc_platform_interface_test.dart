@@ -175,7 +175,7 @@ void main() {
     redirectUri: Uri.parse('https://example.com/cb'),
     scope: const ['openid'],
   );
-  const endSessionRequest = OidcEndSessionRequest();
+  final endSessionRequest = OidcEndSessionRequest();
   const platformOptions = OidcPlatformSpecificOptions();
   const frontChannelOptions = OidcFrontChannelRequestListeningOptions();
   const monitorRequest = OidcMonitorSessionStatusRequest(
