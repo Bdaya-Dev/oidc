@@ -8,8 +8,8 @@ homepage: https://bdaya-dev.github.io/oidc/
 topics: ["oidc", "openidconnect", "oauth", "authentication"]
 resolution: workspace
 environment:
-  sdk: ">=3.5.0 <4.0.0"
-  flutter: ">=3.22.0"
+  sdk: ^3.11.0
+  flutter: ">=3.41.0"
 
 dependencies:
   flutter:
@@ -19,7 +19,7 @@ dependencies:
   oidc_loopback_listener: ^1.1.1
   oidc_platform_interface: ^1.0.4
   url_launcher: ^6.1.14
-  window_to_front: ^0.0.3
+  window_to_front: ^1.0.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

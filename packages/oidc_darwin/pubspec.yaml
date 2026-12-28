@@ -35,8 +35,8 @@ dependencies:
   oidc_platform_interface: ^1.0.4
   url_launcher: ^6.1.14
   # macOS loopback mode only: NSApplication.activate after the redirect, as
-  # oidc_desktop does. 0.0.4 is the first release with a Package.swift.
-  window_to_front: ^0.0.4
+  # oidc_desktop does. Keep both constraints the same: they share one app.
+  window_to_front: ^1.0.0
 
 dev_dependencies:
   flutter_test:

@@ -24,11 +24,12 @@ final _opKey = JsonWebKey.generate('RS256');
 int _epoch(Duration fromNow) =>
     DateTime.now().add(fromNow).millisecondsSinceEpoch ~/ 1000;
 
-String _sign(Map<String, dynamic> claims) => (JsonWebSignatureBuilder()
-      ..jsonContent = claims
-      ..addRecipient(_opKey, algorithm: 'RS256'))
-    .build()
-    .toCompactSerialization();
+String _sign(Map<String, dynamic> claims) =>
+    (JsonWebSignatureBuilder()
+          ..jsonContent = claims
+          ..addRecipient(_opKey, algorithm: 'RS256'))
+        .build()
+        .toCompactSerialization();
 
 /// The header and signature of [jwt] around a payload with another code.
 String _tamper(String jwt) {
@@ -37,8 +38,9 @@ String _tamper(String jwt) {
       json.decode(utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))))
           as Map<String, dynamic>;
   claims['code'] = 'forged';
-  final payload =
-      base64Url.encode(utf8.encode(json.encode(claims))).replaceAll('=', '');
+  final payload = base64Url
+      .encode(utf8.encode(json.encode(claims)))
+      .replaceAll('=', '');
   return '${parts[0]}.$payload.${parts[2]}';
 }
 
@@ -50,11 +52,10 @@ class _Desktop extends OidcPlatform with OidcDesktop {
   @override
   OidcPlatformSpecificOptions_Native getNativeOptions(
     OidcPlatformSpecificOptions options,
-  ) =>
-      OidcPlatformSpecificOptions_Native(
-        launchUrl: browser,
-        flowTimeoutSeconds: 10,
-      );
+  ) => OidcPlatformSpecificOptions_Native(
+    launchUrl: browser,
+    flowTimeoutSeconds: 10,
+  );
 
   @override
   Logger get logger => Logger('Oidc.JarmTest');
@@ -67,24 +68,24 @@ class _Manager extends OidcUserManagerBase {
     required super.httpClient,
     String redirectUri = 'http://127.0.0.1:0/cb',
   }) : super(
-          discoveryDocument: OidcProviderMetadata.fromJson({
-            'issuer': _issuer,
-            'authorization_endpoint': '$_issuer/authorize',
-            'token_endpoint': '$_issuer/token',
-            'id_token_signing_alg_values_supported': ['RS256'],
-          }),
-          clientCredentials: const OidcClientAuthentication.none(
-            clientId: _clientId,
-          ),
-          store: OidcMemoryStore(),
-          settings: OidcUserManagerSettings(
-            redirectUri: Uri.parse(redirectUri),
-            userInfoSettings: const OidcUserInfoSettings(
-              sendUserInfoRequest: false,
-            ),
-          ),
-          keyStore: JsonWebKeyStore()..addKey(_opKey),
-        );
+         discoveryDocument: OidcProviderMetadata.fromJson({
+           'issuer': _issuer,
+           'authorization_endpoint': '$_issuer/authorize',
+           'token_endpoint': '$_issuer/token',
+           'id_token_signing_alg_values_supported': ['RS256'],
+         }),
+         clientCredentials: const OidcClientAuthentication.none(
+           clientId: _clientId,
+         ),
+         store: OidcMemoryStore(),
+         settings: OidcUserManagerSettings(
+           redirectUri: Uri.parse(redirectUri),
+           userInfoSettings: const OidcUserInfoSettings(
+             sendUserInfoRequest: false,
+           ),
+         ),
+         keyStore: JsonWebKeyStore()..addKey(_opKey),
+       );
 
   final OidcPlatform platform;
 
@@ -94,13 +95,12 @@ class _Manager extends OidcUserManagerBase {
     OidcAuthorizeRequest request,
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
-  ) =>
-      platform.getAuthorizationRedirect(
-        metadata,
-        request,
-        options,
-        preparationResult,
-      );
+  ) => platform.getAuthorizationRedirect(
+    metadata,
+    request,
+    options,
+    preparationResult,
+  );
 
   @override
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
@@ -108,13 +108,12 @@ class _Manager extends OidcUserManagerBase {
     OidcAuthorizeRequest request,
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
-  ) =>
-      platform.getAuthorizationResponse(
-        metadata,
-        request,
-        options,
-        preparationResult,
-      );
+  ) => platform.getAuthorizationResponse(
+    metadata,
+    request,
+    options,
+    preparationResult,
+  );
 
   @override
   bool get isWeb => false;
@@ -125,29 +124,25 @@ class _Manager extends OidcUserManagerBase {
     OidcEndSessionRequest request,
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
-  ) async =>
-      null;
+  ) async => null;
 
   @override
   Map<String, dynamic> prepareForRedirectFlow(
     OidcPlatformSpecificOptions options,
-  ) =>
-      const {};
+  ) => const {};
 
   @override
   Stream<OidcFrontChannelLogoutIncomingRequest>
-      listenToFrontChannelLogoutRequests(
+  listenToFrontChannelLogoutRequests(
     Uri listenOn,
     OidcFrontChannelRequestListeningOptions options,
-  ) =>
-          const Stream.empty();
+  ) => const Stream.empty();
 
   @override
   Stream<OidcMonitorSessionResult> monitorSessionStatus({
     required Uri checkSessionIframe,
     required OidcMonitorSessionStatusRequest request,
-  }) =>
-      const Stream.empty();
+  }) => const Stream.empty();
 }
 
 void main() {
@@ -191,26 +186,26 @@ void main() {
   /// A browser that comes back to the loopback redirect with a JARM
   /// `response` JWT built from the authorization request.
   Future<bool> Function(Uri) browser({bool tamper = false}) => (url) async {
-        nonce = url.queryParameters['nonce'];
-        boundRedirectUri = url.queryParameters['redirect_uri'];
-        final jwt = _sign({
-          'iss': _issuer,
-          'aud': _clientId,
-          'exp': _epoch(const Duration(minutes: 5)),
-          'code': 'jarm-code',
-          'state': url.queryParameters['state'],
-        });
-        final client = HttpClient();
-        try {
-          final callback = Uri.parse(
-            boundRedirectUri!,
-          ).replace(queryParameters: {'response': tamper ? _tamper(jwt) : jwt});
-          await (await client.getUrl(callback)).close();
-        } finally {
-          client.close(force: true);
-        }
-        return true;
-      };
+    nonce = url.queryParameters['nonce'];
+    boundRedirectUri = url.queryParameters['redirect_uri'];
+    final jwt = _sign({
+      'iss': _issuer,
+      'aud': _clientId,
+      'exp': _epoch(const Duration(minutes: 5)),
+      'code': 'jarm-code',
+      'state': url.queryParameters['state'],
+    });
+    final client = HttpClient();
+    try {
+      final callback = Uri.parse(
+        boundRedirectUri!,
+      ).replace(queryParameters: {'response': tamper ? _tamper(jwt) : jwt});
+      await (await client.getUrl(callback)).close();
+    } finally {
+      client.close(force: true);
+    }
+    return true;
+  };
 
   Future<_Manager> manager(Future<bool> Function(Uri) browser) async {
     final m = _Manager(_Desktop(browser), httpClient: op);
@@ -219,8 +214,7 @@ void main() {
     return m;
   }
 
-  test(
-      'a JARM sign-in is verified and the inner code exchanged with the '
+  test('a JARM sign-in is verified and the inner code exchanged with the '
       'bound redirect_uri', () async {
     final m = await manager(browser());
     final user = await m.loginAuthorizationCodeFlow();
@@ -233,67 +227,72 @@ void main() {
 
   // Both wait on one port, and a JARM response has no `state` outside the
   // signed JWT.
-  test('two managers on one fixed port each get their own JARM response',
-      () async {
-    final port = await freeLoopbackPort();
-    Future<(_Manager, Future<OidcUser?>, Uri)> start() async {
-      final opened = Completer<Uri>();
-      final m = _Manager(
-        _Desktop((url) async {
-          opened.complete(url);
-          return true;
-        }),
-        httpClient: op,
-        redirectUri: 'http://127.0.0.1:$port/cb',
-      );
-      await m.init();
-      addTearDown(m.dispose);
-      final login = m.loginAuthorizationCodeFlow();
-      unawaited(login.then<void>((_) {}, onError: (_) {}));
-      return (m, login, await opened.future);
-    }
-
-    Future<void> answer(Uri url) async {
-      final state = url.queryParameters['state']!;
-      nonces['code-$state'] = url.queryParameters['nonce']!;
-      final jwt = _sign({
-        'iss': _issuer,
-        'aud': _clientId,
-        'exp': _epoch(const Duration(minutes: 5)),
-        'code': 'code-$state',
-        'state': state,
-      });
-      final client = HttpClient();
-      try {
-        final callback = Uri.parse(url.queryParameters['redirect_uri']!)
-            .replace(queryParameters: {'response': jwt});
-        await (await client.getUrl(callback)).close();
-      } finally {
-        client.close(force: true);
+  test(
+    'two managers on one fixed port each get their own JARM response',
+    () async {
+      final port = await freeLoopbackPort();
+      Future<(_Manager, Future<OidcUser?>, Uri)> start() async {
+        final opened = Completer<Uri>();
+        final m = _Manager(
+          _Desktop((url) async {
+            opened.complete(url);
+            return true;
+          }),
+          httpClient: op,
+          redirectUri: 'http://127.0.0.1:$port/cb',
+        );
+        await m.init();
+        addTearDown(m.dispose);
+        final login = m.loginAuthorizationCodeFlow();
+        unawaited(login.then<void>((_) {}, onError: (_) {}));
+        return (m, login, await opened.future);
       }
-    }
 
-    final (first, firstLogin, firstUrl) = await start();
-    final (second, secondLogin, secondUrl) = await start();
+      Future<void> answer(Uri url) async {
+        final state = url.queryParameters['state']!;
+        nonces['code-$state'] = url.queryParameters['nonce']!;
+        final jwt = _sign({
+          'iss': _issuer,
+          'aud': _clientId,
+          'exp': _epoch(const Duration(minutes: 5)),
+          'code': 'code-$state',
+          'state': state,
+        });
+        final client = HttpClient();
+        try {
+          final callback = Uri.parse(
+            url.queryParameters['redirect_uri']!,
+          ).replace(queryParameters: {'response': jwt});
+          await (await client.getUrl(callback)).close();
+        } finally {
+          client.close(force: true);
+        }
+      }
 
-    await answer(secondUrl);
-    expect(await secondLogin, isNotNull);
-    expect(first.currentUser, isNull);
-    await answer(firstUrl);
-    expect(await firstLogin, isNotNull);
-    expect(second.currentUser, isNotNull);
-  });
+      final (first, firstLogin, firstUrl) = await start();
+      final (second, secondLogin, secondUrl) = await start();
 
-  test('a tampered JARM response is rejected and no code is exchanged',
-      () async {
-    final m = await manager(browser(tamper: true));
-    await expectLater(
-      m.loginAuthorizationCodeFlow(),
-      throwsA(isA<OidcException>()),
-    );
-    expect(tokenRequests, isEmpty);
-    expect(m.currentUser, isNull);
-  });
+      await answer(secondUrl);
+      expect(await secondLogin, isNotNull);
+      expect(first.currentUser, isNull);
+      await answer(firstUrl);
+      expect(await firstLogin, isNotNull);
+      expect(second.currentUser, isNotNull);
+    },
+  );
+
+  test(
+    'a tampered JARM response is rejected and no code is exchanged',
+    () async {
+      final m = await manager(browser(tamper: true));
+      await expectLater(
+        m.loginAuthorizationCodeFlow(),
+        throwsA(isA<OidcException>()),
+      );
+      expect(tokenRequests, isEmpty);
+      expect(m.currentUser, isNull);
+    },
+  );
 
   test('the raw redirect keeps the response JWT intact', () async {
     final redirect = await _Desktop(browser()).getAuthorizationRedirect(
