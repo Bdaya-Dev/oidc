@@ -1,7 +1,5 @@
 # oidc
 
-[![openid certification](https://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/developers/certified-openid-connect-implementations/)
-
 [![melos](https://img.shields.io/badge/maintained%20with-melos-f700ff.svg?style=flat-square)](https://github.com/invertase/melos)
 [![codecov](https://codecov.io/github/Bdaya-Dev/oidc/graph/badge.svg?token=HSEDM6I7TH)](https://codecov.io/github/Bdaya-Dev/oidc)
 [![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
@@ -9,6 +7,12 @@
 [![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
 
 This repository holds `oidc`, an OpenID Connect and OAuth 2.0 client for Dart and Flutter, along with the packages it is built from. It runs on Android, iOS, macOS, Windows, Linux and the web.
+
+## Certification and conformance
+
+[![OpenID Certified](https://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/certification/)
+
+oidc 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the OpenID Connect™ protocol ([listing](https://openid.net/developers/certified-openid-connect-implementations/)). Newer versions aren't certified, but CI tests them against the OpenID conformance suite, where Basic, Config, Implicit and Hybrid RP pass on every platform. The [full comparison](https://bdaya-dev.github.io/oidc/oidc-conformance/) lists every profile and the platforms that ran it.
 
 ## Install
 
@@ -18,7 +22,7 @@ If you are building a Flutter app, add the `oidc` package and the default store:
 flutter pub add oidc oidc_default_store
 ```
 
-Then follow the [getting started guide](https://bdaya-dev.github.io/oidc/oidc-getting-started/) for platform setup and a first login. The full documentation is at [bdaya-dev.github.io/oidc](https://bdaya-dev.github.io/oidc/).
+Then follow the [getting started guide](https://bdaya-dev.github.io/oidc/oidc-getting-started/) for platform setup and a first login. The full documentation is at [bdaya-dev.github.io/oidc](https://bdaya-dev.github.io/oidc/). Upgrading from an earlier major version? The [migration guides](https://bdaya-dev.github.io/oidc/migration/) list what to change for each one.
 
 ## Packages
 

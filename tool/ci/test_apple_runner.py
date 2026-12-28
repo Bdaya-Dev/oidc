@@ -415,9 +415,13 @@ class RefNameTest(unittest.TestCase):
 class MacJobRecheckTest(unittest.TestCase):
     """The Mac job's own first step, for a runner a guard granted earlier."""
 
+    name = "macos"
+
+    def jobs(self):
+        return DispatchedWorkflowTest.load(self, CALLED[self.name])["jobs"]
+
     def job(self):
-        return DispatchedWorkflowTest.load(
-            self, "macos_integration.yaml")["jobs"]["macos"]
+        return self.jobs()[self.name]
 
     def test_it_is_first_and_only_for_a_granted_mac(self):
         step = self.job()["steps"][0]
@@ -433,13 +437,13 @@ class MacJobRecheckTest(unittest.TestCase):
         })
 
     def test_its_job_may_read_what_the_guard_reads(self):
-        jobs = DispatchedWorkflowTest.load(self, "macos_integration.yaml")["jobs"]
-        self.assertEqual(jobs["macos"].get("permissions"),
+        jobs = self.jobs()
+        self.assertEqual(jobs[self.name].get("permissions"),
                          jobs["guard"]["permissions"])
 
     def test_the_checkouts_take_the_runs_own_commit(self):
-        jobs = DispatchedWorkflowTest.load(self, "macos_integration.yaml")["jobs"]
-        checkouts = [s for job in ("guard", "macos") for s in jobs[job]["steps"]
+        jobs = self.jobs()
+        checkouts = [s for job in ("guard", self.name) for s in jobs[job]["steps"]
                      if s.get("uses", "").startswith("actions/checkout@")
                      and "repository" not in s.get("with", {})]
         self.assertEqual([s.get("with") for s in checkouts],
@@ -479,6 +483,10 @@ class MacJobRecheckTest(unittest.TestCase):
                         zip(("owner", "name"), REPO.split("/"))))
 
 
+
+class IosJobRecheckTest(MacJobRecheckTest):
+    name = "ios"
+
 class DispatchedWorkflowTest(unittest.TestCase):
     """A dispatched run is a way onto the Mac: it decides for itself."""
 
@@ -504,9 +512,7 @@ class DispatchedWorkflowTest(unittest.TestCase):
                 guard = self.load(name)["jobs"]["guard"]
                 self.assertEqual(guard["runs-on"], "ubuntu-latest")
                 self.assertEqual(guard["steps"][-1]["env"]["JOB"], job)
-                self.assertEqual(guard["if"] if "if" in guard else None,
-                                 "${{ inputs.runs_on == '' }}"
-                                 if name == "macos_integration.yaml" else None)
+                self.assertEqual(guard["if"], "${{ inputs.runs_on == '' }}")
                 self.assertEqual(guard["steps"][-1]["env"], {
                     "EVENT_NAME": "${{ github.event_name }}",
                     "REPO": "${{ github.repository }}",
@@ -713,33 +719,30 @@ class WorkflowTest(unittest.TestCase):
 
     def test_apple_jobs_use_the_picked_runner(self):
         jobs = self.jobs("tests.yaml")
-        picked = "needs.apple-runner.outputs.self_hosted == 'true'"
-        for name in RUN_BUDGET_MIN:
+        for name, output in [("ios", "self_hosted"),
+                             ("macos", "macos_self_hosted")]:
             with self.subTest(job=name):
                 job = jobs[name]
                 self.assertIn("apple-runner", needs_of(job))
-                value = job["with"]["runs_on"] if name == "macos" else job["runs-on"]
-                want = picked
-                if name == "macos":
-                    want = picked.replace(".self_hosted", ".macos_self_hosted")
-                    self.assertEqual(
-                        jobs["apple-runner"]["outputs"]["macos_self_hosted"],
-                        "${{ steps.pick.outputs.macos_self_hosted }}")
-                self.assertIn(want, value)
+                value = job["with"]["runs_on"]
+                self.assertIn(
+                    f"needs.apple-runner.outputs.{output} == 'true'", value)
                 self.assertNotIn("github.event", value)
-                if name != "macos":
-                    self.assertIn(f"{picked} &&", job["timeout-minutes"])
+                self.assertEqual(
+                    jobs["apple-runner"]["outputs"][output],
+                    "${{ steps.pick.outputs.%s }}" % output)
 
     def test_self_hosted_timeouts_cover_the_lock_wait_and_the_run(self):
-        jobs = self.jobs("tests.yaml")
-        called = self.jobs("macos_integration.yaml")["macos"]
-        self.assertIn("contains(inputs.runs_on || needs.guard.outputs.runs_on, 'self-hosted') &&",
-                      called["timeout-minutes"])
-        jobs["macos"] = called
-        for name, budget in RUN_BUDGET_MIN.items():
+        for name, workflow in [("ios", "ios_integration.yaml"),
+                               ("macos", "macos_integration.yaml")]:
             with self.subTest(job=name):
-                self.assertGreaterEqual(self_hosted_minutes(jobs[name]),
-                                        LOCK_MAX_WAIT_S // 60 + budget)
+                job = self.jobs(workflow)[name]
+                self.assertIn(
+                    "contains(inputs.runs_on || needs.guard.outputs.runs_on, "
+                    "'self-hosted') &&", job["timeout-minutes"])
+                self.assertGreaterEqual(
+                    self_hosted_minutes(job),
+                    LOCK_MAX_WAIT_S // 60 + RUN_BUDGET_MIN[name])
 
     def test_lock_wait_matches_the_hook(self):
         with open(HOOKS, encoding="utf-8") as f:

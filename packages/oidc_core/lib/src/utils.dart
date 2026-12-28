@@ -181,29 +181,30 @@ class OidcInternalUtilities {
     return value.join(' ');
   }
 
-  static Object? readDurationSeconds(Map<dynamic, dynamic> p1, String p2) {
-    final res = p1[p2];
-    if (res == null) {
+  // 100 years. A longer duration overflows `Duration`, or takes a date past
+  // the range of `DateTime`, which throws.
+  static const int _maxDurationSeconds = 36500 * 86400;
+
+  /// [seconds] within 100 years either way.
+  static int capDurationSeconds(int seconds) =>
+      seconds.clamp(-_maxDurationSeconds, _maxDurationSeconds);
+
+  /// Whole seconds from a number or a numeric string, capped by
+  /// [capDurationSeconds]. `null` for anything else.
+  static int? _durationSeconds(Object? value) {
+    final number = value is num ? value : num.tryParse('$value');
+    if (number == null || number.isNaN) {
       return null;
     }
-    if (res is int) {
-      return res;
-    }
-    return int.tryParse(res.toString());
+    return number.clamp(-_maxDurationSeconds, _maxDurationSeconds).toInt();
   }
 
+  static Object? readDurationSeconds(Map<dynamic, dynamic> p1, String p2) =>
+      _durationSeconds(p1[p2]);
+
   static Duration? durationFromJson(dynamic json) {
-    if (json == null) {
-      return null;
-    }
-    if (json is int) {
-      return Duration(seconds: json);
-    }
-    final seconds = int.tryParse(json.toString());
-    if (seconds == null) {
-      return null;
-    }
-    return Duration(seconds: seconds);
+    final seconds = _durationSeconds(json);
+    return seconds == null ? null : Duration(seconds: seconds);
   }
 
   static int? durationToJson(Duration? value) {

@@ -27,7 +27,8 @@ on:
         description: JSON for runs-on, e.g. '"macos-latest"' or a label array.
         type: string
         required: true
-  # Nothing dispatches this yet; the guard job decides which Mac a run may use.
+  # The merge queue's waiter (tool/ci/apple_queue.py) dispatches one run per
+  # copy, so it can cancel the one that loses.
   workflow_dispatch:
     inputs:
       runner:

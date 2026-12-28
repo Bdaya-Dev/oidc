@@ -955,7 +955,7 @@ void main() {
           final metadata = OidcProviderMetadata.fromJson({
             'issuer': 'https://op.example.com',
           });
-          const request = OidcEndSessionRequest();
+          final request = OidcEndSessionRequest();
 
           await expectLater(
             oidc.getEndSessionResponse(
@@ -984,7 +984,7 @@ void main() {
             'issuer': 'https://op.example.com',
             'end_session_endpoint': 'https://op.example.com/end-session',
           });
-          const request = OidcEndSessionRequest();
+          final request = OidcEndSessionRequest();
 
           final response = await oidc.getEndSessionResponse(
             metadata,

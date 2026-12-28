@@ -274,14 +274,12 @@ void main() {
 
         final errors = _manager().run(user, _metadata);
 
-        expect(
-          errors.any(
-            (e) => e.toString().contains(
-              'id token `azp` (`other-rp`) does not match the client_id',
-            ),
-          ),
-          isTrue,
-        );
+        final mismatch = errors
+            .map((e) => e.toString())
+            .singleWhere(
+              (e) => e.contains('id token `azp` does not match the client_id'),
+            );
+        expect(mismatch, isNot(contains('other-rp')));
       },
     );
 
@@ -319,14 +317,12 @@ void main() {
           allowedAudiences: const [],
         ).run(user, _metadata);
 
-        expect(
-          errors.any(
-            (e) => e.toString().contains(
-              'outside the configured strict allowlist',
-            ),
-          ),
-          isTrue,
-        );
+        final refused = errors
+            .map((e) => e.toString())
+            .singleWhere(
+              (e) => e.contains('outside the configured strict allowlist'),
+            );
+        expect(refused, isNot(contains('other-rp')));
       },
     );
 

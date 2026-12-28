@@ -264,7 +264,7 @@ void main() {
           'issuer': 'https://op.example.com',
           'end_session_endpoint': 'https://op.example.com/logout',
         }),
-        const OidcEndSessionRequest(clientId: 'client-1', state: 'es-frag'),
+        OidcEndSessionRequest(clientId: 'client-1', state: 'es-frag'),
         _options(channelName),
         const {},
       );
@@ -287,7 +287,7 @@ void main() {
           'issuer': 'https://op.example.com',
           'end_session_endpoint': 'https://op.example.com/logout',
         }),
-        const OidcEndSessionRequest(clientId: 'client-1', state: 'es-query'),
+        OidcEndSessionRequest(clientId: 'client-1', state: 'es-query'),
         _options(channelName),
         const {},
       );
