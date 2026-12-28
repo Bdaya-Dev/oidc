@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,6 +10,7 @@ import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_desktop/oidc_desktop.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
+import 'package:oidc_test_support/oidc_test_support.dart';
 
 // JARM (response_mode=jwt) on Windows/Linux: a real sign-in through the
 // loopback listener, with the user manager verifying the `response` JWT. No
@@ -60,8 +62,11 @@ class _Desktop extends OidcPlatform with OidcDesktop {
 
 /// Calls the platform the way `OidcUserManager` does.
 class _Manager extends OidcUserManagerBase {
-  _Manager(this.platform, {required super.httpClient})
-      : super(
+  _Manager(
+    this.platform, {
+    required super.httpClient,
+    String redirectUri = 'http://127.0.0.1:0/cb',
+  }) : super(
           discoveryDocument: OidcProviderMetadata.fromJson({
             'issuer': _issuer,
             'authorization_endpoint': '$_issuer/authorize',
@@ -73,7 +78,7 @@ class _Manager extends OidcUserManagerBase {
           ),
           store: OidcMemoryStore(),
           settings: OidcUserManagerSettings(
-            redirectUri: Uri.parse('http://127.0.0.1:0/cb'),
+            redirectUri: Uri.parse(redirectUri),
             userInfoSettings: const OidcUserInfoSettings(
               sendUserInfoRequest: false,
             ),
@@ -149,12 +154,15 @@ void main() {
   late List<http.Request> tokenRequests;
   late String? nonce;
   late String? boundRedirectUri;
+  // Nonces by code, for tests with more than one sign-in at a time.
+  final nonces = <String, String>{};
 
   final op = MockClient((request) async {
     if (request.url.path != '/token') {
       return http.Response('not found', 404);
     }
     tokenRequests.add(request);
+    final sentNonce = nonces[request.bodyFields['code']] ?? nonce;
     return http.Response(
       jsonEncode({
         'access_token': 'at',
@@ -166,7 +174,7 @@ void main() {
           'aud': _clientId,
           'exp': _epoch(const Duration(hours: 1)),
           'iat': _epoch(Duration.zero),
-          if (nonce != null) 'nonce': nonce,
+          if (sentNonce != null) 'nonce': sentNonce,
         }),
       }),
       200,
@@ -221,6 +229,59 @@ void main() {
     final body = tokenRequests.single.bodyFields;
     expect(body['code'], 'jarm-code');
     expect(body['redirect_uri'], boundRedirectUri);
+  });
+
+  // Both wait on one port, and a JARM response has no `state` outside the
+  // signed JWT.
+  test('two managers on one fixed port each get their own JARM response',
+      () async {
+    final port = await freeLoopbackPort();
+    Future<(_Manager, Future<OidcUser?>, Uri)> start() async {
+      final opened = Completer<Uri>();
+      final m = _Manager(
+        _Desktop((url) async {
+          opened.complete(url);
+          return true;
+        }),
+        httpClient: op,
+        redirectUri: 'http://127.0.0.1:$port/cb',
+      );
+      await m.init();
+      addTearDown(m.dispose);
+      final login = m.loginAuthorizationCodeFlow();
+      unawaited(login.then<void>((_) {}, onError: (_) {}));
+      return (m, login, await opened.future);
+    }
+
+    Future<void> answer(Uri url) async {
+      final state = url.queryParameters['state']!;
+      nonces['code-$state'] = url.queryParameters['nonce']!;
+      final jwt = _sign({
+        'iss': _issuer,
+        'aud': _clientId,
+        'exp': _epoch(const Duration(minutes: 5)),
+        'code': 'code-$state',
+        'state': state,
+      });
+      final client = HttpClient();
+      try {
+        final callback = Uri.parse(url.queryParameters['redirect_uri']!)
+            .replace(queryParameters: {'response': jwt});
+        await (await client.getUrl(callback)).close();
+      } finally {
+        client.close(force: true);
+      }
+    }
+
+    final (first, firstLogin, firstUrl) = await start();
+    final (second, secondLogin, secondUrl) = await start();
+
+    await answer(secondUrl);
+    expect(await secondLogin, isNotNull);
+    expect(first.currentUser, isNull);
+    await answer(firstUrl);
+    expect(await firstLogin, isNotNull);
+    expect(second.currentUser, isNotNull);
   });
 
   test('a tampered JARM response is rejected and no code is exchanged',

@@ -103,7 +103,11 @@ class OidcLoopbackListener {
   ///
   /// Flows that share a fixed [port] are told apart by it: each incoming
   /// request (query, form_post body, or relayed fragment) is routed to the flow
-  /// whose [state] equals the request's `state` parameter.
+  /// whose [state] equals the request's `state` parameter. A signed (JARM)
+  /// response carries `state` only inside its `response` JWT, so the listener
+  /// reads that claim, without verifying the JWT, to choose the flow. It
+  /// returns the response unchanged, and you must verify it before using
+  /// anything in it. The `state` of an encrypted response can't be read.
   ///
   /// A flow with a null [state] only receives requests that carry no `state`
   /// (or a `state` no other flow claims).
@@ -573,7 +577,10 @@ class _SharedServer {
       }
     }
 
-    final requestState = res.queryParameters['state'];
+    // Only picks the flow; the flow verifies the response. The signed `state`
+    // wins: a plain parameter next to a JARM response is ignored by the client.
+    final requestState =
+        _unverifiedJarmState(res) ?? res.queryParameters['state'];
     final isRelayHop = res.queryParameters.containsKey(
       kOidcFragmentRelayMarker,
     );
@@ -680,6 +687,26 @@ void _setNoLeakHeaders(HttpHeaders headers) {
   headers
     ..set('referrer-policy', 'no-referrer')
     ..set(HttpHeaders.cacheControlHeader, 'no-store');
+}
+
+/// The `state` claim of a JARM `response` JWT in [uri], WITHOUT verifying the
+/// JWT, or null when there is none to read.
+///
+/// Never trust it: it only chooses which waiting flow gets the response.
+String? _unverifiedJarmState(Uri uri) {
+  final parts = uri.queryParameters['response']?.split('.');
+  if (parts == null || parts.length != 3) {
+    return null;
+  }
+  try {
+    final claims = jsonDecode(
+      utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+    );
+    final state = claims is Map ? claims['state'] : null;
+    return state is String ? state : null;
+  } on FormatException {
+    return null;
+  }
 }
 
 bool _pathMatches(OidcLoopbackListener config, Uri uri) {
