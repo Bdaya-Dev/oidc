@@ -311,6 +311,8 @@ void main() {
       final json = jsonDecode(
         File('tool/ios_expected_tests.json').readAsStringSync(),
       );
+      const registration =
+          'RunnerUITests/app_test+oidc_darwin+is+the+registered+OidcPlatform';
       const file = 'RunnerUITests/chain_503_test';
       // As the bundle names them: patrol_plus 6 writes + for each space.
       const endSession =
@@ -318,20 +320,35 @@ void main() {
       const twoManagers =
           '$file+ephemeral:+two+managers,+concurrent+and+chained+flows+all+'
           'complete+(#503)';
+      const roundTrip =
+          '$file+ephemeral:+end-session,+sign-in+and+error+redirects+report+'
+          'their+native+events+(#520)';
+      const timeout =
+          '$file+ephemeral:+a+sign-in+that+never+redirects+times+out+with+a+'
+          'failed+event+(#520)';
       const consent =
           '$file+non-ephemeral:+consent+alert+is+never+cancelled+by+the+plugin+'
           '(#503)';
-      const chain = [endSession, twoManagers, consent];
+      const chain = [
+        registration,
+        endSession,
+        twoManagers,
+        roundTrip,
+        timeout,
+        consent,
+      ];
       final light = LegExpectations.parse(json, 'light');
-      expect(light.tests, 19);
+      expect(light.tests, 22);
       expect(light.requiredTests, chain);
       final heavy = LegExpectations.parse(json, 'heavy');
-      expect(heavy.tests, 7);
-      expect(heavy.requiredTests, isEmpty);
+      expect(heavy.tests, 8);
+      expect(heavy.requiredTests, [registration]);
       final noTokenLight = LegExpectations.parse(json, 'no-token-light');
-      expect(noTokenLight.tests, 8);
+      expect(noTokenLight.tests, 11);
       expect(noTokenLight.requiredTests, chain);
-      expect(LegExpectations.parse(json, 'no-token-heavy').tests, 6);
+      final noTokenHeavy = LegExpectations.parse(json, 'no-token-heavy');
+      expect(noTokenHeavy.tests, 7);
+      expect(noTokenHeavy.requiredTests, [registration]);
     });
 
     test('rejects a missing leg, a bad count and a skip without a reason', () {

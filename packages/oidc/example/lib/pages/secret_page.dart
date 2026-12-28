@@ -154,6 +154,22 @@ class _SecretPageState extends State<SecretPage>
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        // Who is signed in: claims only, never the raw tokens (those are on the
+        // Token Data tab).
+        Card(
+          child: ListTile(
+            leading: const CircleAvatar(child: Icon(Icons.person)),
+            title: Text(
+              (user.claims['name'] ??
+                      user.claims['preferred_username'] ??
+                      user.uid)
+                  .toString(),
+            ),
+            subtitle: Text((user.claims['email'] ?? user.uid ?? '').toString()),
+            trailing: const Icon(Icons.verified_user, color: Colors.green),
+          ),
+        ),
+        const SizedBox(height: 16),
         // Offline Status Card
         Card(
           color: isOffline ? Colors.red.shade50 : Colors.green.shade50,

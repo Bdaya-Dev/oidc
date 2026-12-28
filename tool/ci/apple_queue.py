@@ -38,9 +38,10 @@ MAX_WAIT_MINUTES = 300
 # Below the waiter job's own limit, so it can still cancel its runs.
 TIMEOUT_S = 345 * 60
 # Hosted copies dispatched before the job fails. GitHub ends a job no hosted Mac
-# took after about 15 minutes, and arm64 Macs are short: since 2026-12-27 about
-# 3 in 10 of our jobs ended that way. A group that may not use the self-hosted
-# Mac has nothing else to try, and 5 tries fit well within TIMEOUT_S.
+# took, 18 to 38 minutes after creating it in the jobs measured, and arm64 Macs
+# are short: since 2026-12-27 about 3 in 10 of our jobs ended that way. A group
+# that may not use the self-hosted Mac has nothing else to try, and 5 such tries
+# fit within TIMEOUT_S.
 HOSTED_ONLY_TRIES = 5
 # With the Mac as the other way to run, one repeat is enough.
 TRIES_WITH_MAC = 2
@@ -112,6 +113,8 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
     state(run_id) -> State and cancel(run_id)."""
     runs = {}
     states = {}
+    # Losing copies whose cancel failed, for the cleanup to try again.
+    uncancelled = {}
     record = {"event": "apple_queue", "hosted_wait_s": None,
               "hosted_started": False, "hosted_tries": 0,
               "mac_dispatched": False}
@@ -159,7 +162,13 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
             # do says nothing about the tests.
             for other in [r for r in runs if r != runner]:
                 if not states[other].completed:
-                    cancel(other)
+                    try:
+                        cancel(other)
+                    except OSError as e:
+                        # The deciding copy is unaffected: keep waiting for it.
+                        log(f"::warning::{other}: could not cancel run "
+                            f"{runs[other]}, trying again at the end: {e}")
+                        uncancelled[other] = runs[other]
                 del runs[other], states[other]
 
         while True:
@@ -238,13 +247,14 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
             why = f"{record['why']}; {why}"
         record.update(winner=result.winner, ok=result.ok, why=why)
         log(json.dumps(record))
-        for runner in runs:
-            if not states.get(runner, State()).completed:
-                try:
-                    cancel(runner)
-                except OSError as e:
-                    log(f"::error::{runner}: could not cancel run "
-                        f"{runs[runner]}: {e}")
+        live = {r: run_id for r, run_id in runs.items()
+                if not states.get(r, State()).completed}
+        for runner, run_id in {**uncancelled, **live}.items():
+            try:
+                api.cancel(run_id)
+                log(f"{runner}: cancelled run {run_id}")
+            except OSError as e:
+                log(f"::error::{runner}: could not cancel run {run_id}: {e}")
 
 
 class Api:

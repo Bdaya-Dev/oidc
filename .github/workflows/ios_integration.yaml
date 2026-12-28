@@ -348,14 +348,16 @@ jobs:
         # even with --verbose (the other jobs all show it), so a conformance
         # module that fails here had only its failure line to go on (#469).
         #
-        # Cheap by default, because the host is the thing under suspicion: a
-        # 3s ps/vm_stat sampler (host-load.log) and nothing else while the
-        # tests run. The app's "flutter: " lines and runningboardd's WebKit
-        # launch lines are read back from the simulator's persisted unified
-        # log AFTER the tests ("Collect iOS diagnostics"), which adds no load
-        # during them. The debug-level live stream this replaces cost "log"
-        # plus diagnosticd 40-60% CPU on a host already at load 200-500 (run
-        # 37430662455).
+        # Cheap by default, because the host is the thing under suspicion:
+        # tool/ci/host_sampler.py writes one JSON line every 3s
+        # (host-load.jsonl: load, runnable threads, total %CPU, CPU seconds
+        # per program since the last sample, memory) and nothing else runs
+        # while the tests do. The app's "flutter: " lines and runningboardd's
+        # WebKit launch lines are read back from the simulator's persisted
+        # unified log AFTER the tests ("Collect iOS diagnostics"), which adds
+        # no load during them. The debug-level live stream this replaces cost
+        # "log" plus diagnosticd 40-60% CPU on a host already at load 200-500
+        # (run 37430662455).
         #
         # IOS_HEAVY_DIAGNOSTICS (workflow_dispatch input) brings back live
         # streams of the app, SafariViewService and SpringBoard/backboardd/
@@ -369,23 +371,13 @@ jobs:
           touch "$D/tests-start"
           # On the self-hosted Mac the machine is the owner's laptop, so the
           # sampler records machine-wide load and memory only, never its
-          # process list (names, paths, personal apps).
+          # process list (names, paths, personal apps): --no-processes.
           if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then SAMPLE_PROCESSES=0; else SAMPLE_PROCESSES=1; fi
-          SAMPLE_PROCESSES="$SAMPLE_PROCESSES" nohup bash -c '
-            while true; do
-              echo "=== $(date -u +%H:%M:%S)"
-              sysctl -n vm.loadavg
-              if [ "$SAMPLE_PROCESSES" = 1 ]; then
-                # ps, not top: top -l costs about a CPU-second per sample on a
-                # 3-vCPU runner, enough to perturb what it measures.
-                ps -Ao pcpu,rss,comm -r | head -8
-                echo "-- top RSS"
-                ps -Ao rss,pcpu,comm -m | head -8
-              fi
-              vm_stat | grep -E "Pages (free|active|wired|compressed)|Pageouts|Swapouts"
-              sleep 3
-            done
-          ' > "$D/host-load.log" 2>&1 &
+          if [ "$SAMPLE_PROCESSES" = 1 ]; then SAMPLER_FLAGS=""; else SAMPLER_FLAGS="--no-processes"; fi
+          # SAMPLER_FLAGS is empty or one word, so it is left unquoted.
+          nohup python3 "$GITHUB_WORKSPACE/tool/ci/host_sampler.py" \
+            --out "$D/host-load.jsonl" --interval 3 $SAMPLER_FLAGS \
+            > "$D/host-sampler.log" 2>&1 &
           echo $! >> "$D/pids"
           # Whether the host reaches the conformance suite while the tests
           # run: one JSON line every 15s, to set beside the app's own
@@ -419,10 +411,11 @@ jobs:
           # 2-way, time-balanced split and why it's 2 shards, not 4.
           case "${{ inputs.shard }}" in
             heavy) CONFORMANCE_SHARD_VALUE="hybrid,implicit"; CHAIN_503_VALUE=false ;;
-            # The #503 chain test (patrol_test/chain_503_test.dart) runs in the
-            # light shard only: it needs no conformance server and that shard
-            # is the shorter one. It uses ephemeral sessions, which show no
-            # consent alert, so nothing has to tap Continue.
+            # The #503 chain tests and the native event checks
+            # (patrol_test/chain_503_test.dart) run in the light shard only:
+            # they need no conformance server and that shard is the shorter
+            # one. Only the consent-alert test uses a standard session, and it
+            # cancels the alert itself, so nothing has to tap Continue.
             light) CONFORMANCE_SHARD_VALUE="basic,rest"; CHAIN_503_VALUE=true ;;
             *)
               echo "::error::unknown inputs.shard '${{ inputs.shard }}' - expected heavy or light"
@@ -469,11 +462,12 @@ jobs:
           # hung after this long, and CI simulators have taken 2.6 to 35 s to
           # show a sheet. The tests' own timeouts grow with it.
           #
-          # The light legs require the three chain tests by name
-          # (required_tests in tool/ios_expected_tests.json): with CHAIN_503
-          # lost, chain_503_test.dart registers a placeholder, and a count
-          # alone could miss the swap. The names must match
-          # shared_chain_503.dart.
+          # The light legs require the five chain tests by name, and every
+          # leg the oidc_darwin registration test (required_tests in
+          # tool/ios_expected_tests.json): with CHAIN_503 lost,
+          # chain_503_test.dart registers a placeholder, and a count alone
+          # could miss the swap. The names must match shared_chain_503.dart
+          # and shared_registration.dart.
           cp coverage/patrol_lcov.info "coverage/ios-${{ inputs.shard }}-coverage.info"
         working-directory: packages/oidc/example
         env:
@@ -523,12 +517,12 @@ jobs:
             | sort | uniq -c | sort -rn | head -20 || true
           python3 "$GITHUB_WORKSPACE/.github/scripts/ios_ci_metrics.py" \
             --runner-log "$D/runner.log" --launch-log "$D/launches.log" \
-            --host-load "$D/host-load.log" | tee "$D/metrics.txt" || true
+            --host-load "$D/host-load.jsonl" | tee "$D/metrics.txt" || true
           # Conformance lines only, so the job log answers the common question
           # without downloading the artifact.
           grep -E 'flutter: .*(\[e2e\]|Suite verdict|Login flow threw)' \
             "$D/runner.log" | cut -c1-400 || true
-          gzip -9 "$D"/*.log || true
+          gzip -9 "$D"/*.log "$D"/*.jsonl || true
       # A manager's GET that stalls is sent again (ConformanceHttpClient), and
       # each attempt is one OIDC_E2E_EVENT line. This annotates every request
       # that failed in transport and fails the job past
@@ -547,6 +541,35 @@ jobs:
             --policy tool/conformance_http_policy.json --platform ios \
             --json-out "$RUNNER_TEMP/simlog/conformance-http.json" \
             "$RUNNER_TEMP/simlog/runner.log.gz"
+      # In the two lifecycle scenarios about unusual sheet endings, one run's
+      # second sign-in may time out under its own sheet. The app can't tell why
+      # the page never loaded, so this reads it from the simulator's log: the
+      # job fails unless the simulator had not started a web process for it. The
+      # scenarios are part of the `basic` conformance shard: this step has to run
+      # in whichever leg has it.
+      - name: Check iOS sheet scenario timeouts
+        id: sheet_runs
+        if: ${{ !cancelled() && inputs.shard == 'light' && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        env:
+          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+        run: |
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then
+            echo "No conformance token: the scenarios did not run, so there is nothing to check."
+            exit 0
+          fi
+          dart run tool/ios_sheet_runs.dart \
+            --runner-log "$RUNNER_TEMP/simlog/runner.log.gz" \
+            --launch-log "$RUNNER_TEMP/simlog/launches.log.gz" \
+            --json-out "$RUNNER_TEMP/simlog/ios-sheet-runs.json"
+      # After a failed test step or sheet check, or a sheet run left open:
+      # WebKit's named page-load and network lines, as webkit.log.gz.
+      - name: Keep WebKit lines of a failed or open sheet run
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        run: |
+          bash "$GITHUB_WORKSPACE/tool/ci/ios_webkit_log.sh" \
+            "$RUNNER_TEMP/simlog" "$SIMULATOR_UDID" \
+            "${{ steps.integration.outcome }}" "${{ steps.sheet_runs.outcome }}"
       # Per-shard name: this job is sharded 2 ways (see the job comment
       # above), and actions/upload-artifact requires unique artifact names
       # within one workflow run.
@@ -559,9 +582,11 @@ jobs:
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             ${{ runner.temp }}/simlog/*.log.gz
+            ${{ runner.temp }}/simlog/*.jsonl.gz
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/host-probe.jsonl
             ${{ runner.temp }}/simlog/conformance-http.json
+            ${{ runner.temp }}/simlog/ios-sheet-runs.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
             ${{ runner.temp }}/simlog/xcresult-tally.json
@@ -572,9 +597,11 @@ jobs:
           name: ios-${{ inputs.shard }}-diagnostics
           path: |
             ${{ runner.temp }}/simlog/*.log.gz
+            ${{ runner.temp }}/simlog/*.jsonl.gz
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/host-probe.jsonl
             ${{ runner.temp }}/simlog/conformance-http.json
+            ${{ runner.temp }}/simlog/ios-sheet-runs.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
             ${{ runner.temp }}/simlog/xcresult-tally.json

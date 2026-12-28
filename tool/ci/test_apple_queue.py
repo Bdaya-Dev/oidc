@@ -318,6 +318,39 @@ class VerdictTest(unittest.TestCase):
             fake.race()
         self.assertEqual(fake.cancelled, ["hosted"])
 
+    def failing_cancel(self, fake, times):
+        cancel, left, tried = fake.cancel, [times], []
+
+        def flaky(run):
+            tried.append(run)
+            if left[0]:
+                left[0] -= 1
+                raise OSError("api down")
+            cancel(run)
+
+        fake.cancel = flaky
+        return tried
+
+    def test_a_loser_that_cannot_be_cancelled_leaves_the_winner_to_decide(self):
+        for end, ok in [(PASSED, True), (FAILED, False)]:
+            with self.subTest(ok=ok):
+                fake = Fake(hosted=[], mac=[at(1, RUNNING), at(20, end)])
+                tried = self.failing_cancel(fake, 1)
+                result = fake.race()
+                self.assertEqual((result.ok, result.winner, result.run_id),
+                                 (ok, "mac", "mac"))
+                # The loser again at the end; the winner never.
+                self.assertEqual(tried, ["hosted", "hosted"])
+                self.assertEqual(fake.cancelled, ["hosted"])
+
+    def test_a_loser_that_never_cancels_is_reported_and_the_winner_stands(self):
+        fake = Fake(hosted=[], mac=[at(1, RUNNING), at(20, PASSED)])
+        tried = self.failing_cancel(fake, 2)
+        self.assertTrue(fake.race().ok)
+        self.assertEqual(tried, ["hosted", "hosted"])
+        self.assertTrue(any(line.startswith("::error::hosted: could not cancel")
+                            for line in fake.log_lines))
+
     def test_a_failed_mac_dispatch_stays_on_hosted(self):
         fake = Fake(hosted=[at(40, RUNNING), at(60, PASSED)])
         dispatch = fake.dispatch
