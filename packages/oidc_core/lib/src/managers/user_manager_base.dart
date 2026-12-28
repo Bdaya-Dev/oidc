@@ -1401,9 +1401,8 @@ abstract class OidcUserManagerBase {
           expectedIssuer != null &&
           responseIss.toString() != expectedIssuer.toString()) {
         logAndThrow(
-          'Authorization error response `iss` ($responseIss) does not '
-          'match the provider issuer ($expectedIssuer); possible mix-up '
-          'attack (RFC 9207).',
+          'Authorization error response `iss` does not match the provider '
+          'issuer; possible mix-up attack (RFC 9207).',
         );
       }
       rethrow;
@@ -2223,8 +2222,8 @@ abstract class OidcUserManagerBase {
           expectedIssuer != null &&
           responseIss.toString() != expectedIssuer.toString()) {
         logAndThrow(
-          'Authorization response `iss` ($responseIss) does not match the '
-          'provider issuer ($expectedIssuer); possible mix-up attack (RFC 9207).',
+          'Authorization response `iss` does not match the provider issuer; '
+          'possible mix-up attack (RFC 9207).',
         );
       }
       if (grantType == OidcConstants_GrantType.implicit) {
@@ -2508,15 +2507,13 @@ abstract class OidcUserManagerBase {
         if (oldClaims.subject != null &&
             newClaims.subject != oldClaims.subject) {
           logAndThrow(
-            'Refreshed id_token `sub` (${newClaims.subject}) does not match '
-            'the existing user (${oldClaims.subject}); refusing a possible '
-            'account swap.',
+            'Refreshed id_token `sub` does not match the existing user; '
+            'refusing a possible account swap.',
           );
         }
         if (oldClaims.issuer != null && newClaims.issuer != oldClaims.issuer) {
           logAndThrow(
-            'Refreshed id_token `iss` (${newClaims.issuer}) does not match '
-            'the existing user (${oldClaims.issuer}).',
+            'Refreshed id_token `iss` does not match the existing user.',
           );
         }
       }
@@ -3269,7 +3266,7 @@ abstract class OidcUserManagerBase {
 
       // Successful refresh - update last server contact and exit offline mode
       recordSuccessfulServerContact(newToken: newUser?.token);
-      logger.fine('Refreshed a token and got a new user: ${newUser?.uid}');
+      logger.fine('Refreshed a token and got a new user.');
       return (
         user: newUser,
         failureKind: null,
@@ -3861,7 +3858,7 @@ abstract class OidcUserManagerBase {
       } else if (azp != clientCredentials.clientId) {
         errors.add(
           JoseException(
-            'id token `azp` (`$azp`) does not match the client_id '
+            'id token `azp` does not match the client_id '
             '(`${clientCredentials.clientId}`).',
           ),
         );
@@ -3926,7 +3923,7 @@ abstract class OidcUserManagerBase {
         errors.add(
           JoseException(
             'id token contains audience(s) outside the configured strict '
-            'allowlist: $unexpectedAudiences.',
+            'allowlist.',
           ),
         );
       }
@@ -6267,10 +6264,26 @@ abstract class OidcUserManagerBase {
           );
           return true;
         case OidcEndSessionState():
-          final resp = OidcEndSessionResponse.fromJson(
-            stateResponseUrl.queryParameters,
+          // The redirect page stores a response only under a state this app
+          // stored, so the key already says which sign-out came back. The URL
+          // is not read: nothing in it may stop the sign-out from completing.
+          await handleEndSessionResponse(
+            result: OidcEndSessionResponse.fromJson({
+              OidcConstants_AuthParameters.state: entry.key,
+            }),
           );
-          await handleEndSessionResponse(result: resp);
+          // Waited for, so that it can't overwrite what a sign-in started
+          // right after init() stores. Bounded like the error path above.
+          await _removeStoredState(
+            entry.key,
+            reason: 'completed sign-out',
+          ).timeout(
+            _storedStateCleanupBound,
+            onTimeout: () => logger.warning(
+              'Cleaning up after a completed sign-out is taking too long; '
+              'continuing in the background.',
+            ),
+          );
           return true;
         default:
           return false;
