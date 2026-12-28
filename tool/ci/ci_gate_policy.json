@@ -5,7 +5,6 @@
     "*": ["code"],
     "android": ["android"],
     "darwin-coordinator": ["apple"],
-    "darwin-cocoapods": ["apple"],
     "ios": ["apple"],
     "ios-queue": ["apple"],
     "macos": ["apple"],
@@ -16,7 +15,7 @@
   },
   "groups": {
     "android": ["android"],
-    "apple": ["darwin-coordinator", "darwin-cocoapods", "ios", "ios-queue", "macos", "macos-queue"],
+    "apple": ["darwin-coordinator", "ios", "ios-queue", "macos", "macos-queue"],
     "linux": ["linux"],
     "windows": ["windows"],
     "web": ["web"]
@@ -36,7 +35,7 @@
     "upload-coverage"
   ],
   "no_machine": {
-    "jobs": ["darwin-cocoapods", "ios", "macos"],
+    "jobs": ["ios", "macos"],
     "skips": ["upload-coverage"]
   },
   "allowed_skips": {

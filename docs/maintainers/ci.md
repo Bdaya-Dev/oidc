@@ -54,10 +54,8 @@ it.
 
 ## Where the Apple jobs run
 
-`ios`, `macos` and `darwin-cocoapods` run on a hosted image or on the
-maintainers' self-hosted Mac. `darwin-coordinator` needs no Apple runner: it
-runs on Linux. `darwin-cocoapods` takes the runner `ios` would and has no race:
-in the merge queue it goes to the Mac when the group may use it.
+`ios` and `macos` run on a hosted image or on the maintainers' self-hosted Mac.
+`darwin-coordinator` needs no Apple runner: it runs on Linux.
 
 | Run | `ios` | `macos` |
 | --- | --- | --- |
@@ -107,8 +105,8 @@ runs is reviewed like any other change to CI.
 
 ### A pull request job that got no hosted Mac
 
-On a pull request, `ci-gate` passes with a warning when an `ios`, `macos` or
-`darwin-cocoapods` job never got a hosted Mac. The merge queue runs them again before anything reaches
+On a pull request, `ci-gate` passes with a warning when an `ios` or `macos` job
+never got a hosted Mac. The merge queue runs both again before anything reaches
 `main`. `tool/ci/ci_gate.sh` reads the run attempt's job records from the API,
 and every record of that job which did not succeed or skip must show all of:
 

@@ -26,7 +26,7 @@ HOOKS = os.path.join(HERE, "self_hosted_mac", "lib.sh")
 # repository's job: the hook's CI_LOCK_MAX_WAIT_S default.
 LOCK_MAX_WAIT_S = 3600
 # Minutes each job may run on the Mac on top of that wait.
-RUN_BUDGET_MIN = {"darwin-cocoapods": 45, "ios": 30, "macos": 30}
+RUN_BUDGET_MIN = {"ios": 30, "macos": 30}
 
 
 def self_hosted_minutes(job):

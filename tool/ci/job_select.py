@@ -4,7 +4,7 @@
 The `changes` job runs it and publishes one 'true'/'false' output per group:
 
     android  android
-    apple    ios, macos, darwin-coordinator, darwin-cocoapods
+    apple    ios, macos, darwin-coordinator
     linux    linux
     windows  windows
     web      web
