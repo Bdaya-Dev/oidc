@@ -137,17 +137,17 @@ A string or other value that isn't an error object now reaches the caller wrappe
 `internalException`, when it is thrown from a refresh hook, from `getIdToken`, from `getExpiresIn` during
 `refreshToken()`, or by the store while a session is saved.
 
-A refresh of a user restored from the store now needs the provider's keys, also when the answer has no new ID token.
+A refresh of a user restored from the store needs the provider's keys, also when the answer has no new ID token.
 
 ## A sign-in during the start-up check starts afresh
 
-With the cache-first start, a sign-in made while the stored session is still being checked no longer builds on the
+With the cache-first start, a sign-in made while the stored session is still being checked doesn't build on the
 restored user. Their refresh token, attributes and UserInfo aren't taken over, and somebody else can sign in.
 
 ## Signing out wins over work that is still running
 
-A sign-in that is still running when you call `logout()` or `forgetUser()` now returns `null` and stores nothing. A
-refresh or a start-up check that finishes after a sign-in or a sign-out no longer overwrites it.
+A sign-in that is still running when you call `logout()` or `forgetUser()` returns `null` and stores nothing. A refresh
+or a start-up check that finishes after a sign-in or a sign-out doesn't overwrite it.
 
 When a `logout()` fails, for example because the user cancels it, a refresh or start-up check goes on and the user stays
 signed in. A sign-in that was still running ends all the same, unless its session was already being saved.
