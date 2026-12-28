@@ -121,6 +121,15 @@ runs:
         PY
         )"
         echo "JUnit test cases from the device tests: $cases"
+        # How big the set is: a job that later restores it should download
+        # (almost) nothing on top.
+        files=0
+        for dir in "$HOME/.gradle/caches/modules-2/files-2.1" "$HOME/.m2/repository"; do
+          if [ -d "$dir" ]; then
+            files=$((files + $(find "$dir" -type f | wc -l)))
+          fi
+        done
+        echo "dependency files in the set: $files"
         if [ "$cases" -gt 0 ]; then
           echo "complete=true" >> "$GITHUB_OUTPUT"
         else

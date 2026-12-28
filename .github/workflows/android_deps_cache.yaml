@@ -24,6 +24,7 @@ on:
     paths:
       - .github/workflows/android_deps_cache.yaml
       - .github/actions/android_deps_cache/**
+      - .github/actions/android_ndk/**
   workflow_dispatch:
 
 permissions:
@@ -66,6 +67,11 @@ jobs:
         uses: ./.github/actions/android_deps_cache
         with:
           operation: restore
+      # AGP would download these itself, without checking the archive, and a
+      # truncated one has failed builds. Saved by the android job only.
+      - name: Set up the NDK and CMake
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: ./.github/actions/android_ndk
       - name: Free disk space
         if: steps.lookup.outputs.cache-hit != 'true'
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
