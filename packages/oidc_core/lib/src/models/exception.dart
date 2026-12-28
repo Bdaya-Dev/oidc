@@ -574,7 +574,8 @@ class OidcKeySetUnavailableException extends OidcException {
 ///
 /// Trying again doesn't help: the key set has to be served over `https`. A
 /// redirect to such a URL is a failed fetch instead, which is reported as an
-/// [OidcKeySetUnavailableException].
+/// [OidcKeySetUnavailableException]. So is a failed fetch of another key set
+/// that was needed as well.
 ///
 /// {@category Errors}
 class OidcKeySetUrlRefusedException extends OidcKeySetUnavailableException {

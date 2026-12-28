@@ -1,5 +1,6 @@
 // Whether a failed signature check says anything about the token. Not exported.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:jose_plus/jose.dart';
@@ -67,8 +68,19 @@ class OidcKeyAttempt {
   /// Whether a stored key set stood in for a fetch that failed.
   bool storedCopyUsed = false;
 
-  /// Whether a key source failed.
+  /// Whether a key source failed. A refused URL doesn't count, see [refusal].
   bool failed = false;
+
+  /// The error of the first key set URL that was refused, if any. Its keys stay
+  /// unknown, and loading them again would not help.
+  Object? refusal;
+
+  /// Whether the last lookup ended without a key that fits. It is stopped at the
+  /// first key that does.
+  bool noKeyFits = false;
+
+  /// Whether a key set without any key was loaded.
+  bool emptyKeySet = false;
 
   /// Whether there was any key, also one that doesn't fit the token, such as a
   /// key of another type. If only those are left, the key that signed the token
@@ -81,27 +93,41 @@ class OidcKeyAttempt {
   bool get _signerUnknown =>
       consulted && !failed && !storedCopyUsed && !offered && anyKey;
 
+  /// The [refusal], when only that URL can explain why no key fits.
+  ///
+  /// A load that fails ends the lookup, and its error is thrown. A stored copy or
+  /// an empty key set may be replaced, so a later attempt may work without the
+  /// refused URL.
+  Object? get _refusalToBlame =>
+      noKeyFits && !storedCopyUsed && !(emptyKeySet && !offered && !anyKey)
+      ? refusal
+      : null;
+
+  /// The error to report for this attempt, which ended with [error].
+  Object errorToReport(Object error) => _refusalToBlame ?? error;
+
   /// Whether a failed check of this attempt is a definite answer, given
   /// whether it was the forced refetch.
   ///
   /// A token that never needed a key is wrong by itself. Otherwise the keys
   /// must be current, and either one of them was tried against the token or a
   /// forced refetch showed that none matches. Without any key there was nothing
-  /// to match.
+  /// to match, and the keys of a refused URL might have matched.
   bool isDefinite({required bool refetched}) =>
       !consulted ||
-      (!failed && !storedCopyUsed && offered) ||
-      (_signerUnknown && refetched);
+      (_refusalToBlame == null &&
+          ((!failed && !storedCopyUsed && offered) ||
+              (_signerUnknown && refetched)));
 
-  /// [error], which ended this attempt to check [idToken], with the marks that
-  /// say what it means.
+  /// The [errorToReport] for [error], which ended this attempt to check
+  /// [idToken], with the marks that say what it means.
   Object mark(
     Object error,
     StackTrace stackTrace, {
     required String idToken,
     required bool refetched,
   }) {
-    final marked = oidcMarkable(error, stackTrace);
+    final marked = oidcMarkable(errorToReport(error), stackTrace);
     if (isDefinite(refetched: refetched)) {
       oidcTokenRejected[marked] = true;
     } else {
@@ -170,7 +196,9 @@ class OidcRecordingKeyStore extends JsonWebKeyStore {
 
   @override
   Stream<JsonWebKey?> findJsonWebKeys(JoseHeader header, String operation) {
-    attempt.consulted = true;
+    attempt
+      ..consulted = true
+      ..noKeyFits = false;
     _lookup = (header, operation);
     return inner
         .findJsonWebKeys(header, operation)
@@ -181,11 +209,23 @@ class OidcRecordingKeyStore extends JsonWebKeyStore {
         .map((key) {
           attempt.offered = true;
           return key;
-        });
+        })
+        .transform(
+          StreamTransformer.fromHandlers(
+            handleDone: (sink) {
+              attempt.noKeyFits = true;
+              sink.close();
+            },
+          ),
+        );
   }
 }
 
-/// Loads key sets with [inner] and records in [attempt] whether one has a key.
+/// Loads key sets with [inner] and records in [attempt] what came of it.
+///
+/// A refused URL is recorded and then read as a key set without keys, so that it
+/// doesn't hide what happens to the others. Report
+/// [OidcKeyAttempt.errorToReport] when no key fits.
 class OidcRecordingKeySetLoader extends JsonWebKeySetLoader {
   /// Records the key sets of [inner] in [attempt].
   OidcRecordingKeySetLoader(this.inner, this.attempt);
@@ -204,12 +244,20 @@ class OidcRecordingKeySetLoader extends JsonWebKeySetLoader {
     if (_loaded[uri] case final keySet?) {
       return keySet;
     }
-    final keySet = await JsonWebKeySetLoader.runZoned(
-      () => JsonWebKeySetLoader.current.read(uri),
-      loader: inner,
-    );
+    final JsonWebKeySet keySet;
+    try {
+      keySet = await JsonWebKeySetLoader.runZoned(
+        () => JsonWebKeySetLoader.current.read(uri),
+        loader: inner,
+      );
+    } on OidcKeySetUrlRefusedException catch (e) {
+      attempt.refusal ??= e;
+      return _loaded[uri] = JsonWebKeySet.fromKeys(const []);
+    }
     if (keySet.keys.isNotEmpty) {
       attempt.anyKey = true;
+    } else {
+      attempt.emptyKeySet = true;
     }
     return _loaded[uri] = keySet;
   }

@@ -585,8 +585,8 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
   final Duration _cacheExpiry;
 
   /// How long fetching a key set over `http(s)` may take, redirects, headers
-  /// and body together, before it fails with a [JoseException]. `null` disables the limit, for
-  /// callers whose [http.Client] already bounds its requests.
+  /// and body together, before it fails with a [JoseException]. `null` disables
+  /// the limit, for callers whose [http.Client] already bounds its requests.
   ///
   /// The loader stops waiting when the limit is reached; the request itself may
   /// keep running inside the client.
@@ -631,10 +631,8 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
   @protected
   void checkKeySetUri(Uri uri) {
     if (uri.scheme == 'http' && !_isLoopback(uri.host)) {
-      throw JoseException(
-          'The key set URL ${_endpoint(uri)} must use https. http is only '
-          'accepted for a '
-          'loopback host.');
+      throw JoseException('The key set URL ${_endpoint(uri)} must use https. '
+          'http is only accepted for a loopback host.');
     }
   }
 

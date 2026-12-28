@@ -103,6 +103,11 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
     try {
       checkKeySetUri(uri);
     } on JoseException catch (e, st) {
+      _logger.warning(
+        'The key set URL ${OidcInternalUtilities.redactUriForLog(uri)} is '
+        'refused, so its keys are not used.',
+        OidcInternalUtilities.errorForLog(e),
+      );
       Error.throwWithStackTrace(
         OidcKeySetUrlRefusedException(uri: uri, cause: e, causeStackTrace: st),
         st,
