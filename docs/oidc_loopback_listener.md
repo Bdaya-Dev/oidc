@@ -50,7 +50,7 @@ The browser loads these pages at a URL that holds the authorization response, so
 If you write your own `successfulPageResponse`:
 
 - Don't loosen the referrer policy with a `<meta name="referrer">` tag or a `referrerpolicy` attribute. Either one overrides the header.
-- A code flow lands on your page at `?code=...&state=...`. To take that out of the address bar, copy this line from the default page into your `<head>`:
+- Copy this line from the default page into your `<head>`, for every flow. A code flow lands on your page at `?code=...&state=...`, and the line takes that out of the address bar. An implicit or hybrid flow (and `response_mode=form_post`) reaches your page by a form POST, and the browser keeps the posted form, tokens included, with that history entry; Chrome writes it to its session file. The line replaces the entry, so the form isn't kept:
 
 ```html
 <script>window.history.replaceState(null, '', window.location.pathname);</script>

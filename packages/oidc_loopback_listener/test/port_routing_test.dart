@@ -4,6 +4,7 @@ library;
 // ignore_for_file: prefer_const_constructors
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
@@ -49,7 +50,87 @@ Future<Future<Uri?>> _start(
   return f;
 }
 
+/// An unsigned stand-in for a JARM `response` JWT: the listener reads only
+/// the `state` claim, to pick the flow.
+String _jarm(Map<String, Object?> claims) {
+  String part(Object json) =>
+      base64Url.encode(utf8.encode(jsonEncode(json))).replaceAll('=', '');
+  return '${part({'alg': 'RS256'})}.${part(claims)}.c2ln';
+}
+
 void main() {
+  group('shared fixed port, signed (JARM) responses', () {
+    test('a query response reaches the flow of the state inside it', () async {
+      final port = await freeLoopbackPort();
+      final a = await _start(port, state: 'A');
+      final b = await _start(port, state: 'B');
+      final jwtB = _jarm({'state': 'B'});
+      await http.get(_uri(port, 'response=$jwtB'));
+      expect((await b)!.queryParameters, {'response': jwtB});
+      final jwtA = _jarm({'state': 'A'});
+      await http.get(_uri(port, 'response=$jwtA'));
+      expect((await a)!.queryParameters, {'response': jwtA});
+    });
+
+    test('a form_post response reaches its flow', () async {
+      final port = await freeLoopbackPort();
+      final a = await _start(port, state: 'A');
+      final b = await _start(port, state: 'B');
+      for (final state in ['B', 'A']) {
+        await http.post(
+          Uri.parse('http://127.0.0.1:$port/cb'),
+          body: {
+            'response': _jarm({'state': state}),
+          },
+        );
+      }
+      expect((await a)!.queryParameters, contains('response'));
+      expect((await b)!.queryParameters, contains('response'));
+    });
+
+    test('the state inside the JWT wins over a plain one next to it', () async {
+      final port = await freeLoopbackPort();
+      await _start(port, state: 'A');
+      final b = await _start(port, state: 'B');
+      await http.get(_uri(port, 'state=A&response=${_jarm({'state': 'B'})}'));
+      expect((await b)!.queryParameters, contains('response'));
+    });
+
+    test('a query response is not relayed for another flow that captures '
+        'fragments', () async {
+      final port = await freeLoopbackPort();
+      await _start(port, state: 'A', captureFragment: true);
+      final b = await _start(port, state: 'B');
+      final resp = await http.get(
+        _uri(port, 'response=${_jarm({'state': 'B'})}'),
+      );
+      expect(resp.body, contains('Please return to the app.'));
+      expect((await b)!.queryParameters, contains('response'));
+    });
+
+    test('a response whose state cannot be read is given to no flow', () async {
+      final port = await freeLoopbackPort();
+      final a = await _start(port, state: 'A');
+      final b = await _start(port, state: 'B');
+      final unreadable = [
+        'not-a-jwt',
+        'a.b.c',
+        _jarm({'state': 7}),
+        _jarm({'code': 'x'}),
+        // Encrypted responses have five parts.
+        'a.b.c.d.e',
+      ];
+      for (final response in unreadable) {
+        final resp = await http.get(_uri(port, 'response=$response'));
+        expect(resp.statusCode, HttpStatus.gone, reason: response);
+      }
+      await http.get(_uri(port, 'state=A&code=1'));
+      await http.get(_uri(port, 'state=B&code=2'));
+      expect((await a)!.queryParameters['code'], '1');
+      expect((await b)!.queryParameters['code'], '2');
+    });
+  });
+
   group('shared fixed port, routed by state', () {
     test('two flows with different states both complete', () async {
       final port = await freeLoopbackPort();
