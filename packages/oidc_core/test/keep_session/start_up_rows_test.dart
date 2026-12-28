@@ -1,6 +1,5 @@
-// What start-up does with a stored session when `supportOfflineAuth` is off:
-// it is deleted only on a definite answer. One test per table row and init
-// mode.
+// What start-up does with a stored session when `supportOfflineAuth` is off.
+// One test per table row and init mode.
 
 import 'package:jose_plus/jose.dart';
 import 'package:oidc_core/oidc_core.dart';
@@ -127,9 +126,37 @@ void main() {
         await run(
           false,
           Refresh.invalidGrant,
-          _kept(OidcStoredSessionKeptReason.rejectedByPolicy),
+          _kept(OidcStoredSessionKeptReason.sessionRejected),
         );
       });
+
+      test(
+        'false keeps the reason of a temporary failure (${mode.name})',
+        () async {
+          await withStarted(
+            Scenario(
+              refresh: Refresh.status503,
+              accessTokenExpired: true,
+              storedKeys: true,
+              shouldRemoveInvalidToken: (_, _) => false,
+            ),
+            mode,
+            (h) async {
+              final kept = h.manager.keptSession;
+              expect(
+                kept?.reason,
+                OidcStoredSessionKeptReason.refreshUnavailable,
+              );
+              expect(kept?.retryMayHelp, isTrue);
+              expect(kept?.httpStatusCode, 503);
+
+              h.scenario.refresh = Refresh.ok;
+              expect((await h.manager.restoreSession())?.uid, 'user-1');
+              expect(h.manager.keptSession, isNull);
+            },
+          );
+        },
+      );
 
       test('null keeps on a temporary failure (${mode.name})', () async {
         await run(

@@ -39,5 +39,5 @@ class OidcPreLogoutEvent extends OidcEvent {
   final String? unverifiedSubject;
 
   /// The `iss` claim of the stored ID token; see [unverifiedSubject].
-  final String? unverifiedIssuer;
+  final Uri? unverifiedIssuer;
 }

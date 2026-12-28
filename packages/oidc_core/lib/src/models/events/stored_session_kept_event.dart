@@ -1,6 +1,9 @@
 import 'package:oidc_core/oidc_core.dart';
 
 /// Why a stored session was kept without anybody being signed in.
+///
+/// A minor release may add reasons, so give a `switch` over them a default
+/// case. [OidcStoredSessionKeptEvent.retryMayHelp] covers them all.
 enum OidcStoredSessionKeptReason {
   /// The provider's signing keys could not be loaded.
   keysUnavailable,
@@ -11,18 +14,19 @@ enum OidcStoredSessionKeptReason {
   /// The refresh request failed in a way that may pass.
   refreshUnavailable,
 
-  /// The provider refused the refresh request with something other than
-  /// `invalid_grant`.
+  /// The refresh request was refused with an OAuth error other than
+  /// `invalid_grant`, or answered with another 4xx status.
   refreshRefused,
 
-  /// `shouldRemoveInvalidToken` returned `false`, or the session was refused
-  /// for good and `supportOfflineAuth` is on.
-  rejectedByPolicy,
+  /// The session was refused for good, for example with `invalid_grant` or
+  /// because of a wrong claim. It was kept because
+  /// [OidcUserManagerSettings.shouldRemoveInvalidToken] returned `false`, or
+  /// because [OidcUserManagerSettings.supportOfflineAuth] is on.
+  sessionRejected,
 
   /// The check of the stored session ended with an error of its own: the store
-  /// itself threw, or
-  /// [OidcUserManagerSettings.shouldRemoveInvalidToken] did. Nobody is signed
-  /// in, and [OidcUserManagerBase.restoreSession] can try again.
+  /// threw, or a callback in the [OidcUserManagerSettings] did. Nobody is
+  /// signed in, and [OidcUserManagerBase.restoreSession] can try again.
   checkFailed,
 }
 
@@ -64,6 +68,6 @@ class OidcStoredSessionKeptEvent extends OidcEvent {
     OidcStoredSessionKeptReason.refreshUnavailable ||
     OidcStoredSessionKeptReason.checkFailed => true,
     OidcStoredSessionKeptReason.refreshRefused ||
-    OidcStoredSessionKeptReason.rejectedByPolicy => false,
+    OidcStoredSessionKeptReason.sessionRejected => false,
   };
 }

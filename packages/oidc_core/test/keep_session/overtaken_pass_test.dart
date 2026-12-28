@@ -238,7 +238,7 @@ void main() {
         final event = h.events.whereType<OidcPreLogoutEvent>().single;
         expect(event.currentUser, isNull);
         expect(event.unverifiedSubject, 'user-1');
-        expect(event.unverifiedIssuer, h.issuer);
+        expect(event.unverifiedIssuer, Uri.parse(h.issuer));
         expect(h.manager.keptSession, isNull);
         expect(await h.sessionKept, isFalse);
       },

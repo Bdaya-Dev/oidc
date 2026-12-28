@@ -32,7 +32,7 @@ const Map<String, (bool, String)> _expected = {
   'expired ID token, no refresh token': (true, ''),
   'wrong claim': _kept,
   'UserInfo 401, then invalid_grant': _signedIn,
-  'UserInfo 401, then temporary': _kept,
+  'UserInfo 401, then temporary': _signedIn,
   'UserInfo 401, then other refusal': _signedIn,
   'UserInfo 401, refresh works, 401 again': (true, 'rt-2'),
   'UserInfo 401, no refresh token': (true, ''),
@@ -49,6 +49,35 @@ void main() {
               _expected[row.key],
             );
           });
+        });
+      }
+    }
+  });
+
+  group('supportOfflineAuth on, a refresh that fails after a UserInfo 401', () {
+    for (final refresh in [
+      Refresh.status503,
+      Refresh.connectionError,
+      Refresh.invalidGrant,
+    ]) {
+      for (final mode in OidcInitMode.values) {
+        test('${refresh.name} says so (${mode.name})', () async {
+          await withStarted(
+            Scenario(
+              offlineAuth: true,
+              userInfo: UserInfo.rejectsStoredToken,
+              refresh: refresh,
+            ),
+            mode,
+            (h) async {
+              expect(h.manager.currentUser?.keystore, isNotNull);
+              expect(h.manager.keptSession, isNull);
+              expect(
+                h.events.whereType<OidcUserInfoFailedEvent>(),
+                hasLength(1),
+              );
+            },
+          );
         });
       }
     }

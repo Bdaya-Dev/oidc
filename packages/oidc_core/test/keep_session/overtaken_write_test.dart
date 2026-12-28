@@ -53,7 +53,7 @@ void main() {
     });
   });
 
-  test('a refresh that answers while logout() runs signs nobody in', () async {
+  test('logout() revokes what a refresh got while it ran', () async {
     await inFakeTime(() async {
       final h = Harness(Scenario());
       await h.start(OidcInitMode.blockingValidate);
@@ -68,12 +68,12 @@ void main() {
       h.refreshGate!.complete();
       await refreshed;
 
-      expect(h.manager.currentUser?.token.accessToken, 'at');
       h.revocationGate!.complete();
       await loggedOut;
       expect(h.signedIn, isFalse);
-      // The token the refresh got is nobody's.
-      expect(h.revoked, contains('rt-2'));
+      expect(await h.sessionKept, isFalse);
+      // The tokens the refresh got are nobody's.
+      expect(h.revoked, containsAll(['rt', 'at', 'rt-2', 'at-2']));
       await h.manager.dispose();
     });
   });

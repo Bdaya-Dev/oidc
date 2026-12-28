@@ -62,10 +62,18 @@ class TestManager extends OidcUserManagerBase {
     Map<String, dynamic> preparationResult,
   ) async {
     endSessions.add(request);
+    await endSessionGate?.future;
+    if (endSessionError case final error?) throw error;
     return null;
   }
 
   final List<OidcEndSessionRequest> endSessions = [];
+
+  /// While set, the browser page of a logout stays open.
+  Completer<void>? endSessionGate;
+
+  /// What the browser page of a logout ends with, for example a cancellation.
+  OidcException? endSessionError;
 
   /// Makes `init()` fail after the stored session was restored.
   bool failsToAttach = false;
@@ -147,6 +155,8 @@ class Scenario {
     this.keyStore,
     this.hooks,
     this.getIdToken,
+    this.getExpiresIn,
+    this.isLoadedTokenAcceptable,
     this.staleDiscovery = false,
   });
 
@@ -177,6 +187,8 @@ class Scenario {
 
   final OidcUserManagerHooks? hooks;
   final Future<String?> Function(OidcToken token)? getIdToken;
+  final Duration? Function(OidcTokenResponse response)? getExpiresIn;
+  final OidcIsLoadedTokenAcceptableCallback? isLoadedTokenAcceptable;
 
   /// Whether the stored discovery document is old enough to be fetched again.
   final bool staleDiscovery;
@@ -232,6 +244,9 @@ class Harness {
   /// While set, a password sign-in request waits for it.
   Completer<void>? signInGate;
   late TestManager manager;
+
+  /// Where [prepare] stored the session.
+  late OidcStore sessionStore = store;
   var _issued = 0;
 
   /// Runs before a request is answered.
@@ -380,7 +395,7 @@ class Harness {
   }) async {
     final jwksUri = '$issuer/jwks';
     final now = '${clock.now().millisecondsSinceEpoch}';
-    final target = secureStore ?? store;
+    final target = sessionStore = secureStore ?? store;
     await target.init();
     if (withDiscovery) {
       await target.setMany(
@@ -436,7 +451,7 @@ class Harness {
   /// Starts a new manager over the store as the last one left it.
   Future<void> restart(OidcInitMode mode) async {
     await manager.dispose();
-    _build(mode, store);
+    _build(mode, sessionStore);
     await manager.init();
     await settle();
   }
@@ -458,6 +473,8 @@ class Harness {
         shouldRemoveInvalidToken: scenario.shouldRemoveInvalidToken,
         hooks: scenario.hooks,
         getIdToken: scenario.getIdToken,
+        getExpiresIn: scenario.getExpiresIn,
+        isLoadedTokenAcceptable: scenario.isLoadedTokenAcceptable,
       ),
     );
     manager.events().listen(events.add);
@@ -470,7 +487,7 @@ class Harness {
   /// The stored refresh token, `''` for a session without one, or null when
   /// no session is stored.
   Future<String?> storedRefreshToken() async {
-    final raw = await store.get(
+    final raw = await sessionStore.get(
       OidcStoreNamespace.secureTokens,
       key: OidcConstants_Store.currentToken,
     );
@@ -481,7 +498,7 @@ class Harness {
 
   /// The stored id_token.
   Future<String?> storedIdToken() async {
-    final raw = await store.get(
+    final raw = await sessionStore.get(
       OidcStoreNamespace.secureTokens,
       key: OidcConstants_Store.currentToken,
     );
