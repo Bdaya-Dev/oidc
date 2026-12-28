@@ -431,8 +431,9 @@ Future<Map<String, dynamic>> createTestModuleInstance({
     try {
       final plan = await getPlan(dio: dio, planId: planId);
       final modules = plan['modules'];
-      planDump = const JsonEncoder.withIndent('  ')
-          .convert({'planVariant': plan['variant'], 'modules': modules});
+      planDump = const JsonEncoder.withIndent(
+        '  ',
+      ).convert({'planVariant': plan['variant'], 'modules': modules});
     } on Object catch (inner) {
       planDump = '(plan fetch threw: $inner)';
     }
@@ -1523,4 +1524,63 @@ LogoutStateOutcome expectedLogoutStateOutcome(
   return otherState
       ? LogoutStateOutcome.stateMismatch
       : LogoutStateOutcome.returnsAtOnce;
+}
+
+/// How a logout that threw [error] compares with [expected].
+///
+/// `outcome` is the `logout_end` event's outcome: `expected_failure` when the
+/// module expects exactly this failure, `tolerated` when the module expects
+/// nothing in particular (some logout modules break the end-session response
+/// on purpose), and `unexpected` otherwise. `failure` is the message for the
+/// module's failure list, set only for `unexpected`; `note` is the log line for
+/// an expected failure.
+({String outcome, String? failure, String? note}) classifyLogoutFailure(
+  String moduleName,
+  LogoutStateOutcome expected,
+  Object error,
+) {
+  switch (expected) {
+    case LogoutStateOutcome.timeout:
+      if (error is OidcFlowTimeoutException) {
+        return (
+          outcome: 'expected_failure',
+          failure: null,
+          note:
+              '$moduleName logout ended with OidcFlowTimeoutException, as '
+              'expected for a response whose state is missing or foreign',
+        );
+      }
+      return (
+        outcome: 'unexpected',
+        failure: '$moduleName: expected OidcFlowTimeoutException, got $error',
+        note: null,
+      );
+    case LogoutStateOutcome.stateMismatch:
+      if (error is OidcException &&
+          error is! OidcFlowTimeoutException &&
+          error.message.contains('correct state value')) {
+        return (
+          outcome: 'expected_failure',
+          failure: null,
+          note:
+              '$moduleName logout failed at once with the state mismatch, as '
+              'expected for a foreign state: ${error.message}',
+        );
+      }
+      return (
+        outcome: 'unexpected',
+        failure:
+            '$moduleName: expected the state-mismatch OidcException, got '
+            '$error',
+        note: null,
+      );
+    case LogoutStateOutcome.returnsAtOnce:
+      return (
+        outcome: 'unexpected',
+        failure: '$moduleName: expected logout to return at once, got $error',
+        note: null,
+      );
+    case LogoutStateOutcome.unconstrained:
+      return (outcome: 'tolerated', failure: null, note: null);
+  }
 }
