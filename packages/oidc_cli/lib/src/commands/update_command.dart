@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:oidc_cli/src/command_runner.dart';
+import 'package:oidc_cli/src/error_report.dart';
 import 'package:oidc_cli/src/version.dart';
 import 'package:pub_updater/pub_updater.dart';
 
@@ -33,10 +34,15 @@ class UpdateCommand extends Command<int> {
     late final String latestVersion;
     try {
       latestVersion = await _pubUpdater.getLatestVersion(packageName);
-    } on Exception catch (error) {
+    } on Exception catch (error, stackTrace) {
       updateCheckProgress.fail();
-      _logger.err('$error');
-      return ExitCode.software.code;
+      return reportError(
+        _logger,
+        'Error checking for updates',
+        error,
+        stackTrace,
+        verbose: globalResults?['verbose'] == true,
+      );
     }
     updateCheckProgress.complete('Checked for updates');
 
@@ -54,10 +60,15 @@ class UpdateCommand extends Command<int> {
         packageName: packageName,
         versionConstraint: latestVersion,
       );
-    } on Exception catch (error) {
+    } on Exception catch (error, stackTrace) {
       updateProgress.fail();
-      _logger.err('$error');
-      return ExitCode.software.code;
+      return reportError(
+        _logger,
+        'Error updating CLI',
+        error,
+        stackTrace,
+        verbose: globalResults?['verbose'] == true,
+      );
     }
 
     if (result.exitCode != ExitCode.success.code) {

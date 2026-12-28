@@ -259,8 +259,8 @@ void main() {
     );
 
     test(
-      'a dead refresh token emits the UserInfo-failed event and the #120 '
-      'terminal event, retaining the user',
+      'a dead refresh token throws its error to the caller and emits the #120 '
+      'terminal event',
       () async {
         final client = MockClient((req) async {
           if (req.url.path.endsWith('/userinfo')) {
@@ -285,19 +285,17 @@ void main() {
         final events = <OidcEvent>[];
         final sub = manager.events().listen(events.add);
 
-        final result = await manager.validateResumedSession(await _seedUser());
+        // With offline auth off the caller decides what happens to the stored
+        // session, and `invalid_grant` removes it.
+        await expectLater(
+          manager.validateResumedSession(await _seedUser()),
+          throwsA(isA<OidcException>()),
+        );
         await pumpEventQueue();
 
-        // The user is retained (no automatic forgetUser).
-        expect(result, isNotNull);
-        expect(result?.token.accessToken, 'at-seed');
-
-        final userInfoFailure = events
-            .whereType<OidcUserInfoFailedEvent>()
-            .single;
-        expect(userInfoFailure.httpStatusCode, 401);
-        expect(userInfoFailure.oauthErrorCode, 'invalid_token');
-        expect(userInfoFailure.challenge, isNotNull);
+        // No UserInfo event: an app that signs out on it would delete a
+        // session that is kept after a temporary failure.
+        expect(events.whereType<OidcUserInfoFailedEvent>(), isEmpty);
 
         final refreshFailure = events
             .whereType<OidcTokenRefreshFailedEvent>()

@@ -469,3 +469,32 @@ class OidcJarmResponseMissingException extends OidcException {
       'OidcJarmResponseMissingException: $message '
       '(requested response_mode: $requestedResponseMode)';
 }
+
+/// Thrown when the provider's key set could not be loaded, so a signature was
+/// not checked either way.
+///
+/// The fetch failed (a timeout, a connection error, an error status or a body
+/// that is not a key set) and no stored copy could be used. It says nothing
+/// about the token, so a session restored during `init()` is kept in the store.
+///
+/// The message shows the URL without its query, fragment or user info; [uri]
+/// keeps the full URL. [internalException] is the error the fetch failed with.
+/// [kind] is [OidcTokenRefreshFailureKind.transient].
+class OidcKeySetUnavailableException extends OidcException {
+  /// Wraps [cause], the error that stopped the key set at [uri] from loading.
+  OidcKeySetUnavailableException({
+    required this.uri,
+    required Object cause,
+    StackTrace? causeStackTrace,
+  }) : super(
+         "Couldn't load the key set from "
+         '${OidcInternalUtilities.redactUriForLog(uri)}',
+         internalException: cause,
+         internalStackTrace: causeStackTrace,
+         // Says nothing about a token; a refresh then rethrows this unchanged.
+         kind: OidcTokenRefreshFailureKind.transient,
+       );
+
+  /// The key set URL that was requested.
+  final Uri uri;
+}

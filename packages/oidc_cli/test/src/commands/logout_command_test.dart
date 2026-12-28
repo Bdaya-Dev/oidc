@@ -4,6 +4,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:oidc_cli/src/command_runner.dart';
 import 'package:oidc_cli/src/file_oidc_store.dart';
+import 'package:oidc_core/oidc_core.dart';
 import 'package:pub_updater/pub_updater.dart';
 import 'package:test/test.dart';
 
@@ -135,17 +136,18 @@ void main() {
       },
     );
 
-    test(
-      'still reports success (after warning) when remote revocation fails',
-      () async {
+    group('with a stored session', () {
+      late List<String> errMessages;
+
+      /// Logs in against a provider with a revocation endpoint.
+      Future<TestOidcServer> logIn({int expiresIn = 3600}) async {
         late final TestOidcServer server;
         server = await TestOidcServer.start(
           advertiseRevocationEndpoint: true,
           onToken: (form, callCount) =>
-              server.tokenResponseJson(sub: 'user-1', expiresIn: 3600),
+              server.tokenResponseJson(sub: 'user-1', expiresIn: expiresIn),
         );
-
-        final loginResult = await runner.run([
+        final login = await runner.run([
           '--store',
           storePath,
           'login',
@@ -158,32 +160,75 @@ void main() {
           server.issuer.toString(),
           '--client-id',
           'my-client',
+          '--no-auto-refresh',
         ]);
-        expect(loginResult, ExitCode.success.code);
+        expect(login, ExitCode.success.code);
         infoMessages.clear();
+        return server;
+      }
 
-        final warnMessages = <String>[];
-        when(() => logger.warn(any())).thenAnswer((invocation) {
-          final message = invocation.positionalArguments.first;
-          if (message is String) warnMessages.add(message);
+      setUp(() {
+        errMessages = [];
+        when(() => logger.err(any())).thenAnswer((invocation) {
+          errMessages.add('${invocation.positionalArguments.first}');
         });
+      });
 
-        // Take the provider offline so revoking the tokens against the
-        // (now advertised) revocation_endpoint fails with a connection
-        // error.
-        await server.close();
+      Future<Set<String>> storedTokens() => FileOidcStore.fromPath(
+        storePath,
+        logger: logger,
+      ).getAllKeys(OidcStoreNamespace.secureTokens);
+
+      for (final (name, expiresIn) in [
+        ('a valid token', 3600),
+        ('an expired token', -60),
+      ]) {
+        test('removes it when the provider cannot be reached, with $name, '
+            'and says the provider may still have the session', () async {
+          final server = await logIn(expiresIn: expiresIn);
+          expect(await storedTokens(), isNotEmpty);
+          await server.close();
+
+          final result = await runner.run(['--store', storePath, 'logout']);
+
+          expect(result, ExitCode.unavailable.code);
+          expect(await storedTokens(), isEmpty);
+          expect(infoMessages, isNot(contains('Logged out successfully.')));
+          expect(
+            errMessages.last,
+            startsWith(
+              'Removed the stored session, but the session at the provider '
+              'may still be open: ',
+            ),
+          );
+        });
+      }
+
+      test('ends with ioError when it cannot be removed', () async {
+        final server = await logIn();
+        addTearDown(server.close);
+        // The store is replaced through this file, so no write can succeed.
+        Directory('$storePath.tmp').createSync();
 
         final result = await runner.run(['--store', storePath, 'logout']);
 
-        expect(result, ExitCode.success.code);
-        expect(infoMessages, contains('Logged out successfully.'));
+        expect(result, ExitCode.ioError.code);
+        expect(await storedTokens(), isNotEmpty);
+        expect(infoMessages, isNot(contains('Logged out successfully.')));
         expect(
-          warnMessages.any(
-            (m) => m.startsWith('Failed to perform remote logout/revocation: '),
-          ),
-          isTrue,
+          errMessages.last,
+          startsWith('The stored session could not be removed'),
         );
-      },
-    );
+      });
+
+      test('ends with ioError when the store cannot be parsed', () async {
+        File(storePath).writeAsStringSync('{"config": ');
+
+        final result = await runner.run(['--store', storePath, 'logout']);
+
+        expect(result, ExitCode.ioError.code);
+        expect(infoMessages, isNot(contains('Logged out successfully.')));
+      });
+    });
   });
 }
