@@ -12,15 +12,19 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:mason_logger/mason_logger.dart';
+import 'package:oidc_cli/src/logger_status.dart';
 
 /// Runs `dart pub token add <hostedUrl>` and pipes [token] to stdin.
+///
+/// Writes to stderr only: `oidc dart pub` runs this before a command whose
+/// stdout may be read by a program.
 Future<void> addToDartPub({
   required String hostedUrl,
   required String token,
   Logger? logger,
 }) async {
   final log = (logger ?? Logger())
-    ..info('Adding token to dart pub for $hostedUrl...');
+    ..status('Adding token to dart pub for $hostedUrl...');
   final process = await Process.start('dart', [
     'pub',
     'token',
@@ -32,13 +36,13 @@ Future<void> addToDartPub({
 
   final exitCode = await process.exitCode;
   if (exitCode == 0) {
-    log.success('Successfully added token to dart pub.');
+    log.status('Successfully added token to dart pub.');
   } else {
     log.err('Failed to add token to dart pub. Exit code: $exitCode');
     final stdoutText = await process.stdout.transform(utf8.decoder).join();
     final stderrText = await process.stderr.transform(utf8.decoder).join();
     if (stdoutText.trim().isNotEmpty) {
-      log.info(stdoutText.trimRight());
+      log.status(stdoutText.trimRight());
     }
     if (stderrText.trim().isNotEmpty) {
       log.err(stderrText.trimRight());

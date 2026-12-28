@@ -38,6 +38,14 @@ Future<Map<String, String>> _stored(OidcStore store) => store.getMany(
   keys: {_key, _sidecarKey},
 );
 
+/// The loader reports a key set it can't load, with what stopped it.
+Matcher _unavailableBecause(Matcher cause) =>
+    isA<OidcKeySetUnavailableException>().having(
+      (e) => e.internalException,
+      'internalException',
+      cause,
+    );
+
 void main() {
   final t0 = DateTime.utc(2026, 1, 1, 12);
   final later = t0.add(const Duration(hours: 1));
@@ -85,7 +93,7 @@ void main() {
           );
           await expectLater(
             loader.readAsString(_jwksUri),
-            throwsA(isA<JoseException>()),
+            throwsA(_unavailableBecause(isA<JoseException>())),
           );
         });
         expect(await _stored(store), isEmpty);
@@ -104,7 +112,7 @@ void main() {
           );
           await expectLater(
             loader.readAsString(_jwksUri),
-            throwsA(isA<JoseException>()),
+            throwsA(_unavailableBecause(isA<JoseException>())),
           );
         });
         expect(await _stored(store), before);

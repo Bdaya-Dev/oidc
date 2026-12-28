@@ -488,10 +488,11 @@ void main() {
 
           expect(await _storedToken(store), isNull);
           expect(manager.currentUser, isNull);
-          // Only cache-first ever surfaced the user, so only it retracts one.
+          // Every delete raises the event. Only cache-first had surfaced a
+          // user to name in it.
           expect(
-            events.whereType<OidcPreLogoutEvent>(),
-            hasLength(initMode == OidcInitMode.cacheFirst ? 1 : 0),
+            events.whereType<OidcPreLogoutEvent>().single.currentUser,
+            initMode == OidcInitMode.cacheFirst ? isNotNull : isNull,
           );
           await sub.cancel();
           await manager.dispose();
