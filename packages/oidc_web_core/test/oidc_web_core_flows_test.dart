@@ -536,7 +536,7 @@ void main() {
 
         final future = core.getEndSessionResponse(
           _endSessionMetadata(),
-          const OidcEndSessionRequest(clientId: 'client-1', state: 'es-state'),
+          OidcEndSessionRequest(clientId: 'client-1', state: 'es-state'),
           options,
           const {},
         );

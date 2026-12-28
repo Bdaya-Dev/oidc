@@ -105,7 +105,7 @@ void main() {
         'authorization_endpoint': 'https://op.example.com/authorize',
         'token_endpoint': 'https://op.example.com/token',
       });
-      const request = OidcEndSessionRequest(clientId: 'client-1');
+      final request = OidcEndSessionRequest(clientId: 'client-1');
 
       await expectLater(
         manager.getEndSessionResponse(
@@ -131,7 +131,7 @@ void main() {
       // pre-align the document URL via history.replaceState (which does not
       // navigate) to the exact URL the library will assign — the assign then
       // differs only in fragment and stays a same-document navigation.
-      const request = OidcEndSessionRequest(clientId: 'client-1');
+      final request = OidcEndSessionRequest(clientId: 'client-1');
       final endpoint = Uri.parse(
         web.window.location.href,
       ).replace(fragment: 'end-session');

@@ -464,7 +464,7 @@ void main() {
           reason:
               'the regular monitor must be stopped before the probe, '
               "otherwise it reads the probe's `changed` and calls "
-              'reAuthorizeUser() (prompt=none)',
+              'the private re-authorization (prompt=none)',
         );
         expect(events.map((e) => e.outcome), [
           OidcEndSessionConfirmationOutcome.changed,
