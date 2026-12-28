@@ -387,6 +387,7 @@ If you set `settings.httpTimeout`, it applies to your client too. The manager se
 
 A custom keystore from [![package:jose_plus][jose_plus_image]][jose_plus_link], if you want to maintain your own store.
 this is used for validating the JWT signature.
+The provider's keys are used as well, but the manager doesn't add them to your store. Use `manager.keyStore` to look up both.
 
 ### Initialization
 
@@ -395,7 +396,7 @@ After constructing the manager with the proper settings, you need to call `manag
 1. If `init()` has already run (the `hasInit` flag), it returns immediately.
 2. It initializes the store you passed (`OidcStore.init()`).
 3. It retrieves the discovery document, if you used the lazy constructor.
-4. It adds the discovery document's `jwks_uri`, if there is one, to the keystore.
+4. It takes the `jwks_uri` from the discovery document, if there is one. The keys are loaded from there when a signature has to be checked.
 5. It loads pending logout requests and state results (from `samePage` redirects). If there are none, it tries to load cached tokens.
 6. If the loaded ID token or access token has expired, it refreshes them when a refresh token exists. Without one, it removes the session from the store when the ID token has expired. With `supportOfflineAuth` on, it keeps the session.
 7. It starts listening for incoming front-channel logout requests.
