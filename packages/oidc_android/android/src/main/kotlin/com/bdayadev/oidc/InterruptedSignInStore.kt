@@ -50,12 +50,13 @@ internal class InterruptedSignInStore(context: Context) {
 
     /**
      * Ends the sign-ins that sent one of [states], and deletes the redirects
-     * that answered one. Returns whether the file is without them.
+     * that answered one. Returns the states that had a redirect, or null if the
+     * file still has them. So of several callers, only one gets a redirect.
      */
-    fun forget(states: Set<String>): Boolean = edit {
-        redirects.keys.removeAll(states)
+    fun forget(states: Set<String>): Set<String>? = edit {
         openSignIns.values.removeAll { it.optString(STATE) in states }
-    }.isSaved
+        states.filterTo(mutableSetOf()) { redirects.remove(it) != null }
+    }.run { if (isSaved) result else null }
 
     /** The keys of the sign-ins that have not ended. */
     fun openSignIns(): Set<String> = edit { openSignIns.keys.toSet() }.result
@@ -174,12 +175,14 @@ internal class InterruptedSignInStore(context: Context) {
             file.delete()
             return !file.baseFile.exists()
         }
+        val bytes = content.toString().toByteArray(Charsets.UTF_8)
         var stream: FileOutputStream? = null
         return try {
             stream = file.startWrite()
-            stream.write(content.toString().toByteArray(Charsets.UTF_8))
+            stream.write(bytes)
             file.finishWrite(stream)
-            true
+            // It only logs when it could not replace the file.
+            file.readFully().contentEquals(bytes)
         } catch (e: IOException) {
             file.failWrite(stream)
             Log.w(TAG, "Could not store the interrupted sign-ins: ${e.javaClass.simpleName}")

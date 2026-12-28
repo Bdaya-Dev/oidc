@@ -707,11 +707,15 @@ class OidcPlugin :
 
     // A flow that still waits for one of them ends as always: its redirect goes
     // to its caller, and only one that has no flow any more is not kept.
-    override fun forgetSignIns(states: List<String>, callback: (Result<Unit>) -> Unit) {
-        if (appContext == null) return callback(Result.success(Unit))
+    //
+    // Every engine asks on the same [io] thread, so each redirect is in the
+    // answer to one of them only. That one uses its code.
+    override fun forgetSignIns(states: List<String>, callback: (Result<List<String>>) -> Unit) {
+        if (appContext == null) return callback(Result.success(emptyList()))
         onStore { store ->
-            val result: Result<Unit> = if (store.forget(states.toSet())) {
-                Result.success(Unit)
+            val had = store.forget(states.toSet())
+            val result: Result<List<String>> = if (had != null) {
+                Result.success(had.toList())
             } else {
                 Result.failure(FlutterError("STORE_FAILED", "The interrupted sign-ins could not be written", null))
             }

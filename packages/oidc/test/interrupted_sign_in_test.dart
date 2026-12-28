@@ -44,8 +44,13 @@ class _Platform extends OidcPlatform with MockPlatformInterfaceMixin {
   };
 
   @override
-  Future<void> forgetSignIns(Set<String> states) async =>
-      redirects.removeWhere((redirect) => states.contains(_stateOf(redirect)));
+  Future<Set<String>> forgetSignIns(Set<String> states) async {
+    final had = {
+      for (final redirect in redirects) ?_stateOf(redirect),
+    }.intersection(states);
+    redirects.removeWhere((redirect) => had.contains(_stateOf(redirect)));
+    return had;
+  }
 
   @override
   Stream<void> pendingRedirectArrivals() => arrivals.stream;
@@ -119,7 +124,7 @@ class _AndroidHost extends OidcAndroidHostApi {
   }
 
   @override
-  Future<void> forgetSignIns(List<String> states) async {}
+  Future<List<String>> forgetSignIns(List<String> states) async => const [];
 }
 
 void main() {
@@ -194,6 +199,8 @@ void main() {
       manager.loginAuthorizationCodeFlow().then((_) {}, onError: (_) {}),
     );
     await pumpEventQueue();
+    // It ends with the process of the app.
+    await manager.dispose();
     return _redirectUri.replace(
       queryParameters: {'code': 'c', 'state': platform.request!.state},
     );

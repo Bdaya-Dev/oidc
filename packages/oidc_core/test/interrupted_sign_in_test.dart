@@ -192,6 +192,9 @@ class _Platform {
   final arrivals = StreamController<void>.broadcast();
   int lists = 0;
   Error? listError;
+
+  /// Holds back the answer to a list, once set.
+  Completer<void>? listAnswer;
   Future<void> Function()? onForget;
 
   /// The state of the sign-in that [redirect] answers.
@@ -201,18 +204,21 @@ class _Platform {
     ).parameters,
   )!;
 
-  Map<String, Uri> list() {
+  Future<Map<String, Uri>> list() async {
     lists++;
+    await listAnswer?.future;
     if (listError case final error?) {
       throw error;
     }
     return {for (final redirect in redirects) stateOf(redirect): redirect};
   }
 
-  Future<void> forget(Set<String> states) async {
+  Future<Set<String>> forget(Set<String> states) async {
     await onForget?.call();
     forgotten.addAll(states);
-    redirects.removeWhere((redirect) => states.contains(stateOf(redirect)));
+    final had = redirects.map(stateOf).toSet().intersection(states);
+    redirects.removeWhere((redirect) => had.contains(stateOf(redirect)));
+    return had;
   }
 
   void capture(Uri redirect) {
@@ -275,10 +281,10 @@ class _Manager extends OidcUserManagerBase {
   Future<OidcEndSessionResponse?> Function()? onEndSession;
 
   @override
-  Future<Map<String, Uri>> interruptedRedirects() async => platform.list();
+  Future<Map<String, Uri>> interruptedRedirects() => platform.list();
 
   @override
-  Future<void> forgetInterruptedSignIns(Set<String> states) =>
+  Future<Set<String>> forgetInterruptedSignIns(Set<String> states) =>
       platform.forget(states);
 
   @override
@@ -632,6 +638,53 @@ void main() {
       expect(next.currentUser?.uid, 'user-1');
       expect(op.tokenRequests, hasLength(1));
     });
+  });
+
+  group('two managers of one name use a redirect once', () {
+    for (final beforeInit in [true, false]) {
+      for (final refused in [false, true]) {
+        test('when it arrives ${beforeInit ? 'before' : 'after'} init'
+            '${refused ? ', also when the provider refused' : ''}', () async {
+          final request = await interruptSignIn();
+          op.issue('code-1', request);
+          final redirect = refused
+              ? _redirectUri.replace(
+                  queryParameters: {
+                    'error': 'access_denied',
+                    'state': request.state,
+                    'iss': _issuer,
+                  },
+                )
+              : answer(request);
+          if (beforeInit) {
+            platform.redirects.add(redirect);
+          }
+          final both = [newManager(), newManager()];
+          final failures = <OidcEvent>[];
+          for (final manager in both) {
+            manager.events().listen((event) {
+              if (event is OidcInterruptedSignInFailedEvent) {
+                failures.add(event);
+              }
+            });
+          }
+          await Future.wait(both.map((manager) => manager.init()));
+          if (!beforeInit) {
+            platform.capture(redirect);
+          }
+          await pumpEventQueue();
+
+          expect(op.tokenRequests, hasLength(refused ? 0 : 1));
+          expect(
+            both.where((manager) => manager.currentUser != null),
+            hasLength(refused ? 0 : 1),
+          );
+          expect(failures, hasLength(refused ? 1 : 0));
+          expect(platform.redirects, isEmpty);
+          await expectNothingStored(request);
+        });
+      }
+    }
   });
 
   group('a redirect captured after init', () {
@@ -1274,6 +1327,11 @@ void main() {
             await nextMoment();
             op.issue('code-1', request);
             await signOut(manager);
+            // On the web the redirect page needs it to answer the call.
+            expect(
+              await store.getStateData(request.state!),
+              isWeb ? isNotNull : isNull,
+            );
             manager.browserAnswer.complete(
               OidcAuthorizeResponse.fromJson({
                 'code': 'code-1',
@@ -1559,6 +1617,28 @@ void main() {
     await manager.init();
     expect(manager.currentUser?.uid, 'user-0');
   });
+
+  for (final mode in OidcInitMode.values) {
+    test('a platform that never answers does not hold init up '
+        '(${mode.name})', () async {
+      await seedSession();
+      final request = await interruptSignIn();
+      op.issue('code-1', request, subject: 'user-0');
+      platform.listAnswer = Completer();
+      final manager = newManager(initMode: mode);
+      await manager.init().timeout(const Duration(seconds: 15));
+      expect(manager.currentUser?.uid, 'user-0');
+      expect(op.tokenRequests, isEmpty);
+
+      // Once it answers again, the next redirect is taken as always.
+      platform
+        ..listAnswer = null
+        ..capture(answer(request));
+      await pumpEventQueue();
+      expect(op.tokenRequests, hasLength(1));
+      expect(platform.redirects, isEmpty);
+    });
+  }
 
   /// Everything that is logged while [body] runs.
   Future<String> logOf(Future<void> Function() body) async {

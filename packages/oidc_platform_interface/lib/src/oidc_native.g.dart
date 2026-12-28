@@ -171,8 +171,9 @@ class OidcAndroidHostApi {
   }
 
   /// Forgets the sign-ins with these [states]: deletes their redirects, and
-  /// doesn't keep one that arrives later.
-  Future<void> forgetSignIns(List<String> states) async {
+  /// doesn't keep one that arrives later. Answers the states whose redirect it
+  /// still had, each to one caller only, whichever engine asks.
+  Future<List<String>> forgetSignIns(List<String> states) async {
     final pigeonVar_channelName =
         'dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.forgetSignIns$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
@@ -184,11 +185,12 @@ class OidcAndroidHostApi {
         pigeonVar_channel.send(<Object?>[states]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
 
-    _extractReplyValueOrThrow(
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
       pigeonVar_replyList,
       pigeonVar_channelName,
-      isNullValid: true,
+      isNullValid: false,
     );
+    return (pigeonVar_replyValue! as List<Object?>).cast<String>();
   }
 }
 

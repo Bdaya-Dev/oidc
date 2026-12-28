@@ -193,7 +193,7 @@ class OidcUserManager extends OidcUserManagerBase {
       OidcPlatform.instance.pendingRedirects();
 
   @override
-  Future<void> forgetInterruptedSignIns(Set<String> states) =>
+  Future<Set<String>> forgetInterruptedSignIns(Set<String> states) =>
       OidcPlatform.instance.forgetSignIns(states);
 
   @override

@@ -1413,10 +1413,15 @@ abstract class OidcUserManagerBase {
   /// Makes the platform forget the sign-ins with these [states]: it deletes the
   /// redirect it keeps for one, and doesn't keep one that arrives later.
   ///
+  /// Returns the ones whose redirect it still had, each to one caller only. The
+  /// manager uses a redirect only when it gets its `state` back, so two managers
+  /// never use the same authorization code.
+  ///
   /// Does nothing by default. A platform manager overrides it together with
   /// [interruptedRedirects].
   @protected
-  Future<void> forgetInterruptedSignIns(Set<String> states) async {}
+  Future<Set<String>> forgetInterruptedSignIns(Set<String> states) async =>
+      const {};
 
   /// Fires when [interruptedRedirects] has another redirect, for example because
   /// the user finished the sign-in only after the app was running again.
@@ -9919,11 +9924,14 @@ abstract class OidcUserManagerBase {
   /// ever finish is forgotten at once. A `state` that this manager doesn't know
   /// is left alone, because it may belong to another manager.
   ///
-  /// Never throws: a platform that fails counts as having nothing.
+  /// Never throws: a platform that fails, or doesn't answer in time, counts as
+  /// having nothing. The next of the [interruptedRedirectArrivals] looks again.
   Future<List<_InterruptedSignIn>> _interruptedSignIns() async {
     final found = <_InterruptedSignIn>[];
     try {
-      final redirects = await interruptedRedirects();
+      final redirects = await interruptedRedirects().timeout(
+        _storedStateCleanupBound,
+      );
       for (final MapEntry(key: state, value: redirect) in redirects.entries) {
         final raw = await store.getStateData(state);
         final stateData = raw == null ? null : _tryReadState(raw);
@@ -9961,14 +9969,17 @@ abstract class OidcUserManagerBase {
   }
 
   /// [forgetInterruptedSignIns] for [states]. Never throws, and doesn't wait
-  /// for ever for a platform that doesn't answer.
-  Future<void> _forgetAtPlatform(Set<String> states) async {
+  /// for ever for a platform that doesn't answer: the result is null then.
+  Future<Set<String>?> _forgetAtPlatform(Set<String> states) async {
     try {
-      await forgetInterruptedSignIns(states).timeout(_storedStateCleanupBound);
+      return await forgetInterruptedSignIns(
+        states,
+      ).timeout(_storedStateCleanupBound);
     } on Object catch (e) {
       logger.warning(
         'The platform could not forget a sign-in (${e.runtimeType}).',
       );
+      return null;
     }
   }
 
@@ -10065,6 +10076,8 @@ abstract class OidcUserManagerBase {
             internalException: rejection.error,
           );
         }
+      } on _RedirectTaken {
+        logger.fine('The redirect of an interrupted sign-in is taken already.');
       } on Object catch (e, st) {
         if (number <= _newestSignOut) {
           // Ended by a sign-out, so there is no failure to report.
@@ -10101,21 +10114,24 @@ abstract class OidcUserManagerBase {
 
   /// Signs in with the redirect of [signIn].
   ///
-  /// The platform forgets the redirect right before its code is used, so the
-  /// code is sent at most once, also when the app is killed meanwhile. It is
-  /// never written to the [store].
+  /// First it takes the redirect from the platform, which gives it to one caller
+  /// only and forgets it then. So the code is sent at most once, also when the
+  /// app is killed meanwhile or another manager has listed it too. It is never
+  /// written to the [store].
+  ///
+  /// Throws [_RedirectTaken] when the platform doesn't have it any more. When
+  /// the platform fails, nobody can tell, and the sign-in is finished.
   Future<OidcUser?> _finishInterruptedSignIn(_InterruptedSignIn signIn) async {
     final state = signIn.state.id;
-    final OidcAuthorizeResponse response;
-    try {
-      response = await _parseEarlierResponse(
-        signIn.redirect,
-        state: state,
-        responseMode: signIn.state.responseMode,
-      );
-    } finally {
-      await _forgetAtPlatform({state});
+    final taken = await _forgetAtPlatform({state});
+    if (taken != null && !taken.contains(state)) {
+      throw const _RedirectTaken();
     }
+    final response = await _parseEarlierResponse(
+      signIn.redirect,
+      state: state,
+      responseMode: signIn.state.responseMode,
+    );
     if (_overtaken) {
       return null;
     }
@@ -11086,6 +11102,12 @@ abstract class OidcUserManagerBase {
 /// Why a user was rejected, when one was.
 class _Rejection {
   Object? error;
+}
+
+/// The platform doesn't have the redirect of an interrupted sign-in any more:
+/// another manager uses it, or a sign-out has ended the sign-in.
+class _RedirectTaken implements Exception {
+  const _RedirectTaken();
 }
 
 /// Work marked on everything it starts, for as long as it runs.

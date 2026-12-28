@@ -123,11 +123,9 @@ class OidcAndroid extends OidcPlatform {
   }
 
   @override
-  Future<void> forgetSignIns(Set<String> states) async {
-    if (states.isNotEmpty) {
-      await _hostApi.forgetSignIns(states.toList());
-    }
-  }
+  Future<Set<String>> forgetSignIns(Set<String> states) async => {
+    if (states.isNotEmpty) ...await _hostApi.forgetSignIns(states.toList()),
+  };
 
   @override
   Stream<void> pendingRedirectArrivals() =>

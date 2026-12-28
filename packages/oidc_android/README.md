@@ -94,6 +94,8 @@ Two things end the sign-in without an event, and the user has to sign in again:
 
 This needs a store that survives the process, such as `OidcDefaultStore`, and a manager with the same `id` as before. The plugin keeps a redirect for 24 hours at most, but the provider's authorization code usually expires much sooner. When the sign-in can't be finished, `init()` still succeeds and `events()` emits an `OidcInterruptedSignInFailedEvent`.
 
+If several managers with that `id` are running, for example in two Flutter engines, only one of them finishes the sign-in. The others stay as they are and emit no event. So dispose a manager before you make another one with the same `id`.
+
 On the intent-filter path the browser stays open after such a sign-in, and the user has to close it to get back to your app.
 
 ## Limits

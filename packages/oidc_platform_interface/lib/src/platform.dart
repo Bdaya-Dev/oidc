@@ -142,10 +142,15 @@ abstract class OidcPlatform extends PlatformInterface {
   /// Forgets the sign-ins with these [states]: none of them is in
   /// [pendingRedirects] any more, also when its redirect arrives later.
   ///
+  /// Returns the ones whose redirect the platform still had. When several calls
+  /// name the same sign-in, also from different Flutter engines, only one of
+  /// them gets it in its answer. That caller may use the redirect, so an
+  /// authorization code is used once. Throws when a redirect can't be deleted.
+  ///
   /// A call that still waits for one of them gets its answer all the same.
   ///
-  /// A no-op on platforms without pending redirects.
-  Future<void> forgetSignIns(Set<String> states) async {}
+  /// Returns nothing on platforms without pending redirects.
+  Future<Set<String>> forgetSignIns(Set<String> states) async => const {};
 
   /// Fires when [pendingRedirects] got a new entry while the app is running.
   ///

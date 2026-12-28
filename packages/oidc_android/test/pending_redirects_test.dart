@@ -43,9 +43,12 @@ class _FakeHostApi extends OidcAndroidHostApi {
   Future<Map<String, String>> listPendingRedirects() async => {...stored};
 
   @override
-  Future<void> forgetSignIns(List<String> states) async {
+  Future<List<String>> forgetSignIns(List<String> states) async {
     forgotten.add(states);
-    states.forEach(stored.remove);
+    return [
+      for (final state in states)
+        if (stored.remove(state) != null) state,
+    ];
   }
 }
 
@@ -67,7 +70,7 @@ void main() {
     expect(api.forgotten, isEmpty);
 
     // Also a sign-in whose redirect hasn't come yet.
-    await platform.forgetSignIns({'a', 'c'});
+    expect(await platform.forgetSignIns({'a', 'c'}), {'a'});
     expect(api.stored.keys, ['b']);
     expect(api.forgotten, [
       ['a', 'c'],
@@ -76,7 +79,7 @@ void main() {
 
   test('forgetting nothing asks the native side for nothing', () async {
     final api = _FakeHostApi();
-    await OidcAndroid(hostApi: api).forgetSignIns({});
+    expect(await OidcAndroid(hostApi: api).forgetSignIns({}), isEmpty);
     expect(api.forgotten, isEmpty);
   });
 

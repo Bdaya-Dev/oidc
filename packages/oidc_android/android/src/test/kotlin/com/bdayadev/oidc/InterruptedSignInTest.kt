@@ -119,8 +119,8 @@ class InterruptedSignInTest {
     }
 
     /** What Dart asks for once it uses a redirect, and at a sign-out. */
-    private fun forget(vararg states: String, on: OidcPlugin = plugin): Result<Unit> {
-        var answer: Result<Unit>? = null
+    private fun forget(vararg states: String, on: OidcPlugin = plugin): Result<List<String>> {
+        var answer: Result<List<String>>? = null
         on.forgetSignIns(states.toList()) { answer = it }
         idle()
         return checkNotNull(answer) { "the call must be answered" }
@@ -537,7 +537,7 @@ class InterruptedSignInTest {
             val code = if (inAuthTab) launchedCode() else null
             restart()
 
-            assertTrue(forget("a", "unknown").isSuccess)
+            assertEquals(emptyList<String>(), forget("a", "unknown").getOrThrow())
             if (code == null) {
                 finishInBrowser(redirectOf("a"))
             } else {
@@ -907,7 +907,7 @@ class InterruptedSignInTest {
         val detached = OidcPlugin()
 
         assertEquals(emptyList(), pending(of = detached))
-        assertTrue(forget("s", on = detached).isSuccess)
+        assertEquals(emptyList<String>(), forget("s", on = detached).getOrThrow())
     }
 
     @Test
@@ -920,10 +920,33 @@ class InterruptedSignInTest {
         finishInBrowser(redirectOf("b"))
         attach(plugin, host.get())
 
-        assertTrue(forget("a").isSuccess)
+        assertEquals(listOf("a"), forget("a", "unknown").getOrThrow())
         assertEquals(listOf(redirectOf("b")), pending())
-        assertTrue(forget("b").isSuccess)
+        assertEquals(listOf("b"), forget("a", "b").getOrThrow())
         assertFalse(file().exists(), "no authorization code is left on the disk")
+    }
+
+    @Test
+    fun `only one of two engines gets a redirect that both have listed`() {
+        start(customTab)
+        restart()
+        val other = OidcPlugin()
+        other.attachToEngine(FakeMessenger())
+        attach(other, host.get())
+        finishInBrowser(REDIRECT)
+        assertEquals(listOf(REDIRECT), pending())
+        assertEquals(listOf(REDIRECT), pending(of = other))
+
+        // Both ask before either of them has its answer.
+        val answers = mutableListOf<List<String>>()
+        for (engine in listOf(plugin, other)) {
+            engine.forgetSignIns(listOf("s")) { answers.add(it.getOrThrow()) }
+        }
+        idle()
+
+        assertEquals(listOf(emptyList<String>(), listOf("s")), answers.sortedBy { it.size })
+        assertEquals(emptyList<String>(), pending())
+        assertEquals(emptyList<String>(), pending(of = other))
     }
 
     // endregion

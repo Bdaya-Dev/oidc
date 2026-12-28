@@ -63,9 +63,10 @@ abstract class OidcAndroidHostApi {
   Map<String, String> listPendingRedirects();
 
   /// Forgets the sign-ins with these [states]: deletes their redirects, and
-  /// doesn't keep one that arrives later.
+  /// doesn't keep one that arrives later. Answers the states whose redirect it
+  /// still had, each to one caller only, whichever engine asks.
   @asyncCallback
-  void forgetSignIns(List<String> states);
+  List<String> forgetSignIns(List<String> states);
 }
 
 /// iOS / macOS `ASWebAuthenticationSession` host API (implemented by

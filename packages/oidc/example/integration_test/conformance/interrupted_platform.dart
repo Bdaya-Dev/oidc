@@ -59,8 +59,10 @@ class InterruptedPlatform extends OidcPlatform {
   Future<Map<String, Uri>> pendingRedirects() async => {..._pending};
 
   @override
-  Future<void> forgetSignIns(Set<String> states) async =>
-      states.forEach(_pending.remove);
+  Future<Set<String>> forgetSignIns(Set<String> states) async => {
+    for (final state in states)
+      if (_pending.remove(state) != null) state,
+  };
 
   @override
   Stream<void> pendingRedirectArrivals() => _arrivals.stream;

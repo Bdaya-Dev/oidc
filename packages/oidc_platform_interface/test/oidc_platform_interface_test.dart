@@ -118,7 +118,7 @@ class _UnverifiedOidcPlatform implements OidcPlatform {
   Future<Map<String, Uri>> pendingRedirects() async => const {};
 
   @override
-  Future<void> forgetSignIns(Set<String> states) async {}
+  Future<Set<String>> forgetSignIns(Set<String> states) async => const {};
 
   @override
   Stream<void> pendingRedirectArrivals() => const Stream.empty();
@@ -252,10 +252,7 @@ void main() {
         'sign-in ends with the app needs no override', () async {
       final fake = _FakeOidcPlatform();
       expect(await fake.pendingRedirects(), isEmpty);
-      await expectLater(
-        fake.forgetSignIns({'state-1'}),
-        completes,
-      );
+      expect(await fake.forgetSignIns({'state-1'}), isEmpty);
       expect(await fake.pendingRedirectArrivals().isEmpty, isTrue);
     });
   });

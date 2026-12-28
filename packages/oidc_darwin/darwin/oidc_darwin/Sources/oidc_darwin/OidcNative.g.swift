@@ -122,8 +122,9 @@ protocol OidcAndroidHostApi {
   /// stored until [forgetSignIns].
   func listPendingRedirects(completion: @escaping (Result<[String: String], Error>) -> Void)
   /// Forgets the sign-ins with these [states]: deletes their redirects, and
-  /// doesn't keep one that arrives later.
-  func forgetSignIns(states: [String], completion: @escaping (Result<Void, Error>) -> Void)
+  /// doesn't keep one that arrives later. Answers the states whose redirect it
+  /// still had, each to one caller only, whichever engine asks.
+  func forgetSignIns(states: [String], completion: @escaping (Result<[String], Error>) -> Void)
 }
 
 /// Generated setup class from Pigeon to handle messages through the `binaryMessenger`.
@@ -216,7 +217,8 @@ class OidcAndroidHostApiSetup {
       listPendingRedirectsChannel.setMessageHandler(nil)
     }
     /// Forgets the sign-ins with these [states]: deletes their redirects, and
-    /// doesn't keep one that arrives later.
+    /// doesn't keep one that arrives later. Answers the states whose redirect it
+    /// still had, each to one caller only, whichever engine asks.
     let forgetSignInsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.forgetSignIns\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
       forgetSignInsChannel.setMessageHandler { message, reply in
@@ -224,8 +226,8 @@ class OidcAndroidHostApiSetup {
         let statesArg = args[0] as! [String]
         api.forgetSignIns(states: statesArg) { result in
           switch result {
-          case .success:
-            reply(wrapResult(nil))
+          case .success(let res):
+            reply(wrapResult(res))
           case .failure(let error):
             reply(wrapError(error))
           }
