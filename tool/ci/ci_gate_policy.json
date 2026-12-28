@@ -36,7 +36,7 @@
     "upload-coverage"
   ],
   "no_machine": {
-    "jobs": ["ios", "macos"],
+    "jobs": ["darwin-cocoapods", "ios", "macos"],
     "skips": ["upload-coverage"]
   },
   "allowed_skips": {

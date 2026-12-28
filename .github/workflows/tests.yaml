@@ -1181,7 +1181,6 @@ jobs:
           "$(command -v python3 || command -v python)" "$GITHUB_WORKSPACE/tool/ci/relativize_lcov.py" \
             --workspace "$GITHUB_WORKSPACE" --base . --repo-rooted \
             coverage/lcov.info
-<<<<<<< HEAD
       # One parse of the combined tracefile (tool/ci/lcov_guard.dart), checked
       # three ways:
       #
@@ -1213,78 +1212,6 @@ jobs:
           --require-package oidc_desktop
           ${{ github.event_name != 'pull_request' && '--require-package oidc_web_core' || '' }}
           coverage/lcov.info
-=======
-      # Structural guard added alongside the mv/rm fix above: catches this
-      # exact failure mode (and anything similar) directly, instead of
-      # relying only on the package-specific guards below, which can pass
-      # even with duplicate/phantom entries polluting the file (as they did
-      # on run 37476666335 -- the Flutter-package guard below matched fine
-      # because the CORRECT entries were also present, just alongside 115
-      # duplicates it never looked for).
-      - name: "[Coverage] Assert no duplicate or phantom SF entries"
-        run: |
-          set -e
-          total=$(grep -c '^SF:' coverage/lcov.info || true)
-          total=${total:-0}
-          unique=$(grep '^SF:' coverage/lcov.info | sort -u | wc -l | tr -d ' ')
-          echo "guard: SF total=$total unique=$unique"
-          if [ "$total" -ne "$unique" ]; then
-            echo "::error::coverage/lcov.info has $((total - unique)) duplicate SF: line(s) out of $total - a source file's coverage was recorded more than once (a stale intermediate coverage artifact leaking into the merge?)"
-            echo "guard: duplicated SF: entries:"
-            grep '^SF:' coverage/lcov.info | sort | uniq -c | awk '$1>1 {print}' | head -20
-            false
-          fi
-          missing=0
-          while IFS= read -r sf; do
-            p="${sf#SF:}"
-            p="${p#/}"
-            if [ -z "$p" ] || [ ! -f "$p" ]; then
-              echo "::error::coverage/lcov.info references a path that doesn't exist in this checkout: $sf"
-              missing=1
-            fi
-          done < <(grep '^SF:' coverage/lcov.info | sort -u)
-          if [ "$missing" -ne 0 ]; then
-            false
-          fi
-          echo "guard: all $total SF: entries are unique and point to real files in the checkout"
-      - name: "[Coverage] Assert Flutter package coverage survived"
-        # Regression guard, unchanged from the original job. `flutter test
-        # --coverage` writes coverage/lcov.info directly; running
-        # format_coverage over that directory finds no VM hitmap .json,
-        # exits 0, and truncates the file to 0 bytes. That silently dropped
-        # every Flutter package's unit coverage from the upload with no
-        # failing step. Fail loudly if it ever comes back.
-        run: |
-          wc -c coverage/lcov.info || true
-          echo "guard: first 10 SF entries:"
-          grep -o -m 10 'SF:[^[:cntrl:]]*' coverage/lcov.info || true
-          missing=0
-          for p in oidc oidc_default_store oidc_platform_interface oidc_desktop; do
-            n=$(grep -c "packages/$p/lib/" coverage/lcov.info || true)
-            n=${n:-0}
-            echo "guard: packages/$p/lib/ -> $n match(es)"
-            if [ "$n" -eq 0 ]; then
-              echo "::error::no unit coverage recorded for packages/$p - Flutter coverage is being discarded again"
-              missing=1
-            fi
-          done
-          if [ "$missing" -ne 0 ]; then
-            false
-          fi
-          echo "guard: all four Flutter packages present in the combined lcov"
-      - name: "[Coverage] Assert oidc_web_core browser coverage survived"
-        # main + stable only, unchanged from the original job.
-        if: ${{ github.event_name != 'pull_request' }}
-        run: |
-          n=$(grep -c "packages/oidc_web_core/lib/" coverage/lcov.info || true)
-          n=${n:-0}
-          echo "guard: packages/oidc_web_core/lib/ -> $n match(es)"
-          if [ "$n" -eq 0 ]; then
-            echo "::error::no browser coverage for oidc_web_core - the per-file oidc_web_core coverage step is being discarded"
-            false
-          fi
-          echo "guard: oidc_web_core browser coverage present in the combined lcov"
->>>>>>> ci/mac-shortage-followup
       - name: Upload Unit Test Coverage Report
         uses: actions/upload-artifact@v7
         with:
@@ -3277,18 +3204,18 @@ jobs:
         run: |
           if [ "$HAS_CONFORMANCE_TOKEN" != "true" ]; then
             echo "::notice::no conformance token, so no test signed in"
-            exit 0
+          else
+            cd packages/oidc/example
+            shopt -s nullglob
+            reports=(coverage/{android,ios,linux,windows}-*-coverage.info)
+            # The step above already failed a group that ran and left no report,
+            # so none here means none of these groups ran.
+            if [ "${#reports[@]}" -eq 0 ]; then
+              echo "::notice::no Android, iOS, Linux or Windows job ran"
+            else
+              dart tool/coverage_canary.dart "${reports[@]}"
+            fi
           fi
-          cd packages/oidc/example
-          shopt -s nullglob
-          reports=(coverage/{android,ios,linux,windows}-*-coverage.info)
-          # The step above already failed a group that ran and left no report,
-          # so none here means none of these groups ran.
-          if [ "${#reports[@]}" -eq 0 ]; then
-            echo "::notice::no Android, iOS, Linux or Windows job ran"
-            exit 0
-          fi
-          dart tool/coverage_canary.dart "${reports[@]}"
       # Several flags cover the same sources, so their records are merged into
       # one per path. Not combine_coverage: it only concatenates, and resolves a
       # relative path against the directory of the file it is in.

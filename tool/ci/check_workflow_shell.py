@@ -17,16 +17,12 @@ Rules, for every .github/workflows/*.y{a,}ml:
      the user's group ids instead of the value the workflow set.
   4. No `run:` script assigns one either, as a command prefix
      (`GROUPS=x cmd`), a plain assignment or after export/local/declare:
-<<<<<<< HEAD
      the command never sees the value. Quoted text and trailing comments are
      flagged too, on purpose; the way out is to reword the line.
-=======
-     the command never sees the value.
   5. No `run:` script under a login shell (`bash -l`, workflow and composite
      action steps alike) calls `exit` outside a subshell. `exit` there runs
      ~/.bash_logout, whose clear_console fails on a runner, so `exit 0` ends
      the step with status 1. Let the last command set the status instead.
->>>>>>> ci/mac-shortage-followup
 
 Run:  python3 tool/ci/check_workflow_shell.py [--self-test]
 """
@@ -40,15 +36,9 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
-<<<<<<< HEAD
-=======
 ACTIONS = ROOT / ".github" / "actions"
-# Reusable workflows with no callers, which #545 deletes; not worth a fix that
-# would conflict with that deletion.
-EXEMPT = {"dart_package.yaml", "flutter_package.yaml"}
 
 
->>>>>>> ci/mac-shortage-followup
 # Bash variables whose value comes from bash, not the environment
 # (bash(1), "Shell Variables").
 BASH_OWNED = {
@@ -190,13 +180,7 @@ def check(doc: dict, label: str) -> list[str]:
 
 def check_files(workflows=WORKFLOWS, actions=ACTIONS) -> list[str]:
     errors: list[str] = []
-<<<<<<< HEAD
-    for path in sorted(list(WORKFLOWS.glob("*.yaml")) + list(WORKFLOWS.glob("*.yml"))):
-=======
     for path in sorted(list(workflows.glob("*.yaml")) + list(workflows.glob("*.yml"))):
-        if path.name in EXEMPT:
-            continue
->>>>>>> ci/mac-shortage-followup
         errors += check(yaml.safe_load(path.read_text(encoding="utf-8")), path.name)
     for path in sorted(actions.glob("*/action.y*ml")):
         errors += login_errors(yaml.safe_load(path.read_text(encoding="utf-8")),
