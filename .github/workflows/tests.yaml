@@ -624,7 +624,9 @@ jobs:
           rc=0
           npm test || rc=$?
           python3 ../ci/check_web_same_tab_report.py report/results.json
-          exit "$rc"
+          # Not `exit`: in this login shell it runs ~/.bash_logout, whose
+          # clear_console fails on a runner and turns a pass into exit 1.
+          [ "$rc" -eq 0 ]
       - name: Upload same-tab results
         if: ${{ !cancelled() && matrix.sdk == 'stable' && steps.same_tab.outcome != 'skipped' }}
         uses: actions/upload-artifact@v7
