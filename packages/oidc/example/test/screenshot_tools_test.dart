@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -29,42 +30,131 @@ void main() {
     ..createSync(recursive: true)
     ..writeAsStringSync(content);
 
-  test('capture_screenshot.ps1 fails and saves nothing when the screen '
-      'cannot be read', () async {
-    // The screen, the bitmap and its graphics are stand-ins, so this needs no
-    // desktop: only CopyFromScreen throws.
+  /// capture_screenshot.ps1 with the lines starting with each key replaced.
+  String ps1(Map<String, String> lines) {
     var script = File('tool/capture_screenshot.ps1').readAsStringSync();
-    void replace(String start, String with_) {
+    for (final MapEntry(key: start, value: with_) in lines.entries) {
       final line = RegExp('^${RegExp.escape(start)}[^\r\n]*', multiLine: true);
       expect(line.allMatches(script), hasLength(1), reason: start);
       script = script.replaceFirst(line, with_);
     }
+    return script;
+  }
 
-    replace('Add-Type ', '');
-    replace(r'$bounds = ', r'$bounds = @{ Width = 1; Height = 1 }');
-    replace(
-      r'$bitmap = ',
-      r'$bitmap = [pscustomobject]@{} | '
-          r'Add-Member -PassThru ScriptMethod Save { Set-Content $args[0] x } | '
-          r'Add-Member -PassThru ScriptMethod Dispose {}',
-    );
-    replace(
-      r'$g = ',
-      r'$g = [pscustomobject]@{} | '
-          r"Add-Member -PassThru ScriptMethod CopyFromScreen { throw 'no' } | "
-          r'Add-Member -PassThru ScriptMethod Dispose {}',
-    );
+  Future<ProcessResult> runPs1(String script) {
     write('capture.ps1', script);
-
-    final result = await Process.run('pwsh', [
+    return Process.run('pwsh', [
       '-NoProfile',
       '-File',
       path('capture.ps1'),
       path('shot.png'),
+      '-Title',
+      'no window has this title',
+      '-Tries',
+      '1',
     ]);
+  }
+
+  test('capture_screenshot.ps1 fails and saves nothing without the '
+      'window', () async {
+    final result = await runPs1(
+      ps1({'Add-Type -AssemblyName': '', 'Add-Type -Path': ''}),
+    );
+
+    expect(result.exitCode, isNot(0), reason: '${result.stdout}');
+    expect('${result.stderr}', contains('no window titled'));
+    expect(File(path('shot.png')).existsSync(), isFalse);
+  });
+
+  test('capture_screenshot.ps1 fails and saves nothing when the screen '
+      'cannot be read', () async {
+    // The window, the bitmap and its graphics are stand-ins, so this needs no
+    // desktop: only CopyFromScreen throws.
+    final script = ps1({
+      'Add-Type -AssemblyName': '',
+      'Add-Type -Path': '',
+      r'$window = ': r'$window = 1',
+      'Set-ShotWindow ': '',
+      r'$bounds = ': r'$bounds = @{ Width = 1; Height = 1 }',
+      r'$bitmap = ':
+          r'$bitmap = [pscustomobject]@{} | '
+          r'Add-Member -PassThru ScriptMethod Save { Set-Content $args[0] x } | '
+          'Add-Member -PassThru ScriptMethod Dispose {}',
+      r'$g = ':
+          r'$g = [pscustomobject]@{} | '
+          "Add-Member -PassThru ScriptMethod CopyFromScreen { throw 'no' } | "
+          'Add-Member -PassThru ScriptMethod Dispose {}',
+    });
+
+    final result = await runPs1(script);
 
     expect(result.exitCode, isNot(0), reason: '${result.stdout}');
     expect(File(path('shot.png')).existsSync(), isFalse);
+  });
+
+  group('capture_screenshot.sh', () {
+    /// Runs the real script for [platform] with [stubs] in front of PATH.
+    Future<ProcessResult> capture(
+      String platform,
+      String name,
+      Map<String, String> stubs,
+    ) {
+      for (final MapEntry(key: stub, value: body) in stubs.entries) {
+        write('stubs/$stub', '#!/bin/sh\n$body\n');
+      }
+      return Process.run(_bash, [
+        '-c',
+        r'chmod +x "$1"/*; PATH="$(cd "$1" && pwd):$PATH"; '
+            r'CAPTURE_PLATFORM="$3" CAPTURE_DIR="$4" CAPTURE_TRIES=1 '
+            r'exec "$BASH" "$2" "$5"',
+        'run',
+        path('stubs'),
+        File('tool/capture_screenshot.sh').absolute.path.replaceAll(r'\', '/'),
+        platform,
+        path('out'),
+        name,
+      ]);
+    }
+
+    Map<String, String> android(String tree) => {
+      'adb':
+          '''
+case "\$*" in
+  *screencap*) echo png ;;
+  *cat*) echo '$tree' ;;
+esac''',
+    };
+
+    const provider = '<node text="Continue as Demo User" />';
+
+    test('takes the Android shot when the expected page is up', () async {
+      final result = await capture(
+        'android',
+        'provider-page',
+        android(provider),
+      );
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+      expect(File(path('out/provider-page.png')).existsSync(), isTrue);
+    });
+
+    test('fails on Android when another page is up', () async {
+      final result = await capture(
+        'android',
+        'provider-page',
+        android('<node text="Make Chrome your own" />'),
+      );
+      expect(result.exitCode, 1, reason: '${result.stdout}${result.stderr}');
+      expect(File(path('out/provider-page.png')).existsSync(), isFalse);
+    });
+
+    test('fails on Linux when the window is not there', () async {
+      final result = await capture('linux', 'sign-in', {
+        'xdotool': 'exit 1',
+        'import': r'echo png > "$3"',
+      });
+      expect(result.exitCode, 1, reason: '${result.stdout}${result.stderr}');
+      expect(File(path('out/sign-in.png')).existsSync(), isFalse);
+    });
   });
 
   group('run_screenshots.sh', () {
@@ -92,7 +182,7 @@ void main() {
     ]);
 
     const takeAll =
-        r'for s in sign-in provider-page signed-in; do '
+        'for s in sign-in provider-page signed-in; do '
         r'echo x > "$CAPTURE_DIR/$s.png"; done';
 
     test('passes with the three pictures of this run', () async {
@@ -136,30 +226,31 @@ void main() {
     );
     final client = HttpClient();
     addTearDown(() => client.close(force: true));
-    Future<void> signInPage() async {
+    Future<(int, String)> get(String pathAndQuery) async {
       final request = await client.getUrl(
-        Uri.parse(
-          'http://127.0.0.1:$port/authorize?response_type=code&redirect_uri=x:/y',
-        ),
+        Uri.parse('http://127.0.0.1:$port$pathAndQuery'),
       );
-      await (await request.close()).drain<void>();
+      final response = await request.close();
+      return (response.statusCode, await utf8.decodeStream(response));
     }
 
     // The server binds during main; ask until it answers.
-    for (var tries = 0; ; tries++) {
+    var page = '';
+    for (var tries = 0; page.isEmpty; tries++) {
       try {
-        await signInPage();
-        break;
+        (_, page) = await get(
+          '/authorize?response_type=code&redirect_uri=x:/y',
+        );
       } on SocketException {
         if (tries == 50) rethrow;
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
     }
+    // The page asks for its own picture once it has rendered.
+    expect(page, contains("fetch('/capture/provider-page')"));
 
-    final failed = File(path('failed'));
-    for (var i = 0; i < 100 && !failed.existsSync(); i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    }
-    expect(failed.readAsStringSync(), 'provider-page ');
+    final (status, _) = await get('/capture/provider-page');
+    expect(status, 500);
+    expect(File(path('failed')).readAsStringSync(), 'provider-page ');
   });
 }

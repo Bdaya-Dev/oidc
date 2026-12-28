@@ -46,12 +46,18 @@ fs.mkdirSync(outDir, { recursive: true });
     button('Start Auth code flow').click(),
   ]);
   await popup.waitForLoadState('load');
-  await popup.getByText('Demo User').first().waitFor({ timeout: 30000 });
-  await popup.waitForTimeout(500);
+  const signIn = popup.getByRole('button', { name: 'Continue as Demo User' });
+  await signIn.waitFor({ timeout: 30000 });
   await popup.screenshot({ path: `${outDir}/provider-page.png` });
+  await signIn.click();
 
   await page.getByText('Protected Area').first().waitFor({ timeout: 90000 });
-  await page.waitForTimeout(1500);
+  await page.getByText('Demo User').first().waitFor({ timeout: 30000 });
+  // The "returned user id" message bar covers the bottom of the page.
+  const bar = page.getByText('returned user id').first();
+  await bar.waitFor({ state: 'attached', timeout: 30000 });
+  await bar.waitFor({ state: 'detached', timeout: 30000 });
+  await page.waitForTimeout(500);
   await page.screenshot({ path: `${outDir}/signed-in.png` });
 
   await browser.close();

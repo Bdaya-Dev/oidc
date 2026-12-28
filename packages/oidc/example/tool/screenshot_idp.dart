@@ -8,9 +8,10 @@
 //
 // What it does beyond a plain provider, so every platform's capture works the
 // same way:
-//   * GET /authorize shows a sign-in page and, after [_shotDelay], runs the
-//     capture command with the name "provider-page". The page submits itself
-//     after [_submitDelay], so the shot always lands before the redirect.
+//   * GET /authorize shows a sign-in page. With a capture command, the page asks
+//     for GET /capture/provider-page once it has rendered and submits itself
+//     when that has answered, so the shot shows the page and lands before the
+//     redirect. Without one it waits for a click.
 //   * GET /capture/<name> runs the capture command with <name> and answers once
 //     it has finished. The app under test calls it to ask for a screenshot of
 //     the screen it is on.
@@ -26,8 +27,8 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:jose_plus/jose_plus.dart';
 
-const _shotDelay = Duration(milliseconds: 2500);
-const _submitDelay = Duration(milliseconds: 7000);
+/// Time for a browser sheet or tab to finish sliding in after its page loaded.
+const _transition = Duration(seconds: 1);
 
 /// The one fictional user. `.test` never resolves publicly (RFC 6761).
 const _claims = <String, Object>{
@@ -205,8 +206,13 @@ Future<void> _authorize(HttpRequest request) async {
     'challenge': q['code_challenge'] ?? '',
     'scope': q['scope'] ?? 'openid',
   };
-  // The capture of this very page; the page below submits itself later.
-  unawaited(Future<void>.delayed(_shotDelay, () => _capture('provider-page')));
+  // The page has its own picture taken, then signs in.
+  final script = _captureCommand.isEmpty
+      ? ''
+      : '''
+<script>addEventListener('load',function(){requestAnimationFrame(function(){
+setTimeout(function(){fetch('/capture/provider-page').finally(function(){
+document.getElementById('f').submit()})},${_transition.inMilliseconds})})});</script>''';
   final html =
       '''
 <!doctype html>
@@ -228,7 +234,7 @@ font-size:16px;width:100%}
 <form method="post" action="/authorize/submit" id="f">
 <input type="hidden" name="code" value="$code">
 <button type="submit">Continue as Demo User</button></form>
-<script>setTimeout(function(){document.getElementById('f').submit()},${_submitDelay.inMilliseconds});</script>
+$script
 </main></body></html>''';
   request.response
     ..headers.contentType = ContentType.html
