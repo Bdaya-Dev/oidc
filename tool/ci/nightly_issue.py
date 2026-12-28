@@ -37,6 +37,8 @@ TRIES = 5
 POLL_S = 60
 # Below the report job's own limit.
 TIMEOUT_S = 345 * 60
+# The ci-gate step that only judges the other jobs (tests.yaml).
+VERDICT_STEP = "Every needed job succeeded or skipped where the policy allows"
 # GitHub's annotation on a job that no hosted runner took (also in ci_gate.sh).
 NOT_ACQUIRED = ("The job was not acquired by Runner of type hosted even after "
                 "multiple attempts")
@@ -72,13 +74,28 @@ def apple(job):
                for j in ("ios", "macos"))
 
 
-def never_started(call, base, job, sleep):
+def never_started(call, base, job, proven, sleep):
+    """Whether this Apple job never got a machine. A job that a rerun left alone
+    comes back as a copy with a new id and no annotations, but the same start
+    time, so [proven] keeps the records already shown to be such a job."""
     if not (apple(job) and job.get("conclusion") == "cancelled"
             and not job.get("runner_name") and job.get("steps") == []):
         return False
-    notes = read(call, f"{base}/check-runs/{job['id']}/annotations", sleep)
-    failures = [n["message"] for n in notes if n.get("annotation_level") == "failure"]
-    return bool(failures) and all(m == NOT_ACQUIRED for m in failures)
+    record = (job["name"], job.get("started_at"))
+    if record not in proven:
+        notes = read(call, f"{base}/check-runs/{job['id']}/annotations", sleep)
+        failures = [n["message"] for n in notes if n.get("annotation_level") == "failure"]
+        if not failures or any(m != NOT_ACQUIRED for m in failures):
+            return False
+        proven.add(record)
+    return True
+
+
+def judged_only(job):
+    """ci-gate failing at nothing but its verdict on the other jobs."""
+    failed = [s.get("name") for s in job.get("steps") or []
+              if s.get("conclusion") == "failure"]
+    return job["name"] == "ci-gate" and failed == [VERDICT_STEP]
 
 
 def jobs_of(call, base, run_id, attempt, sleep):
@@ -94,42 +111,56 @@ def jobs_of(call, base, run_id, attempt, sleep):
 
 def retry(call, base, run_id, sleep=time.sleep, clock=time.monotonic):
     """Reruns the Apple jobs that never started, until they ran or the tries are
-    used up. Returns (the run's last conclusion, the jobs still not started)."""
+    used up.
+
+    Returns a dict: the run's last [conclusion], the [names] of the jobs still
+    not started, whether nothing [only] but that made the run red, and the
+    [error] that ended the reruns early, or None. What is known when an error
+    comes is kept, so that the report can still say it."""
     url = f"{base}/actions/runs/{run_id}"
     deadline = clock() + TIMEOUT_S
-    run = read(call, url, sleep)
-    while True:
-        attempt = run["run_attempt"]
-        if run["conclusion"] == "success":
-            return "success", []
-        jobs = jobs_of(call, base, run_id, attempt, sleep)
-        waiting = [j for j in jobs if never_started(call, base, j, sleep)]
-        names = [j["name"] for j in waiting]
-        if not waiting or attempt >= TRIES:
-            return run["conclusion"], names
-        # "Failed jobs" includes every job that ran and failed, so it is asked
-        # for only when there is none. ci-gate is the verdict, not a test.
-        ran = [j for j in jobs if j not in waiting and j["name"] != "ci-gate"
-               and j.get("conclusion") not in ("success", "skipped")]
-        print(f"attempt {attempt}: no machine for {', '.join(names)}; rerunning")
-        if ran:
-            call("POST", f"{base}/actions/jobs/{waiting[0]['id']}/rerun")
-        else:
-            call("POST", f"{url}/rerun-failed-jobs")
+    proven, reran = set(), {}
+    out = {"conclusion": None, "names": [], "only": False, "error": None}
+    try:
+        run = read(call, url, sleep)
+        # Earlier attempts hold the annotations of the copies in this one.
+        for earlier in range(1, run["run_attempt"]):
+            for job in jobs_of(call, base, run_id, earlier, sleep):
+                never_started(call, base, job, proven, sleep)
         while True:
-            if clock() >= deadline:
-                raise TimeoutError(f"attempt {attempt + 1} did not finish in time")
-            sleep(POLL_S)
-            run = read(call, url, sleep)
-            if run["run_attempt"] > attempt and run["status"] == "completed":
-                break
-
-
-def only_no_machine(call, base, run_id, attempt, names, sleep=time.sleep):
-    """Whether nothing but the missing machine made the run red."""
-    return all(j["name"] in names or j["name"] == "ci-gate"
-               or j.get("conclusion") in ("success", "skipped")
-               for j in jobs_of(call, base, run_id, attempt, sleep))
+            attempt = run["run_attempt"]
+            out["conclusion"] = run["conclusion"]
+            if run["conclusion"] == "success":
+                out.update(names=[], only=False)
+                return out
+            jobs = jobs_of(call, base, run_id, attempt, sleep)
+            waiting = [j for j in jobs if never_started(call, base, j, proven, sleep)]
+            names = [j["name"] for j in waiting]
+            # "Failed jobs" includes every job that ran and failed, so it is
+            # asked for only when there is none.
+            ran = [j for j in jobs if j not in waiting and not judged_only(j)
+                   and j.get("conclusion") not in ("success", "skipped")]
+            out.update(names=names, only=bool(names) and not ran)
+            if not waiting or attempt >= TRIES:
+                return out
+            print(f"attempt {attempt}: no machine for {', '.join(names)}; rerunning")
+            if ran:
+                # One job at a time: the one tried least, so that each gets one.
+                job = min(waiting, key=lambda j: reran.get(j["name"], 0))
+                reran[job["name"]] = reran.get(job["name"], 0) + 1
+                call("POST", f"{base}/actions/jobs/{job['id']}/rerun")
+            else:
+                call("POST", f"{url}/rerun-failed-jobs")
+            while True:
+                if clock() >= deadline:
+                    raise TimeoutError(f"attempt {attempt + 1} did not finish in time")
+                sleep(POLL_S)
+                run = read(call, url, sleep)
+                if run["run_attempt"] > attempt and run["status"] == "completed":
+                    break
+    except Exception as e:  # noqa: BLE001 - reported by the caller
+        out["error"] = f"{type(e).__name__}: {e}"
+        return out
 
 
 def find_issue(call, base):
@@ -171,7 +202,7 @@ def report(call, base, conclusion, run_url, sha, no_machine=(), only=False):
             "in the floating toolchain.")
     title = TITLE
     if no_machine:
-        missing = f"{NO_MACHINE} ({', '.join(no_machine)}, after {TRIES} tries)."
+        missing = f"{NO_MACHINE} ({', '.join(no_machine)})."
         if only:
             title = NO_MACHINE_TITLE
             line = f"{missing}\n\nThe nightly ended `{conclusion}` at {sha}: {run_url}"
@@ -204,15 +235,13 @@ def main():
     try:
         names, only, code = [], False, 0
         if conclusion != "success":
-            try:
-                conclusion, names = retry(call, base, run_id)
-                if names:
-                    attempt = read(call, f"{base}/actions/runs/{run_id}", time.sleep)["run_attempt"]
-                    only = only_no_machine(call, base, run_id, attempt, names)
-            except Exception as e:  # noqa: BLE001 - the failure is still reported
+            outcome = retry(call, base, run_id)
+            conclusion = outcome["conclusion"] or conclusion
+            names, only = outcome["names"], outcome["only"]
+            if outcome["error"]:
                 # The failure is still reported below, and the job fails.
-                print(f"::error::nightly_issue: rerun: {type(e).__name__}: {e}")
-                names, only, code = [], False, 1
+                print(f"::error::nightly_issue: rerun: {outcome['error']}")
+                code = 1
         result = report(call, base, conclusion, os.environ.get("RUN_URL", ""),
                         os.environ.get("SHA", ""), names, only)
     except Exception as e:  # noqa: BLE001 - reported, and the job fails
