@@ -101,8 +101,7 @@ class _Desktop extends OidcPlatform with OidcDesktop {
   @override
   OidcPlatformSpecificOptions_Native getNativeOptions(
     OidcPlatformSpecificOptions options,
-  ) =>
-      const OidcPlatformSpecificOptions_Native();
+  ) => const OidcPlatformSpecificOptions_Native();
 
   @override
   Logger get logger => Logger('Oidc.Mock');
@@ -139,33 +138,33 @@ void main() {
   final redirectUri = Uri.parse('http://127.0.0.1:0/cb');
 
   Future<Object?> signIn() => _Desktop().getAuthorizationResponse(
-        metadata,
-        OidcAuthorizeRequest(
-          responseType: const ['code'],
-          clientId: 'client-1',
-          redirectUri: redirectUri,
-          scope: const ['openid'],
-          state: _state,
-          nonce: _nonce,
-          codeChallenge: _challenge,
-          loginHint: _loginHint,
-          idTokenHint: _idToken,
-        ),
-        const OidcPlatformSpecificOptions(),
-        const {},
-      );
+    metadata,
+    OidcAuthorizeRequest(
+      responseType: const ['code'],
+      clientId: 'client-1',
+      redirectUri: redirectUri,
+      scope: const ['openid'],
+      state: _state,
+      nonce: _nonce,
+      codeChallenge: _challenge,
+      loginHint: _loginHint,
+      idTokenHint: _idToken,
+    ),
+    const OidcPlatformSpecificOptions(),
+    const {},
+  );
 
   Future<Object?> signOut() => _Desktop().getEndSessionResponse(
-        metadata,
-        OidcEndSessionRequest(
-          idTokenHint: _idToken,
-          logoutHint: _loginHint,
-          state: _state,
-          postLogoutRedirectUri: redirectUri,
-        ),
-        const OidcPlatformSpecificOptions(),
-        const {},
-      );
+    metadata,
+    OidcEndSessionRequest(
+      idTokenHint: _idToken,
+      logoutHint: _loginHint,
+      state: _state,
+      postLogoutRedirectUri: redirectUri,
+    ),
+    const OidcPlatformSpecificOptions(),
+    const {},
+  );
 
   for (final (name, flow, path) in [
     ('sign-in', signIn, '/authorize'),
@@ -182,13 +181,10 @@ void main() {
           thrown = e;
         }
 
-        expect(
-          thrown,
-          switch (mode) {
-            _Launch.opens || _Launch.cannotTell => isNull,
-            _ => isA<OidcBrowserLaunchException>(),
-          },
-        );
+        expect(thrown, switch (mode) {
+          _Launch.opens || _Launch.cannotTell => isNull,
+          _ => isA<OidcBrowserLaunchException>(),
+        });
         // A launcher that throws is reported by the exception alone.
         if (mode != _Launch.throws) {
           expect(records.map((e) => e.message).join('\n'), contains(path));
