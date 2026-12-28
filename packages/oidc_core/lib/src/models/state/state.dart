@@ -27,20 +27,26 @@ class OidcState {
     this.data,
     this.managerId,
   }) : id = id ?? const Uuid().v4(),
-       createdAt = createdAt ?? clock.now();
+       _createdAt = createdAt ?? clock.now();
 
   ///
   factory OidcState.fromStorageString(String storageString) {
     try {
       final src = jsonDecode(storageString) as Map<String, dynamic>;
-      switch (src[OidcConstants_Store.operationDiscriminator]) {
-        case OidcConstants_OperationDiscriminators.authorize:
-          return OidcAuthorizeState.fromJson(src);
-        case OidcConstants_OperationDiscriminators.endSession:
-          return OidcEndSessionState.fromJson(src);
-        default:
-          throw const OidcException('unknown state type.');
+      final state = switch (src[OidcConstants_Store.operationDiscriminator]) {
+        OidcConstants_OperationDiscriminators.authorize =>
+          OidcAuthorizeState.fromJson(src),
+        OidcConstants_OperationDiscriminators.endSession =>
+          OidcEndSessionState.fromJson(src),
+        _ => throw const OidcException('unknown state type.'),
+      };
+      if (src[_exactCreatedAtKey] case final int microseconds) {
+        state._createdAt = DateTime.fromMicrosecondsSinceEpoch(
+          microseconds,
+          isUtc: true,
+        );
       }
+      return state;
     } on FormatException catch (e, st) {
       // Its own text would quote the stored state, nonce or a URL.
       throw OidcException(
@@ -55,9 +61,18 @@ class OidcState {
   @JsonKey(name: 'id')
   final String id;
 
+  /// The member that has [createdAt] in microseconds. `created_at` has whole
+  /// seconds, rounded up, and older versions can't read anything else there.
+  static const _exactCreatedAtKey = 'created_at_us';
+
+  // Only [OidcState.fromStorageString] sets it, before anyone has the state.
+  DateTime _createdAt;
+
+  /// When the operation began.
   ///
+  /// [toStorageString] keeps it exactly, [toJson] in whole seconds.
   @JsonKey(name: 'created_at')
-  final DateTime createdAt;
+  DateTime get createdAt => _createdAt;
 
   ///
   @JsonKey(
@@ -67,6 +82,8 @@ class OidcState {
   )
   final String operationDiscriminator;
 
+  /// The id of the manager that created this state, or null when it was created
+  /// without one.
   @JsonKey(
     name: OidcConstants_Store.managerId,
     includeToJson: true,
@@ -84,7 +101,10 @@ class OidcState {
   Map<String, dynamic> toJson() => _$OidcStateToJson(this);
 
   ///
-  String toStorageString() => jsonEncode(toJson());
+  String toStorageString() => jsonEncode({
+    ...toJson(),
+    _exactCreatedAtKey: createdAt.microsecondsSinceEpoch,
+  });
 
   ///
   static Future<void> clearStaleState({

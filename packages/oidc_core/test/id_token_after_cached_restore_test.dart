@@ -314,14 +314,27 @@ String? _unsigned(String? nonce) {
   return '${part({'alg': 'none'})}.${part(claims)}.';
 }
 
+/// Refreshes, expects the answer to be refused, and expects the restored user
+/// and the stored session to have nothing of it but the new refresh token.
+Future<void> _expectRefreshRejected(_Manager manager) async {
+  await _expectRejected(
+    manager,
+    manager.refreshToken,
+    storedAfter: (stored) => stored?.replaceAll('"rt-stored"', '"rt-new"'),
+  );
+  expect(manager.currentUser?.token.refreshToken, 'rt-new');
+}
+
 /// Runs [signIn], expects it to fail, and expects the restored user and the
-/// stored session to be untouched.
+/// stored session to be untouched, but for what [storedAfter] changes.
 Future<void> _expectRejected(
   _Manager manager,
-  Future<OidcUser?> Function() signIn,
-) async {
+  Future<OidcUser?> Function() signIn, {
+  String? Function(String? stored)? storedAfter,
+}) async {
   final restored = manager.currentUser;
-  final stored = await _storedToken(manager);
+  final before = await _storedToken(manager);
+  final stored = storedAfter == null ? before : storedAfter(before);
   final published = <OidcUser?>[];
   final subscription = manager.userChanges().skip(1).listen(published.add);
   OidcUser? result;
@@ -461,7 +474,7 @@ void main() {
         await _endBackgroundCheck(manager, provider);
         override = _forged(null);
         provider.idToken = (_) => null;
-        await _expectRejected(manager, manager.refreshToken);
+        await _expectRefreshRejected(manager);
         await _close(manager, provider);
       },
     );
@@ -478,7 +491,7 @@ void main() {
         ..idToken = ((_) => null)
         // Its answer names user-1 and would refuse the override as well.
         ..userInfoAvailable = false;
-      await _expectRejected(manager, manager.refreshToken);
+      await _expectRefreshRejected(manager);
       await _close(manager, provider);
     });
 
@@ -501,7 +514,7 @@ void main() {
       final (manager, provider) = await _restored();
       await _endBackgroundCheck(manager, provider);
       provider.idToken = _forged;
-      await _expectRejected(manager, manager.refreshToken);
+      await _expectRefreshRejected(manager);
       await _close(manager, provider);
     });
 

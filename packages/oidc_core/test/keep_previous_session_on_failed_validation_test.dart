@@ -341,8 +341,13 @@ void main() {
         // The previous (pre-refresh) session is kept in memory...
         expect(manager.currentUser?.token.accessToken, 'at-1');
         // ... AND on disk: the still-valid previous token must not be wiped
-        // just because the NEW (refreshed) candidate failed validation.
-        expect(await _storedToken(store), storedAfterFirstLogin);
+        // just because the NEW (refreshed) candidate failed validation. Only
+        // the refresh token is new, because the provider replaced the old one.
+        expect(manager.currentUser?.token.refreshToken, 'rt-2');
+        expect(jsonDecode((await _storedToken(store))!), {
+          ...jsonDecode(storedAfterFirstLogin!) as Map<String, dynamic>,
+          'refresh_token': 'rt-2',
+        });
 
         // Documents the EXISTING contract (unchanged by #468): a
         // validation-rejected refresh response returns `null` from

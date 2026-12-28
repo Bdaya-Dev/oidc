@@ -117,11 +117,13 @@ protocol OidcAndroidHostApi {
   func endSession(url: String, redirectUri: String?, callbackScheme: String?, options: [String: Any?], completion: @escaping (Result<String?, Error>) -> Void)
   /// Cancels any in-flight native session.
   func cancel() throws
-  /// The redirects the native side captured with no flow waiting for them,
-  /// oldest first. They stay stored until [ackPendingRedirect].
-  func listPendingRedirects(completion: @escaping (Result<[String], Error>) -> Void)
-  /// Deletes one of [listPendingRedirects].
-  func ackPendingRedirect(redirect: String, completion: @escaping (Result<Void, Error>) -> Void)
+  /// The redirects the native side captured with no flow waiting for them, by
+  /// the `state` of the sign-in each one answers, oldest first. They stay
+  /// stored until [forgetSignIns].
+  func listPendingRedirects(completion: @escaping (Result<[String: String], Error>) -> Void)
+  /// Forgets the sign-ins with these [states]: deletes their redirects, and
+  /// doesn't keep one that arrives later.
+  func forgetSignIns(states: [String], completion: @escaping (Result<Void, Error>) -> Void)
 }
 
 /// Generated setup class from Pigeon to handle messages through the `binaryMessenger`.
@@ -195,8 +197,9 @@ class OidcAndroidHostApiSetup {
     } else {
       cancelChannel.setMessageHandler(nil)
     }
-    /// The redirects the native side captured with no flow waiting for them,
-    /// oldest first. They stay stored until [ackPendingRedirect].
+    /// The redirects the native side captured with no flow waiting for them, by
+    /// the `state` of the sign-in each one answers, oldest first. They stay
+    /// stored until [forgetSignIns].
     let listPendingRedirectsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.listPendingRedirects\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
       listPendingRedirectsChannel.setMessageHandler { _, reply in
@@ -212,13 +215,14 @@ class OidcAndroidHostApiSetup {
     } else {
       listPendingRedirectsChannel.setMessageHandler(nil)
     }
-    /// Deletes one of [listPendingRedirects].
-    let ackPendingRedirectChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.ackPendingRedirect\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    /// Forgets the sign-ins with these [states]: deletes their redirects, and
+    /// doesn't keep one that arrives later.
+    let forgetSignInsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.forgetSignIns\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
-      ackPendingRedirectChannel.setMessageHandler { message, reply in
+      forgetSignInsChannel.setMessageHandler { message, reply in
         let args = message as! [Any?]
-        let redirectArg = args[0] as! String
-        api.ackPendingRedirect(redirect: redirectArg) { result in
+        let statesArg = args[0] as! [String]
+        api.forgetSignIns(states: statesArg) { result in
           switch result {
           case .success:
             reply(wrapResult(nil))
@@ -228,7 +232,7 @@ class OidcAndroidHostApiSetup {
         }
       }
     } else {
-      ackPendingRedirectChannel.setMessageHandler(nil)
+      forgetSignInsChannel.setMessageHandler(nil)
     }
   }
 }

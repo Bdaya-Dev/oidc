@@ -24,8 +24,8 @@ import kotlin.math.abs
  *
  * A redirect can carry an authorization code, so it is kept in the app's
  * private storage, in [Context.getNoBackupFilesDir], which no backup or device
- * transfer copies whatever rules the app sets. It is deleted when Dart
- * acknowledges it and after [MAX_AGE_MS] otherwise, and never logged.
+ * transfer copies whatever rules the app sets. It is deleted when Dart says so
+ * ([forget]) and after [MAX_AGE_MS] otherwise, and never logged.
  *
  * Holds no state of its own: every call reads the file, and writes it back when
  * something changed or expired. Calls must come from one background thread.
@@ -33,21 +33,32 @@ import kotlin.math.abs
 internal class InterruptedSignInStore(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, FILE_NAME))
 
-    /** Both by insertion, oldest first. */
+    /**
+     * The redirects are listed under the `state` of the sign-in they answer, the
+     * open sign-ins under their key. Both by insertion, oldest first.
+     */
     private class Content(
         val redirects: MutableMap<String, JSONObject>,
         val openSignIns: MutableMap<String, JSONObject>,
     )
 
-    /** The kept redirects, oldest first. */
-    fun redirects(): List<String> = edit { redirects.keys.toList() }
+    /** What a change returned, and whether the file has it. */
+    private class Edited<T>(val result: T, val isSaved: Boolean)
 
-    fun removeRedirect(redirect: String) {
-        edit { redirects.remove(redirect) }
-    }
+    /** The kept redirects by the `state` of the sign-in they answer, oldest first. */
+    fun redirects(): Map<String, String> = edit { redirects.mapValues { it.value.optString(REDIRECT) } }.result
+
+    /**
+     * Ends the sign-ins that sent one of [states], and deletes the redirects
+     * that answered one. Returns whether the file is without them.
+     */
+    fun forget(states: Set<String>): Boolean = edit {
+        redirects.keys.removeAll(states)
+        openSignIns.values.removeAll { it.optString(STATE) in states }
+    }.isSaved
 
     /** The keys of the sign-ins that have not ended. */
-    fun openSignIns(): Set<String> = edit { openSignIns.keys.toSet() }
+    fun openSignIns(): Set<String> = edit { openSignIns.keys.toSet() }.result
 
     /**
      * Lists the sign-in [key], which sent [state] and waits for a redirect to
@@ -70,11 +81,14 @@ internal class InterruptedSignInStore(context: Context) {
      * Ends the sign-in [key], whose tab returned [redirect], and keeps the
      * redirect if the sign-in was still open and this is its answer. Returns
      * whether it was kept. One write does both, so a kill in between loses
-     * neither.
+     * neither. If it fails, the sign-in stays listed as open.
      */
     fun answer(key: String, redirect: Uri): Boolean {
         val link = RedirectLink(redirect)
-        return edit { openSignIns.remove(key)?.let { link.answers(it) } == true && keep(redirect.toString()) }
+        return edit {
+            val signIn = openSignIns.remove(key)
+            signIn != null && link.answers(signIn) && keep(redirect.toString(), of = signIn)
+        }.run { result && isSaved }
     }
 
     /**
@@ -87,26 +101,28 @@ internal class InterruptedSignInStore(context: Context) {
         return edit {
             val key = openSignIns.entries
                 .firstOrNull { (key, signIn) -> key !in except && link.answers(signIn) }?.key
-            key != null && openSignIns.remove(key) != null && keep(redirect.toString())
-        }
+            val signIn = key?.let { openSignIns.remove(it) }
+            signIn != null && keep(redirect.toString(), of = signIn)
+        }.run { result && isSaved }
     }
 
     private fun RedirectLink.answers(signIn: JSONObject) =
         carries(Uri.parse(signIn.optString(REDIRECT_URI)), signIn.optString(STATE))
 
-    private fun Content.keep(redirect: String): Boolean {
+    /** Keeps [redirect] as the answer of the sign-in [of]. */
+    private fun Content.keep(redirect: String, of: JSONObject): Boolean {
         if (redirect.length > MAX_REDIRECT_LENGTH) {
             Log.w(TAG, "Ignored a redirect of ${redirect.length} characters")
             return false
         }
-        redirects[redirect] = entry(MAX_AGE_MS)
+        redirects[of.optString(STATE)] = entry(MAX_AGE_MS).put(REDIRECT, redirect)
         return true
     }
 
     private fun entry(maxAgeMs: Long) =
         JSONObject().put(STORED_AT, System.currentTimeMillis()).put(MAX_AGE, maxAgeMs)
 
-    private fun <T> edit(change: Content.() -> T): T {
+    private fun <T> edit(change: Content.() -> T): Edited<T> {
         val before = load()
         val content = Content(
             unexpired(before.optJSONObject(REDIRECTS)),
@@ -121,8 +137,7 @@ internal class InterruptedSignInStore(context: Context) {
                 after.put(name, JSONObject().apply { kept.forEach { put(it.key, it.value) } })
             }
         }
-        if (after.toString() != before.toString()) save(after)
-        return result
+        return Edited(result, isSaved = after.toString() == before.toString() || save(after))
     }
 
     private fun unexpired(section: JSONObject?): MutableMap<String, JSONObject> {
@@ -153,19 +168,22 @@ internal class InterruptedSignInStore(context: Context) {
         return JSONObject()
     }
 
-    private fun save(content: JSONObject) {
+    /** Returns whether the file has [content]. If not, it has what it had before. */
+    private fun save(content: JSONObject): Boolean {
         if (content.length() == 0) {
             file.delete()
-            return
+            return !file.baseFile.exists()
         }
         var stream: FileOutputStream? = null
-        try {
+        return try {
             stream = file.startWrite()
             stream.write(content.toString().toByteArray(Charsets.UTF_8))
             file.finishWrite(stream)
+            true
         } catch (e: IOException) {
             file.failWrite(stream)
             Log.w(TAG, "Could not store the interrupted sign-ins: ${e.javaClass.simpleName}")
+            false
         }
     }
 
@@ -176,6 +194,7 @@ internal class InterruptedSignInStore(context: Context) {
         private const val OPEN_SIGN_INS = "openSignIns"
         private const val STORED_AT = "storedAt"
         private const val MAX_AGE = "maxAgeMs"
+        private const val REDIRECT = "redirect"
         private const val REDIRECT_URI = "redirectUri"
         private const val STATE = "state"
         internal const val MAX_ENTRIES = 8

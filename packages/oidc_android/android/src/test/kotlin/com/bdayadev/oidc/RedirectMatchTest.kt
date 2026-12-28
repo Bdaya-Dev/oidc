@@ -196,10 +196,10 @@ class RedirectMatchTest {
 
         openLink("$signOutUri?state=$STATE")
 
-        var stored: List<String>? = null
+        var stored: Map<String, String>? = null
         flow.plugin.listPendingRedirects { stored = it.getOrThrow() }
         idle()
-        assertEquals(emptyList(), stored)
+        assertEquals(emptyMap<String, String>(), stored)
     }
 
     // endregion

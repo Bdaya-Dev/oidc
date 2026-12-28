@@ -60,11 +60,45 @@ class _Tab {
   }
 }
 
+/// The `storagePrefix` of every store here.
+const _prefixes = [
+  'roundtrip',
+  'ciphertext',
+  'cv',
+  'ivunique',
+  'legacy',
+  'corrupt',
+  'remove',
+  'plain',
+  'session-default',
+  'session-missing',
+  'session-local',
+  'other-namespaces',
+  'fallback-preferred',
+  'fallback-required',
+  'tabs',
+  'mig',
+];
+
+/// Removes what these tests write. Other test files share this origin's
+/// localStorage and may run at the same time, so nothing here clears it all.
+void _forgetStored() {
+  final storage = web.window.localStorage;
+  final own = [
+    for (var i = 0; i < storage.length; i++)
+      if (_prefixes.any((prefix) => storage.key(i)!.startsWith('$prefix.')))
+        storage.key(i)!,
+  ];
+  for (final key in own) {
+    storage.removeItem(key);
+  }
+}
+
 void main() {
   setUp(() {
     _Tab._active = null;
     web.window.sessionStorage.clear();
-    web.window.localStorage.clear();
+    _forgetStored();
     OidcWebCrypto.debugReset();
   });
 

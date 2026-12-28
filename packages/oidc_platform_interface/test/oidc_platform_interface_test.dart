@@ -115,13 +115,21 @@ class _UnverifiedOidcPlatform implements OidcPlatform {
   Future<void> cancelAllInteractions() async {}
 
   @override
-  Future<List<Uri>> pendingRedirects() async => const [];
+  Future<Map<String, Uri>> pendingRedirects() async => const {};
 
   @override
-  Future<void> ackPendingRedirect(Uri redirect) async {}
+  Future<void> forgetSignIns(Set<String> states) async {}
 
   @override
   Stream<void> pendingRedirectArrivals() => const Stream.empty();
+
+  @override
+  Future<T> runExclusively<T>(
+    String name,
+    Future<T> Function(bool Function() isExclusive) action, {
+    required Duration takeOverAfter,
+  }) =>
+      throw UnimplementedError();
 }
 
 /// A third-party platform written before `getAuthorizationRedirect` existed:
@@ -245,7 +253,7 @@ void main() {
       final fake = _FakeOidcPlatform();
       expect(await fake.pendingRedirects(), isEmpty);
       await expectLater(
-        fake.ackPendingRedirect(Uri.parse('com.example.app://cb')),
+        fake.forgetSignIns({'state-1'}),
         completes,
       );
       expect(await fake.pendingRedirectArrivals().isEmpty, isTrue);

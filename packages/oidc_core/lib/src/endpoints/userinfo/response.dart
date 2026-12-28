@@ -4,6 +4,14 @@ import 'package:oidc_core/src/models/json_based_object.dart';
 
 part 'response.g.dart';
 
+/// A response from the UserInfo endpoint (OpenID Connect Core 1.0, section
+/// 5.3.2).
+///
+/// The typed members cover the registered JWT claims and the aggregated and
+/// distributed claim members. Every claim the OP returned, including standard
+/// profile claims, is available through [src].
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: true,
   createToJson: false,
@@ -51,6 +59,10 @@ class OidcUserInfoResponse extends JsonBasedResponse {
   @JsonKey(name: OidcConstants_AuthParameters.iss)
   final String? iss;
 
+  /// The `aud` (audience) claim as a list.
+  ///
+  /// An empty list when the response has no `aud` claim. A string value is split
+  /// on spaces.
   @JsonKey(
     name: OidcConstants_AuthParameters.aud,
     fromJson: OidcInternalUtilities.splitSpaceDelimitedString,

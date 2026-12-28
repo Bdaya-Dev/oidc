@@ -10,11 +10,12 @@ const _eventChannelName =
     'dev.flutter.pigeon.oidc_platform_interface.OidcNativeEventApi'
     '.streamNativeEvents';
 
-/// The native side's store of redirects, as opaque text.
+/// The native side's store of redirects, as opaque text by their state.
 class _FakeHostApi extends OidcAndroidHostApi {
-  _FakeHostApi(this.stored);
+  _FakeHostApi([this.stored = const {}]);
 
-  final List<String> stored;
+  final Map<String, String> stored;
+  final forgotten = <List<String>>[];
   String? url;
   Map<String, Object?>? options;
 
@@ -39,50 +40,56 @@ class _FakeHostApi extends OidcAndroidHostApi {
   ) => authorize(url, redirectUri, callbackScheme, options);
 
   @override
-  Future<List<String>> listPendingRedirects() async => stored.toList();
+  Future<Map<String, String>> listPendingRedirects() async => {...stored};
 
   @override
-  Future<void> ackPendingRedirect(String redirect) async =>
-      stored.remove(redirect);
+  Future<void> forgetSignIns(List<String> states) async {
+    forgotten.add(states);
+    states.forEach(stored.remove);
+  }
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('pending redirects are listed and stay until acknowledged', () async {
-    final api = _FakeHostApi([
-      'com.example.app://cb?code=1',
-      'com.example.app://cb?code=2',
-    ]);
+  test('pending redirects are listed and stay until forgotten', () async {
+    final api = _FakeHostApi({
+      'a': 'com.example.app://cb?code=1',
+      'b': 'com.example.app://cb?code=2',
+    });
     final platform = OidcAndroid(hostApi: api);
 
-    final redirects = await platform.pendingRedirects();
-    expect(redirects.map((r) => r.queryParameters['code']), ['1', '2']);
+    expect(await platform.pendingRedirects(), {
+      'a': Uri.parse('com.example.app://cb?code=1'),
+      'b': Uri.parse('com.example.app://cb?code=2'),
+    });
     expect(api.stored, hasLength(2));
+    expect(api.forgotten, isEmpty);
 
-    await platform.ackPendingRedirect(redirects.first);
-    expect(api.stored, ['com.example.app://cb?code=2']);
+    // Also a sign-in whose redirect hasn't come yet.
+    await platform.forgetSignIns({'a', 'c'});
+    expect(api.stored.keys, ['b']);
+    expect(api.forgotten, [
+      ['a', 'c'],
+    ]);
   });
 
-  test('a redirect that Dart spells differently can be acknowledged', () async {
-    const stored = 'COM.example.app://CB?code=%7e1#';
-    final api = _FakeHostApi([stored]);
-    final platform = OidcAndroid(hostApi: api);
-
-    final redirect = (await platform.pendingRedirects()).single;
-    expect(redirect.toString(), isNot(stored));
-    await platform.ackPendingRedirect(redirect);
-
-    expect(api.stored, isEmpty);
+  test('forgetting nothing asks the native side for nothing', () async {
+    final api = _FakeHostApi();
+    await OidcAndroid(hostApi: api).forgetSignIns({});
+    expect(api.forgotten, isEmpty);
   });
 
   test('text that is not a URI is deleted and hides nothing', () async {
-    final api = _FakeHostApi(['://%%', 'com.example.app://cb?code=1']);
+    final api = _FakeHostApi({
+      'a': '://%%',
+      'b': 'com.example.app://cb?code=1',
+    });
 
     final redirects = await OidcAndroid(hostApi: api).pendingRedirects();
 
-    expect(redirects.single.queryParameters['code'], '1');
-    expect(api.stored, ['com.example.app://cb?code=1']);
+    expect(redirects.keys, ['b']);
+    expect(api.stored.keys, ['b']);
   });
 
   group('the native side can tell which request a redirect answers', () {
@@ -101,7 +108,7 @@ void main() {
     );
 
     test('from the state it gets with every sign-in', () async {
-      final api = _FakeHostApi([]);
+      final api = _FakeHostApi();
       await OidcAndroid(hostApi: api).getAuthorizationRedirect(
         metadata,
         request(),
@@ -112,7 +119,7 @@ void main() {
     });
 
     test('also when the URL does not show the state (PAR)', () async {
-      final api = _FakeHostApi([]);
+      final api = _FakeHostApi();
       await OidcAndroid(hostApi: api).getAuthorizationRedirect(
         metadata,
         request()
@@ -125,7 +132,7 @@ void main() {
     });
 
     test('and with every sign-out', () async {
-      final api = _FakeHostApi([]);
+      final api = _FakeHostApi();
       await OidcAndroid(hostApi: api).getEndSessionResponse(
         metadata,
         OidcEndSessionRequest(

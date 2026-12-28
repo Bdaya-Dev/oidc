@@ -7,8 +7,8 @@ import 'package:oidc_core/oidc_core.dart';
 /// On Android the system can kill the app while the user signs in in the
 /// browser. The next `init()` picks that sign-in up again. No call of the app
 /// is waiting for it any more, so a failure is reported here and does not make
-/// `init()` throw; the user simply is not signed in by it, and a user who was
-/// already signed in stays signed in.
+/// `init()` throw. An earlier session is loaded and checked as on any other
+/// start.
 ///
 /// It can be raised while `init()` runs, so listen to `events()` before calling
 /// `init()`:

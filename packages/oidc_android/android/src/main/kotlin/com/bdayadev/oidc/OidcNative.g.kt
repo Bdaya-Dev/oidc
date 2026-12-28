@@ -83,12 +83,16 @@ interface OidcAndroidHostApi {
   /** Cancels any in-flight native session. */
   fun cancel()
   /**
-   * The redirects the native side captured with no flow waiting for them,
-   * oldest first. They stay stored until [ackPendingRedirect].
+   * The redirects the native side captured with no flow waiting for them, by
+   * the `state` of the sign-in each one answers, oldest first. They stay
+   * stored until [forgetSignIns].
    */
-  fun listPendingRedirects(callback: (Result<List<String>>) -> Unit)
-  /** Deletes one of [listPendingRedirects]. */
-  fun ackPendingRedirect(redirect: String, callback: (Result<Unit>) -> Unit)
+  fun listPendingRedirects(callback: (Result<Map<String, String>>) -> Unit)
+  /**
+   * Forgets the sign-ins with these [states]: deletes their redirects, and
+   * doesn't keep one that arrives later.
+   */
+  fun forgetSignIns(states: List<String>, callback: (Result<Unit>) -> Unit)
 
   companion object {
     /** The codec used by OidcAndroidHostApi. */
@@ -165,7 +169,7 @@ interface OidcAndroidHostApi {
         val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.listPendingRedirects$separatedMessageChannelSuffix", codec)
         if (api != null) {
           channel.setMessageHandler { _, reply ->
-            api.listPendingRedirects{ result: Result<List<String>> ->
+            api.listPendingRedirects{ result: Result<Map<String, String>> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(OidcNativePigeonUtils.wrapError(error))
@@ -180,12 +184,12 @@ interface OidcAndroidHostApi {
         }
       }
       run {
-        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.ackPendingRedirect$separatedMessageChannelSuffix", codec)
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.forgetSignIns$separatedMessageChannelSuffix", codec)
         if (api != null) {
           channel.setMessageHandler { message, reply ->
             val args = message as List<Any?>
-            val redirectArg = args[0] as String
-            api.ackPendingRedirect(redirectArg) { result: Result<Unit> ->
+            val statesArg = args[0] as List<String>
+            api.forgetSignIns(statesArg) { result: Result<Unit> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(OidcNativePigeonUtils.wrapError(error))

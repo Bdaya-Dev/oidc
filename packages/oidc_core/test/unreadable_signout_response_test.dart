@@ -375,7 +375,8 @@ void main() {
           );
         }
 
-        test('an error while forgetting the user comes out, id $id', () async {
+        test('starts signed out when the session cannot be removed, '
+            'id $id', () async {
           final store = await _store(
             _StuckStore(OidcStoreNamespace.secureTokens),
             managers: [id],
@@ -383,10 +384,10 @@ void main() {
           );
           await _seedSignOut(store, id, 'app://cb?state=state-1');
 
-          await expectLater(
-            _start(store, mode, id: id),
-            throwsA(isA<StateError>()),
-          );
+          final (manager, _) = await _start(store, mode, id: id);
+
+          expect(manager.currentUser, isNull);
+          expect(await store.getStateData('state-1'), isNull);
         });
       }
 

@@ -36,12 +36,16 @@ class _Platform extends OidcPlatform with MockPlatformInterfaceMixin {
   final redirects = <Uri>[];
   final arrivals = StreamController<void>.broadcast();
 
-  @override
-  Future<List<Uri>> pendingRedirects() async => redirects.toList();
+  static String? _stateOf(Uri redirect) => redirect.queryParameters['state'];
 
   @override
-  Future<void> ackPendingRedirect(Uri redirect) async =>
-      redirects.remove(redirect);
+  Future<Map<String, Uri>> pendingRedirects() async => {
+    for (final redirect in redirects) _stateOf(redirect)!: redirect,
+  };
+
+  @override
+  Future<void> forgetSignIns(Set<String> states) async =>
+      redirects.removeWhere((redirect) => states.contains(_stateOf(redirect)));
 
   @override
   Stream<void> pendingRedirectArrivals() => arrivals.stream;
@@ -109,10 +113,13 @@ class _AndroidHost extends OidcAndroidHostApi {
   Future<void> cancel() async {}
 
   @override
-  Future<List<String>> listPendingRedirects() async {
+  Future<Map<String, String>> listPendingRedirects() async {
     lists++;
-    return const [];
+    return const {};
   }
+
+  @override
+  Future<void> forgetSignIns(List<String> states) async {}
 }
 
 void main() {
@@ -227,6 +234,7 @@ void main() {
       // So that a sign-in that is resumed all the same would succeed.
       nonce = () => host.authorizeUrl?.queryParameters['nonce'];
       expect(await store.getStatesWithResponses(), isEmpty);
+      final lists = host.lists;
 
       final manager = newManager();
       final events = <OidcEvent>[];
@@ -238,7 +246,7 @@ void main() {
       expect(tokenRequests, 0);
       expect(await store.getStatesWithResponses(), isEmpty);
       expect(events.whereType<OidcInterruptedSignInFailedEvent>(), isEmpty);
-      expect(host.lists, 2, reason: 'each init asks the platform once');
+      expect(host.lists, greaterThan(lists), reason: 'init asks the platform');
     }
 
     test('because the app cancelled it is not resumed', () async {

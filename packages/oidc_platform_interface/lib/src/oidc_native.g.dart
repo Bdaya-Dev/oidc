@@ -147,9 +147,10 @@ class OidcAndroidHostApi {
     );
   }
 
-  /// The redirects the native side captured with no flow waiting for them,
-  /// oldest first. They stay stored until [ackPendingRedirect].
-  Future<List<String>> listPendingRedirects() async {
+  /// The redirects the native side captured with no flow waiting for them, by
+  /// the `state` of the sign-in each one answers, oldest first. They stay
+  /// stored until [forgetSignIns].
+  Future<Map<String, String>> listPendingRedirects() async {
     final pigeonVar_channelName =
         'dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.listPendingRedirects$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
@@ -165,20 +166,22 @@ class OidcAndroidHostApi {
       pigeonVar_channelName,
       isNullValid: false,
     );
-    return (pigeonVar_replyValue! as List<Object?>).cast<String>();
+    return (pigeonVar_replyValue! as Map<Object?, Object?>)
+        .cast<String, String>();
   }
 
-  /// Deletes one of [listPendingRedirects].
-  Future<void> ackPendingRedirect(String redirect) async {
+  /// Forgets the sign-ins with these [states]: deletes their redirects, and
+  /// doesn't keep one that arrives later.
+  Future<void> forgetSignIns(List<String> states) async {
     final pigeonVar_channelName =
-        'dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.ackPendingRedirect$pigeonVar_messageChannelSuffix';
+        'dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.forgetSignIns$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
     final Future<Object?> pigeonVar_sendFuture =
-        pigeonVar_channel.send(<Object?>[redirect]);
+        pigeonVar_channel.send(<Object?>[states]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
 
     _extractReplyValueOrThrow(

@@ -51,6 +51,8 @@ import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 /// await subscription.cancel();
 /// await manager.dispose();
 /// ```
+///
+/// {@category Get started}
 class OidcUserManager extends OidcUserManagerBase {
   /// Creates a manager from an already loaded [discoveryDocument].
   ///
@@ -161,6 +163,20 @@ class OidcUserManager extends OidcUserManagerBase {
     return OidcFlutter.prepareForRedirectFlow(options);
   }
 
+  @override
+  Future<T> runExclusively<T>(
+    String name,
+    Future<T> Function(bool Function() isExclusive) action, {
+    required Duration takeOverAfter,
+  }) =>
+      // Released together with it.
+      // ignore: experimental_member_use
+      OidcPlatform.instance.runExclusively(
+        name,
+        action,
+        takeOverAfter: takeOverAfter,
+      );
+
   /// The native browser events of this manager's own flows: the platform
   /// tags each event with the owner of the flow that produced it (see
   /// `OidcNativeBrowserEvent.ownerId`), and events of other managers' flows,
@@ -172,13 +188,13 @@ class OidcUserManager extends OidcUserManagerBase {
         (e) => e.ownerId == interactionOwnerId,
       );
 
-  /// Hands the redirects that the platform kept while the app was not running
-  /// (Android ended it during the sign-in) to [storeInterruptedRedirects].
   @override
-  Future<int> restoreInterruptedRedirects() async => storeInterruptedRedirects(
-    await OidcPlatform.instance.pendingRedirects(),
-    acknowledge: OidcPlatform.instance.ackPendingRedirect,
-  );
+  Future<Map<String, Uri>> interruptedRedirects() =>
+      OidcPlatform.instance.pendingRedirects();
+
+  @override
+  Future<void> forgetInterruptedSignIns(Set<String> states) =>
+      OidcPlatform.instance.forgetSignIns(states);
 
   @override
   Stream<void> interruptedRedirectArrivals() =>

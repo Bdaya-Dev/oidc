@@ -110,12 +110,20 @@ class InterruptedSignInTest {
             uri?.let { Intent().setData(Uri.parse(it)) },
         )
 
-    /** What Dart gets from the host API. */
+    /** The redirects Dart gets from the host API, each listed under its own state. */
     private fun pending(of: OidcPlugin = plugin): List<String> {
-        var redirects: List<String>? = null
+        var redirects: Map<String, String>? = null
         of.listPendingRedirects { redirects = it.getOrThrow() }
         idle()
-        return checkNotNull(redirects) { "the call must be answered" }
+        return checkNotNull(redirects) { "the call must be answered" }.values.toList()
+    }
+
+    /** What Dart asks for once it uses a redirect, and at a sign-out. */
+    private fun forget(vararg states: String, on: OidcPlugin = plugin): Result<Unit> {
+        var answer: Result<Unit>? = null
+        on.forgetSignIns(states.toList()) { answer = it }
+        idle()
+        return checkNotNull(answer) { "the call must be answered" }
     }
 
     private fun stored(): JSONObject {
@@ -227,7 +235,8 @@ class InterruptedSignInTest {
         restart()
         deliver(host.get(), code, Activity.RESULT_OK, REDIRECT)
         idle()
-        plugin.ackPendingRedirect(pending().single()) {}
+        assertEquals(listOf(REDIRECT), pending())
+        forget("s")
 
         finishInBrowser(REDIRECT) // the same redirect again, on the other path
 
@@ -350,6 +359,41 @@ class InterruptedSignInTest {
 
         assertEquals(REDIRECT, results.single().getOrNull(), "its own flow still gets the result")
         assertEquals(emptyList(), pending())
+    }
+
+    @Test
+    fun `an open tab is taken over by the engine that stays on the host`() {
+        // Whether the engine that had the tab goes before the other one comes or
+        // after, and whether it opened the tab itself or took it over too.
+        for (takenOver in listOf(false, true)) {
+            for (goesFirst in listOf(true, false)) {
+                val name = "takenOver=$takenOver goesFirst=$goesFirst"
+                start()
+                val code = launchedCode()
+                if (takenOver) restart()
+                val other = OidcPlugin()
+                val stay = {
+                    other.attachToEngine(FakeMessenger())
+                    attach(other, host.get())
+                    idle()
+                }
+                val go = {
+                    plugin.onDetachedFromActivity()
+                    plugin.detachFromEngine(messenger)
+                    idle()
+                }
+                if (goesFirst) go() else stay()
+                if (goesFirst) stay() else go()
+
+                deliver(host.get(), code, Activity.RESULT_OK, REDIRECT)
+                idle()
+
+                assertEquals(listOf(REDIRECT), pending(of = other), name)
+                assertNoTrace(host)
+                forget("s", on = other)
+                plugin = other
+            }
+        }
     }
 
     @Test
@@ -478,11 +522,60 @@ class InterruptedSignInTest {
         start(customTab)
         restart()
         finishInBrowser(REDIRECT)
-        plugin.ackPendingRedirect(pending().single()) {}
+        assertEquals(listOf(REDIRECT), pending())
+        forget("s")
 
         finishInBrowser(REDIRECT) // the user reloads the browser's last page
 
         assertEquals(emptyList(), pending())
+    }
+
+    @Test
+    fun `a sign-in that Dart forgot is not resumed when its redirect comes later`() {
+        for (inAuthTab in listOf(true, false)) {
+            start(if (inAuthTab) emptyMap() else customTab, state = "a")
+            val code = if (inAuthTab) launchedCode() else null
+            restart()
+
+            assertTrue(forget("a", "unknown").isSuccess)
+            if (code == null) {
+                finishInBrowser(redirectOf("a"))
+            } else {
+                deliver(host.get(), code, Activity.RESULT_OK, redirectOf("a"))
+                idle()
+            }
+
+            assertEquals(emptyList(), pending())
+            assertNoTrace(host)
+            assertFalse(file().exists(), "no authorization code is left on the disk")
+        }
+    }
+
+    @Test
+    fun `forgetting a sign-in leaves the others`() {
+        start(customTab, state = "a")
+        restart()
+        start(customTab, state = "b")
+        restart()
+
+        forget("a")
+        finishInBrowser(redirectOf("a"))
+        finishInBrowser(redirectOf("b"))
+
+        assertEquals(listOf(redirectOf("b")), pending())
+    }
+
+    @Test
+    fun `the call of a forgotten sign-in still gets its redirect`() {
+        val results = start(customTab)
+        messenger.listen()
+
+        forget("s")
+        finishInBrowser(REDIRECT)
+
+        assertEquals(REDIRECT, results.single().getOrNull())
+        assertEquals(emptyList(), pending())
+        assertTrue(messenger.events.none { "redirectIgnored" in it.toString() })
     }
 
     @Test
@@ -614,7 +707,7 @@ class InterruptedSignInTest {
             finishInBrowser(uri)
 
             assertEquals(listOf(uri), pending())
-            plugin.ackPendingRedirect(uri) {}
+            forget("s")
         }
     }
 
@@ -802,27 +895,23 @@ class InterruptedSignInTest {
         OidcPlugin.io = io
 
         attach(plugin, next.get())
-        var redirects: List<String>? = null
+        var redirects: Map<String, String>? = null
         plugin.listPendingRedirects { redirects = it.getOrThrow() }
         while (io.runAll()) idle()
 
-        assertEquals(listOf(REDIRECT), redirects)
+        assertEquals(mapOf("s" to REDIRECT), redirects)
     }
 
     @Test
     fun `a plugin that was never attached still answers Dart`() {
         val detached = OidcPlugin()
-        var acknowledged = false
 
         assertEquals(emptyList(), pending(of = detached))
-        detached.ackPendingRedirect(REDIRECT) { acknowledged = it.isSuccess }
-        idle()
-
-        assertTrue(acknowledged, "the call must be answered")
+        assertTrue(forget("s", on = detached).isSuccess)
     }
 
     @Test
-    fun `an acknowledged redirect is deleted, the others stay`() {
+    fun `a forgotten redirect is deleted, the others stay`() {
         start(customTab, state = "a")
         restart()
         start(customTab, state = "b")
@@ -831,13 +920,9 @@ class InterruptedSignInTest {
         finishInBrowser(redirectOf("b"))
         attach(plugin, host.get())
 
-        var acknowledged = false
-        plugin.ackPendingRedirect(redirectOf("a")) { acknowledged = it.isSuccess }
-        idle()
-
-        assertTrue(acknowledged)
+        assertTrue(forget("a").isSuccess)
         assertEquals(listOf(redirectOf("b")), pending())
-        plugin.ackPendingRedirect(redirectOf("b")) {}
+        assertTrue(forget("b").isSuccess)
         assertFalse(file().exists(), "no authorization code is left on the disk")
     }
 
@@ -847,16 +932,16 @@ class InterruptedSignInTest {
 
     private fun store() = InterruptedSignInStore(ApplicationProvider.getApplicationContext())
 
-    /** Keeps [redirect] as the answer of a sign-in that is open. */
-    private fun keep(redirect: String = REDIRECT): Boolean {
-        store().open("key", "com.example.app://callback", "s", timeoutMs = null)
+    /** Keeps [redirect] as the answer of a sign-in that sent [state] and is open. */
+    private fun keep(redirect: String = REDIRECT, state: String = "s"): Boolean {
+        store().open("key", "com.example.app://callback", state, timeoutMs = null)
         return store().answer("key", Uri.parse(redirect))
     }
 
     @Test
     fun `only the newest redirects are kept`() {
-        for (n in 1..9) keep("$REDIRECT&n=$n")
-        assertEquals((2..9).map { "$REDIRECT&n=$it" }, store().redirects())
+        for (n in 1..9) keep(redirectOf("s$n"), state = "s$n")
+        assertEquals((2..9).map { "s$it" to redirectOf("s$it") }, store().redirects().toList())
     }
 
     @Test
@@ -895,11 +980,11 @@ class InterruptedSignInTest {
     fun `a redirect expires after a day and is deleted from the disk`() {
         keep()
         age(InterruptedSignInStore.MAX_AGE_MS - 60_000)
-        assertEquals(listOf(REDIRECT), store().redirects())
+        assertEquals(mapOf("s" to REDIRECT), store().redirects())
 
         age(120_000)
 
-        assertEquals(emptyList(), store().redirects())
+        assertEquals(emptyMap<String, String>(), store().redirects())
         assertFalse(file().exists())
     }
 
@@ -907,7 +992,7 @@ class InterruptedSignInTest {
     fun `a redirect stored in the future expires too`() {
         keep()
         age(-2 * InterruptedSignInStore.MAX_AGE_MS)
-        assertEquals(emptyList(), store().redirects())
+        assertEquals(emptyMap<String, String>(), store().redirects())
     }
 
     @Test
@@ -930,9 +1015,9 @@ class InterruptedSignInTest {
     fun `a damaged file is replaced`() {
         keep()
         file().writeText("{\"redirects\":{\"$REDIRECT")
-        assertEquals(emptyList(), store().redirects())
+        assertEquals(emptyMap<String, String>(), store().redirects())
         keep()
-        assertEquals(listOf(REDIRECT), store().redirects())
+        assertEquals(mapOf("s" to REDIRECT), store().redirects())
     }
 
     @Test
@@ -943,10 +1028,52 @@ class InterruptedSignInTest {
         directory.writeText("not a directory")
         try {
             keep()
-            assertEquals(emptyList(), store().redirects())
+            assertEquals(emptyMap<String, String>(), store().redirects())
         } finally {
             directory.delete()
         }
+    }
+
+    /**
+     * Makes every write of [block] fail while the file can still be read:
+     * AtomicFile writes the new version under this name first, and can't create
+     * it where there is a directory.
+     */
+    private fun withoutWriting(block: () -> Unit) {
+        val blocker = File("${file().path}.new")
+        File(blocker, "full").mkdirs()
+        try {
+            block()
+        } finally {
+            blocker.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a redirect that can't be stored is not announced and its sign-in stays open`() {
+        start(customTab)
+        restart()
+        messenger.listen()
+        val before = file().readText()
+
+        withoutWriting {
+            finishInBrowser(REDIRECT)
+            assertEquals(before, file().readText())
+        }
+
+        assertEquals(emptyList<Any?>(), messenger.events)
+        assertEquals(emptyList(), pending())
+
+        finishInBrowser(REDIRECT) // the user reloads the browser's last page
+        assertEquals(listOf(REDIRECT), pending())
+    }
+
+    @Test
+    fun `Dart hears when a sign-in can't be forgotten`() {
+        start(customTab, state = "a")
+        restart()
+        start(customTab, state = "b")
+        withoutWriting { assertTrue(forget("a").isFailure) }
     }
 
     @Test

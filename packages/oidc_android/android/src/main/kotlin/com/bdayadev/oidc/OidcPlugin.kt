@@ -317,6 +317,12 @@ class OidcPlugin :
         // are not, so none is lost.
         withdrawOwnedCallbacks()
         if (activeInstance === this) activeInstance = null
+        // An Auth Tab of this instance can still report to the host it was
+        // opened on, where another engine may be running.
+        for (other in liveInstances) {
+            val host = other.activity
+            if (host is ComponentActivity) other.adoptInterruptedAuthTabs(host)
+        }
     }
 
     /**
@@ -683,9 +689,9 @@ class OidcPlugin :
         }
     }
 
-    override fun listPendingRedirects(callback: (Result<List<String>>) -> Unit) {
+    override fun listPendingRedirects(callback: (Result<Map<String, String>>) -> Unit) {
         // Without a context there is no file, and so nothing to list.
-        if (appContext == null) return callback(Result.success(emptyList()))
+        if (appContext == null) return callback(Result.success(emptyMap()))
         // One trip through both queues before the read. An attach just before
         // this call has queued [adoptInterruptedAuthTabs] on them, which may
         // take a parked redirect out of the registry; it must be in the answer.
@@ -699,11 +705,17 @@ class OidcPlugin :
         }
     }
 
-    override fun ackPendingRedirect(redirect: String, callback: (Result<Unit>) -> Unit) {
+    // A flow that still waits for one of them ends as always: its redirect goes
+    // to its caller, and only one that has no flow any more is not kept.
+    override fun forgetSignIns(states: List<String>, callback: (Result<Unit>) -> Unit) {
         if (appContext == null) return callback(Result.success(Unit))
         onStore { store ->
-            store.removeRedirect(redirect)
-            postOwned { callback(Result.success(Unit)) }
+            val result: Result<Unit> = if (store.forget(states.toSet())) {
+                Result.success(Unit)
+            } else {
+                Result.failure(FlutterError("STORE_FAILED", "The interrupted sign-ins could not be written", null))
+            }
+            postOwned { callback(result) }
         }
     }
     // endregion

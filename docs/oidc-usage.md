@@ -192,7 +192,7 @@ Settings that control the behavior of the instance.
 
     By default it returns `Duration(minutes: 1)` for every token, so tokens are refreshed 1 minute before they expire.
 
-- `Duration? Function(OidcTokenResponse tokenResponse)? getExpiresIn`: a function that overrides a token's `expires_in` value. It exists for testing; leave it alone otherwise.
+- `Duration? Function(OidcTokenResponse tokenResponse)? getExpiresIn`: a function that overrides a token's `expires_in` value. Use it when your provider doesn't send one but you know how long its access tokens live, or in tests.
 
 - `Duration? httpTimeout`: the longest the manager waits for one HTTP request, from sending it to the end of the response body. It covers every request the manager makes: discovery, JWKS, token, UserInfo, revocation, pushed authorization requests, dynamic client registration and the other back-channel calls. A request that takes longer is cancelled and fails with `OidcHttpTimeoutException`, which names the method and the URL. When a wrapping call fails because of it (for example `init()` failing to fetch the discovery document), that exception is the cause. The default is `null`, which means no timeout. See [httpClient](#httpclient) for how it works with your own client.
 
@@ -511,7 +511,9 @@ manager.events().listen((event) {
 
 #### Sign-ins that Android interrupted
 
-If Android closes the app while the user is in the browser, the next `init()` finishes the sign-in. When that fails, for example because the authorization code expired, `init()` doesn't throw. The manager keeps the user who was signed in before, if any, and emits an `OidcInterruptedSignInFailedEvent` with the `error`. Subscribe before you call `init()`:
+If Android closes the app while the user is in the browser, the manager finishes the sign-in when the app runs again: during `init()` if the redirect is already there, or later, when the user returns from the browser. In the second case `currentUser` is still `null` after `init()`, so listen to `userChanges()`.
+
+When the sign-in can't be finished, for example because the authorization code expired, `init()` doesn't throw. The manager emits an `OidcInterruptedSignInFailedEvent` with the `error`. A session from before is loaded and checked as on any other start, so its user stays signed in unless that check ends the session. Subscribe before you call `init()`:
 
 ```dart
 manager.events().listen((event) {
@@ -586,7 +588,7 @@ Parameters:
 - `extraBodyFields`: Additional fields to include in the revocation request body
 - `headers`: Additional HTTP headers to include in the request
 
-Both methods return early if there's no current user, if the token isn't available to revoke, or if the authorization server doesn't provide a revocation endpoint. After a successful revocation they call `forgetUser()` when `forgetUser` is `true`. Both run through the hooks system, so you can customize the revocation.
+Both methods return early if there's no current user, if the token isn't available to revoke, or if the authorization server doesn't provide a revocation endpoint. After a successful revocation they call `forgetUser()` when `forgetUser` is `true`. That also ends every sign-in that began before your call. One that began after it isn't affected. Both run through the hooks system, so you can customize the revocation.
 
 !!! Note
     Token revocation is a best-effort operation. Some authorization servers may not support token revocation, in which case these methods will return without error. Always check your authorization server's capabilities before relying on token revocation.
@@ -668,7 +670,7 @@ A subclass of `OidcUserManagerBase` that implements only `getAuthorizationRespon
 
 If you aren't maintaining a single instance of the `OidcUserManager` class, you might want to `dispose()` it when you are done with the instance.
 
-This will stop refreshing the tokens, and stop listening to logout requests.
+This will stop refreshing the tokens, and stop listening to logout requests. It doesn't sign the user out: the stored session stays for the next manager.
 
 It will also raise a `done` event in the `userChanges()` stream.
 

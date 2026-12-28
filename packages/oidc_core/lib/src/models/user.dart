@@ -54,6 +54,8 @@ String? _tryGetUnverifiedIssuer(String idToken) {
 ///   print('access token: ${user.token.accessToken}');
 /// }
 /// ```
+///
+/// {@category User manager}
 class OidcUser {
   ///
   OidcUser._({
@@ -99,15 +101,13 @@ class OidcUser {
         "Server didn't return the id_token.",
       );
     }
-    final webToken = await OidcInternalUtilities.readingJwt(
-      () => _getWebToken(
-        keystore,
-        idToken,
-        allowedAlgorithms,
-        cacheStore,
-        jwksCacheMaxAge,
-        httpClient,
-      ),
+    final webToken = await _getWebToken(
+      keystore,
+      idToken,
+      allowedAlgorithms,
+      cacheStore,
+      jwksCacheMaxAge,
+      httpClient,
     );
 
     return OidcUser._(
@@ -135,7 +135,13 @@ class OidcUser {
     final jwksClient = OidcRetryHttpClient.safeGetsOf(httpClient);
 
     if (keystore == null) {
-      webToken = JsonWebToken.unverified(idToken);
+      try {
+        webToken = await OidcInternalUtilities.readingJwt(
+          () => JsonWebToken.unverified(idToken),
+        );
+      } on Object catch (e, st) {
+        Error.throwWithStackTrace(_rejected(e, st), st);
+      }
     } else {
       // An ID token MUST NOT be unsigned. `jose_plus` only auto-rejects
       // `alg:none` when the allowed-algorithm list is null, so strip it
@@ -222,8 +228,31 @@ class OidcUser {
           );
         }
       }
+      // A claim of the wrong type throws where it is first read, so read them
+      // here, where that counts against the token.
+      try {
+        final claims = webToken.claims;
+        for (final read in <Object? Function()>[
+          () => claims.subject,
+          () => claims.issuer,
+          () => claims.audience,
+          () => claims.expiry,
+          () => claims.issuedAt,
+          () => claims.notBefore,
+        ]) {
+          await OidcInternalUtilities.readingJwt(read);
+        }
+      } on Object catch (e, st) {
+        Error.throwWithStackTrace(_rejected(e, st), st);
+      }
     }
     return webToken;
+  }
+
+  static Object _rejected(Object error, StackTrace stackTrace) {
+    final rejected = oidcMarkable(error, stackTrace);
+    oidcTokenRejected[rejected] = true;
+    return rejected;
   }
 
   /// The jwt token this user was verified from.
@@ -275,6 +304,10 @@ class OidcUser {
   }
 
   /// if an id_token exists in the [newToken], it will be re-verified.
+  ///
+  /// What [newToken] leaves out stays as it was, except the lifetime of the
+  /// access token: when [newToken] has an access token without one, it is
+  /// unknown afterwards.
   Future<OidcUser> replaceToken(
     OidcToken newToken, {
     String? idTokenOverride,
@@ -287,15 +320,13 @@ class OidcUser {
 
     JsonWebToken webToken;
     if (idToken != this.idToken) {
-      webToken = await OidcInternalUtilities.readingJwt(
-        () => _getWebToken(
-          keystore,
-          idToken,
-          allowedAlgorithms,
-          cacheStore,
-          jwksCacheMaxAge,
-          httpClient,
-        ),
+      webToken = await _getWebToken(
+        keystore,
+        idToken,
+        allowedAlgorithms,
+        cacheStore,
+        jwksCacheMaxAge,
+        httpClient,
       );
     } else {
       webToken = parsedIdToken;
@@ -306,6 +337,10 @@ class OidcUser {
       ...token.toJson(),
       ...newToken.toJson(),
     };
+    if (newToken.accessToken != null && newToken.expiresIn == null) {
+      // The lifetime was that of the old access token.
+      mergedTokenJson.remove(OidcConstants_AuthParameters.expiresIn);
+    }
     if (allowExpiredIdToken) {
       mergedTokenJson[OidcConstants_Store.allowExpiredIdToken] = true;
     } else {

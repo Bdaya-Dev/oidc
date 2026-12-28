@@ -4,7 +4,6 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:oidc_cli/src/command_runner.dart';
 import 'package:oidc_cli/src/file_oidc_store.dart';
-import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_test_support/oidc_test_support.dart';
 import 'package:pub_updater/pub_updater.dart';
 import 'package:test/test.dart';
@@ -117,8 +116,8 @@ void main() {
         // flow would ever be reached.
         final deadPort = await deadLoopbackPort();
 
-        await expectLater(
-          runner.run([
+        expect(
+          await runner.run([
             '--store',
             storePath,
             'login',
@@ -130,7 +129,7 @@ void main() {
             '--add-to-dart-pub',
             'https://pub.example.com',
           ]),
-          throwsA(anything),
+          ExitCode.unavailable.code,
         );
 
         final store = FileOidcStore.fromPath(storePath, logger: logger);
@@ -157,8 +156,8 @@ void main() {
         );
         addTearDown(server.close);
 
-        await expectLater(
-          runner.run([
+        expect(
+          await runner.run([
             '--store',
             storePath,
             'login',
@@ -168,14 +167,9 @@ void main() {
             '--client-id',
             'my-client',
           ]),
-          throwsA(
-            isA<OidcException>().having(
-              (e) => e.message,
-              'message',
-              contains('authorizationEndpoint'),
-            ),
-          ),
+          ExitCode.software.code,
         );
+        expect(errMessages.single, contains('authorizationEndpoint'));
       },
     );
   });

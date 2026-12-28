@@ -103,13 +103,21 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
       // value and its age are co-stored. Always keyed by the CANONICAL uri
       // (not the cache-busted one), so a forced refetch refreshes the same
       // offline-fallback entry a normal read would use.
-      await store.setMany(
-        OidcStoreNamespace.discoveryDocument,
-        values: {
-          key: result,
-          sidecarKey: clock.now().toUtc().millisecondsSinceEpoch.toString(),
-        },
-      );
+      try {
+        await store.setMany(
+          OidcStoreNamespace.discoveryDocument,
+          values: {
+            key: result,
+            sidecarKey: clock.now().toUtc().millisecondsSinceEpoch.toString(),
+          },
+        );
+      } on Object catch (e, st) {
+        _logger.warning(
+          'Storing the JWKS failed; it is used anyway.',
+          e.runtimeType,
+          st,
+        );
+      }
       return result;
     } catch (e, st) {
       // The persisted copy is an OFFLINE fallback only. Refuse to serve it past

@@ -1,6 +1,7 @@
 import 'package:mason_logger/mason_logger.dart' show ExitCode;
 import 'package:oidc_cli/src/commands/oidc_base_command.dart';
-import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_cli/src/error_report.dart';
+import 'package:oidc_cli/src/logger_status.dart';
 
 /// Refreshes the current access token and prints it.
 class TokenRefreshCommand extends OidcBaseCommand {
@@ -20,7 +21,7 @@ class TokenRefreshCommand extends OidcBaseCommand {
 
     if (manager == null) {
       logger.err('No active session. Please login first.');
-      return ExitCode.software.code;
+      return ExitCode.noPerm.code;
     }
 
     try {
@@ -29,25 +30,28 @@ class TokenRefreshCommand extends OidcBaseCommand {
 
       if (user == null) {
         logger.err('No active session. Please login first.');
-        return ExitCode.software.code;
+        return ExitCode.noPerm.code;
       }
 
-      logger.info('Refreshing token...');
+      logger.status('Refreshing token...');
       final refreshedUser = await manager.refreshToken();
 
       if (refreshedUser?.token.accessToken == null) {
         logger.err('No access token available.');
-        return ExitCode.software.code;
+        return ExitCode.noPerm.code;
       }
 
-      // Token output is intentionally plain text for easy scripting.
+      // The token is the only thing on stdout, so `$(oidc token refresh)` works.
       logger.info(refreshedUser!.token.accessToken);
       return ExitCode.success.code;
-    } on Exception catch (e) {
-      logger.err(
-        'Error refreshing token: ${OidcInternalUtilities.errorForLog(e)}',
+    } on Exception catch (e, stackTrace) {
+      return reportError(
+        logger,
+        'Error refreshing token',
+        e,
+        stackTrace,
+        verbose: globalResults?['verbose'] == true,
       );
-      return ExitCode.software.code;
     } finally {
       await manager.dispose();
     }

@@ -35,6 +35,44 @@ Future<void> _release(Harness h) async {
 }
 
 void main() {
+  group('a sign-in wins while a check with a valid token waits for', () {
+    for (final path in ['/userinfo', '/jwks']) {
+      for (final subject in ['user-1', 'user-2']) {
+        test('$path, as $subject', () async {
+          await inFakeTime(() async {
+            final gate = Completer<void>();
+            var held = false;
+            final h = Harness(Scenario(userInfo: UserInfo.ok))
+              ..signInSubject = subject
+              ..onRequest = (request) async {
+                if (!held && request.url.path == path) {
+                  held = true;
+                  await gate.future;
+                }
+              };
+            await h.prepare(OidcInitMode.cacheFirst);
+            unawaited(h.manager.init());
+            await Future<void>.delayed(const Duration(seconds: 1));
+            expect(held, isTrue);
+
+            final signingIn = h.signInAsOther();
+            await Future<void>.delayed(const Duration(seconds: 1));
+            gate.complete();
+            await h.settle();
+
+            expect((await signingIn)?.uid, subject);
+            expect(h.manager.currentUser?.uid, subject);
+            expect(h.manager.currentUser?.token.accessToken, 'at-pw');
+            expect(await h.storedRefreshToken(), 'rt-pw');
+            expect(h.manager.keptSession, isNull);
+            expect(h.sentRefreshTokens, isEmpty);
+            await h.manager.dispose();
+          });
+        });
+      }
+    }
+  });
+
   group('a sign-in during the cache-first revalidation wins', () {
     for (final refresh in [
       Refresh.ok,

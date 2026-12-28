@@ -12,6 +12,12 @@ It opens the authorization and end-session URLs in an Auth Tab (falling back to 
 
 Set `minSdkVersion` to 23 or higher in `android/app/build.gradle`. This package depends on `androidx.browser:browser:1.10.0`, which declares `minSdk 23`, and a lower value fails the manifest merge. Upgrading from `oidc_android` 1.0.1 or earlier? Its floor was 21, so this is the one change that can break your build.
 
+### Android Gradle Plugin, Gradle and Kotlin
+
+The plugin takes the build tools from your app, so it has no floor of its own beyond Flutter 3.44 (see the SDK constraint in `pubspec.yaml`). It builds on Android Gradle Plugin 8.x and 9.x. The test suite and example run on AGP 9.3.1, Gradle 9.5.0 and Kotlin 2.4.20, and the example builds with `android.builtInKotlin` set to both `true` and `false`.
+
+Flutter 3.50 itself requires AGP 9.1.1, Gradle 9.3.1 and, when your app applies the Kotlin Gradle Plugin, Kotlin 2.4.10. That is a requirement of your Flutter version, not of this package; see Flutter's [Android build tool minimums](https://docs.flutter.dev/release/breaking-changes/android-build-tool-minimum-versions) guide. On Flutter 3.44 to 3.47 you can stay on AGP 8.11.1 and Gradle 8.14.
+
 ### Redirect scheme
 
 The package ships its own redirect receiver, `OidcRedirectActivity`. You don't add an `<intent-filter>` to `MainActivity` or change its `launchMode` or `taskAffinity`. You only tell the receiver which scheme to catch, with a manifest placeholder in `android/app/build.gradle`:
@@ -79,9 +85,12 @@ Android can end your app's process to free memory while the user is in the brows
 
 Only a sign-in that was still open when the process ended is finished this way. If your app had cancelled it, or its `flowTimeoutSeconds` has passed, a redirect from a tab that is still open is ignored. So is any link that doesn't match the `redirect_uri` and `state` of an open sign-in. The plugin writes each sign-in to the same file before it opens the browser, so it knows which ones are open. Without `flowTimeoutSeconds`, a sign-in counts as open for 24 hours at most.
 
-If your app calls `logout()` or `forgetUser()` before the sign-in is finished, that ends it too: the user stays signed out, and there is no event.
-
 The `loginAuthorizationCodeFlow()` call that opened the browser ended with the old process and never returns. Read the user from `currentUser` after `init()`, or listen to `userChanges()`.
+
+Two things end the sign-in without an event, and the user has to sign in again:
+
+- Your app calls `logout()` or `forgetUser()` before the sign-in is finished. The user stays signed out, also after the next start of the app. `revokeAccessToken()` and `revokeRefreshToken()` do the same once they succeed, unless you set `forgetUser` to `false`.
+- Android ends the process again while the manager exchanges the authorization code for tokens. The plugin deletes the redirect right before that, because a code can be used only once.
 
 This needs a store that survives the process, such as `OidcDefaultStore`, and a manager with the same `id` as before. The plugin keeps a redirect for 24 hours at most, but the provider's authorization code usually expires much sooner. When the sign-in can't be finished, `init()` still succeeds and `events()` emits an `OidcInterruptedSignInFailedEvent`.
 

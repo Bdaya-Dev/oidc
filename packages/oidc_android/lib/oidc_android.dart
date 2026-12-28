@@ -107,28 +107,25 @@ class OidcAndroid extends OidcPlatform {
       .map((e) => e.withOwner(_coordinator.ownerOfNativeFlow(e.flowId)));
 
   @override
-  Future<List<Uri>> pendingRedirects() async {
-    final redirects = <Uri>[];
-    for (final stored in await _hostApi.listPendingRedirects()) {
-      final redirect = Uri.tryParse(stored);
-      if (redirect == null) {
-        // Nobody could ever acknowledge it.
-        await _hostApi.ackPendingRedirect(stored);
+  Future<Map<String, Uri>> pendingRedirects() async {
+    final redirects = <String, Uri>{};
+    final unreadable = <String>{};
+    final stored = await _hostApi.listPendingRedirects();
+    for (final MapEntry(key: state, value: text) in stored.entries) {
+      if (Uri.tryParse(text) case final redirect?) {
+        redirects[state] = redirect;
       } else {
-        redirects.add(redirect);
+        unreadable.add(state);
       }
     }
+    await forgetSignIns(unreadable);
     return redirects;
   }
 
   @override
-  Future<void> ackPendingRedirect(Uri redirect) async {
-    // Parsing can change the text (case, escapes), and the native side only
-    // knows the text it stored.
-    for (final stored in await _hostApi.listPendingRedirects()) {
-      if (Uri.tryParse(stored) == redirect) {
-        await _hostApi.ackPendingRedirect(stored);
-      }
+  Future<void> forgetSignIns(Set<String> states) async {
+    if (states.isNotEmpty) {
+      await _hostApi.forgetSignIns(states.toList());
     }
   }
 

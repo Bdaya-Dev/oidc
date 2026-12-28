@@ -55,6 +55,12 @@ class _Op {
   /// Answers a refresh. Without it, the provider refuses the refresh token.
   Future<http.Response> Function()? onRefresh;
 
+  /// Holds back the answer to a revocation, once set.
+  Completer<http.Response>? revocationAnswer;
+
+  /// Fails the request that redeems a code, once set.
+  Object? codeError;
+
   /// Lets [code] be redeemed for the sign-in [request] describes.
   void issue(
     String code,
@@ -82,13 +88,24 @@ class _Op {
         'issuer': _issuer,
         'authorization_endpoint': '$_issuer/authorize',
         'token_endpoint': '$_issuer/token',
+        'registration_endpoint': '$_issuer/register',
         'id_token_signing_alg_values_supported': ['RS256'],
       });
+    }
+    if (request.url.path == '/register') {
+      return _json({
+        'client_id': _clientId,
+        'token_endpoint_auth_method': 'none',
+      }, 201);
     }
     if (request.url.path == '/token') {
       if (request.bodyFields['grant_type'] == 'refresh_token') {
         return await onRefresh?.call() ??
             _json({'error': 'invalid_grant'}, 400);
+      }
+      if (codeError case final error?) {
+        // ignore: only_throw_errors
+        throw error;
       }
       final grant = _codes.remove(request.bodyFields['code']);
       if (grant == null ||
@@ -103,13 +120,23 @@ class _Op {
         redeemed.complete();
         await answer.future;
       }
-      return tokens(grant.subject, nonce: grant.nonce);
+      return tokens(grant.subject, nonce: grant.nonce, audience: audience);
+    }
+    if (request.url.path == '/revoke') {
+      return await revocationAnswer?.future ?? http.Response('', 200);
     }
     return http.Response('not found', 404);
   });
 
+  /// The client that the ID token of a redeemed code is for.
+  String audience = _clientId;
+
   /// The answer that signs [subject] in for an hour.
-  static http.Response tokens(String subject, {String? nonce}) => _json({
+  static http.Response tokens(
+    String subject, {
+    String? nonce,
+    String audience = _clientId,
+  }) => _json({
     'access_token': 'at-$subject',
     'refresh_token': 'rt-$subject',
     'token_type': 'Bearer',
@@ -117,7 +144,7 @@ class _Op {
     'id_token': _sign({
       'iss': _issuer,
       'sub': subject,
-      'aud': _clientId,
+      'aud': audience,
       'exp': _epoch(const Duration(hours: 1)),
       'iat': _epoch(Duration.zero),
       'nonce': ?nonce,
@@ -125,16 +152,73 @@ class _Op {
   });
 }
 
+/// Can't delete anything while it is [failing], and can't read secrets while it
+/// is [locked].
+class _FailingStore extends OidcMemoryStore {
+  bool failing = false;
+  bool locked = false;
+
+  @override
+  Future<Map<String, String>> getMany(
+    OidcStoreNamespace namespace, {
+    required Set<String> keys,
+    String? managerId,
+  }) async {
+    if (locked && namespace == OidcStoreNamespace.secureTokens) {
+      throw StateError('locked');
+    }
+    return super.getMany(namespace, keys: keys, managerId: managerId);
+  }
+
+  @override
+  Future<void> removeMany(
+    OidcStoreNamespace namespace, {
+    required Set<String> keys,
+    String? managerId,
+  }) async {
+    if (failing) {
+      throw StateError('read-only');
+    }
+    await super.removeMany(namespace, keys: keys, managerId: managerId);
+  }
+}
+
 /// What a platform keeps for the app: redirects that no sign-in was waiting for.
 class _Platform {
   final redirects = <Uri>[];
-  final acknowledged = <Uri>[];
+
+  /// The states of the sign-ins it was told to forget.
+  final forgotten = <String>{};
   final arrivals = StreamController<void>.broadcast();
   int lists = 0;
   Error? listError;
-  Future<void> Function()? onAcknowledge;
+  Future<void> Function()? onForget;
+
+  /// The state of the sign-in that [redirect] answers.
+  static String stateOf(Uri redirect) => OidcAuthorizeRedirect.lookupState(
+    OidcEndpoints.resolveAuthorizeResponseParameters(
+      responseUri: redirect,
+    ).parameters,
+  )!;
+
+  Map<String, Uri> list() {
+    lists++;
+    if (listError case final error?) {
+      throw error;
+    }
+    return {for (final redirect in redirects) stateOf(redirect): redirect};
+  }
+
+  Future<void> forget(Set<String> states) async {
+    await onForget?.call();
+    forgotten.addAll(states);
+    redirects.removeWhere((redirect) => states.contains(stateOf(redirect)));
+  }
 
   void capture(Uri redirect) {
+    if (forgotten.contains(stateOf(redirect))) {
+      return;
+    }
     redirects.add(redirect);
     arrivals.add(null);
   }
@@ -150,11 +234,13 @@ class _Manager extends OidcUserManagerBase {
     String? responseMode,
     Uri? redirectUri,
     bool supportOfflineAuth = true,
+    bool registersClient = false,
+    this.isWeb = false,
   }) : super.lazy(
          discoveryDocumentUri: _wellKnown,
          httpClient: op.client,
-         clientCredentials: const OidcClientAuthentication.none(
-           clientId: _clientId,
+         clientCredentials: OidcClientAuthentication.none(
+           clientId: registersClient ? 'not-registered' : _clientId,
          ),
          keyStore: JsonWebKeyStore()..addKey(_opKey),
          settings: OidcUserManagerSettings(
@@ -162,6 +248,13 @@ class _Manager extends OidcUserManagerBase {
            postLogoutRedirectUri: Uri.parse('com.example.app://bye'),
            initMode: initMode,
            supportOfflineAuth: supportOfflineAuth,
+           dynamicClientRegistration: registersClient
+               ? OidcDynamicClientRegistrationSettings(
+                   buildRequest: (_) => OidcClientRegistrationRequest(
+                     redirectUris: [_redirectUri],
+                   ),
+                 )
+               : null,
            extraAuthenticationParameters: {'response_mode': ?responseMode},
            userInfoSettings: const OidcUserInfoSettings(
              sendUserInfoRequest: false,
@@ -171,31 +264,28 @@ class _Manager extends OidcUserManagerBase {
 
   final _Platform platform;
 
-  /// Completes with the request once the browser is open. The sign-in then
-  /// never returns: the process it runs in is about to be killed.
+  /// Completes with the request once the browser is open.
   final browser = Completer<OidcAuthorizeRequest>();
 
+  /// What the browser of a sign-in brings back. Usually nothing: the process is
+  /// killed before.
+  final browserAnswer = Completer<OidcAuthorizeResponse?>();
+
+  /// Opens the browser of a logout. Without it, the user closes that at once.
+  Future<OidcEndSessionResponse?> Function()? onEndSession;
+
   @override
-  Future<int> restoreInterruptedRedirects() async {
-    platform.lists++;
-    if (platform.listError case final error?) {
-      throw error;
-    }
-    return storeInterruptedRedirects(
-      platform.redirects.toList(),
-      acknowledge: (redirect) async {
-        await platform.onAcknowledge?.call();
-        platform.redirects.remove(redirect);
-        platform.acknowledged.add(redirect);
-      },
-    );
-  }
+  Future<Map<String, Uri>> interruptedRedirects() async => platform.list();
+
+  @override
+  Future<void> forgetInterruptedSignIns(Set<String> states) =>
+      platform.forget(states);
 
   @override
   Stream<void> interruptedRedirectArrivals() => platform.arrivals.stream;
 
   @override
-  bool get isWeb => false;
+  final bool isWeb;
 
   @override
   Future<OidcAuthorizeResponse?> getAuthorizationResponse(
@@ -205,7 +295,7 @@ class _Manager extends OidcUserManagerBase {
     Map<String, dynamic> preparationResult,
   ) {
     browser.complete(request);
-    return Completer<OidcAuthorizeResponse?>().future;
+    return browserAnswer.future;
   }
 
   @override
@@ -214,7 +304,7 @@ class _Manager extends OidcUserManagerBase {
     OidcEndSessionRequest request,
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
-  ) async => null;
+  ) async => onEndSession?.call();
 
   @override
   Map<String, dynamic> prepareForRedirectFlow(
@@ -261,8 +351,12 @@ void main() {
     String? responseMode,
     Uri? redirectUri,
     bool supportOfflineAuth = true,
+    bool registersClient = false,
+    bool isWeb = false,
   }) {
     final manager = _Manager(
+      registersClient: registersClient,
+      isWeb: isWeb,
       store: store,
       op: op,
       platform: platform,
@@ -276,9 +370,17 @@ void main() {
     return manager;
   }
 
-  /// Opens the browser for a sign-in and then drops the manager, as if the
-  /// process had been killed. Only the store survives.
-  Future<OidcAuthorizeRequest> interruptSignIn({
+  /// Waits until the clock shows a later time. That of some systems moves in
+  /// steps, and tests are faster than users.
+  Future<void> nextMoment() async {
+    final now = clock.now();
+    while (!clock.now().isAfter(now)) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+  }
+
+  /// Starts a sign-in, whose browser stays open.
+  Future<(_Manager, OidcAuthorizeRequest)> openSignIn({
     String? id,
     String? responseMode,
     Uri? redirectUri,
@@ -293,11 +395,44 @@ void main() {
       manager.loginAuthorizationCodeFlow().then((_) {}, onError: (_) {}),
     );
     final request = await manager.browser.future;
+    await nextMoment();
+    return (manager, request);
+  }
+
+  /// Drops [manager], as if its process had been killed. Only the store and the
+  /// platform survive.
+  Future<void> kill(_Manager manager) async {
     managers.remove(manager);
     await manager.dispose();
     op.requests.clear();
     platform.lists = 0;
+  }
+
+  /// Opens the browser for a sign-in, and then the process is killed.
+  Future<OidcAuthorizeRequest> interruptSignIn({
+    String? id,
+    String? responseMode,
+    Uri? redirectUri,
+  }) async {
+    final (manager, request) = await openSignIn(
+      id: id,
+      responseMode: responseMode,
+      redirectUri: redirectUri,
+    );
+    await kill(manager);
     return request;
+  }
+
+  Future<void> revoke(_Manager manager, {String path = 'revoke'}) =>
+      manager.revokeAccessToken(
+        revocationEndpointOverride: Uri.parse('$_issuer/$path'),
+      );
+
+  Future<void> expectNothingStored(OidcAuthorizeRequest request) async {
+    final state = request.state!;
+    expect(await store.getStateData(state), isNull);
+    expect(await store.getStateResponseData(state), isNull);
+    expect(await store.getStateCodeVerifier(state), isNull);
   }
 
   Uri answer(OidcAuthorizeRequest request, {String code = 'code-1'}) =>
@@ -320,7 +455,6 @@ void main() {
     managers.remove(manager);
     await manager.dispose();
     op.requests.clear();
-    platform.acknowledged.clear();
   }
 
   group('a redirect captured before init', () {
@@ -328,14 +462,13 @@ void main() {
       test('is finished by init in ${mode.name} mode', () async {
         final request = await interruptSignIn();
         op.issue('code-1', request);
-        final redirect = answer(request);
-        platform.redirects.add(redirect);
+        platform.redirects.add(answer(request));
 
         final manager = newManager(initMode: mode);
         await manager.init();
 
         expect(manager.currentUser?.uid, 'user-1');
-        expect(platform.acknowledged, [redirect]);
+        expect(platform.redirects, isEmpty);
         expect(await store.getStateData(request.state!), isNull);
         expect(await store.getStateResponseData(request.state!), isNull);
         // PKCE and the nonce came from the store of the killed process.
@@ -376,43 +509,28 @@ void main() {
     test('carries a JARM response through signature verification', () async {
       final request = await interruptSignIn(responseMode: 'query.jwt');
       op.issue('code-1', request);
-      final redirect = _redirectUri.replace(
-        queryParameters: {
-          'response': _sign({
-            'iss': _issuer,
-            'aud': _clientId,
-            'exp': _epoch(const Duration(minutes: 5)),
-            'code': 'code-1',
-            'state': request.state,
-          }),
-        },
+      platform.redirects.add(
+        _redirectUri.replace(
+          queryParameters: {
+            'response': _sign({
+              'iss': _issuer,
+              'aud': _clientId,
+              'exp': _epoch(const Duration(minutes: 5)),
+              'code': 'code-1',
+              'state': request.state,
+            }),
+          },
+        ),
       );
-      platform.redirects.add(redirect);
 
       final manager = newManager(responseMode: 'query.jwt');
       await manager.init();
 
       expect(manager.currentUser?.uid, 'user-1');
-      expect(platform.acknowledged, [redirect]);
+      expect(platform.redirects, isEmpty);
     });
 
-    test('is acknowledged only after the sign-in ended', () async {
-      final request = await interruptSignIn();
-      op.issue('code-1', request);
-      platform.redirects.add(answer(request));
-      final manager = newManager();
-      String? signedInAtAcknowledge;
-      platform.onAcknowledge = () async =>
-          signedInAtAcknowledge = manager.currentUser?.uid;
-
-      await manager.init();
-
-      expect(platform.acknowledged, hasLength(1));
-      expect(signedInAtAcknowledge, 'user-1');
-    });
-
-    test('does not fail init when the app was killed again while it was being '
-        'finished', () async {
+    test('is used once, also when the app is killed meanwhile', () async {
       final request = await interruptSignIn();
       op.issue('code-1', request);
       platform.redirects.add(answer(request));
@@ -422,7 +540,8 @@ void main() {
       unawaited(killed.init().then((_) {}, onError: (_) {}));
       await op.redeemed.future;
       managers.remove(killed);
-      expect(platform.redirects, hasLength(1));
+      expect(platform.redirects, isEmpty);
+      expect(await store.getStateResponseData(request.state!), isNull);
       op.hangAfterRedeeming = false;
 
       final manager = newManager();
@@ -432,18 +551,76 @@ void main() {
       await pumpEventQueue();
 
       expect(manager.currentUser, isNull);
-      expect(
-        failures.whereType<OidcInterruptedSignInFailedEvent>(),
-        hasLength(1),
+      expect(failures.whereType<OidcInterruptedSignInFailedEvent>(), isEmpty);
+      expect(op.tokenRequests, hasLength(1));
+    });
+
+    for (final killed in [false, true]) {
+      test('is left to the next start when the app '
+          '${killed ? 'is killed before it has' : 'cannot get'} the discovery '
+          'document', () async {
+        final request = await interruptSignIn();
+        op.issue('code-1', request);
+        platform.redirects.add(answer(request));
+        await store.removeMany(
+          OidcStoreNamespace.discoveryDocument,
+          keys: await store.getAllKeys(OidcStoreNamespace.discoveryDocument),
+        );
+        final first = newManager();
+        if (killed) {
+          op.discoveryAnswer = Completer();
+          unawaited(first.init().then((_) {}, onError: (_) {}));
+          await pumpEventQueue();
+          expect(op.requests, hasLength(1), reason: 'discovery is under way');
+          managers.remove(first);
+        } else {
+          op.offline = true;
+          await expectLater(first.init(), throwsA(anything));
+        }
+        expect(platform.redirects, hasLength(1));
+        expect(await store.getStateResponseData(request.state!), isNull);
+        op
+          ..offline = false
+          ..discoveryAnswer = null;
+
+        final next = newManager();
+        await next.init();
+        expect(next.currentUser?.uid, 'user-1');
+      });
+    }
+
+    test('is left to the next start when the client registration cannot be '
+        'read', () async {
+      final locking = store = _FailingStore();
+      final first = newManager(registersClient: true);
+      await first.init();
+      unawaited(
+        first.loginAuthorizationCodeFlow().then((_) {}, onError: (_) {}),
       );
-      expect(platform.redirects, isEmpty);
+      final request = await first.browser.future;
+      await kill(first);
+      op.issue('code-1', request);
+      platform.redirects.add(answer(request));
+
+      locking.locked = true;
+      final second = newManager(registersClient: true);
+      await second.init();
+      expect(second.currentUser, isNull);
+      expect(op.tokenRequests, isEmpty);
+      expect(platform.redirects, hasLength(1));
+      await kill(second);
+
+      locking.locked = false;
+      final third = newManager(registersClient: true);
+      await third.init();
+      expect(third.currentUser?.uid, 'user-1');
     });
 
     test('is finished once even if the platform cannot forget it', () async {
       final request = await interruptSignIn();
       op.issue('code-1', request);
       platform.redirects.add(answer(request));
-      platform.onAcknowledge = () async => throw StateError('disk full');
+      platform.onForget = () async => throw StateError('disk full');
 
       final manager = newManager();
       await manager.init();
@@ -755,6 +932,426 @@ void main() {
     });
   });
 
+  group('a revocation that is still under way', () {
+    late OidcAuthorizeRequest request;
+    late _Manager manager;
+    late List<OidcEvent> failures;
+    late Future<void> revoked;
+
+    /// Leaves user-0 signed in, with another sign-in open in the browser that an
+    /// earlier run of the app has started, and calls for the revocation.
+    Future<void> begin() async {
+      await seedSession();
+      request = await interruptSignIn();
+      op
+        ..issue('code-1', request, subject: 'user-0')
+        ..revocationAnswer = Completer();
+      manager = newManager();
+      failures = [];
+      manager.events().listen((event) {
+        if (event is OidcInterruptedSignInFailedEvent) {
+          failures.add(event);
+        }
+      });
+      await manager.init();
+      await pumpEventQueue();
+      revoked = revoke(manager);
+    }
+
+    void succeed() => op.revocationAnswer!.complete(http.Response('', 200));
+
+    Future<void> expectNobody() async {
+      expect(manager.currentUser, isNull);
+      expect(failures, isEmpty);
+      expect(platform.redirects, isEmpty);
+      await expectNothingStored(request);
+      final next = newManager();
+      await next.init();
+      expect(next.currentUser, isNull);
+    }
+
+    test(
+      'ends a sign-in that is finished meanwhile, once it succeeds',
+      () async {
+        await begin();
+        platform.capture(answer(request));
+        await pumpEventQueue();
+        expect(op.tokenRequests, hasLength(1));
+        expect(manager.currentUser, isNotNull);
+
+        succeed();
+        await revoked;
+        await pumpEventQueue();
+
+        await expectNobody();
+      },
+    );
+
+    test('leaves it alone when it fails', () async {
+      await begin();
+      platform.capture(answer(request));
+      await pumpEventQueue();
+
+      op.revocationAnswer!.complete(http.Response('not found', 404));
+      await expectLater(revoked, throwsA(isA<OidcException>()));
+      await pumpEventQueue();
+
+      expect(op.tokenRequests, hasLength(1));
+      expect(manager.currentUser, isNotNull);
+      expect(failures, isEmpty);
+    });
+
+    test('ends every sign-in that waits, also while the first one is being '
+        'finished', () async {
+      final other = await interruptSignIn();
+      op.issue('code-2', other, subject: 'user-0');
+      await begin();
+      op.codeAnswer = Completer();
+      platform.redirects.add(answer(other, code: 'code-2'));
+      platform.capture(answer(request));
+      await op.redeemed.future;
+
+      succeed();
+      await revoked;
+      op.codeAnswer!.complete();
+      await pumpEventQueue();
+
+      expect(
+        op.tokenRequests,
+        hasLength(1),
+        reason: 'the other code is unused',
+      );
+      await expectNothingStored(other);
+      await expectNobody();
+    });
+
+    test('ends one that waits also when a newer user stays', () async {
+      await begin();
+      await nextMoment();
+      final signIn = manager.loginAuthorizationCodeFlow();
+      final newer = await manager.browser.future;
+      op.issue('code-2', newer, subject: 'user-0');
+      manager.browserAnswer.complete(
+        OidcAuthorizeResponse.fromJson({
+          'code': 'code-2',
+          'state': newer.state,
+          'iss': _issuer,
+        }),
+      );
+      expect(await signIn, isNotNull);
+
+      succeed();
+      await revoked;
+
+      expect(manager.currentUser, isNotNull);
+      expect(platform.forgotten, contains(request.state));
+      await expectNothingStored(request);
+    });
+
+    test('ends one that was being prepared when it was called', () async {
+      await seedSession();
+      op.revocationAnswer = Completer();
+      manager = newManager();
+      await manager.init();
+      await pumpEventQueue();
+      final signIn = manager.loginAuthorizationCodeFlow();
+      final revoked = revoke(manager);
+      final request = await manager.browser.future;
+      await nextMoment();
+
+      succeed();
+      await revoked;
+
+      expect(platform.forgotten, contains(request.state));
+      await expectNothingStored(request);
+      op.issue('code-1', request);
+      manager.browserAnswer.complete(
+        OidcAuthorizeResponse.fromJson({
+          'code': 'code-1',
+          'state': request.state,
+          'iss': _issuer,
+        }),
+      );
+      expect(await signIn, isNull);
+      expect(op.tokenRequests, isEmpty);
+    });
+  });
+
+  group('a sign-out lasts after the app is killed', () {
+    final signOuts = <String, Future<void> Function(_Manager)>{
+      'forgetUser()': (manager) => manager.forgetUser(),
+      'logout()': (manager) => manager.logout(),
+      'logout() without a browser': (manager) async {
+        manager.onEndSession = () async => throw StateError('no browser');
+        await expectLater(manager.logout(), throwsStateError);
+      },
+      'logout() with an open browser': (manager) async {
+        final open = Completer<void>();
+        manager.onEndSession = () {
+          open.complete();
+          return Completer<OidcEndSessionResponse?>().future;
+        };
+        unawaited(manager.logout());
+        await open.future;
+      },
+      'a revocation': revoke,
+    };
+
+    /// Starts the app once more. The user finishes [request] in the browser
+    /// before or after that, and still nobody is signed in by it.
+    Future<void> expectEnded(
+      OidcAuthorizeRequest request, {
+      required bool redirectFirst,
+      String? id,
+    }) async {
+      if (redirectFirst) {
+        platform.capture(answer(request));
+      }
+      final next = newManager(id: id);
+      final failures = <OidcInterruptedSignInFailedEvent>[];
+      next.events().listen((event) {
+        if (event is OidcInterruptedSignInFailedEvent) {
+          failures.add(event);
+        }
+      });
+      await next.init();
+      if (!redirectFirst) {
+        platform.capture(answer(request));
+      }
+      await pumpEventQueue();
+
+      expect(next.currentUser?.uid, isNot('user-1'));
+      expect(op.tokenRequests, isEmpty);
+      expect(failures, isEmpty);
+      await expectNothingStored(request);
+    }
+
+    for (final id in [null, 'a']) {
+      final withId = id == null ? '' : ', with an id';
+      for (final MapEntry(key: name, value: signOut) in signOuts.entries) {
+        for (final redirectFirst in [true, false]) {
+          final time = redirectFirst ? 'before' : 'after';
+          test('$name while the sign-in is open, the redirect comes $time the '
+              'next start$withId', () async {
+            await seedSession(id: id);
+            final (manager, request) = await openSignIn(id: id);
+            op.issue('code-1', request);
+            await signOut(manager);
+            await kill(manager);
+
+            expect(platform.forgotten, contains(request.state));
+            await expectEnded(request, redirectFirst: redirectFirst, id: id);
+          });
+
+          test('$name in the run after the one that was killed, the redirect '
+              'comes $time the next start$withId', () async {
+            await seedSession(id: id);
+            final request = await interruptSignIn(id: id);
+            op.issue('code-1', request);
+            final manager = newManager(id: id);
+            await manager.init();
+            await signOut(manager);
+            await kill(manager);
+
+            expect(platform.forgotten, contains(request.state));
+            await expectEnded(request, redirectFirst: redirectFirst, id: id);
+          });
+        }
+      }
+
+      test('but a revocation that fails leaves the sign-in to the next start'
+          '$withId', () async {
+        await seedSession(id: id);
+        final (manager, request) = await openSignIn(id: id);
+        op.issue('code-1', request);
+        await expectLater(
+          revoke(manager, path: 'no-such-page'),
+          throwsA(isA<OidcException>()),
+        );
+        await kill(manager);
+        expect(platform.forgotten, isNot(contains(request.state)));
+
+        platform.capture(answer(request));
+        final next = newManager(id: id);
+        await next.init();
+        expect(next.currentUser?.uid, 'user-1');
+      });
+
+      test('forgetUser() when the platform cannot forget the sign-in'
+          '$withId', () async {
+        final (manager, request) = await openSignIn(id: id);
+        op.issue('code-1', request);
+        platform.onForget = () async => throw StateError('disk full');
+        await manager.forgetUser();
+        await kill(manager);
+
+        await expectEnded(request, redirectFirst: true, id: id);
+      });
+
+      test('forgetUser() when the store cannot delete anything'
+          '$withId', () async {
+        final failing = store = _FailingStore();
+        final (manager, request) = await openSignIn(id: id);
+        op.issue('code-1', request);
+        failing.failing = true;
+        await expectLater(manager.forgetUser(), throwsStateError);
+        failing.failing = false;
+        await kill(manager);
+
+        platform.capture(answer(request));
+        final next = newManager(id: id);
+        await next.init();
+        expect(next.currentUser, isNull);
+        expect(op.tokenRequests, isEmpty);
+      });
+
+      test('forgetUser() when nothing can be deleted, and the redirect comes '
+          'in the same run$withId', () async {
+        final failing = store = _FailingStore();
+        final request = await interruptSignIn(id: id);
+        op.issue('code-1', request);
+        final manager = newManager(id: id);
+        await manager.init();
+        failing.failing = true;
+        platform.onForget = () async => throw StateError('disk full');
+        await expectLater(manager.forgetUser(), throwsStateError);
+
+        platform.capture(answer(request));
+        await pumpEventQueue();
+        expect(manager.currentUser, isNull);
+        expect(op.tokenRequests, isEmpty);
+      });
+
+      test('forgetUser() right before the code would be used, also when '
+          'nothing can be deleted$withId', () async {
+        final failing = store = _FailingStore();
+        final request = await interruptSignIn(id: id);
+        op.issue('code-1', request);
+        platform.redirects.add(answer(request));
+        final manager = newManager(id: id);
+        final failures = <OidcEvent>[];
+        manager.events().listen(failures.add);
+        platform.onForget = () {
+          platform.onForget = null;
+          failing.failing = true;
+          return manager.forgetUser();
+        };
+        await manager.init();
+        await pumpEventQueue();
+
+        expect(manager.currentUser, isNull);
+        expect(op.tokenRequests, isEmpty);
+        expect(failures.whereType<OidcInterruptedSignInFailedEvent>(), isEmpty);
+      });
+
+      test('when the clock was set back after the sign-in began'
+          '$withId', () async {
+        final request = await withClock(
+          Clock(() => DateTime.now().add(const Duration(hours: 1))),
+          () => interruptSignIn(id: id),
+        );
+        op.issue('code-1', request);
+        final manager = newManager(id: id);
+        await manager.init();
+        await manager.forgetUser();
+        await kill(manager);
+
+        await expectEnded(request, redirectFirst: true, id: id);
+      });
+
+      for (final MapEntry(key: name, value: signOut) in {
+        'forgetUser()': signOuts['forgetUser()']!,
+        'logout()': signOuts['logout()']!,
+      }.entries) {
+        for (final isWeb in [false, true]) {
+          test('$name: the call of an open sign-in returns null'
+              '${isWeb ? ' on the web' : ''}$withId', () async {
+            await seedSession(id: id);
+            final manager = newManager(id: id, isWeb: isWeb);
+            await manager.init();
+            final signIn = manager.loginAuthorizationCodeFlow();
+            final request = await manager.browser.future;
+            await nextMoment();
+            op.issue('code-1', request);
+            await signOut(manager);
+            manager.browserAnswer.complete(
+              OidcAuthorizeResponse.fromJson({
+                'code': 'code-1',
+                'state': request.state,
+                'iss': _issuer,
+              }),
+            );
+
+            expect(await signIn, isNull);
+            expect(manager.currentUser, isNull);
+            expect(op.tokenRequests, isEmpty);
+            await expectNothingStored(request);
+          });
+        }
+
+        test('$name while a sign-in is being prepared: no browser opens'
+            '$withId', () async {
+          await seedSession(id: id);
+          final manager = newManager(id: id);
+          await manager.init();
+          final signIn = manager.loginAuthorizationCodeFlow();
+          final signedOut = signOut(manager);
+
+          expect(await signIn, isNull);
+          await signedOut;
+          expect(manager.browser.isCompleted, isFalse);
+          expect(manager.currentUser, isNull);
+          final states = await store.getMany(
+            OidcStoreNamespace.state,
+            keys: await store.getAllKeys(OidcStoreNamespace.state),
+          );
+          expect(
+            states.values.map(OidcState.fromStorageString),
+            everyElement(isNot(isA<OidcAuthorizeState>())),
+          );
+        });
+      }
+
+      test('but a sign-in that began after it is finished$withId', () async {
+        final first = newManager(id: id);
+        await first.init();
+        await first.forgetUser();
+        // Another manager of the same name, for example in a second engine.
+        final request = await interruptSignIn(id: id);
+        op.issue('code-1', request);
+
+        final signedIn = first.userChanges().firstWhere((u) => u != null);
+        platform.capture(answer(request));
+
+        expect((await signedIn)?.uid, 'user-1');
+      });
+    }
+
+    for (final (id, other) in [(null, 'b'), ('a', null), ('a', 'b')]) {
+      for (final MapEntry(key: name, value: signOut) in {
+        'forgetUser()': signOuts['forgetUser()']!,
+        'logout()': signOuts['logout()']!,
+      }.entries) {
+        test('but $name of the manager $id leaves the sign-in of the manager '
+            '$other', () async {
+          await seedSession(id: id);
+          final request = await interruptSignIn(id: other);
+          op.issue('code-1', request);
+          final manager = newManager(id: id);
+          await manager.init();
+          await signOut(manager);
+          await kill(manager);
+          expect(platform.forgotten, isNot(contains(request.state)));
+
+          platform.capture(answer(request));
+          final next = newManager(id: other);
+          await next.init();
+          expect(next.currentUser?.uid, 'user-1');
+        });
+      }
+    }
+  });
+
   group('a sign-in that cannot be finished', () {
     Future<(_Manager, List<OidcInterruptedSignInFailedEvent>)> start() async {
       final manager = newManager();
@@ -802,6 +1399,22 @@ void main() {
       final error = failures.single.error as OidcException;
       expect(error.errorResponse?.error, 'access_denied');
       expect(op.tokenRequests, isEmpty);
+    });
+
+    test('because its ID token is not for this app is reported and keeps the '
+        'cached user', () async {
+      await seedSession();
+      final request = await interruptSignIn();
+      op
+        ..issue('code-1', request)
+        ..audience = 'another-client';
+      platform.redirects.add(answer(request));
+
+      final (manager, failures) = await start();
+
+      expect(manager.currentUser?.uid, 'user-0');
+      final error = failures.single.error as OidcException;
+      expect(error.internalException, isNotNull);
     });
 
     test('does not hide another one that can', () async {
@@ -900,7 +1513,7 @@ void main() {
         'com.example.app://bye',
       ).replace(queryParameters: {'state': state.id});
       await initWith(redirect);
-      expect(platform.acknowledged, [redirect]);
+      expect(platform.redirects, isEmpty);
     });
   });
 
@@ -947,35 +1560,61 @@ void main() {
     expect(manager.currentUser?.uid, 'user-0');
   });
 
+  /// Everything that is logged while [body] runs.
+  Future<String> logOf(Future<void> Function() body) async {
+    final oldLevel = Logger.root.level;
+    Logger.root.level = Level.ALL;
+    final log = StringBuffer();
+    final subscription = Logger.root.onRecord.listen(
+      (r) => log.writeln('${r.message} ${r.error}'),
+    );
+    try {
+      await body();
+    } finally {
+      await subscription.cancel();
+      Logger.root.level = oldLevel;
+    }
+    return log.toString();
+  }
+
   test(
     'nothing in the log names the redirect, the code or the state',
     () async {
       final request = await interruptSignIn();
-      platform.redirects.addAll([
-        answer(request, code: 'secret-code'),
-        Uri.parse('com.example.app://cb?code=secret-code'),
-      ]);
-      platform.onAcknowledge = () async => throw FormatException(
+      platform.redirects.add(answer(request, code: 'secret-code'));
+      platform.onForget = () async => throw FormatException(
         'bad redirect',
         answer(request, code: 'secret-code').toString(),
       );
-      final oldLevel = Logger.root.level;
-      Logger.root.level = Level.ALL;
-      final log = StringBuffer();
-      final subscription = Logger.root.onRecord.listen(
-        (r) => log.writeln('${r.message} ${r.error}'),
-      );
-      try {
+      final log = await logOf(() async {
         await newManager().init();
-        platform.onAcknowledge = null;
+        platform.onForget = null;
         await newManager().init();
-      } finally {
-        await subscription.cancel();
-        Logger.root.level = oldLevel;
-      }
-      expect(log.toString(), isNotEmpty);
-      expect(log.toString(), isNot(contains('secret-code')));
-      expect(log.toString(), isNot(contains(request.state)));
+      });
+      expect(log, isNotEmpty);
+      expect(log, isNot(contains('secret-code')));
+      expect(log, isNot(contains(request.state)));
     },
   );
+
+  test('the log names only the type of the error of a sign-in that could not '
+      'be finished', () async {
+    final request = await interruptSignIn();
+    platform.redirects.add(answer(request));
+    op.codeError = const FormatException('secret-text', 'secret-source');
+    final manager = newManager();
+    final failures = <OidcInterruptedSignInFailedEvent>[];
+    manager.events().listen((event) {
+      if (event is OidcInterruptedSignInFailedEvent) {
+        failures.add(event);
+      }
+    });
+    final log = await logOf(() async {
+      await manager.init();
+      await pumpEventQueue();
+    });
+    expect('${failures.single.error}', contains('secret-text'));
+    expect(log, contains('An interrupted sign-in could not be finished'));
+    expect(log, isNot(contains('secret-')));
+  });
 }

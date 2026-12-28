@@ -56,14 +56,16 @@ abstract class OidcAndroidHostApi {
   /// Cancels any in-flight native session.
   void cancel();
 
-  /// The redirects the native side captured with no flow waiting for them,
-  /// oldest first. They stay stored until [ackPendingRedirect].
+  /// The redirects the native side captured with no flow waiting for them, by
+  /// the `state` of the sign-in each one answers, oldest first. They stay
+  /// stored until [forgetSignIns].
   @asyncCallback
-  List<String> listPendingRedirects();
+  Map<String, String> listPendingRedirects();
 
-  /// Deletes one of [listPendingRedirects].
+  /// Forgets the sign-ins with these [states]: deletes their redirects, and
+  /// doesn't keep one that arrives later.
   @asyncCallback
-  void ackPendingRedirect(String redirect);
+  void forgetSignIns(List<String> states);
 }
 
 /// iOS / macOS `ASWebAuthenticationSession` host API (implemented by

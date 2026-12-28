@@ -207,15 +207,94 @@ void main() {
     });
   });
 
+  test(
+    'after a write that failed, the next refresh sends the new token',
+    () async {
+      await inFakeTime(() async {
+        final store = _BrokenStore();
+        final h = Harness(Scenario(storedKeys: true))..rotating = true;
+        await h.prepare(OidcInitMode.blockingValidate, secureStore: store);
+        await h.manager.init();
+        _loseKeys(h);
+        store.broken = true;
+        await expectLater(
+          h.manager.refreshToken(),
+          throwsA(isA<JoseException>()),
+        );
+        store.broken = false;
+        _recoverKeys(h);
+
+        await h.manager.refreshToken();
+        await h.settle();
+
+        expect(h.sentRefreshTokens, ['rt', 'rt-2']);
+        expect(h.signedIn, isTrue);
+        expect(
+          await store.get(
+            OidcStoreNamespace.secureTokens,
+            key: OidcConstants_Store.currentToken,
+            managerId: h.manager.id,
+          ),
+          contains('rt-3'),
+        );
+        await h.manager.dispose();
+      });
+    },
+  );
+
+  for (final both in [false, true]) {
+    test(
+      'two refreshes without keys, ${both ? 'both writes fail' : 'the '
+                'first write fails'}: the third sends the newest token',
+      () async {
+        await inFakeTime(() async {
+          final store = _BrokenStore();
+          final h = Harness(Scenario(storedKeys: true))..rotating = true;
+          await h.prepare(OidcInitMode.blockingValidate, secureStore: store);
+          await h.manager.init();
+          Future<String?> stored() => store.get(
+            OidcStoreNamespace.secureTokens,
+            key: OidcConstants_Store.currentToken,
+            managerId: h.manager.id,
+          );
+          _loseKeys(h);
+          for (final broken in [true, both]) {
+            store.broken = broken;
+            await expectLater(
+              h.manager.refreshToken(),
+              throwsA(isA<JoseException>()),
+            );
+          }
+          if (!both) {
+            expect(await stored(), contains('rt-3'));
+          }
+          store.broken = false;
+          _recoverKeys(h);
+
+          await h.manager.refreshToken();
+          await h.settle();
+
+          expect(h.sentRefreshTokens, ['rt', 'rt-2', 'rt-3']);
+          expect(h.signedIn, isTrue);
+          expect(await stored(), contains('rt-4'));
+          await h.manager.dispose();
+        });
+      },
+    );
+  }
+
   for (final mode in OidcInitMode.values) {
     test(
       '${mode.name}: a write that fails at start-up keeps the session',
       () async {
         await inFakeTime(() async {
           final store = _BrokenStore();
-          final h = Harness(_atStart(offlineAuth: false));
-          await h.prepare(mode, secureStore: store);
-          store.broken = true;
+          final h = Harness(_atStart(offlineAuth: false), store: store)
+            ..rotating = true;
+          await h.prepare(mode);
+          h.onRequest = (request) async {
+            if (request.url.path == '/token') store.broken = true;
+          };
           await h.manager.init();
           await h.settle();
 
@@ -232,10 +311,30 @@ void main() {
             ),
             isNotNull,
           );
+
+          // The token that replaced the stored one is not forgotten.
+          store.broken = false;
+          h.onRequest = null;
+          _recoverKeys(h);
+          expect(await h.manager.restoreSession(), isNotNull);
+          expect(h.sentRefreshTokens, ['rt', 'rt-2']);
+          await h.restart(mode);
+          expect(h.signedIn, isTrue);
           await h.manager.dispose();
         });
       },
     );
+  }
+
+  // Not before the request: without a store that takes a write, start-up doesn't
+  // send the refresh token.
+  void breakDuringRefresh(Harness h, _BrokenStore store) =>
+      h.onRequest = (request) async {
+        if (request.url.path == '/token') store.broken = true;
+      };
+  void repair(Harness h, _BrokenStore store) {
+    h.onRequest = null;
+    store.broken = false;
   }
 
   // Each refresh token works once here, so sending `rt` twice ends the session.
@@ -246,16 +345,16 @@ void main() {
         final store = _BrokenStore();
         final h = Harness(Scenario(accessTokenExpired: true))..rotating = true;
         await h.prepare(mode, secureStore: store);
-        store.broken = true;
+        breakDuringRefresh(h, store);
         await h.manager.init();
         await h.settle();
         expect(
           h.manager.keptSession?.reason,
-          OidcStoredSessionKeptReason.checkFailed,
+          OidcStoredSessionKeptReason.storeWriteFailed,
         );
         expect(await h.storedRefreshToken(), 'rt');
 
-        store.broken = false;
+        repair(h, store);
         expect((await h.manager.restoreSession())?.uid, 'user-1');
         expect(h.sentRefreshTokens, ['rt', 'rt-2']);
         expect(await h.storedRefreshToken(), 'rt-3');
@@ -269,13 +368,13 @@ void main() {
         final store = _BrokenStore();
         final h = Harness(_atStart(offlineAuth: false))..rotating = true;
         await h.prepare(mode, secureStore: store);
-        store.broken = true;
+        breakDuringRefresh(h, store);
         await h.manager.init();
         await h.settle();
         expect(await h.storedRefreshToken(), 'rt');
 
         // The new ID token still can't be checked.
-        store.broken = false;
+        repair(h, store);
         expect(await h.manager.restoreSession(), isNull);
         expect(h.sentRefreshTokens, ['rt', 'rt-2']);
         expect(await h.storedRefreshToken(), 'rt-3');
@@ -295,12 +394,12 @@ void main() {
           Scenario(keys: Keys.rotated, refresh: Refresh.rotatedSigner),
         )..rotating = true;
         await h.prepare(mode, secureStore: store);
-        store.broken = true;
+        breakDuringRefresh(h, store);
         await h.manager.init();
         await h.settle();
         expect(h.manager.keptSession?.retryMayHelp, isTrue);
 
-        store.broken = false;
+        repair(h, store);
         expect((await h.manager.restoreSession())?.uid, 'user-1');
         expect(h.sentRefreshTokens, ['rt', 'rt-2']);
         await h.manager.dispose();

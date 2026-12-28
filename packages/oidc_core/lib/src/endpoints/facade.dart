@@ -14,6 +14,8 @@ const _authorizationHeaderKey = 'Authorization';
 const _formUrlEncoded = 'application/x-www-form-urlencoded';
 
 /// Helper class for dart-based openid connect clients.
+///
+/// {@category Protocol endpoints}
 class OidcEndpoints {
   static T _handleResponse<T>({
     required T Function(Map<String, dynamic> response) mapper,
@@ -215,13 +217,16 @@ class OidcEndpoints {
       // rest on web, secure-storage-backed on mobile/desktop) keyed by the
       // state id; `handleSuccessfulAuthResponse` reads it back from there, and
       // from nowhere else.
-      await store.setStateCodeVerifier(
-        state: stateData.id,
-        codeVerifier: codeVerifier,
-      );
+      //
+      // The state goes first: a sign-out that is deleting at this moment reads
+      // from it when the sign-in began, and leaves the verifier of a later one.
       await store.setStateData(
         state: stateData.id,
         stateData: stateData.toStorageString(),
+      );
+      await store.setStateCodeVerifier(
+        state: stateData.id,
+        codeVerifier: codeVerifier,
       );
       // store the current state and nonce.
       // await store.setCurrentState(stateData.id);
@@ -1243,6 +1248,27 @@ class OidcEndpoints {
     }
   }
 
+  /// Fetches the claims about the end-user from the UserInfo endpoint (OpenID
+  /// Connect Core 1.0, section 5.3).
+  ///
+  /// Sends the request to [userInfoEndpoint] with [requestMethod], presenting
+  /// [accessToken] as [tokenLocation] says. Throws an [OidcException] if
+  /// [tokenLocation] is [OidcUserInfoAccessTokenLocations.formParameter] and
+  /// [requestMethod] is not POST. With a [dpopManager] the token is sent with the
+  /// `DPoP` scheme plus a proof, and one `use_dpop_nonce` challenge is retried.
+  ///
+  /// The response may be JSON or a JWT (`application/jwt`). A JWT is verified
+  /// with [keyStore] and [allowedAlgorithms], with `none` removed from the
+  /// allowed algorithms. Without a [keyStore] a JWT response is rejected with an
+  /// [OidcException]. Extra request [headers] are added, and [client] sends the
+  /// requests when given.
+  ///
+  /// When [followDistributedClaims] is true, aggregated and distributed claims
+  /// are resolved and merged into the result. Distributed sources that lack their
+  /// own token get one from [getAccessTokenForDistributedSource]. The remaining
+  /// parameters control validation of signed responses: [expectedIssuer],
+  /// [clientId], [validateSignedResponseClaims], [requireSignedResponseIssAud] and
+  /// [claimsExpiryTolerance].
   static Future<OidcUserInfoResponse> userInfo({
     required Uri userInfoEndpoint,
     required String accessToken,
