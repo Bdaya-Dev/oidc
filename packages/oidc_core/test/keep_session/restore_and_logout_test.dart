@@ -336,7 +336,7 @@ void main() {
         final h = Harness(Scenario());
         final locked = _UnreadableStore();
         await h.prepare(OidcInitMode.blockingValidate, secureStore: locked);
-        await expectLater(h.manager.init(), throwsA(anything));
+        await h.manager.init();
 
         await expectLater(h.manager.logout(), throwsA(isA<StateError>()));
         await h.manager.dispose();

@@ -190,6 +190,33 @@ void main() {
       expect(replaced.token.accessToken, 'newer-at');
     });
 
+    for (final (name, accessToken, lifetime, expected) in [
+      ('a new access token without a lifetime', 'at-2', null, null),
+      ('the same access token without a lifetime', 'at', null, null),
+      (
+        'a new access token with a lifetime',
+        'at-2',
+        const Duration(minutes: 5),
+        const Duration(minutes: 5),
+      ),
+      ('no access token', null, null, const Duration(hours: 1)),
+    ]) {
+      test('the lifetime after an answer with $name', () async {
+        final idToken = _unsignedIdToken(_claims());
+        final user = await OidcUser.fromIdToken(token: _token(idToken));
+        final replaced = await user.replaceToken(
+          OidcToken(
+            accessToken: accessToken,
+            expiresIn: lifetime,
+            tokenType: 'Bearer',
+            creationTime: clock.now(),
+          ),
+        );
+        expect(replaced.token.accessToken, accessToken ?? 'at');
+        expect(replaced.token.expiresIn, expected);
+      });
+    }
+
     test('allowExpiredIdToken=true is recorded on the merged token', () async {
       final idToken = _unsignedIdToken(_claims());
       final user = await OidcUser.fromIdToken(token: _token(idToken));

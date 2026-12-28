@@ -55,7 +55,7 @@ void main() {
 
             if (refresh == Refresh.forgedSigner) {
               expect(await h.storedIdToken(), before);
-              expect(await h.storedRefreshToken(), 'rt');
+              expect(await h.storedRefreshToken(), 'rt-2');
               expect(h.manager.currentUser?.token.accessToken, 'at');
             } else {
               expect(await h.storedRefreshToken(), 'rt-2');

@@ -7,6 +7,7 @@ import 'package:collection/collection.dart';
 import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_web_core/src/oidc_web_lock.dart';
 import 'package:web/web.dart';
 
 /// {@template oidc_web_core}
@@ -53,6 +54,33 @@ class OidcWebCore {
   Future<void> cancelAllInteractions() async {
     for (final flow in _openFlows.toList()) {
       flow.cancel();
+    }
+  }
+
+  /// Runs [action] while no other tab of this origin runs one with the same
+  /// [name], and returns its result. The others wait for their turn.
+  ///
+  /// A tab gives its turn back when [action] ends, or when it is closed. If one
+  /// tab keeps it for [takeOverAfter], because it hangs or the browser suspended
+  /// it, one of those waiting takes over.
+  ///
+  /// `isExclusive` tells [action] whether it is really alone at that moment. It
+  /// returns false when the browser has no
+  /// [Web Locks](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API)
+  /// (they need `https` or `localhost`), after taking over from a tab that may
+  /// wake up again, and once another tab has taken over from this one. [action]
+  /// runs all the same.
+  @experimental
+  Future<T> runExclusively<T>(
+    String name,
+    Future<T> Function(bool Function() isExclusive) action, {
+    required Duration takeOverAfter,
+  }) async {
+    final lock = await OidcWebLock.wait(name, takeOverAfter: takeOverAfter);
+    try {
+      return await action(() => lock?.isExclusive ?? false);
+    } finally {
+      lock?.release();
     }
   }
 

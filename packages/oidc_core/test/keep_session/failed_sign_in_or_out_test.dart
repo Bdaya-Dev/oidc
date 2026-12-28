@@ -137,7 +137,7 @@ void main() {
     });
   }
 
-  test('a cancelled logout() leaves a sign-in that was being saved', () async {
+  test('a cancelled logout() ends a sign-in that was being saved', () async {
     await inFakeTime(() async {
       final store = _Store();
       final h = Harness(Scenario())..signInSubject = 'user-1';
@@ -151,9 +151,11 @@ void main() {
       await expectLater(_logout(h), throwsA(same(_cancelled)));
       gate.complete();
 
-      expect((await signedIn)?.token.accessToken, 'at-pw');
-      expect(h.manager.currentUser?.token.accessToken, 'at-pw');
-      expect(await h.storedRefreshToken(), 'rt-pw');
+      expect(await signedIn, isNull);
+      await h.settle();
+      // The user from before stays signed in, and their session is stored.
+      expect(h.manager.currentUser?.token.accessToken, 'at');
+      expect(await h.storedRefreshToken(), 'rt');
       await h.manager.dispose();
     });
   });

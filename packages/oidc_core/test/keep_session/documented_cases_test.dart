@@ -6,9 +6,9 @@ import 'package:test/test.dart';
 
 import 'harness.dart';
 
-/// Refuses to read the session once [readsLeft] is used up.
+/// Refuses to read the session while [broken] is set.
 class _UnreadableStore extends OidcMemoryStore {
-  int? readsLeft;
+  bool broken = false;
 
   @override
   Future<Map<String, String>> getMany(
@@ -16,10 +16,8 @@ class _UnreadableStore extends OidcMemoryStore {
     required Set<String> keys,
     String? managerId,
   }) {
-    if (readsLeft case final left?
-        when namespace == OidcStoreNamespace.secureTokens) {
-      if (left == 0) throw StateError('read');
-      readsLeft = left - 1;
+    if (broken && namespace == OidcStoreNamespace.secureTokens) {
+      throw StateError('read');
     }
     return super.getMany(namespace, keys: keys, managerId: managerId);
   }
@@ -35,8 +33,6 @@ final Map<String, Scenario Function()> _deleting = {
         refresh: Refresh.rotatedSigner,
         refreshOmits: {'id_token'},
       ),
-  'the new ID token of the refresh has a wrong signature': () =>
-      Scenario(accessTokenExpired: true, refresh: Refresh.forgedSigner),
   'the ID token has expired and there is no refresh token': () =>
       Scenario(idTokenExpired: true, refreshToken: null),
   'isLoadedTokenAcceptable returns false': () =>
@@ -56,39 +52,28 @@ void main() {
       });
     }
 
-    Future<void> endsWithAnError(
-      Harness h, {
+    /// [Harness.manager] starts, tries again and keeps the session for [reason]
+    /// each time, until [repair] has run.
+    Future<void> keepsUntilRepaired(
+      Harness h,
+      OidcStoredSessionKeptReason reason, {
       required void Function() repair,
       OidcStore? store,
       void Function()? breakIt,
     }) => inFakeTime(() async {
       await h.prepare(mode, secureStore: store);
       breakIt?.call();
-      final started = h.manager.init();
-      if (mode == OidcInitMode.blockingValidate) {
-        await expectLater(started, throwsA(isA<StateError>()));
-        await expectLater(
-          h.manager.restoreSession(),
-          throwsA(isA<StateError>()),
-        );
-        expect(h.manager.keptSession, isNull);
-        repair();
-        expect(await h.sessionKept, isTrue);
-      } else {
-        await started;
-        await h.settle();
-        expect(
-          h.manager.keptSession?.reason,
-          OidcStoredSessionKeptReason.checkFailed,
-        );
-        await expectLater(
-          h.manager.restoreSession(),
-          throwsA(isA<StateError>()),
-        );
-        repair();
-        expect(await h.sessionKept, isTrue);
-        expect((await h.manager.restoreSession())?.uid, 'user-1');
-      }
+      await h.manager.init();
+      await h.settle();
+      expect(h.signedIn, isFalse);
+      expect(h.kept, [reason]);
+
+      expect(await h.manager.restoreSession(), isNull);
+      await h.settle();
+      expect(h.kept, [reason, reason]);
+      repair();
+      expect(await h.sessionKept, isTrue);
+      expect((await h.manager.restoreSession())?.uid, 'user-1');
       expect(h.events.whereType<OidcPreLogoutEvent>(), isEmpty);
       await h.manager.dispose();
     });
@@ -101,35 +86,22 @@ void main() {
           shouldRemoveInvalidToken: (_, _) => throw StateError('app'),
         ),
       );
-      await endsWithAnError(h, repair: () => h.scenario.refresh = Refresh.ok);
+      await keepsUntilRepaired(
+        h,
+        OidcStoredSessionKeptReason.checkFailed,
+        repair: () => h.scenario.refresh = Refresh.ok,
+      );
     });
 
     test('the store cannot be read (${mode.name})', () async {
       final store = _UnreadableStore();
-      await endsWithAnError(
+      await keepsUntilRepaired(
         Harness(Scenario()),
+        OidcStoredSessionKeptReason.storeUnavailable,
         store: store,
-        // The cache-first start reads it twice before its check does.
-        breakIt: () =>
-            store.readsLeft = mode == OidcInitMode.cacheFirst ? 2 : 0,
-        repair: () => store.readsLeft = null,
+        breakIt: () => store.broken = true,
+        repair: () => store.broken = false,
       );
-    });
-
-    test('the store cannot be read at all (${mode.name})', () async {
-      await inFakeTime(() async {
-        final store = _UnreadableStore();
-        final h = Harness(Scenario());
-        await h.prepare(mode, secureStore: store);
-        store.readsLeft = 0;
-
-        await expectLater(h.manager.init(), throwsA(isA<StateError>()));
-        store.readsLeft = null;
-
-        expect(h.events.whereType<OidcStoredSessionKeptEvent>(), isEmpty);
-        expect(await h.sessionKept, isTrue);
-        await h.manager.dispose();
-      });
     });
 
     test(

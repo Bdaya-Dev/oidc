@@ -113,6 +113,14 @@ class _UnverifiedOidcPlatform implements OidcPlatform {
 
   @override
   Future<void> cancelAllInteractions() async {}
+
+  @override
+  Future<T> runExclusively<T>(
+    String name,
+    Future<T> Function(bool Function() isExclusive) action, {
+    required Duration takeOverAfter,
+  }) =>
+      throw UnimplementedError();
 }
 
 /// A third-party platform written before `getAuthorizationRedirect` existed:

@@ -30,6 +30,10 @@ OidcUserManagerHooks _once(
 /// The work whose token request runs the hook.
 enum _Work { check, retry, refreshToken, automaticRefresh, signIn }
 
+/// The refresh tokens that were sent before the hook of [work] made its call.
+/// After that call the request it was asked about isn't sent.
+List<String> _sentBefore(_Work work) => [if (work == _Work.retry) 'rt'];
+
 final _signOuts = <String, Future<void> Function(OidcUserManagerBase m)>{
   'forgetUser()': (m) => m.forgetUser(),
   'logout()': (m) => m.logout(),
@@ -111,10 +115,7 @@ void main() {
               expect(h.signedIn, isFalse);
               expect(await h.storedRefreshToken(), isNull);
               expect(h.manager.keptSession, isNull);
-              // Nobody holds what the work got afterwards.
-              if (work != _Work.signIn) {
-                expect(h.revoked, contains('rt-2'));
-              }
+              expect(h.sentRefreshTokens, _sentBefore(work));
               await h.manager.dispose();
             });
           },
@@ -151,7 +152,7 @@ void main() {
 
         expect(h.manager.currentUser?.uid, 'user-2');
         expect(await h.storedRefreshToken(), 'rt-pw');
-        expect(h.revoked, contains('rt-2'));
+        expect(h.sentRefreshTokens, isEmpty);
         await h.manager.dispose();
       });
     });
@@ -162,7 +163,8 @@ void main() {
         await inFakeTime(() async {
           final h = await _calling((m) => m.dispose(), work, mode);
 
-          expect(await h.storedRefreshToken(), 'rt-2');
+          expect(h.sentRefreshTokens, _sentBefore(work));
+          expect(await h.storedRefreshToken(), 'rt');
           await h.restart(mode);
           expect(h.signedIn, isTrue);
           await h.manager.dispose();

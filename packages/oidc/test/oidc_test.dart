@@ -13,7 +13,15 @@ import 'mock_client.dart';
 
 class MockOidcPlatform extends Mock
     with MockPlatformInterfaceMixin
-    implements OidcPlatform {}
+    implements OidcPlatform {
+  // Written out, because mocktail can't answer for every T.
+  @override
+  Future<T> runExclusively<T>(
+    String name,
+    Future<T> Function(bool Function() isExclusive) action, {
+    required Duration takeOverAfter,
+  }) => action(() => true);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
