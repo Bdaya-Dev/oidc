@@ -73,6 +73,40 @@ void main() {
     });
   }
 
+  // Keeping the session would not help: this ID token can never be checked
+  // again, and only the refresh token leads to one that can.
+  group('a key set with only a key of another type, under the same id', () {
+    for (final mode in OidcInitMode.values) {
+      test('the refresh token is used (${mode.name})', () async {
+        await inFakeTime(() async {
+          final h = Harness(Scenario(keys: Keys.otherType));
+          // The new ID token is signed with a key the provider publishes.
+          h.onRequest = (request) async {
+            if (request.url.path == '/token') h.scenario.keys = Keys.ok;
+          };
+          await h.start(mode);
+
+          expect(h.sentRefreshTokens, ['rt']);
+          expect(h.manager.currentUser?.uid, 'user-1');
+          expect(await h.storedRefreshToken(), 'rt-2');
+          await h.manager.dispose();
+        });
+      });
+
+      test('without a refresh token the session is deleted '
+          '(${mode.name})', () async {
+        await withStarted(
+          Scenario(keys: Keys.otherType, refreshToken: null),
+          mode,
+          (h) async {
+            expect(h.signedIn, isFalse);
+            expect(await h.sessionKept, isFalse);
+          },
+        );
+      });
+    }
+  });
+
   group('the verdict on an ID token', () {
     final secret = JsonWebKey.symmetric(
       key: BigInt.parse('1' * 80),
@@ -129,6 +163,12 @@ void main() {
     test('another key with the same id: definite', () async {
       final error = await check(signingKey, [forgedKey]);
       expect(oidcIsMarked(oidcKeysNotCurrent, error), isFalse);
+    });
+
+    test('a public key of another type: definite', () async {
+      final error = await check(signingKey, [otherTypeKey]);
+      expect(oidcIsMarked(oidcKeysNotCurrent, error), isFalse);
+      expect(oidcUnknownSignerOf(error), isNotNull);
     });
 
     test('another client secret: definite', () async {

@@ -57,7 +57,10 @@ class OidcKeyAttempt {
   /// Whether a key source failed.
   bool failed = false;
 
-  /// Whether there was any key, also one that doesn't fit the token.
+  /// Whether there was any key, also one that doesn't fit the token, such as a
+  /// key of another type. If only those are left, the key that signed the token
+  /// is gone, and waiting for it would not help. Only a client secret doesn't
+  /// count for a token signed with a key pair.
   bool anyKey = false;
 
   /// Whether the keys were loaded and none has the id of the one that signed
@@ -117,20 +120,38 @@ class OidcRecordingKeyStore extends JsonWebKeyStore {
   /// The last lookup.
   (JoseHeader, String)? _lookup;
 
-  /// Records whether [inner] has any key that could have signed the token, when
-  /// the last lookup found none and no key set had one. Call it where that
-  /// lookup ran.
+  /// Records whether [inner] has any key that counts for
+  /// [OidcKeyAttempt.anyKey], when the last lookup found none and no key set
+  /// had one. Call it where that lookup ran.
   Future<void> lookForAnyKey() async {
     final lookup = _lookup;
     if (lookup == null || attempt.offered || attempt.failed || attempt.anyKey) {
       return;
     }
     final (header, operation) = lookup;
-    final anyId = JoseHeader.fromJson({...header.toJson()}..remove('kid'));
+    // Key pairs may be replaced by others of another type, so any of them counts
+    // for a token signed with one. A client secret counts only for its own kind.
+    final algorithms = JsonWebAlgorithm.find(operation: operation);
+    final withSecret = algorithms.any(
+      (a) => a.name == header.algorithm && a.type == 'oct',
+    );
     try {
-      attempt.anyKey = await inner
-          .findJsonWebKeys(anyId, operation)
-          .any((key) => key != null);
+      for (final algorithm in algorithms) {
+        if (withSecret
+            ? algorithm.name != header.algorithm
+            : algorithm.type == 'oct') {
+          continue;
+        }
+        final anyKeyFor = JoseHeader.fromJson(
+          {...header.toJson(), 'alg': algorithm.name}..remove('kid'),
+        );
+        if (await inner
+            .findJsonWebKeys(anyKeyFor, operation)
+            .any((key) => key != null)) {
+          attempt.anyKey = true;
+          return;
+        }
+      }
     } on Object {
       // Then nothing is known about the keys.
     }

@@ -49,14 +49,29 @@ class _GatedStore extends OidcMemoryStore {
 const _endings = <String, Scenario Function()>{
   'signed in': Scenario.new,
   'deleted': _forged,
-  'kept': _noKeys,
+  'kept': _refreshDown,
 };
 
 Scenario _forged() => Scenario(storedSigner: forgedKey);
 
-Scenario _noKeys() => Scenario(refresh: Refresh.status503);
+Scenario _refreshDown() =>
+    Scenario(refresh: Refresh.status503, accessTokenExpired: true);
 
 void main() {
+  test('the endings, when nothing happens meanwhile', () async {
+    final found = <String, String>{};
+    for (final MapEntry(key: ending, value: scenario) in _endings.entries) {
+      await withStarted(scenario(), OidcInitMode.blockingValidate, (h) async {
+        found[ending] = h.signedIn
+            ? 'signed in'
+            : h.manager.keptSession != null && await h.sessionKept
+            ? 'kept'
+            : 'deleted';
+      });
+    }
+    expect(found, {for (final ending in _endings.keys) ending: ending});
+  });
+
   for (final MapEntry(key: ending, value: scenario) in _endings.entries) {
     for (final MapEntry(key: name, value: signOut)
         in <String, Future<void> Function(Harness h)>{

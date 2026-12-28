@@ -606,10 +606,13 @@ abstract class OidcUserManagerBase {
     },
   );
 
+  /// Runs [body] as a new sign-in. Never as part of the caller's: a hook of a
+  /// sign-in may sign the user out and start another one.
+  T _asSignIn<T>(T Function() body) => _runAttempt(body, isSignIn: true);
+
   /// Runs [body] as part of the sign-in under way, or as a new one.
-  T _asSignIn<T>(T Function() body) => (_attempt?.isSignIn ?? false)
-      ? body()
-      : _runAttempt(body, isSignIn: true);
+  T _withinSignIn<T>(T Function() body) =>
+      (_attempt?.isSignIn ?? false) ? body() : _asSignIn(body);
 
   /// Runs [body] as a new background pass. Never the pass of the caller: a
   /// timer keeps the zone of the pass that created it.
@@ -1068,7 +1071,8 @@ abstract class OidcUserManagerBase {
       reason = OidcStoredSessionKeptReason.keysNotCurrent;
     } else if (!oidcIsMarked(_refreshRequestErrors, error)) {
       reason = OidcStoredSessionKeptReason.sessionRejected;
-    } else if (status != null && status >= 500) {
+    } else if (OidcOfflineAuthErrorHandler.categorizeError(error) ==
+        OfflineAuthErrorType.serverError) {
       reason = OidcStoredSessionKeptReason.refreshUnavailable;
     } else if (code == 'invalid_grant') {
       reason = OidcStoredSessionKeptReason.sessionRejected;
@@ -1942,11 +1946,13 @@ abstract class OidcUserManagerBase {
   ///
   /// NOTE: this is different than [logout], since this method doesn't initiate
   /// any logout flows.
+  ///
+  /// It wins over every sign-in, refresh and check of the stored session under
+  /// way, also when one of their hooks calls it.
   Future<void> forgetUser() async {
-    if (_attempt?.isSignIn ?? true) {
-      if (!_overtaken) {
-        await _clearStoredSession(countAsSignOut: true);
-      }
+    if (!((Zone.current[_cleanupKey] as _Run?)?.active ?? false)) {
+      // The app signing the user out, from wherever it calls.
+      await _clearStoredSession(countAsSignOut: true);
       return;
     }
     // A background pass deletes without counting as a sign-out, and not at all
@@ -1956,6 +1962,23 @@ abstract class OidcUserManagerBase {
         await _clearStoredSession(countAsSignOut: false);
       }
     });
+  }
+
+  /// The zone key of [_cleanUpUser].
+  final Object _cleanupKey = Object();
+
+  /// Calls [forgetUser], or the app's override of it, as a background pass that
+  /// found the session to be over, rather than as a sign-out.
+  ///
+  /// A call made after the cleanup returned is a sign-out again, also from
+  /// something the override started.
+  Future<void> _cleanUpUser() async {
+    final cleanup = _Run();
+    try {
+      await runZoned(forgetUser, zoneValues: {_cleanupKey: cleanup});
+    } finally {
+      cleanup.active = false;
+    }
   }
 
   /// The token of the user that the last sign-out forgot, if there was one.
@@ -2124,7 +2147,8 @@ abstract class OidcUserManagerBase {
       },
     );
     if (resp != null) {
-      if (forgetUser) {
+      // Not a user who signed in after a sign-out that ran meanwhile.
+      if (forgetUser && !_overtaken) {
         await this.forgetUser();
       }
       return;
@@ -2649,7 +2673,7 @@ abstract class OidcUserManagerBase {
     required OidcAuthorizeResponse response,
     required String grantType,
     required OidcProviderMetadata metadata,
-  }) => _asSignIn(() async {
+  }) => _withinSignIn(() async {
     final receivedStateKey = response.state;
     if (receivedStateKey == null) {
       logAndThrow(
@@ -4309,7 +4333,7 @@ abstract class OidcUserManagerBase {
       final refreshToken = event.refreshToken;
       if (refreshToken == null) {
         if (!identical(event, _tokenOfStartUp)) {
-          unawaited(_asBackgroundPass(forgetUser));
+          unawaited(_asBackgroundPass(_cleanUpUser));
         }
         return;
       }
@@ -4326,7 +4350,7 @@ abstract class OidcUserManagerBase {
           }
           if (result.user == null &&
               result.failureKind == OidcTokenRefreshFailureKind.terminal) {
-            await forgetUser();
+            await _cleanUpUser();
           }
         }),
       );

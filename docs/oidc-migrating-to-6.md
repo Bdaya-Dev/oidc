@@ -10,7 +10,7 @@ whether it is deleted. If it is kept, nobody is signed in, the session stays in 
 |---|---|---|---|
 | The provider's keys can't be loaded, its discovery document has no `jwks_uri`, or its key set is empty | kept | `keysUnavailable` | yes |
 | The keys at hand may be out of date | kept | `keysNotCurrent` | yes |
-| The refresh fails on the network, times out, gets a 5xx, or a 2xx answer that isn't a token response | kept | `refreshUnavailable` | yes |
+| The refresh fails on the network, times out, gets a 5xx, 408 or 429, an OAuth error such as `temporarily_unavailable`, or a 2xx answer that isn't a token response | kept | `refreshUnavailable` | yes |
 | The refresh is refused with an OAuth error other than `invalid_grant`, or gets any other 4xx answer, such as a 403 with an HTML page | kept | `refreshRefused` | no |
 | The store can't save the checked session, or `getIdToken`, `getExpiresIn` or `isLoadedTokenAcceptable` throws | kept | `checkFailed` | yes |
 | With the cache-first start, the check that follows `init()` can't read the store, or `shouldRemoveInvalidToken` throws | kept | `checkFailed` | yes |
@@ -29,6 +29,9 @@ fails, the session is kept or deleted as in the table.
 Without a refresh token, an access token that has expired no longer deletes the session at start-up. If the ID token is
 still valid, the user is signed in, and `getAccessToken()` throws an `OidcInteractionRequiredException`. When the access
 token expires while the app is running and there is no refresh token, the user is signed out, as before.
+
+A refresh that is answered with a 408, a 429 or a 5xx is now always a `transient` failure, whatever OAuth error the body
+holds. This also applies while the app is running, so such an answer doesn't sign the user out.
 
 When `init()` itself can't read the store, it throws, and with the blocking start also when `shouldRemoveInvalidToken`
 throws. `restoreSession()` throws in both cases. The session stays stored.

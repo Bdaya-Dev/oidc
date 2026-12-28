@@ -24,6 +24,16 @@ final JsonWebKey rotatedKey = JsonWebKey.fromJson(testKeyB)!;
 /// Has [signingKey]'s kid, but the provider never published it.
 final JsonWebKey forgedKey = JsonWebKey.fromJson(testKeyC)!;
 
+/// Has [signingKey]'s kid, but can't have signed an RS256 token.
+final JsonWebKey otherTypeKey = JsonWebKey.fromJson({
+  // The example key of RFC 7517, appendix A.1.
+  'kty': 'EC',
+  'crv': 'P-256',
+  'x': 'MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4',
+  'y': '4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM',
+  'kid': signingKey.keyId,
+})!;
+
 class TestManager extends OidcUserManagerBase {
   TestManager.lazy({
     required super.discoveryDocumentUri,
@@ -114,10 +124,15 @@ enum Keys {
   tlsError,
   timeout,
   status503,
+  status408,
+  status429,
   notAKeySet,
 
   /// A key set without keys.
   empty,
+
+  /// Only a key of another type, with the id of [signingKey].
+  otherType,
 
   /// The discovery document has no `jwks_uri`.
   noUrl,
@@ -137,6 +152,14 @@ enum Refresh {
   invalidGrant,
   invalidClient,
   bare400,
+  status408,
+  status429,
+
+  /// A 429 whose body holds an OAuth error.
+  status429WithError,
+
+  /// A 400 with the OAuth error `temporarily_unavailable`.
+  temporarilyUnavailable,
 }
 
 /// What the UserInfo endpoint does. Absent from the discovery document with
@@ -233,6 +256,9 @@ class Harness {
   /// The end-session requests made.
   List<OidcEndSessionRequest> get endSessions => manager.endSessions;
 
+  /// What the discovery endpoint answers with; null when it is unreachable.
+  int? discoveryStatus;
+
   /// Whether the revocation endpoint is unreachable.
   bool revocationFails = false;
 
@@ -324,6 +350,9 @@ class Harness {
           Keys.tlsError => throwTlsError(request.url),
           Keys.timeout => await stall(),
           Keys.status503 => http.Response('{}', 503),
+          Keys.status408 => http.Response('', 408),
+          Keys.status429 => http.Response('', 429),
+          Keys.otherType => http.Response(jwks(otherTypeKey), 200),
           Keys.notAKeySet => http.Response('<html>portal</html>', 200),
           Keys.empty => http.Response('{"keys":[]}', 200),
           Keys.noUrl => throw StateError('no jwks_uri was published'),
@@ -380,6 +409,12 @@ class Harness {
           Refresh.invalidGrant => json({'error': 'invalid_grant'}, 400),
           Refresh.invalidClient => json({'error': 'invalid_client'}, 401),
           Refresh.bare400 => http.Response('', 400),
+          Refresh.status408 => http.Response('', 408),
+          Refresh.status429 => http.Response('', 429),
+          Refresh.status429WithError => json({'error': 'slow_down'}, 429),
+          Refresh.temporarilyUnavailable => json({
+            'error': 'temporarily_unavailable',
+          }, 400),
         };
       case '/userinfo':
         final old = (request.headers['authorization'] ?? '').endsWith(' at');
@@ -393,6 +428,9 @@ class Harness {
         };
         return rejects ? http.Response('', 401) : json({'sub': 'user-1'});
       case '/.well-known/openid-configuration':
+        if (discoveryStatus case final status?) {
+          return http.Response('', status);
+        }
         down();
       default:
         return http.Response('{}', 200);
@@ -472,11 +510,11 @@ class Harness {
   }
 
   /// Starts a new manager over the store as the last one left it.
-  Future<void> restart(OidcInitMode mode) async {
+  Future<void> restart(OidcInitMode mode, {bool settle = true}) async {
     await manager.dispose();
     _build(mode, sessionStore);
     await manager.init();
-    await settle();
+    if (settle) await this.settle();
   }
 
   void _build(OidcInitMode mode, OidcStore target) {

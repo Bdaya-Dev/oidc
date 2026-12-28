@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:clock/clock.dart';
 import 'package:jose_plus/jose.dart';
 import 'package:logging/logging.dart';
@@ -140,7 +142,7 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
   }
 
   /// The stored key set under [key], or `null` when there is none, it is too
-  /// old or the store can't be read.
+  /// old, it is something else, or the store can't be read.
   Future<String?> _usableStoredCopy(String key, String sidecarKey) async {
     final Map<String, String> values;
     try {
@@ -171,7 +173,19 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
       // window: do NOT serve the cached key set.
       return null;
     }
-    return values[key];
+    final cached = values[key];
+    return cached != null && _isKeySet(cached) ? cached : null;
+  }
+
+  /// Whether [document] is a JWK Set, by the rule that a fetched one has to
+  /// meet as well. Older versions stored whatever the `jwks_uri` answered.
+  static bool _isKeySet(String document) {
+    try {
+      final decoded = jsonDecode(document);
+      return decoded is Map && decoded['keys'] is List;
+    } on FormatException {
+      return false;
+    }
   }
 }
 

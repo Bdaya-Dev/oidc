@@ -3,6 +3,7 @@
 
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
 
@@ -103,13 +104,20 @@ void main() {
         ..rotating = true
         ..refreshGate = Completer();
       await h.prepare(OidcInitMode.cacheFirst);
+      final asked = clock.now();
       final started = h.manager.init();
       await Future<void>.delayed(const Duration(seconds: 1));
       final gate = h.refreshGate!;
       h.refreshGate = null;
-      // The next manager over the same store, before the answer arrives.
-      await h.restart(OidcInitMode.blockingValidate);
+      // The next manager over the same store, before the answer arrives and
+      // before the first request times out.
+      await h.restart(OidcInitMode.blockingValidate, settle: false);
       await h.signInAsOther();
+      expect(
+        clock.now().difference(asked),
+        lessThan(const Duration(seconds: 5)),
+        reason: 'the first refresh has to be under way still',
+      );
       gate.complete();
       await started;
       await h.settle();

@@ -15,7 +15,8 @@ enum OidcStoredSessionKeptReason {
   refreshUnavailable,
 
   /// The refresh request was refused with an OAuth error other than
-  /// `invalid_grant`, or answered with another 4xx status.
+  /// `invalid_grant`, or answered with another 4xx status. A 408, a 429 and
+  /// errors such as `temporarily_unavailable` are [refreshUnavailable].
   refreshRefused,
 
   /// The session was refused for good, for example with `invalid_grant` or
