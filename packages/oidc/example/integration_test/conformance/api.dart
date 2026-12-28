@@ -1021,12 +1021,37 @@ final _incomingAuthorizeRequest = RegExp(
 ///   * the module's own "Authorization endpoint" start block
 ///     (AbstractOIDCCClientTest.getAuthorizationEndpointBlockText).
 bool suiteLogShowsAuthorizationRequest(List<Map<String, dynamic>> suiteLog) =>
-    suiteLog.any((e) {
-      final msg = '${e['msg']}';
-      return _incomingAuthorizeRequest.hasMatch(msg) ||
-          (e['startBlock'] == true &&
-              msg.startsWith(_authorizationEndpointBlock));
-    });
+    suiteLog.any(_isAuthorizationArrival);
+
+/// The suite's clock (epoch ms) when each authorization request reached it,
+/// in log order: one entry per request, `null` for one whose entry has no
+/// numeric time. The dispatcher writes one "Incoming HTTP request to
+/// …/authorize" line per request, so those count when there are any;
+/// otherwise each "Authorization endpoint" block counts (see
+/// [suiteLogShowsAuthorizationRequest]).
+List<int?> suiteAuthorizationRequestsMs(List<Map<String, dynamic>> suiteLog) {
+  final arrivals = [
+    for (final entry in suiteLog)
+      if (_incomingAuthorizeRequest.hasMatch('${entry['msg']}')) entry,
+  ];
+  final requests = arrivals.isNotEmpty
+      ? arrivals
+      : suiteLog.where(_isAuthorizationArrival);
+  return [
+    for (final entry in requests)
+      switch (entry['time']) {
+        final num time => time.toInt(),
+        _ => null,
+      },
+  ];
+}
+
+bool _isAuthorizationArrival(Map<String, dynamic> entry) {
+  final msg = '${entry['msg']}';
+  return _incomingAuthorizeRequest.hasMatch(msg) ||
+      (entry['startBlock'] == true &&
+          msg.startsWith(_authorizationEndpointBlock));
+}
 
 /// The client-side outcome CONFORMANCE_FORCE_STALL_MODULE fakes: the browser
 /// was never opened.

@@ -22,6 +22,7 @@ import 'package:oidc_example/app_state.dart' as app_state;
 import 'conformance/api.dart';
 import 'conformance/http_client.dart';
 import 'conformance/manager.dart';
+import 'conformance/sign_in_timing.dart';
 import 'conformance/webfinger.dart';
 import 'helpers.dart';
 
@@ -446,6 +447,9 @@ const conformanceBaseUrl = 'https://www.certification.openid.net/';
 
 /// A [Dio] for the conformance suite's REST API, authenticated with
 /// [oidcConformanceToken] (and routed through the CORS proxy on web).
+/// How long the suite-log read for the sign_in_timing records may take.
+const _signInTimingLogRead = Duration(seconds: 20);
+
 Dio createConformanceDio() {
   const baseUrl = conformanceBaseUrl;
 
@@ -1087,6 +1091,8 @@ Future<void> runOidcConformanceTest(
       // separate channels, so the final event can land just after the login's
       // Future does. It is cancelled once the verdict is recorded.
       final browserTimeline = <String>[];
+      // The same events as data, per sign-in, for the sign_in_timing records.
+      final signIns = SignInTimings();
       var loginStartedAt = DateTime.now();
       final browserEvents = manager.events().listen((event) {
         if (event is! OidcNativeBrowserEvent) {
@@ -1098,27 +1104,53 @@ Future<void> runOidcConformanceTest(
           '${describeNativeBrowserEvent(event)}@'
           '${offset >= 0 ? '+' : ''}${offset.toStringAsFixed(2)}s',
         );
+        signIns.add(event);
       });
+      // One sign_in_timing record per sign-in: when its authorization request
+      // reached the suite, from the suite's own log, beside the browser's
+      // events. print(), not logger: logger output is invisible in the iOS
+      // job log.
+      void printSignInTimings(
+        List<Map<String, dynamic>> suiteLog, {
+        bool rerun = false,
+      }) {
+        for (final record in signIns.records(
+          platform: platform,
+          module: moduleName,
+          attempt: attempt,
+          suiteLog: suiteLog,
+          rerun: rerun,
+        )) {
+          print('OIDC_E2E_EVENT ${jsonEncode(record)}');
+        }
+      }
+
       Future<OidcUser?> attemptLogin() async {
         browserTimeline.clear();
         loginError = null;
         loginException = null;
         loginStartedAt = DateTime.now();
         loginStartedAtMs = loginStartedAt.millisecondsSinceEpoch;
+        signIns.start(loginStartedAt);
         loginStopwatch
           ..reset()
           ..start();
+        OidcUser? user;
         try {
           if (!hasCode) {
             // No code comes back, so there is nothing to exchange. Deprecated in
             // the library and by the OAuth Security BCP, but the Implicit RP
             // profile is defined in terms of it.
-            return await manager.loginImplicitFlow(responseType: responseTypes);
+            return user = await manager.loginImplicitFlow(
+              responseType: responseTypes,
+            );
           }
           if (hasFrontChannelToken) {
-            return await manager.loginHybridFlow(responseType: responseTypes);
+            return user = await manager.loginHybridFlow(
+              responseType: responseTypes,
+            );
           }
-          return await manager.loginAuthorizationCodeFlow();
+          return user = await manager.loginAuthorizationCodeFlow();
         } catch (e, stackTrace) {
           // Expected for the negative modules, whose broken responses the client
           // must reject, so record it rather than failing the run here.
@@ -1128,6 +1160,10 @@ Future<void> runOidcConformanceTest(
           return null;
         } finally {
           loginStopwatch.stop();
+          signIns.end(
+            clientMs: loginStopwatch.elapsed.inMilliseconds,
+            loggedIn: user != null,
+          );
         }
       }
 
@@ -1144,8 +1180,12 @@ Future<void> runOidcConformanceTest(
       final OidcUser? authResult;
       if (forceStall) {
         _forcedStallUsed = true;
-        loginStartedAtMs = DateTime.now().millisecondsSinceEpoch;
+        final stalledAt = DateTime.now();
+        loginStartedAtMs = stalledAt.millisecondsSinceEpoch;
         loginStopwatch.reset();
+        signIns
+          ..start(stalledAt)
+          ..end(clientMs: 0, loggedIn: false);
         loginException = ConformanceForcedStall(moduleName);
         loginError = '$loginException';
         print('[e2e] $moduleName -> $loginError');
@@ -1198,6 +1238,7 @@ Future<void> runOidcConformanceTest(
             ),
           );
           logger.warning(rerunNote);
+          printSignInTimings(suiteLog, rerun: true);
           try {
             // Stop the abandoned instance rather than leave it WAITING on the
             // suite.
@@ -1352,6 +1393,10 @@ Future<void> runOidcConformanceTest(
       print(
         '[e2e] $moduleName -> authResult ${authResult == null ? 'NULL' : 'ok'}',
       );
+      // The instance's suite log when the sign-in returned no user: the
+      // failure diagnosis below reads it, and the sign_in_timing records
+      // reuse it.
+      List<Map<String, dynamic>>? moduleSuiteLog;
       if (authResult == null) {
         // "No user returned" is all the client can say, and it is not enough: a
         // login that silently timed out and a negative module the client
@@ -1385,7 +1430,7 @@ Future<void> runOidcConformanceTest(
         //
         // Tail only: the head is the setup chatter already seen, and the
         // refusal, when there is one, is the last thing written.
-        final suiteLog = await fetchTestLogs(
+        final suiteLog = moduleSuiteLog = await fetchTestLogs(
           dio: dio,
           instanceId: testInstanceId,
         );
@@ -1417,6 +1462,15 @@ Future<void> runOidcConformanceTest(
       final verdict = await pollConformanceModuleVerdict(
         dio: dio,
         instanceId: testInstanceId,
+      );
+      // After the verdict, so the extra read never delays it, and bounded: the
+      // records are diagnostics and must not hold up the module's cleanup.
+      printSignInTimings(
+        moduleSuiteLog ??
+            await fetchTestLogs(
+              dio: dio,
+              instanceId: testInstanceId,
+            ).timeout(_signInTimingLogRead, onTimeout: () => const []),
       );
       await _recordModuleVerdict(
         dio: dio,
