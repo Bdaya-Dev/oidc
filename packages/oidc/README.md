@@ -107,7 +107,7 @@ It is also tested against [other conformance profiles](https://github.com/Bdaya-
 
 ## Documentation
 
-The [documentation site](https://bdaya-dev.github.io/oidc/) has the guides. `oidc` builds on [![oidc_core][oidc_core_image]][oidc_core_link], which holds the platform-independent logic.
+The [documentation site](https://bdaya-dev.github.io/oidc/) has the guides. To upgrade from an earlier major version, follow the [migration guides](https://bdaya-dev.github.io/oidc/migration/). `oidc` builds on [![oidc_core][oidc_core_image]][oidc_core_link], which holds the platform-independent logic.
 
 [flutter_install_link]: https://docs.flutter.dev/get-started/install
 
