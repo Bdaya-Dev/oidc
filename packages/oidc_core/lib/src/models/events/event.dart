@@ -15,8 +15,8 @@ import 'package:clock/clock.dart';
 ///       print('token expired');
 ///     case OidcTokenRefreshFailedEvent(:final kind, :final willRetry):
 ///       print('refresh failed ($kind), will retry: $willRetry');
-///     case OidcPreLogoutEvent(:final currentUser):
-///       print('signing out ${currentUser.uid}');
+///     case OidcPreLogoutEvent(:final currentUser, :final unverifiedSubject):
+///       print('removing the session of ${currentUser?.uid ?? unverifiedSubject}');
 ///     default:
 ///       print('${event.runtimeType} at ${event.at}');
 ///   }
@@ -24,6 +24,8 @@ import 'package:clock/clock.dart';
 /// ```
 ///
 /// The `default` case is needed because this class is not sealed.
+///
+/// {@category Events}
 abstract class OidcEvent {
   ///
   const OidcEvent({

@@ -4,9 +4,21 @@
 //
 // Maven Central answers 429 to the shared runner addresses. Gradle 8.14.5, the
 // app's wrapper version, does not move on to another repository after that
-// (tool/ci/test_gradle_ci_repositories.py shows it; 8.14.0 did), so this keeps
-// Central, retries it longer, and leaves as little as possible to fetch.
+// (tool/ci/test_gradle_ci_repositories.py shows it; 8.14.0 did). So Google's
+// copy of Central is asked first, and Central only for what the copy answers
+// 404 for. Central is also retried longer, and as little as possible is left
+// to fetch.
+//
+// The copy is not an officially supported Google product. If it is down:
+//  - It is asked for one file before it is listed. If that fails, it is left
+//    out and the build has the repositories it would have without this script.
+//    What an earlier build cached from the copy is then downloaded again from
+//    Central, as in a build with no cache.
+//  - If it starts failing (429, 5xx, no connection) during a build, the build
+//    fails once the retries are used up: Gradle does not move on. A new run
+//    asks again and leaves it out.
 
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
 import org.gradle.internal.operations.BuildOperationDescriptor
 import org.gradle.internal.operations.BuildOperationListener
 import org.gradle.internal.operations.BuildOperationListenerManager
@@ -21,6 +33,67 @@ System.setProperty('org.gradle.internal.repository.max.tentatives', '6')
 System.setProperty('org.gradle.internal.repository.initial.backoff',
         System.getenv('CI_REPOSITORY_BACKOFF_MS') ?: '2000')
 
+// The environment variables are for the tests; an empty mirror URL turns the
+// copy off.
+def mirrorUrl = System.getenv('CI_CENTRAL_MIRROR_URL')
+if (mirrorUrl == null) {
+    mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+}
+def centralUrl = System.getenv('CI_CENTRAL_URL') ?: 'https://repo.maven.apache.org/maven2/'
+// The Plugin Portal is here because it answers for Central's artifacts with a
+// redirect to Central, so the copy has to come before it too.
+def behindMirror = [new URI(centralUrl).authority, 'repo1.maven.org', 'plugins.gradle.org']
+def offline = gradle.startParameter.offline
+def answers = null
+def mirrorAnswers = {
+    if (answers == null) {
+        answers = offline || (1..2).any {
+            try {
+                def connection = new URL(mirrorUrl + 'junit/junit/4.13.2/junit-4.13.2.pom')
+                        .openConnection()
+                connection.requestMethod = 'HEAD'
+                connection.connectTimeout = 5000
+                connection.readTimeout = 5000
+                return connection.responseCode == 200
+            } catch (IOException ignored) {
+                return false
+            }
+        }
+        if (!answers) {
+            println "ci-repositories: ${mirrorUrl} does not answer; using Maven Central alone"
+        }
+    }
+    return answers
+}
+
+// Lists the copy just before the first repository it has to come before.
+def addMirror = { repositories ->
+    if (!mirrorUrl) {
+        return
+    }
+    repositories.all { repository ->
+        if (repository instanceof MavenArtifactRepository
+                && repository.url.authority in behindMirror
+                && repositories.findByName('ciCentralMirror') == null
+                && mirrorAnswers()) {
+            def mirror = repositories.maven {
+                name = 'ciCentralMirror'
+                url = mirrorUrl
+                allowInsecureProtocol = mirrorUrl.startsWith('http://')
+            }
+            repositories.remove(mirror)
+            repositories.add(repositories.indexOf(repository), mirror)
+        }
+    }
+}
+
+// Before the settings script, whose `plugins` block already downloads.
+gradle.beforeSettings { settings ->
+    addMirror(settings.pluginManagement.repositories)
+    addMirror(settings.buildscript.repositories)
+    addMirror(settings.dependencyResolutionManagement.repositories)
+}
+
 // Robolectric downloads this jar with its own client, in one try. Gradle
 // fetches it instead: with retries, and into the cached dependency directory.
 // The version follows the SDK in the tests' @Config and the Robolectric
@@ -33,6 +106,8 @@ def androidAll = 'org.robolectric:android-all-instrumented:13-robolectric-903001
 def androidAllSha512 = '0ffcb15c867dcfd87e57b6eef601067de84d23db0e818f8ea8a6035745482a144e91eb65a7f532dd9614ce27eba67204b117b7185058c2aac074dcb26e62acc9'
 
 allprojects { project ->
+    addMirror(project.buildscript.repositories)
+    addMirror(project.repositories)
     // A dynamic version makes Gradle ask every repository, Central included,
     // for its version list, even when the jar is cached.
     configurations.configureEach {

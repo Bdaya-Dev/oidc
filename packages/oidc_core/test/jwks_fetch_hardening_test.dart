@@ -579,14 +579,13 @@ void main() {
       final record = logs.single;
       expect(record.level, greaterThanOrEqualTo(Level.WARNING));
       // The type only: a store's error can print the key it was given.
-      expect(record.error, isNull);
-      expect(record.message, contains('StateError'));
+      expect(record.error, StateError);
       // It names the write as what failed, not the fetch.
       expect(
         record.message.toLowerCase(),
         allOf(
-          contains('writing'),
-          contains('store failed'),
+          contains('storing'),
+          contains('failed'),
           isNot(contains('fetching')),
         ),
       );

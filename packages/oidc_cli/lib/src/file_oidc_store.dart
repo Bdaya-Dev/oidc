@@ -44,7 +44,9 @@ class FileOidcStore implements OidcStore {
       }
       return jsonDecode(content) as Map<String, dynamic>;
     } on Exception catch (e) {
-      _logger.err('Error reading store file: $e');
+      _logger.err(
+        'Error reading store file: ${OidcInternalUtilities.errorForLog(e)}',
+      );
       return {};
     }
   }
@@ -257,6 +259,35 @@ class FileOidcStore implements OidcStore {
       data.remove(fullKey);
     }
     await _write(data);
+  }
+
+  /// Removes the stored tokens of the default manager. The configuration and
+  /// the client registration stay.
+  ///
+  /// Unlike the [OidcStore] methods, which treat a file that can't be read as
+  /// empty, this throws when the file can't be read, parsed or replaced, so
+  /// that a session which is still stored is never taken for a removed one.
+  Future<void> removeSession() async {
+    if (!file.existsSync()) {
+      return;
+    }
+    final content = file.readAsStringSync();
+    if (content.isEmpty) {
+      return;
+    }
+    final data = jsonDecode(content) as Map<String, dynamic>;
+    final prefix = _getPrefix(OidcStoreNamespace.secureTokens, null);
+    final before = data.length;
+    data.removeWhere(
+      (key, _) =>
+          key.startsWith(prefix) &&
+          !key
+              .substring(prefix.length)
+              .startsWith(OidcUserManagerBase.clientRegistrationKeyPrefix),
+    );
+    if (data.length != before) {
+      await _write(data);
+    }
   }
 
   /// Reads the CLI configuration from the store.

@@ -1,0 +1,361 @@
+# Migrating to 6.0
+
+## A stored session is no longer deleted because it couldn't be checked
+
+This applies with `supportOfflineAuth` off, the default. When start-up can't use the stored session, the table says
+whether it is deleted. If it is kept, nobody is signed in, the session stays in the store and the manager raises an
+`OidcStoredSessionKeptEvent`.
+
+| At start-up | Stored session | `reason` | Can a later try succeed? |
+|---|---|---|---|
+| The provider's keys can't be loaded, its discovery document has no `jwks_uri`, or its key set is empty | kept | `keysUnavailable` | yes |
+| The keys at hand may be out of date | kept | `keysNotCurrent` | yes |
+| The refresh fails on the network, times out, gets a 5xx, 408 or 429, an OAuth error such as `temporarily_unavailable`, or a 2xx answer that isn't a token response | kept | `refreshUnavailable` | yes |
+| The refresh is refused with an OAuth error other than `invalid_grant`, or gets any other 4xx answer, such as a 403 with an HTML page | kept | `refreshRefused` | no |
+| The refresh brings an ID token that isn't accepted: a wrong signature or claim, or already expired | kept, with the new refresh token | `newIdTokenRejected` | yes |
+| The refresh is refused with `invalid_grant` | deleted, unless [another tab has renewed it](#a-session-that-another-tab-renewed-is-used) | | |
+| The secure store can't be read | kept | `storeUnavailable` | yes |
+| The session can't be saved to the secure store, for example because the browser has no room left | kept | `storeWriteFailed` | yes |
+| `getIdToken`, `getExpiresIn`, `isLoadedTokenAcceptable` or `shouldRemoveInvalidToken` throws, or your token hook does after the provider has answered | kept | `checkFailed` | yes |
+| With the cache-first start, the check itself ends with another error | kept | `checkFailed` | yes |
+| The ID token in the store has a wrong signature | deleted | | |
+| The provider no longer publishes the key that signed the ID token in the store, and there is no refresh token or the refresh brings no new ID token | deleted | | |
+| A claim such as `iss` or `aud` is wrong, or the stored data is malformed | deleted | | |
+| The ID token has expired and there is no refresh token | deleted | | |
+| `isLoadedTokenAcceptable` returns `false` | deleted | | |
+
+Your `shouldRemoveInvalidToken` can override the table, as [described below](#shouldremoveinvalidtoken-is-not-asked-about-keys).
+
+Providers replace their signing keys from time to time. When the `kid` of the stored ID token isn't among the published
+keys any more, start-up now uses the refresh token. A new ID token for the same user signs the user in. If the refresh
+fails, the session is kept or deleted as in the table. `isLoadedTokenAcceptable` can't be asked about the stored user
+then, so it is asked about the refreshed one, before that user is signed in.
+
+Without a refresh token, an access token that has expired no longer deletes the session at start-up. If the ID token is
+still valid, the user is signed in, and `getAccessToken()` throws an `OidcInteractionRequiredException`. When the access
+token expires while the app is running and there is no refresh token, the user is signed out, as before.
+
+With `supportOfflineAuth` on, only `invalid_grant` deletes the session, unless your `shouldRemoveInvalidToken` returns
+`true`. When the refresh fails temporarily, the user is
+signed in offline, unless the provider no longer publishes the key that signed the stored ID token: then nobody is signed
+in. In the other cases the session is kept, and when it would have been deleted without offline authentication the reason
+is `sessionRejected`.
+
+A cache-first start shows the stored user before it checks the session. If somebody else has signed in in another tab by
+then, that user is signed in here too.
+
+`OidcStoredSessionKeptEvent` carries the reason, the OAuth error code and HTTP status when there are any, and in
+`failedCallback` the name of the callback that threw. `init()` no longer throws what `shouldRemoveInvalidToken` threw.
+`retryMayHelp` says whether a later try can succeed. `keptSession` holds the same value until the session is signed in or
+removed.
+
+`init()` used to throw when the secure store couldn't be read. It now completes, and the user can sign in. Until a read
+works again or the user signs in, nothing else writes to the secure store: `signInSilent()`, a sign-in with
+`prompt=none`, a refresh with a token you pass yourself and the calls that manage a registered client throw an
+`OidcException`. With dynamic client registration, start-up doesn't register a new client either.
+
+One case still throws: a sign-in result is waiting, for example after a redirect on the web, and its `code_verifier`
+can't be read. `init()` then throws the store's error and raises no event, and the result is used up. The stored session
+stays, so a new manager can try again. With dynamic client registration, the result waits for the next start instead if
+the registration can't be read either.
+
+Before a refresh at start-up, the manager now writes a key of its own to the secure store and removes it again. If the
+write fails, it doesn't send the refresh token: many providers accept each one only once, and the new one couldn't be
+saved. This only helps when the store reports the failure. On Android, the secure storage plugin doesn't report a full
+disk.
+
+The store can also fail right after that, when the provider has already replaced the refresh token. The manager then
+remembers the new one, but only until the app closes. After `storeWriteFailed`, call `restoreSession()` while the app is
+still running. Otherwise the next start sends the old refresh token, and the provider may refuse it, which deletes the
+session.
+
+Call `restoreSession()` to try again, for example when the network is back, when the app is resumed or from a button.
+Nothing calls it by itself. Listen for the event before `init()`: with the cache-first start, the check is still running
+when `init()` completes.
+
+```dart
+manager.events().listen((event) {
+  if (event is OidcStoredSessionKeptEvent && event.retryMayHelp) {
+    // Offer "Try again", which calls manager.restoreSession().
+  }
+});
+await manager.init();
+```
+
+When the discovery document can't be loaded and no copy of it is stored, `init()` throws, as before. The session stays
+stored, but no event is raised, `keptSession` is null and `restoreSession()` throws the same error. Build a new manager
+to try again.
+
+`logout()` now works on a kept session: it deletes it, revokes its tokens and ends the session at the provider. The
+session is deleted first, so it is gone even if the user cancels the provider's page. `logout()` also clears the store
+after an `init()` that failed, for example without a discovery document.
+
+## Only `invalid_grant` ends a running session
+
+This applies with `supportOfflineAuth` on and off. When the provider refuses the refresh token of the session with
+`invalid_grant`, the user is signed out at once and the stored session is deleted. That can happen in the automatic
+refresh, and also in a call of yours: `getAccessToken()`, `refreshToken()` and `signInSilent()` can now sign the user out.
+They still throw as well.
+
+After any other failure the user stays signed in, also when the access token expires:
+
+- After a temporary failure, the manager retries by itself if `supportOfflineAuth` is on. With it off, the next refresh
+  comes when your app asks for a token. A timeout, a connection error and the statuses 408, 429 and 5xx are now always a
+  `transient` failure, whatever OAuth error the body holds.
+- After another refusal, such as `invalid_client`, or a new ID token that isn't accepted, offline mode ends and nothing is
+  retried until your app asks for a token.
+- `OidcTokenRefreshFailureKind.terminal` and `OidcInteractionRequiredException` therefore no longer mean that the user is
+  signed out. Listen to `userChanges()` for that: it reports `null`.
+
+When the provider sends `Retry-After`, the automatic refresh waits at least that long, and `getAccessToken()` sends no
+request in that time. See [Retry-After](oidc-offline-auth.md#retry-after).
+
+With `supportOfflineAuth` on and a `refreshBefore` that returns `null`, the token is now refreshed when it expires. It
+wasn't refreshed automatically before.
+
+## A UserInfo 401 at start-up follows the refresh
+
+When UserInfo rejects the stored access token at start-up, the manager refreshes it. If that refresh fails, the result is
+now the same as for an access token that had expired:
+
+| The refresh | `supportOfflineAuth` off | `supportOfflineAuth` on |
+|---|---|---|
+| is refused with `invalid_grant` | session deleted | session deleted |
+| brings an ID token that fails the check of its signature or claims | session kept, nobody signed in, `newIdTokenRejected` | session kept, nobody signed in, `newIdTokenRejected` |
+| is refused with another OAuth error, such as `invalid_client` | session kept, nobody signed in, `refreshRefused` | session kept, nobody signed in, `refreshRefused` |
+| fails in any other way, for example without a network | session kept, nobody signed in, with the reason from the table above | the user is signed in offline |
+
+With `supportOfflineAuth` off, a new ID token that has already expired fails that check too. With it on, such a token is
+accepted.
+
+When the user is signed in offline, the rejected access token counts as expired: `token.expiresIn` is zero, the manager
+keeps trying to refresh it, and `getAccessToken()` asks for a new one. As with any expired token,
+`getAccessToken()` returns the old token while the provider can't be reached.
+
+These cases raise an `OidcTokenRefreshFailedEvent` and no `OidcUserInfoFailedEvent`. The refresh event's `source` is now
+`startupLoad` instead of `manual`.
+
+Nothing changes when the refresh works, or when there is no refresh token: the user stays signed in, and without a
+refresh token an `OidcUserInfoFailedEvent` is raised.
+
+If you subclass the manager and call `validateAndSaveUser` with `reactToUserInfoUnauthorized: true`, it now throws the
+refresh error, unless the user is signed in offline.
+
+## A session that another tab renewed is used
+
+The tabs of a web app share the stored session, and many providers accept each refresh token only once. When a refresh is
+refused with `invalid_grant`, at start-up or because the access token has expired, the manager now reads the store again
+before it deletes the session. If another tab has saved a newer one, the manager checks that session and uses it.
+`shouldRemoveInvalidToken` isn't asked about the refused one then.
+
+In a browser without Web Locks the other tab may still be about to save its session. There the manager looks for it for
+up to 10 seconds, and the user stays signed in meanwhile. Everywhere else it looks once.
+
+- The refused refresh still raises an `OidcTokenRefreshFailedEvent`. It doesn't mean that the user is signed out:
+  `userChanges()` reports `null` when that happens.
+- `refreshToken()`, `getAccessToken()` and `signInSilent()` return the session of the other tab then. If it belongs to
+  somebody else, `userChanges()` reports that user, and the call returns `null`.
+- The newer session may need a refresh that fails for now, for example because the provider can't be reached. The user
+  then stays signed in with the newer refresh token, and the call throws. With `supportOfflineAuth` on, the call returns
+  the token you have, and the manager tries again by itself. The user is signed out only if that session is refused as
+  well, is somebody else's, has an ID token with a wrong signature or claim, holds malformed data, your
+  `isLoadedTokenAcceptable` returns `false` for it, or in the case of the next point.
+- If your provider sends no ID tokens and you build them in `getIdToken`, the manager can't tell whose the newer session
+  is. When it can't be used for now, the user is signed out in this tab and the session stays stored, unless
+  `supportOfflineAuth` lets the user go on with it offline. `restoreSession()` signs the user in with it later, and so
+  does the next start.
+- `isLoadedTokenAcceptable` is also asked while the app runs, before the manager uses the session of another tab. If it
+  returns `false`, the user is signed out. Without `supportOfflineAuth` the stored session is deleted as well, for all
+  tabs, unless `shouldRemoveInvalidToken` returns `false`. With it on, the session is deleted only if that callback
+  returns `true`.
+
+## Only one tab refreshes at a time
+
+Before a tab sends a refresh token, it now waits until no other tab is refreshing, and reads the store. If another tab
+has renewed the session in the meantime, this one uses that session and sends nothing. See
+[Several tabs or windows](oidc-usage-accesstoken.md#several-tabs-or-windows).
+
+- `refreshToken()`, `getAccessToken()` and `signInSilent()` then return the session of the other tab, also when you ask
+  for a new token with `forceRefresh: true`. No refresh hook runs, and no refresh event is raised.
+- When this tab finds that somebody signed out in another tab, nobody is signed in here either. When somebody else
+  signed in there, `userChanges()` reports that user. A refresh that is under way doesn't save its new tokens then.
+- A call that was made for the user before returns `null` in both cases. It never returns the tokens of somebody else.
+- On the web, an empty store means that somebody signed out. If you wrote your own `OidcStore`, it has to return what
+  was saved to `OidcStoreNamespace.secureTokens`, at least as long as the page is open.
+- `refreshToken(overrideRefreshToken: ...)` waits for no other tab.
+- A class that `implements OidcPlatform` needs `runExclusively()`, and so does a mock of it in your tests: without one
+  every refresh fails. `=> action(() => true)` is enough there. A class that extends `OidcPlatform` inherits a version
+  that runs the code at once.
+
+## A failed key fetch has its own exception type
+
+A key fetch that fails during sign-in or a refresh now throws `OidcKeySetUnavailableException` (kind `transient`)
+instead of the fetch's own error, such as `OidcHttpTimeoutException` or `http.ClientException`. Catch
+`OidcKeySetUnavailableException` and read `internalException` where you caught those types before. The `error` of the
+refresh-failed event changes type the same way.
+
+When this happens during a refresh, the provider has already answered, and many providers accept each refresh token only
+once. The manager therefore saves the new refresh token, and `currentUser.token.refreshToken` changes to it. Nothing else
+about the user changes, and `userChanges()` reports nothing. The same happens when the new ID token isn't accepted, for
+example because of a wrong signature or claim.
+
+## A refresh answer without `expires_in`
+
+A provider may leave out how long a new access token lives. `token.expiresIn` is then `null` after the refresh, where it
+used to keep the lifetime of the access token before. The manager can't tell when such a token expires: it doesn't
+refresh it by itself, and `getAccessToken()` returns it as it is. After a 401 from your API, call
+`getAccessToken(forceRefresh: true)`. If you know the lifetime, return it from `getExpiresIn`.
+
+## `OidcUser.fromIdToken` checks the types of claims
+
+If you call `OidcUser.fromIdToken` yourself with a `keystore`, it now throws straight away when `sub`, `iss`, `aud`,
+`exp`, `iat` or `nbf` in the ID token has the wrong type. Before, it returned a user, and the error came when you first
+read that claim. Without a `keystore` nothing changes.
+
+## `shouldRemoveInvalidToken` is not asked about keys
+
+At start-up it isn't asked any more when the keys couldn't be loaded or aren't current, so returning `true` there no
+longer deletes the session. Before 6.0 this happened when the keys failed during the refresh of a stored session. It
+isn't asked either when the store or another callback threw. As before, it isn't asked when the stored ID token can't be
+verified. That includes a refresh that fails after the signing key was found to be gone.
+
+It is still asked when a user was built from the stored session and then:
+
+- the refresh failed, including the refresh after a UserInfo 401;
+- validation found a problem, such as an expired ID token or a wrong claim;
+- `isLoadedTokenAcceptable` returned `false`.
+
+Returning `true` deletes the session. Returning `false` keeps it, and the event has the reason of the failure:
+`sessionRejected` when the session was refused for good, or for example `refreshUnavailable` after a network error.
+`null` keeps the default, which now keeps the session after a temporary failure.
+
+## `OidcPreLogoutEvent` means the session is being deleted
+
+It is raised right before a stored session is deleted, and never when the session is kept. `forgetUser()` raises it
+before deleting, and also for a session that never signed anybody in. That is why `currentUser` is now nullable.
+
+To know whose local data to remove, record the id of the last user you saw on `userChanges()`. For a session stored
+before your app started recording it, the event has `unverifiedSubject` and `unverifiedIssuer` when `currentUser` is
+null. They are read from the stored ID token without verifying it. Use them only to choose which local data to remove,
+never to show, grant or unlock anything, and match both, because a subject is only unique within one issuer. They are
+null when the stored token can't be read. After a wrong signature they are the values of the token that failed.
+
+```dart
+manager.events().listen((event) {
+  if (event case OidcPreLogoutEvent(:final currentUser, :final unverifiedSubject, :final unverifiedIssuer)) {
+    final subject = currentUser?.claims.subject ?? unverifiedSubject;
+    final issuer = currentUser?.claims.issuer ?? unverifiedIssuer;
+    // Remove the local data of this subject at this issuer.
+  }
+});
+```
+
+## `refreshToken()` waits for the start-up check
+
+With the cache-first start, `refreshToken()` now waits for the check of the stored session that is still running, as
+`getAccessToken()` and `signInSilent()` already did. It returns `null` when nobody is signed in once the check is over.
+The wait lasts as long as the check's requests, so set `httpTimeout` to bound it.
+
+## Calls from your hooks and callbacks
+
+`init()`, the start-up check, `restoreSession()` and every refresh run your hooks and settings callbacks. While one of
+them is running, `refreshToken()`, `signInSilent()` and `getAccessToken()` called from such a hook or callback, or from a
+timer or unawaited call it started, return `null` without sending a request. `getAccessToken()` still returns a token
+that is fresh, and `refreshToken()` still sends an `overrideRefreshToken`, unless it is the stored one or one that the
+work itself has sent or received. `restoreSession()` called from there returns the current user at once.
+
+A timer that fires after the refresh is over refreshes as usual.
+
+The same goes for your own `saveUser()`, if you subclass the manager, while a sign-in or a refresh is being saved.
+`currentUser` is still the earlier user there, so take the new token from the `user` that `saveUser()` gets.
+
+The manager only recognises calls that your hook, callback or `saveUser()` starts itself. Don't let one of them wait for a
+queue or worker elsewhere in your app that asks for a new token: the two would still wait for each other.
+
+## A refresh answer that isn't accepted
+
+At start-up and in an automatic refresh, a new ID token with a wrong claim, such as `aud`, or one that has already expired
+now counts as a failed refresh, so the refresh token is not sent a second time. `getAccessToken()` and `signInSilent()`
+throw an `OidcException` then, where they returned `null` before. With `supportOfflineAuth`, an ID token that has expired
+is still accepted.
+
+With `supportOfflineAuth`, a refresh answer that fails verification, such as a wrong signature or claim, no longer counts
+as an outage. Offline mode does not start. In a running app the user stays signed in. At start-up nobody is signed in,
+and the reason is `newIdTokenRejected`.
+
+If you pass a refresh token of your own with `refreshToken(overrideRefreshToken: ...)` and the new ID token isn't accepted,
+the call returns `null` and saves nothing. The provider may have replaced your refresh token by then, and you can't get
+at the new one, so start a new sign-in when that happens.
+
+## Smaller changes to refreshing
+
+A string or other value that isn't an error object now reaches the caller wrapped in an `OidcException`, in
+`internalException`, when a refresh hook, `getIdToken` or `getExpiresIn` throws it during a refresh, or the store while a
+session is saved.
+
+A refresh of a user restored from the store needs the provider's keys, also when the answer has no new ID token.
+
+## A sign-in during the start-up check starts afresh
+
+With the cache-first start, a sign-in made while the stored session is still being checked doesn't build on the
+restored user. Their refresh token, attributes and UserInfo aren't taken over, and somebody else can sign in.
+
+## Signing out wins over work that is still running
+
+A sign-in that is still running when you call `logout()` or `forgetUser()` returns `null` and stores nothing. A refresh
+or a start-up check that finishes after a sign-in or a sign-out doesn't overwrite it. A `signInSilent()` that is waiting
+for the start-up check when somebody signs out returns `null` and sends no `prompt=none` request.
+
+A `logout()` signs the user out only when it goes through. Until then, and when it fails, for example because the user
+cancels it or no browser can be opened, the user stays signed in and a refresh or start-up check that is still running is
+saved as usual. A sign-in that was still running ends all the same. When the logout goes through, the tokens of such a
+refresh are revoked as well, unless `revokeTokensOnLogout` is off. So are the tokens of the stored session it deletes,
+for example when another tab has saved newer ones.
+
+Without a post-logout redirect address, the browser brings nothing back. `logout()` then waits for up to a second to see
+whether the browser opens, and throws if it doesn't. If the provider has no end session endpoint, such a `logout()` still
+signs the user out of the app.
+
+`revokeRefreshToken()` and `revokeAccessToken()`, with `forgetUser` left at `true`, sign the user out once the revocation
+has succeeded. That also ends every sign-in that began before your call: one that is still running returns `null`, and a
+user it has signed in meanwhile is signed out. Whoever begins to sign in after the call stays signed in, and so does
+somebody else who signs in in another tab after it. If another tab gets a new session for the same person meanwhile, that
+one ends too. A revocation that fails changes nothing: the user stays signed in, and a sign-in or a refresh that is still
+running goes on. If a refresh has replaced the token before the revocation succeeds, the new one is revoked too.
+
+This now also holds while `init()` is running, in both init modes. After `forgetUser()` or `logout()` nobody is signed in
+and no session is stored, also when the result of a redirect was waiting to be picked up. `logout()` and a sign-in still
+throw until `init()` has loaded the discovery document. `forgetUser()` doesn't.
+
+Calling `logout()` or `forgetUser()` from one of your hooks or settings callbacks, or from your own `saveUser()`, is now
+a sign-out: work that is still running no longer signs the user back in. The new tokens it gets are revoked, as far as the
+provider supports it. With `revokeTokensOnLogout` off, the new access token of a refresh isn't.
+
+A revocation endpoint that doesn't answer no longer holds anything up. `logout()` goes on after ten seconds, and nothing
+else waits for it. `logout(discoveryDocumentOverride: ...)` now revokes the tokens at the provider of that document.
+
+Whoever signs in next doesn't wait for a refresh or a start-up check of the session before.
+
+A sign-in that begins after the sign-out wins, also when the store is still deleting the old session, or when the browser
+of the `logout()` is still open. That `logout()` then ends without signing anybody out. If the deletion removes the new
+session too, the manager saves it again. If your store never finishes a deletion, the new session is used but not
+refreshed until the app restarts.
+
+A sign-in counts once it is saved. If saving it fails, the sign-in throws, and the earlier session, a refresh or a check
+that is still running goes on as if nobody had tried.
+
+## `dispose()` keeps the stored session
+
+`dispose()` is not a sign-out. No refresh is sent and no event is raised after it. If a refresh was already sent, its new
+refresh token is still saved in the stored session, so that the next manager can use it. A session that was replaced or
+removed meanwhile is left alone.
+
+## New API
+
+- `OidcUserManagerBase.restoreSession()` and `keptSession`.
+- `OidcStoredSessionKeptEvent`, with `OidcStoredSessionKeptReason` and `retryMayHelp`.
+- `OidcTokenRefreshFailedEvent.failedCallback`, the name of your callback that threw during a refresh.
+- `OidcKeySetUnavailableException`.
+- `runExclusively()` on `OidcUserManagerBase`, `OidcPlatform` and `OidcWebCore` (experimental): runs code in one tab at a
+  time.
+- `OidcPreLogoutEvent.unverifiedSubject` and `unverifiedIssuer`; `currentUser` is nullable.

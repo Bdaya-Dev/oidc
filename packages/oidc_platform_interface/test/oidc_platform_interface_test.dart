@@ -113,6 +113,14 @@ class _UnverifiedOidcPlatform implements OidcPlatform {
 
   @override
   Future<void> cancelAllInteractions() async {}
+
+  @override
+  Future<T> runExclusively<T>(
+    String name,
+    Future<T> Function(bool Function() isExclusive) action, {
+    required Duration takeOverAfter,
+  }) =>
+      throw UnimplementedError();
 }
 
 /// A third-party platform written before `getAuthorizationRedirect` existed:
@@ -175,7 +183,7 @@ void main() {
     redirectUri: Uri.parse('https://example.com/cb'),
     scope: const ['openid'],
   );
-  const endSessionRequest = OidcEndSessionRequest();
+  final endSessionRequest = OidcEndSessionRequest();
   const platformOptions = OidcPlatformSpecificOptions();
   const frontChannelOptions = OidcFrontChannelRequestListeningOptions();
   const monitorRequest = OidcMonitorSessionStatusRequest(

@@ -7,14 +7,14 @@ documentation: https://github.com/Bdaya-Dev/oidc/blob/main/packages/x509_plus/RE
 topics: ["x509", "certificates", "cryptography", "pem"]
 homepage: https://bdaya-dev.github.io/oidc/
 funding:
-  - https://github.com/sponsors/rbellens
+  - https://github.com/sponsors/Bdaya-Dev
 resolution: workspace
 
 environment:
   sdk: ">=3.5.0 <4.0.0"
 
 dependencies:
-  asn1lib: ^1.0.0
+  asn1lib: ^1.5.0
   collection: ^1.14.13
   crypto_keys_plus: ^1.0.0
 

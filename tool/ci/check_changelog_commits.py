@@ -24,6 +24,10 @@ check fails when:
   lost. A PR that ships nothing breaks nothing for users. `!` is the only
   breaking marker looked for in the title.
 
+A breaking commit that belongs to another PR which is already on the base
+branch is skipped: the base has a commit with its subject followed by
+` (#N)`, the subject the merge queue gave that PR's squash.
+
 Merge commits are not checked. CI passes origin/<base branch> as <base-ref>,
 freshly fetched: the base SHA of the event can lag behind it, and a branch
 that merged a newer main would then count main's commits and files as its own.
@@ -300,6 +304,14 @@ def load_commits(base: str, head: str) -> list[Commit]:
     return commits
 
 
+def squashed_on_base(commit: Commit, base: str) -> bool:
+    """Whether base gained `<subject> (#N)` since the commit's history left it."""
+    subject = commit.message.split("\n", 1)[0]
+    squash = re.compile(re.escape(subject) + r" \(#\d+\)")
+    subjects = git("log", "-z", "--format=%s", base, f"^{commit.sha}").split("\0")
+    return any(squash.fullmatch(s) for s in subjects)
+
+
 def changed_files(base: str, head: str) -> list[str]:
     """Files the branch changes since it left base, which is what a squash merge adds."""
     return [f for f in git("diff", "-z", "--name-only", f"{base}...{head}").split("\0") if f]
@@ -360,7 +372,15 @@ def main(argv: list[str]) -> int:
         ))
         summary.append(f"- PR title fails, because {problem.reason}. Edit the title.")
 
-    breaking = hidden_breaking_commits(title, commits, pr_files, package_dirs)
+    try:
+        breaking = [
+            c
+            for c in hidden_breaking_commits(title, commits, pr_files, package_dirs)
+            if not squashed_on_base(c, base)
+        ]
+    except (subprocess.CalledProcessError, OSError) as error:
+        print(f"git failed: {error}", file=sys.stderr)
+        return 2
     if breaking:
         failed = True
         listed = ", ".join(f'{c.sha[:10]} "{c.message.splitlines()[0]}"' for c in breaking)

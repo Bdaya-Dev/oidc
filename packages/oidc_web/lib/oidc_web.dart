@@ -98,6 +98,16 @@ class OidcWeb extends OidcPlatform {
   Future<void> cancelAllInteractions() => _coreInstance.cancelAllInteractions();
 
   @override
+  Future<T> runExclusively<T>(
+    String name,
+    Future<T> Function(bool Function() isExclusive) action, {
+    required Duration takeOverAfter,
+  }) =>
+      // Released together with it.
+      // ignore: experimental_member_use
+      _coreInstance.runExclusively(name, action, takeOverAfter: takeOverAfter);
+
+  @override
   Map<String, dynamic> prepareForRedirectFlow(
     OidcPlatformSpecificOptions options,
   ) {

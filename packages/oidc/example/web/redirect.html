@@ -244,11 +244,11 @@
                 }
                 const stateDataRaw = getLocalStorage(stateNamespace, state);
                 if (!stateDataRaw) {
-                    console.error('state not found, key: ' + state);
+                    console.error('state not found');
                     return false;
                 }
                 setLocalStorage(stateResponseNamespace, state, window.location.toString());
-                const parsedStateString = JSON.parse(stateDataRaw);
+                const parsedStateString = parseStored(stateDataRaw);
                 if (!parsedStateString) {
                     console.error('parsed state is null');
                     return false;
@@ -262,8 +262,23 @@
                     console.warn("it's preferred that original_uri is used when webLaunchMode is samePage.");
                     return false;
                 }
-                window.location.assign(original_uri);
+                window.location.assign(sameSiteAddress(original_uri));
                 return true;
+            }
+
+            // The page returns only to addresses of the same site: http(s) on
+            // its own origin. Anything else goes to the app's start page, the
+            // folder this page is in. The message names no address.
+            function sameSiteAddress(address) {
+                try {
+                    const url = new URL(address, window.location.href);
+                    if ((url.protocol === 'http:' || url.protocol === 'https:') &&
+                        url.origin === window.location.origin) {
+                        return url.href;
+                    }
+                } catch (e) { /* not an address */ }
+                console.warn('original_uri is not an address of this site; going to the start page.');
+                return new URL('./', window.location.href).href;
             }
 
             // Whether the query or the fragment carries a JARM `response`.
@@ -375,6 +390,16 @@
                 }
             }
 
+            // The browser's own parse error quotes the input, and stored
+            // values hold the state and the nonce.
+            function parseStored(raw) {
+                try {
+                    return JSON.parse(raw);
+                } catch (e) {
+                    throw new SyntaxError('a stored value is not valid JSON');
+                }
+            }
+
             function getLocalStorage(namespace, key) {
                 const rawRes = localStorage.getItem('oidc.' + namespace + '.' + key);
                 if (!rawRes) {
@@ -389,9 +414,9 @@
                 if (!keys) {
                     keys = "[]";
                 }
-                const parsedKeys = JSON.parse(keys);
+                const parsedKeys = parseStored(keys);
                 if (!(parsedKeys instanceof Array)) {
-                    console.error('parsedKeys is not an array.', parsedKeys);
+                    console.error('parsedKeys is not an array.');
                 }
                 parsedKeys.push(key);
                 localStorage.setItem(keysEntryKey, JSON.stringify(parsedKeys));

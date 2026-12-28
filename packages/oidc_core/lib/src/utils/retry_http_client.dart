@@ -216,7 +216,7 @@ class _OidcSafeGetRetryClient extends http.BaseClient {
         }
         final delay = _parent._delayAfter(attempt);
         _logger.info(
-          'GET ${_printable(url)} failed on attempt $attempt of $maxAttempts '
+          'GET ${OidcInternalUtilities.redactUriForLog(url)} failed on attempt $attempt of $maxAttempts '
           '(${e.runtimeType}); retrying in ${delay.inMilliseconds} ms.',
         );
         if (!await _parent._wait(delay)) {
@@ -228,11 +228,3 @@ class _OidcSafeGetRetryClient extends http.BaseClient {
     }
   }
 }
-
-/// [uri] without its query, fragment and user info, for log lines.
-String _printable(Uri uri) => Uri(
-  scheme: uri.scheme,
-  host: uri.host,
-  port: uri.hasPort ? uri.port : null,
-  path: uri.path,
-).toString();

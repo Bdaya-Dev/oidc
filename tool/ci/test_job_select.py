@@ -476,8 +476,8 @@ class FixtureTest(unittest.TestCase):
     def test_expected_sets_map_to_real_jobs(self):
         policy = job_select.load_policy()
         jobs = {j for js in policy["groups"].values() for j in js}
-        self.assertEqual(jobs, {"android", "darwin-coordinator", "ios", "macos", "linux",
-                                "windows", "web"})
+        self.assertEqual(jobs, {"android", "darwin-coordinator", "ios", "ios-queue",
+                                "macos", "macos-queue", "linux", "windows", "web"})
 
     def test_selection_reports_every_path_and_its_rule(self):
         _, base, head, _, _ = next(c for c in self.adversarial if c[0] == "oidc_android and oidc_web lib")
@@ -802,6 +802,41 @@ class DecideTest(unittest.TestCase):
             with self.subTest(**kw):
                 with self.assertRaises(ValueError):
                     job_select.decide(env(**kw))
+
+    def test_cocoapods_runs_when_the_pod_build_can_have_changed(self):
+        def cocoapods(path, **kw):
+            selected = json.loads(sel(*job_select.GROUPS))
+            selected["paths"] = [{"path": path}]
+            kw = {"EVENT": "merge_group", "SELECT": json.dumps(selected), **kw}
+            return self.answers(**kw)[1]["cocoapods"]
+
+        for path in [
+            "packages/oidc_darwin/darwin/oidc_darwin.podspec",
+            "packages/oidc_darwin/darwin/oidc_darwin/Package.swift",
+            "packages/oidc_darwin/darwin/oidc_darwin/Sources/a.swift",
+            "packages/oidc_darwin/pubspec.yaml",
+            "packages/oidc/example/macos/Podfile",
+            "packages/oidc/example/macos/Runner.xcodeproj/project.pbxproj",
+            "packages/oidc/example/ios/Runner.xcodeproj/project.pbxproj",
+            "packages/oidc/example/pubspec.yaml",
+            ".github/workflows/macos_integration.yaml",
+            "tool/ci/check_podfile_lock.py",
+        ]:
+            with self.subTest(path=path):
+                self.assertIs(cocoapods(path), True)
+        for path in [
+            "packages/oidc_darwin/lib/oidc_darwin.dart",
+            "packages/oidc_darwin/darwin/coordinator_tests/Package.swift",
+            "packages/oidc_darwin/darwin/oidc_darwin.podspec.bak",
+            "packages/oidc_core/lib/oidc_core.dart",
+        ]:
+            with self.subTest(path=path):
+                self.assertIs(cocoapods(path), False)
+
+    def test_cocoapods_runs_on_every_full_run(self):
+        for event in ["schedule", "workflow_dispatch", "merge_group"]:
+            with self.subTest(event=event):
+                self.assertIs(self.answers(EVENT=event, SELECT="")[1]["cocoapods"], True)
 
     def test_cli_decide_writes_outputs(self):
         e = dict(os.environ, **env(SELECT=sel("linux")))
@@ -1143,6 +1178,20 @@ class CheckTest(unittest.TestCase):
         self.assertTrue(any(p.startswith("ios: if must be") for p in self.problems(jobs)))
         jobs = dict(self.jobs, web=dict(self.jobs["web"], needs=["changes", "unit_core"]))
         self.assertTrue(any(p.startswith("web: needs must be") for p in self.problems(jobs)))
+
+    def test_a_direct_job_and_its_queue_twin_split_on_the_event_only(self):
+        plain = "${{ needs.changes.outputs.apple == 'true' }}"
+        for name in ("ios", "ios-queue"):
+            with self.subTest(job=name):
+                # Without the event condition both copies would run.
+                jobs = dict(self.jobs, **{name: dict(self.jobs[name], **{"if": plain})})
+                self.assertTrue(any(p.startswith(f"{name}: if must be")
+                                    for p in self.problems(jobs)))
+        # A job with no twin may not narrow itself by event.
+        narrowed = dict(self.jobs["web"], **{
+            "if": "${{ github.event_name != 'merge_group' && needs.changes.outputs.web == 'true' }}"})
+        self.assertTrue(any(p.startswith("web: if must be")
+                            for p in self.problems(dict(self.jobs, web=narrowed))))
 
     def test_a_policy_job_missing_from_tests_yaml_fails(self):
         jobs = {k: v for k, v in self.jobs.items() if k != "darwin-coordinator"}

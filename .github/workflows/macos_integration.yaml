@@ -27,7 +27,12 @@ on:
         description: JSON for runs-on, e.g. '"macos-latest"' or a label array.
         type: string
         required: true
-  # Nothing dispatches this yet; the guard job decides which Mac a run may use.
+      cocoapods:
+        description: Also build the example with CocoaPods only.
+        type: boolean
+        default: false
+  # The merge queue's waiter (tool/ci/apple_queue.py) dispatches one run per
+  # copy, so it can cancel the one that loses.
   workflow_dispatch:
     inputs:
       runner:
@@ -39,6 +44,10 @@ on:
         description: The run that dispatched this one.
         type: string
         required: false
+      cocoapods:
+        description: Also build the example with CocoaPods only.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -260,6 +269,15 @@ jobs:
           PY
           echo "CONFORMANCE_BROWSER=devtools:$endpoint" >> "$GITHUB_ENV"
 
+      # The harness writes its structured events (integration_test/e2e_events/)
+      # to Directory.systemTemp, which for the sandboxed app is its container's
+      # tmp. The self-hosted Mac keeps that container between runs, so the
+      # directory is emptied first and only this run's files are collected.
+      - name: Clear E2E events from earlier runs
+        run: |
+          set -euo pipefail
+          rm -rf "$HOME/Library/Containers/com.example.myplugin.example/Data/tmp/oidc_e2e"
+
       - name: Integration Tests
         id: integration
         run: |
@@ -267,12 +285,14 @@ jobs:
           # completed. `flutter test` exits 0 when it is killed, so its status
           # alone let a stuck run pass (run 51112676229). The minimums are the
           # tests each file registers: with the conformance token, app_test has
-          # 14 and desktop_shared_port_test 4; without it (Dependabot, forks)
-          # each registers a single smoke/placeholder test.
+          # 15 (the oidc_darwin registration test and 14 conformance tests)
+          # and desktop_shared_port_test 4; without it (Dependabot, forks)
+          # app_test registers the registration and smoke tests, and
+          # desktop_shared_port_test a single placeholder.
           if [ -n "$OIDC_CONFORMANCE_TOKEN" ]; then
-            APP_MIN=14 SHARED_MIN=4
+            APP_MIN=15 SHARED_MIN=4
           else
-            APP_MIN=1 SHARED_MIN=1
+            APP_MIN=2 SHARED_MIN=1
           fi
           # The harness refuses an unset or unusable CONFORMANCE_BROWSER in CI,
           # and on the self-hosted Mac it must be the CI-owned browser.
@@ -312,6 +332,18 @@ jobs:
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
 
+      # See ios_integration.yaml: reads the harness's OIDC_E2E_EVENT rerun
+      # lines back (here from the JSON reporter's print events), annotates them,
+      # and fails the job past max_reruns_per_job.
+      - name: Check conformance reruns
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        shell: bash
+        run: |
+          dart run tool/conformance_reruns.dart \
+            --policy tool/conformance_rerun_policy.json \
+            --json-out conformance-reruns.json \
+            build/test-reports/macos-app.json
       # A manager's GET that stalls is sent again (ConformanceHttpClient), and
       # each attempt is one OIDC_E2E_EVENT line. This annotates every request
       # that failed in transport and fails the job past
@@ -386,6 +418,36 @@ jobs:
             fi
           fi
 
+      - name: Collect E2E events
+        if: always()
+        run: |
+          set -euo pipefail
+          src="$HOME/Library/Containers/com.example.myplugin.example/Data/tmp/oidc_e2e"
+          mkdir -p e2e-events
+          if [ -d "$src" ]; then
+            find "$src" -maxdepth 1 -name '*.jsonl' -exec cp {} e2e-events/ \;
+          else
+            echo "no event directory at $src"
+          fi
+          ls -l e2e-events
+      - name: "[Security] Scrub secrets before: Upload E2E events"
+        id: scrub_events_macos
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          # An empty e2e-events directory is a valid result (a run that wrote
+          # no events); the upload below only warns then.
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/e2e-events
+      - name: Upload E2E events
+        if: always() && steps.scrub_events_macos.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-events-macos
+          path: packages/oidc/example/e2e-events
+          if-no-files-found: warn
       - name: "[Coverage] Make source paths repository-relative"
         shell: bash
         working-directory: ${{ github.workspace }}
@@ -407,3 +469,80 @@ jobs:
           path: packages/oidc/example/coverage/macos-*-coverage.info
           include-hidden-files: true
           if-no-files-found: error
+
+      # The `flutter test --file-reporter json:` reports that tool/run_tallied.sh
+      # tallies: each test by name with its result, so a reader can check
+      # which tests ran without the console output. Uploaded on failure too.
+      - name: "[Security] Scrub secrets before: Upload Test Reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          allow-empty: "true"
+          paths: |
+            packages/oidc/example/build/test-reports
+      - name: Upload Test Reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-test-reports
+          path: packages/oidc/example/build/test-reports
+          if-no-files-found: warn
+      - name: "[Security] Scrub secrets before: Upload conformance reruns"
+        id: scrub_8
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/conformance-reruns.json
+      # The check's structured record, kept on success too so rerun rates can
+      # be counted across runs.
+      - name: Upload conformance reruns
+        if: ${{ !cancelled() && steps.scrub_8.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-conformance-reruns
+          path: packages/oidc/example/conformance-reruns.json
+          if-no-files-found: warn
+      # The example for the iOS simulator and for macOS again, with Swift
+      # Package Manager turned off for this app only, so that every plugin,
+      # oidc_darwin included, comes from its podspec. Every other build has
+      # SwiftPM on and never reads the podspec, so a broken one would ship
+      # unnoticed. The switch is the app's pubspec, not `flutter config`, which
+      # would change the setting for every later job on the self-hosted Mac.
+      # Last in this job, so it needs no Mac of its own; tool/ci/job_select.py
+      # says when it runs.
+      - name: Turn Swift Package Manager off for this app only
+        if: ${{ inputs.cocoapods }}
+        run: |
+          python3 - pubspec.yaml <<'PY'
+          import sys
+          path = sys.argv[1]
+          lines = open(path, encoding="utf-8").read().split("\n")
+          idx = [i for i, l in enumerate(lines) if l == "flutter:"]
+          if len(idx) != 1:
+              sys.exit(f"expected one top-level 'flutter:' key in {path}, found {len(idx)}")
+          if any(l.strip().startswith("config:") for l in lines):
+              sys.exit(f"{path} already has a config section; merge by hand")
+          lines[idx[0] + 1:idx[0] + 1] = ["  config:", "    enable-swift-package-manager: false"]
+          open(path, "w", encoding="utf-8").write("\n".join(lines))
+          PY
+          git diff -- pubspec.yaml
+          flutter clean
+          flutter pub get
+      - name: Build for the iOS simulator (CocoaPods only)
+        if: ${{ inputs.cocoapods }}
+        run: flutter build ios --simulator --debug
+      - name: Build for macOS (CocoaPods only)
+        if: ${{ inputs.cocoapods }}
+        run: flutter build macos --debug
+      - name: "[Verify step] oidc_darwin came from its podspec"
+        if: ${{ inputs.cocoapods }}
+        run: |
+          # Each platform's podhelper links the plugins from its own dir:
+          # ios/.symlinks/plugins and macos/Flutter/ephemeral/.symlinks/plugins.
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_podfile_lock.py" ios/Podfile.lock .symlinks/plugins oidc_darwin
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_podfile_lock.py" macos/Podfile.lock Flutter/ephemeral/.symlinks/plugins oidc_darwin

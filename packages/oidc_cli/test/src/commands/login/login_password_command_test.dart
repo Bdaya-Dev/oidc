@@ -352,8 +352,8 @@ void main() {
         );
         addTearDown(server.close);
 
-        await expectLater(
-          runner.run([
+        expect(
+          await runner.run([
             '--store',
             storePath,
             'login',
@@ -369,7 +369,7 @@ void main() {
             '--add-to-dart-pub',
             'https://pub.example.com',
           ]),
-          throwsA(anything),
+          ExitCode.unavailable.code,
         );
 
         final store = FileOidcStore.fromPath(storePath, logger: logger);

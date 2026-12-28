@@ -60,6 +60,8 @@ import 'package:oidc_core/oidc_core.dart';
 /// request of its own with the same limit, so the whole fetch can take six
 /// times as long. In a browser, a request and its redirects share one
 /// `httpTimeout`.
+///
+/// {@category Configuration}
 class OidcHttpRetrySettings {
   /// Creates retry settings. The defaults send a failed request once more,
   /// after a wait of 250 to 500 ms.

@@ -416,6 +416,8 @@ void main() {
         });
 
         await manager.init();
+        // Another tab may save a newer session for up to ten seconds.
+        await manager.userChanges().firstWhere((user) => user == null);
         await pumpEventQueue();
 
         // Exactly ONE token exchange (the background-owned refresh); the

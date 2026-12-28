@@ -12,8 +12,8 @@ import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_core/src/utils/timeout_http_client.dart';
 import 'package:test/test.dart';
 
-// The stored-copy loader's log lines name the key set URL without its query,
-// and do not carry the error, which can print the whole URL.
+// The stored-copy loader's log records name the key set URL and the error, and
+// neither carries the query.
 
 const _marker = 'SECRET-MARKER';
 
@@ -47,7 +47,7 @@ Future<List<LogRecord>> _read(
 void _check(List<LogRecord> records, String type) {
   final warning = records.singleWhere((r) => r.level >= Level.WARNING);
   expect(warning.message, contains('https://op.example.com/jwks'));
-  expect(warning.message, contains(type));
+  expect('${warning.error}', contains(type));
   for (final r in records) {
     expect('${r.message} ${r.error}', isNot(contains(_marker)));
   }

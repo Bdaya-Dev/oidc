@@ -302,7 +302,7 @@ void main() {
 
     final warnings = records.where((r) => r.level >= Level.WARNING).toList();
     expect(
-      warnings.map((r) => r.message),
+      warnings.map((r) => '${r.message} ${r.error}'),
       contains(
         allOf(
           contains('https://app.example.com/keys'),
@@ -338,7 +338,7 @@ void main() {
     expect(s.requested.where((u) => u.scheme == 'http'), isEmpty);
     expect(
       records.where(
-        (r) => r.level >= Level.WARNING && r.message.contains('use https'),
+        (r) => r.level >= Level.WARNING && '${r.error}'.contains('use https'),
       ),
       isNotEmpty,
     );

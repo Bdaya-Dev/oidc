@@ -1,5 +1,4 @@
 import 'package:oidc_core/oidc_core.dart';
-import 'package:oidc_core/src/models/json_based_object.dart';
 
 /// RFC 8705 §5 `mtls_endpoint_aliases`: a JSON object of alternative
 /// authorization-server endpoints that a client doing mutual TLS uses in
@@ -8,6 +7,8 @@ import 'package:oidc_core/src/models/json_based_object.dart';
 /// Only the endpoints the server chooses to alias are present; any absent
 /// endpoint means the client should fall back to the corresponding top-level
 /// endpoint. Each getter returns `null` when the alias is absent or malformed.
+///
+/// {@category Protocol endpoints}
 class OidcMtlsEndpointAliases extends JsonBasedResponse {
   ///
   const OidcMtlsEndpointAliases({required super.src});

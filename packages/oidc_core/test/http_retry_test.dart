@@ -1195,12 +1195,15 @@ void main() {
     _fakeTest('a token POST is never retried', (_) async {
       final failure = _connectFailure();
       final op = _OpClient({
-        '/token': [_Throw(failure)],
+        '/token': [for (var i = 0; i < 5; i++) _Throw(failure)],
       });
       final manager = signedIn(op, _settings(httpRetry: _fastRetry));
       await manager.init();
-      manager.seed(await _expiredUser());
+      // Not expired, so that no automatic refresh sends a request of its own.
+      manager.seed(await _expiredUser(expired: false));
       await expectLater(manager.refreshToken(), throwsA(anything));
+      // Longer than every retry of [_fastRetry] would take.
+      await Future<void>.delayed(const Duration(seconds: 1));
       expect(op.count('/token'), 1);
     });
 

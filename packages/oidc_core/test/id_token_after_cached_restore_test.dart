@@ -128,6 +128,12 @@ class _Provider {
   final backgroundCheck = Completer<void>();
   var _userInfoRequests = 0;
 
+  void endBackgroundCheck() {
+    if (!backgroundCheck.isCompleted) {
+      backgroundCheck.complete();
+    }
+  }
+
   /// The ID token the next sign-in or refresh answers with, or `null` to answer
   /// without one.
   String? Function(String? nonce) idToken = (nonce) =>
@@ -273,6 +279,21 @@ Future<String?> _storedToken(_Manager manager) => manager.store.get(
   managerId: manager.id,
 );
 
+/// Ends the background check and waits until it has signed the user in.
+Future<void> _endBackgroundCheck(_Manager manager, _Provider provider) async {
+  provider.endBackgroundCheck();
+  // It waits for the check, and the stored access token is still fresh.
+  expect(await manager.getAccessToken(), 'at-stored');
+}
+
+/// Refreshes while the background check is open. The refresh waits for the
+/// check, so the check ends right after the call.
+Future<OidcUser?> _refresh(_Manager manager, _Provider provider) {
+  final refreshed = manager.refreshToken();
+  provider.endBackgroundCheck();
+  return refreshed;
+}
+
 final Map<String, Future<OidcUser?> Function(_Manager manager)> _signIns = {
   'implicit': (m) =>
       m.loginImplicitFlow(responseType: const ['id_token', 'token']),
@@ -293,14 +314,27 @@ String? _unsigned(String? nonce) {
   return '${part({'alg': 'none'})}.${part(claims)}.';
 }
 
+/// Refreshes, expects the answer to be refused, and expects the restored user
+/// and the stored session to have nothing of it but the new refresh token.
+Future<void> _expectRefreshRejected(_Manager manager) async {
+  await _expectRejected(
+    manager,
+    manager.refreshToken,
+    storedAfter: (stored) => stored?.replaceAll('"rt-stored"', '"rt-new"'),
+  );
+  expect(manager.currentUser?.token.refreshToken, 'rt-new');
+}
+
 /// Runs [signIn], expects it to fail, and expects the restored user and the
-/// stored session to be untouched.
+/// stored session to be untouched, but for what [storedAfter] changes.
 Future<void> _expectRejected(
   _Manager manager,
-  Future<OidcUser?> Function() signIn,
-) async {
+  Future<OidcUser?> Function() signIn, {
+  String? Function(String? stored)? storedAfter,
+}) async {
   final restored = manager.currentUser;
-  final stored = await _storedToken(manager);
+  final before = await _storedToken(manager);
+  final stored = storedAfter == null ? before : storedAfter(before);
   final published = <OidcUser?>[];
   final subscription = manager.userChanges().skip(1).listen(published.add);
   OidcUser? result;
@@ -318,7 +352,7 @@ Future<void> _expectRejected(
 }
 
 Future<void> _close(_Manager manager, _Provider provider) async {
-  provider.backgroundCheck.complete();
+  provider.endBackgroundCheck();
   await pumpEventQueue();
   await manager.dispose();
 }
@@ -338,6 +372,9 @@ void main() {
         final user = await signIn(manager);
         expect(user?.claims['marker'], 'new');
         expect(manager.currentUser, same(user));
+        // Nothing of the restored user is taken over.
+        expect(user?.attributes, isEmpty);
+        expect(user?.userInfo, isNot(contains('name')));
         expect(await _storedToken(manager), contains('at-new'));
         await _close(manager, provider);
       });
@@ -348,7 +385,15 @@ void main() {
         final signedIn = manager.currentUser;
         final stored = await _storedToken(manager);
         provider.idToken = _forged;
-        await expectLater(manager.refreshToken(), throwsA(anything));
+        final refreshed = _refresh(manager, provider);
+        if (flow == 'implicit') {
+          // Its answer has no refresh token, and the restored user's isn't
+          // taken over.
+          expect(signedIn?.token.refreshToken, isNull);
+          expect(await refreshed, isNull);
+        } else {
+          await expectLater(refreshed, throwsA(anything));
+        }
         expect(manager.currentUser, same(signedIn));
         expect(await _storedToken(manager), stored);
         await _close(manager, provider);
@@ -389,7 +434,7 @@ void main() {
     () async {
       final (manager, provider) = await _restored();
       provider.keysAvailable = false;
-      final user = await manager.refreshToken();
+      final user = await _refresh(manager, provider);
       expect(user?.claims['marker'], 'new');
       provider.idToken = _forged;
       await expectLater(manager.refreshToken(), throwsA(anything));
@@ -400,7 +445,7 @@ void main() {
   test('the verified user keeps the attributes and UserInfo', () async {
     final (manager, provider) = await _restored();
     provider.userInfoAvailable = false;
-    final user = await manager.refreshToken();
+    final user = await _refresh(manager, provider);
     expect(user?.claims['marker'], 'new');
     expect(user?.attributes['kept'], isTrue);
     expect(user?.userInfo['name'], 'Stored Name');
@@ -426,13 +471,29 @@ void main() {
         final (manager, provider) = await _restored(
           getIdToken: (_) async => override,
         );
-        await pumpEventQueue();
+        await _endBackgroundCheck(manager, provider);
         override = _forged(null);
         provider.idToken = (_) => null;
-        await _expectRejected(manager, manager.refreshToken);
+        await _expectRefreshRejected(manager);
         await _close(manager, provider);
       },
     );
+
+    test("another user's valid override of a response without an ID token is "
+        'rejected', () async {
+      String? override;
+      final (manager, provider) = await _restored(
+        getIdToken: (_) async => override,
+      );
+      await _endBackgroundCheck(manager, provider);
+      override = _sign(_claims(subject: 'user-2'));
+      provider
+        ..idToken = ((_) => null)
+        // Its answer names user-1 and would refuse the override as well.
+        ..userInfoAvailable = false;
+      await _expectRefreshRejected(manager);
+      await _close(manager, provider);
+    });
 
     test('a good override of a bad response is accepted', () async {
       String? override;
@@ -442,17 +503,18 @@ void main() {
       await pumpEventQueue();
       override = _sign(_claims(marker: 'override'));
       provider.idToken = _forged;
-      final user = await manager.refreshToken();
+      final user = await _refresh(manager, provider);
       expect(user?.claims['marker'], 'override');
       await _close(manager, provider);
     });
   });
 
-  group('a refresh of the restored user', () {
+  group('a refresh after a cache-first start', () {
     test('rejects a new ID token signed with another key', () async {
       final (manager, provider) = await _restored();
+      await _endBackgroundCheck(manager, provider);
       provider.idToken = _forged;
-      await _expectRejected(manager, manager.refreshToken);
+      await _expectRefreshRejected(manager);
       await _close(manager, provider);
     });
 
@@ -466,7 +528,8 @@ void main() {
         ),
       );
       provider.keyFailures = 2;
-      final user = await manager.refreshToken();
+      final user = await _refresh(manager, provider);
+      expect(provider.keyFailures, 0);
       expect(user?.claims['marker'], 'new');
       await _close(manager, provider);
     });
@@ -477,7 +540,7 @@ void main() {
         ..idToken = ((_) => null)
         ..keysAvailable = false;
       final before = provider.keyRequests;
-      final user = await manager.refreshToken();
+      final user = await _refresh(manager, provider);
       expect(user?.claims['marker'], 'stored');
       expect(user?.token.accessToken, 'at-new');
       expect(provider.keyRequests, before);
@@ -487,7 +550,7 @@ void main() {
     test('that follows one without an ID token is still verified', () async {
       final (manager, provider) = await _restored();
       provider.idToken = (_) => null;
-      await manager.refreshToken();
+      await _refresh(manager, provider);
       final copy = manager.currentUser;
       final stored = await _storedToken(manager);
 

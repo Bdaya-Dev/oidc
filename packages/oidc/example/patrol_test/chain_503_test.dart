@@ -1,5 +1,6 @@
 // Patrol entrypoint for the #503 chain tests (end-session chained into
-// authorize on real ASWebAuthenticationSession sheets). Runs in the iOS CI job
+// authorize on real ASWebAuthenticationSession sheets) and the checks on
+// their native events. Runs in the iOS CI job
 // only: CHAIN_503=true is passed there. Everywhere else patrol_test/ is run
 // (android, linux, windows, and the iOS heavy shard) the scenarios are NOT
 // registered as skipped: the patrol desktop backend requests each test by name

@@ -1,4 +1,4 @@
-import 'package:http/http.dart';
+import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jose_plus/jose.dart';
 import 'package:test/test.dart';
@@ -18,7 +18,7 @@ Uri _url([String base = 'https://op.example.com/jwks']) {
 
 Future<String> _messageOf(
   Uri uri,
-  Future<Response> Function(Request) answer, {
+  Future<http.Response> Function(http.Request) answer, {
   Duration? timeout,
   int maxBytes = 1024,
 }) async {
@@ -37,7 +37,8 @@ Future<String> _messageOf(
 }
 
 void main() {
-  Response ok(String body, [int status = 200]) => Response(body, status);
+  http.Response ok(String body, [int status = 200]) =>
+      http.Response(body, status);
 
   final cases = <String, Future<String> Function()>{
     'an http URL': () => _messageOf(
@@ -68,4 +69,34 @@ void main() {
       expect(await run(), isNot(contains(_marker)));
     });
   });
+
+  final uri = Uri.parse('https://user:pa55@op.example.com/keys?sig=s3cret#f');
+
+  for (final (name, response) in [
+    ('an HTTP error', http.Response('no', 500)),
+    ('a body that is not JSON', http.Response('<html>', 200)),
+    ('a body that is not a key set', http.Response('{}', 200)),
+  ]) {
+    test('$name is reported without the query of the URL', () async {
+      final loader = DefaultJsonWebKeySetLoader(
+        httpClient: MockClient((_) async => response),
+      );
+
+      await expectLater(
+        loader.readAsString(uri),
+        throwsA(
+          isA<JoseException>().having(
+            (e) => '$e',
+            'toString',
+            allOf(
+              contains('https://op.example.com/keys'),
+              isNot(contains('s3cret')),
+              isNot(contains('pa55')),
+              isNot(contains('#f')),
+            ),
+          ),
+        ),
+      );
+    });
+  }
 }

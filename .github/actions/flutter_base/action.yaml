@@ -6,14 +6,36 @@ inputs:
     description: "Flutter channel to use"
     default: "stable"
   flutter-version:
-    description: "Flutter version to use"
-    # >=3.41 required: the SwiftPM (FlutterFramework) plugin layout in
-    # oidc_darwin needs Flutter 3.41+ / Dart 3.11+.
-    default: "3.47.6"
+    description: >-
+      Flutter version to use. Empty means: the repository's one stable version
+      (STABLE_FLUTTER_VERSION below) on the stable channel, and the channel's
+      newest build on any other channel.
+    default: ""
 
 runs:
   using: "composite"
   steps:
+    # The one stable Flutter version every job uses, so a new release cannot
+    # change what CI tests until someone moves the pin, and every job on an OS
+    # shares one SDK cache entry. >=3.41 is required: the SwiftPM (FlutterFramework) plugin layout in oidc_darwin
+    # needs Flutter 3.41+ / Dart 3.11+. To bump it, change STABLE_FLUTTER_VERSION
+    # here and the flutter-version in pana.yaml, deploy_firebase.yaml,
+    # firebase_preview.yaml and release-*.yml; tool/ci/check_flutter_pin.py fails if they differ.
+    - name: Resolve Flutter version
+      id: flutter_version
+      shell: bash
+      env:
+        STABLE_FLUTTER_VERSION: "3.50.4"
+        REQUESTED_VERSION: ${{ inputs.flutter-version }}
+        CHANNEL: ${{ inputs.channel }}
+      run: |
+        version="$REQUESTED_VERSION"
+        if [ -z "$version" ] && [ "$CHANNEL" = "stable" ]; then
+          version="$STABLE_FLUTTER_VERSION"
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "Flutter $CHANNEL ${version:-<newest>}"
+
     # Resolve the exact (channel, version, arch, hash) this run will use,
     # and the cache coordinates subosito/flutter-action would itself use for
     # them, WITHOUT installing anything yet. `dry-run: true` short-circuits
@@ -27,7 +49,7 @@ runs:
       uses: subosito/flutter-action@v2
       with:
         channel: ${{ inputs.channel }}
-        flutter-version: ${{ inputs.flutter-version }}
+        flutter-version: ${{ steps.flutter_version.outputs.version }}
         cache: false
         pub-cache: "false"
         dry-run: true
@@ -123,7 +145,7 @@ runs:
         cache: false
         pub-cache: "false"
         channel: ${{ inputs.channel }}
-        flutter-version: ${{ inputs.flutter-version }}
+        flutter-version: ${{ steps.flutter_version.outputs.version }}
 
     # Save, split from restore above (actions/cache/save, not the combined
     # actions/cache action), and gated to pushes on main only: every other

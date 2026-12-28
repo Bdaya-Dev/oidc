@@ -192,7 +192,7 @@ Settings that control the behavior of the instance.
 
     By default it returns `Duration(minutes: 1)` for every token, so tokens are refreshed 1 minute before they expire.
 
-- `Duration? Function(OidcTokenResponse tokenResponse)? getExpiresIn`: a function that overrides a token's `expires_in` value. It exists for testing; leave it alone otherwise.
+- `Duration? Function(OidcTokenResponse tokenResponse)? getExpiresIn`: a function that overrides a token's `expires_in` value. Use it when your provider doesn't send one but you know how long its access tokens live, or in tests.
 
 - `Duration? httpTimeout`: the longest the manager waits for one HTTP request, from sending it to the end of the response body. It covers every request the manager makes: discovery, JWKS, token, UserInfo, revocation, pushed authorization requests, dynamic client registration and the other back-channel calls. A request that takes longer is cancelled and fails with `OidcHttpTimeoutException`, which names the method and the URL. When a wrapping call fails because of it (for example `init()` failing to fetch the discovery document), that exception is the cause. The default is `null`, which means no timeout, except for JWKS requests, which are given 10 seconds. See [httpClient](#httpclient) for how it works with your own client.
 
@@ -273,7 +273,7 @@ Settings that control the behavior of the instance.
         - `String? successfulPageResponse`: the HTML the browser shows once the redirect is received.
         - `String? methodMismatchResponse`: what to return for a request that isn't `GET` or `POST`.
         - `String? notFoundResponse`: what to return for a request to a different path.
-        - `int? flowTimeoutSeconds`: stop waiting for the redirect after this many seconds and throw an `OidcFlowTimeoutException`. Without it, the flow waits until the redirect arrives, a new login from the same manager replaces it, or `cancelInteraction()` or `dispose()` ends it. If the browser can't be opened (the launcher throws or reports `false`), the flow doesn't wait for either: it frees the redirect port and fails at once, with an `OidcBrowserLaunchException` (code `browser_launch_failed`) or the launcher's own error.
+        - `int? flowTimeoutSeconds`: stop waiting for the redirect after this many seconds and throw an `OidcFlowTimeoutException`. Without it, the flow waits until the redirect arrives, a new login from the same manager replaces it, or `cancelInteraction()` or `dispose()` ends it. If the browser can't be opened (the launcher throws or reports `false`), the flow doesn't wait for either: it frees the redirect port and fails at once, with an `OidcBrowserLaunchException` (code `browser_launch_failed`). When the launcher threw, its error is in `internalException`.
     - Web, `OidcPlatformSpecificOptions_Web`:
         - `navigationMode`:
             - `newPage` (default, recommended): opens a new tab.
@@ -397,7 +397,7 @@ After constructing the manager with the proper settings, you need to call `manag
 3. It retrieves the discovery document, if you used the lazy constructor.
 4. It adds the discovery document's `jwks_uri`, if there is one, to the keystore.
 5. It loads pending logout requests and state results (from `samePage` redirects). If there are none, it tries to load cached tokens.
-6. If the loaded token has expired, it tries to refresh it when a refresh token exists. Otherwise it removes the token from the store.
+6. If the loaded ID token or access token has expired, it refreshes them when a refresh token exists. Without one, it removes the session from the store when the ID token has expired. With `supportOfflineAuth` on, it keeps the session.
 7. It starts listening for incoming front-channel logout requests.
 8. It starts listening for token expiry events, to refresh the token automatically.
 
@@ -408,7 +408,7 @@ After constructing the manager with the proper settings, you need to call `manag
 If you provided the [settings](#settings) earlier, there are no required parameters here, so you can just call `manager.loginAuthorizationCodeFlow()`.
 These parameters are also available:
 
-- `originalUri`: mainly used for `samePage` navigation on web; this is the Uri the user will navigate to after they are redirected to the `redirect.html` page
+- `originalUri`: mainly used for `samePage` navigation on web; this is the Uri the user will navigate to after they are redirected to the `redirect.html` page. It must be an [address of your app's own site](oidc-getting-started.md#where-a-samepage-redirect-returns-to).
 - `extraStateData`: arbitrary data that you want to persist in the state parameter, it must be JSON serializable.
 - `idTokenHintOverride`: pass an `id_token_hint`.
 - `includeIdTokenHintFromCurrentUser`: if true, will include the current `id_token` as the `idTokenHint` parameter.
@@ -459,7 +459,7 @@ This can be done by calling `logout` with the following optional parameters:
 
 - `logoutHint`: can be the email/username or any documented value.
 - `postLogoutRedirectUriOverride`: if assigned, overrides the value passed in `settings.postLogoutRedirectUri`.
-- `originalUri`: mainly used for `samePage` navigation on web; this is the Uri the user will navigate to after they are redirected to the `redirect.html` page.
+- `originalUri`: mainly used for `samePage` navigation on web; this is the Uri the user will navigate to after they are redirected to the `redirect.html` page. It must be an [address of your app's own site](oidc-getting-started.md#where-a-samepage-redirect-returns-to).
 - `extraStateData`: arbitrary data to persist in the state parameter. It must be JSON serializable.
 - `uiLocalesOverride`: overrides the value passed in `settings.uiLocales`.
 - `options`: platform-specific navigation options, which are the same as `settings.options`.
@@ -501,7 +501,8 @@ For example, to make an API call before the user is logged out:
 manager.events().listen((event) {
   switch (event) {
     case OidcPreLogoutEvent(:final currentUser):
-      // make an api call with the currentUser.
+      // make an api call with the currentUser. It is null when the session
+      // being deleted never signed anybody in.
       break;
     default:
   }
@@ -572,7 +573,7 @@ Parameters:
 - `extraBodyFields`: Additional fields to include in the revocation request body
 - `headers`: Additional HTTP headers to include in the request
 
-Both methods return early if there's no current user, if the token isn't available to revoke, or if the authorization server doesn't provide a revocation endpoint. After a successful revocation they call `forgetUser()` when `forgetUser` is `true`. Both run through the hooks system, so you can customize the revocation.
+Both methods return early if there's no current user, if the token isn't available to revoke, or if the authorization server doesn't provide a revocation endpoint. After a successful revocation they call `forgetUser()` when `forgetUser` is `true`. That also ends every sign-in that began before your call. One that began after it isn't affected. Both run through the hooks system, so you can customize the revocation.
 
 !!! Note
     Token revocation is a best-effort operation. Some authorization servers may not support token revocation, in which case these methods will return without error. Always check your authorization server's capabilities before relying on token revocation.
@@ -654,7 +655,7 @@ A subclass of `OidcUserManagerBase` that implements only `getAuthorizationRespon
 
 If you aren't maintaining a single instance of the `OidcUserManager` class, you might want to `dispose()` it when you are done with the instance.
 
-This will stop refreshing the tokens, and stop listening to logout requests.
+This will stop refreshing the tokens, and stop listening to logout requests. It doesn't sign the user out: the stored session stays for the next manager.
 
 It will also raise a `done` event in the `userChanges()` stream.
 

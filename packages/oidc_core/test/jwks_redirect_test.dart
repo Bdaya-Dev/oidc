@@ -128,11 +128,19 @@ void main() {
     await expectLater(
       _verify(jwksOn(origin), _retry(client), cacheStore: store),
       throwsA(
-        isA<JoseException>().having(
-          (e) => e.message,
-          'message',
-          'The key set URL http://jwks.invalid/jwks must use https. http is '
-              'only accepted for a loopback host.',
+        // A failed fetch of the `https` or loopback URL, not a refusal of it.
+        allOf(
+          isNot(isA<JoseException>()),
+          isA<OidcKeySetUnavailableException>().having(
+            (e) => e.internalException,
+            'internalException',
+            isA<JoseException>().having(
+              (e) => e.message,
+              'message',
+              'The key set URL http://jwks.invalid/jwks must use https. http '
+                  'is only accepted for a loopback host.',
+            ),
+          ),
         ),
       ),
     );

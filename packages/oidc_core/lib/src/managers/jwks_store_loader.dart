@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:clock/clock.dart';
 import 'package:jose_plus/jose.dart';
 import 'package:logging/logging.dart';
+import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
 
 /// Appends a unique query parameter to [uri] so a request through it defeats
@@ -29,10 +32,10 @@ final _logger = Logger('Oidc.JwksStoreLoader');
 /// The fetch fails when the request throws (for example without a network),
 /// when the response status is not 2xx, or when a 2xx body is not a JWK Set (a
 /// JSON object with a `keys` array). None of these replaces the stored copy.
-/// The copy is served only while it is no older than [staleCacheMaxAge].
-/// Without a usable copy, the error reaches the caller. An `http` URL whose
-/// host is not loopback is refused outright: nothing is fetched and no stored
-/// copy is served.
+/// The copy is served only while it is no older than [staleCacheMaxAge]. Without
+/// a usable copy, the read throws [OidcKeySetUnavailableException], which carries
+/// that error. An `http` URL whose host is not loopback is refused:
+/// nothing is fetched and no stored copy is served.
 ///
 /// Every successful read replaces the stored copy and restarts its age, even
 /// when the in-memory cache answered it. A failed store write is logged, and
@@ -49,7 +52,12 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
     super.cacheExpiry,
     super.httpClient,
     super.timeout,
+    this.onStoredCopyUsed,
   });
+
+  /// Called when a fetch failed and the stored copy is returned instead.
+  @internal
+  final void Function()? onStoredCopyUsed;
 
   /// The store to check first for the cached jws
   final OidcStore store;
@@ -60,7 +68,7 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
   /// The persisted copy under [OidcStoreNamespace.discoveryDocument] is
   /// consulted ONLY when the live `jwks_uri` fetch fails; if its stored
   /// fetched-at timestamp is older than this, the cached key set is NOT served
-  /// and the fetch error is rethrown (fail-closed). This bounds how long a
+  /// and the read throws (fail-closed). This bounds how long a
   /// rotated/compromised signing key can be trusted offline (OpenID Connect
   /// Core 1.0 §10.1.1 Rotation of Asymmetric Signing Keys).
   ///
@@ -84,14 +92,6 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
   /// `jwks_uri` / discovery-URL key.
   static const _fetchedAtSuffix = '::oidc_jwks_fetched_at';
 
-  /// [url] with only scheme, host, port and path, for log lines.
-  static String _printable(Uri url) => Uri(
-    scheme: url.scheme,
-    host: url.host,
-    port: url.hasPort ? url.port : null,
-    path: url.path,
-  ).toString();
-
   @override
   Future<String> readAsString(Uri uri) async {
     final key = uri.toString();
@@ -104,42 +104,32 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
       result = await super.readAsString(
         forceFresh ? cacheBustJwksUri(uri) : uri,
       );
-    } catch (e) {
+    } catch (e, st) {
       // The persisted copy is an OFFLINE fallback only. Refuse to serve it past
       // [staleCacheMaxAge] so a rotated/compromised key is not trusted forever
       // when the live fetch keeps failing (OIDC Core §10.1.1).
-      final cachedValues = await store.getMany(
-        OidcStoreNamespace.discoveryDocument,
-        keys: {key, sidecarKey},
-      );
-      final cached = cachedValues[key];
+      final cached = await _usableStoredCopy(key, sidecarKey);
       if (cached == null) {
-        rethrow;
-      }
-      final fetchedAtStr = cachedValues[sidecarKey];
-      final fetchedAtMs = fetchedAtStr == null
-          ? null
-          : int.tryParse(fetchedAtStr);
-      if (fetchedAtMs == null) {
-        // Missing/unparseable timestamp (legacy or corrupt entry): fail-closed.
-        rethrow;
-      }
-      final fetchedAt = DateTime.fromMillisecondsSinceEpoch(
-        fetchedAtMs,
-        isUtc: true,
-      );
-      final age = clock.now().toUtc().difference(fetchedAt);
-      if (staleCacheMaxAge <= Duration.zero || age > staleCacheMaxAge) {
-        // Fallback disabled (zero/negative max-age) or stale beyond the allowed
-        // window: do NOT serve the cached key set.
-        rethrow;
+        _logger.warning(
+          'Fetching the JWKS from ${OidcInternalUtilities.redactUriForLog(uri)} failed and no stored copy can be used.',
+          OidcInternalUtilities.errorForLog(e),
+          st,
+        );
+        Error.throwWithStackTrace(
+          OidcKeySetUnavailableException(
+            uri: uri,
+            cause: e,
+            causeStackTrace: st,
+          ),
+          st,
+        );
       }
       // Report the failed fetch even though the cached copy is served.
-      // The type only: the error can print the whole URL.
       _logger.warning(
-        'Fetching the JWKS from ${_printable(uri)} failed '
-        '(${e.runtimeType}); using the stored copy.',
+        'Fetching the JWKS from ${OidcInternalUtilities.redactUriForLog(uri)} failed; using the stored copy.',
+        OidcInternalUtilities.errorForLog(e),
       );
+      onStoredCopyUsed?.call();
       return cached;
     }
 
@@ -159,13 +149,61 @@ class OidcJwksStoreLoader extends DefaultJsonWebKeySetLoader {
       );
     } on Object catch (e, st) {
       _logger.warning(
-        'Writing the JWKS from ${_printable(uri)} to the store failed '
-        '(${e.runtimeType}); using the keys just fetched.',
-        null,
+        'Storing the JWKS from ${OidcInternalUtilities.redactUriForLog(uri)} '
+        'failed; it is used anyway.',
+        // A store error can quote the key, a URL, so only its type is logged.
+        e.runtimeType,
         st,
       );
     }
     return result;
+  }
+
+  /// The stored key set under [key], or `null` when there is none, it is too
+  /// old, it is something else, or the store can't be read.
+  Future<String?> _usableStoredCopy(String key, String sidecarKey) async {
+    final Map<String, String> values;
+    try {
+      values = await store.getMany(
+        OidcStoreNamespace.discoveryDocument,
+        keys: {key, sidecarKey},
+      );
+    } on Object catch (e, st) {
+      // A store error can quote the key, a URL, so only its type is logged.
+      _logger.warning('Reading the stored JWKS failed.', e.runtimeType, st);
+      return null;
+    }
+    final fetchedAtStr = values[sidecarKey];
+    final fetchedAtMs = fetchedAtStr == null
+        ? null
+        : int.tryParse(fetchedAtStr);
+    if (fetchedAtMs == null) {
+      // Missing/unparseable timestamp (legacy or corrupt entry): fail-closed.
+      return null;
+    }
+    final fetchedAt = DateTime.fromMillisecondsSinceEpoch(
+      fetchedAtMs,
+      isUtc: true,
+    );
+    final age = clock.now().toUtc().difference(fetchedAt);
+    if (staleCacheMaxAge <= Duration.zero || age > staleCacheMaxAge) {
+      // Fallback disabled (zero/negative max-age) or stale beyond the allowed
+      // window: do NOT serve the cached key set.
+      return null;
+    }
+    final cached = values[key];
+    return cached != null && _isKeySet(cached) ? cached : null;
+  }
+
+  /// Whether [document] is a JWK Set, by the rule that a fetched one has to
+  /// meet as well. Older versions stored whatever the `jwks_uri` answered.
+  static bool _isKeySet(String document) {
+    try {
+      final decoded = jsonDecode(document);
+      return decoded is Map && decoded['keys'] is List;
+    } on FormatException {
+      return false;
+    }
   }
 }
 

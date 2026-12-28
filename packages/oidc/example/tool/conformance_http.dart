@@ -13,8 +13,10 @@
 // and this tool finds those lines in whatever log the platform gives the host:
 // logcat (Android), patrol's output (linux, windows, web), the simulator's
 // unified log (iOS) or package:test's JSON reporter (macOS). A log with no attempt at all fails as
-// no_app_output: every conformance plan fetches a discovery document, so such
-// a log does not hold the app's output.
+// no_app_output: every conformance plan fetches a discovery document, so
+// either the log does not hold the app's output or the run failed before that.
+// A hole in the request numbers, or in one request's attempt numbers, fails
+// as events_lost.
 //
 // Usage (CI):
 //   dart run tool/conformance_http.dart \
@@ -22,16 +24,19 @@
 //     --json-out <file> <log>...
 // A log may be gzipped (*.gz). Writes the JSON report (schema
 // oidc.conformance_http/1). Exit status: 0 within budget; 1 over budget
-// (stall_budget_exceeded), no attempts (no_app_output), a missing log
+// (stall_budget_exceeded), lines missing (events_lost), no attempts
+// (no_app_output), a missing log
 // (no_log) or an unreadable event (parse_error); 64 on a usage or policy
 // error.
 
 import 'dart:convert';
 import 'dart:io';
 
+import '../integration_test/e2e_events/schema.dart';
+
 const reportSchema = 'oidc.conformance_http/1';
 const policySchema = 'oidc.conformance_http_policy/1';
-const eventSchema = 'oidc.e2e_event/1';
+const eventSchema = e2eEventSchema;
 const eventMarker = 'OIDC_E2E_EVENT';
 const attemptType = 'conformance_http_attempt';
 
@@ -92,6 +97,56 @@ List<Map<String, dynamic>> extractAttempts(Iterable<String> logs) {
   return attempts;
 }
 
+final _requestId = RegExp(r'^(\d+)-(\d+)$');
+
+/// The holes in the request numbers of [requests]. The client numbers its
+/// requests `<epoch ms>-<n>`, n counting from 1 in each app run, so in time
+/// order every n is 1 or the one before plus 1. Anything else means lines are
+/// missing from the logs, and with them possibly a stall. Lines lost after the
+/// last request of an app run leave no hole.
+List<Map<String, dynamic>> missingRequests(Iterable<Object?> requests) {
+  final ids = [
+    for (final request in requests)
+      if (_requestId.firstMatch('$request') case final match?)
+        (int.parse(match[1]!), int.parse(match[2]!)),
+  ]..sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2));
+  final holes = <Map<String, dynamic>>[];
+  (int, int)? last;
+  for (final id in ids) {
+    final expected = (last?.$2 ?? 0) + 1;
+    if (id.$2 != 1 && id.$2 != expected) {
+      holes.add({
+        'after': last == null ? null : '${last.$1}-${last.$2}',
+        'before': '${id.$1}-${id.$2}',
+        'count': id.$2 > expected ? id.$2 - expected : id.$2 - 1,
+      });
+    }
+    last = id;
+  }
+  return holes;
+}
+
+/// The attempt numbers missing from [requests]. A request's attempts are
+/// numbered 1, 2, and so on. A lost last attempt leaves no hole, but the
+/// request then ends in a transport failure and counts as stalled.
+List<Map<String, dynamic>> missingAttempts(
+  Map<Object?, List<Map<String, dynamic>>> requests,
+) {
+  final holes = <Map<String, dynamic>>[];
+  for (final MapEntry(:key, :value) in requests.entries) {
+    final seen = {for (final t in value) t['attempt']};
+    final last = seen.whereType<int>().fold(0, (a, b) => a > b ? a : b);
+    final missing = [
+      for (var n = 1; n < last; n++)
+        if (!seen.contains(n)) n,
+    ];
+    if (missing.isNotEmpty) {
+      holes.add({'request': key, 'attempts': missing});
+    }
+  }
+  return holes;
+}
+
 /// The JSON report for the [attempts] of one job held to [maxStalled].
 Map<String, dynamic> checkConformanceHttp(
   List<Map<String, dynamic>> attempts,
@@ -122,10 +177,14 @@ Map<String, dynamic> checkConformanceHttp(
           ],
         },
   ];
+  final missing = missingRequests(requests.keys);
+  final lostAttempts = missingAttempts(requests);
   return {
     'schema': reportSchema,
     'result': attempts.isEmpty
         ? 'no_app_output'
+        : missing.isNotEmpty || lostAttempts.isNotEmpty
+        ? 'events_lost'
         : stalled.length > maxStalled
         ? 'stall_budget_exceeded'
         : 'passed',
@@ -134,6 +193,8 @@ Map<String, dynamic> checkConformanceHttp(
     'stalled_requests': stalled.length,
     'max_stalled_requests_per_job': maxStalled,
     'stalled': stalled,
+    'missing_requests': missing,
+    'missing_attempts': lostAttempts,
   };
 }
 
@@ -249,8 +310,19 @@ void main(List<String> args) {
       stop(
         1,
         report,
-        "no conformance HTTP attempt in ${logs.join(', ')}: these logs do not "
-        "hold the app's output, or no plan reached its discovery fetch.",
+        'no conformance HTTP attempt in ${logs.join(', ')}: either the logs '
+        "do not hold the app's output, or the run failed before any plan "
+        'fetched its discovery document (for example no network, or a failed '
+        'call to the suite). Read the test errors first.',
+      );
+    case 'events_lost':
+      stop(
+        1,
+        report,
+        'the logs are missing attempt lines, so stalls cannot be counted. '
+        'Holes in the request numbers: '
+        "${jsonEncode(report['missing_requests'])}; in attempt numbers: "
+        "${jsonEncode(report['missing_attempts'])}.",
       );
     case 'stall_budget_exceeded':
       stop(

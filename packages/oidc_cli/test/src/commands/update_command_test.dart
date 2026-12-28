@@ -74,7 +74,9 @@ void main() {
       final result = await commandRunner.run(['update']);
       expect(result, equals(ExitCode.software.code));
       verify(() => logger.progress('Checking for updates')).called(1);
-      verify(() => logger.err('Exception: oops'));
+      verify(
+        () => logger.err('Error checking for updates: Exception: oops'),
+      );
       verifyNever(
         () => pubUpdater.update(
           packageName: any(named: 'packageName'),
@@ -96,7 +98,7 @@ void main() {
       final result = await commandRunner.run(['update']);
       expect(result, equals(ExitCode.software.code));
       verify(() => logger.progress('Checking for updates')).called(1);
-      verify(() => logger.err('Exception: oops'));
+      verify(() => logger.err('Error updating CLI: Exception: oops'));
       verify(
         () => pubUpdater.update(
           packageName: any(named: 'packageName'),
