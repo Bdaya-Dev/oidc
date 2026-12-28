@@ -2,21 +2,27 @@
 
 ## A stored session is no longer deleted because it couldn't be checked
 
-This applies with `supportOfflineAuth` off, the default. A start-up that can't use the stored session now deletes it only
-on a definite answer. Otherwise nobody is signed in, the session stays in the store and the manager raises an
+This applies with `supportOfflineAuth` off, the default. When start-up can't use the stored session, the table says whether
+it is deleted. If it is kept, nobody is signed in, the session stays in the store and the manager raises an
 `OidcStoredSessionKeptEvent`.
 
 | At start-up | Stored session | `reason` | Can a later try succeed? |
 |---|---|---|---|
 | The provider's keys can't be loaded | kept | `keysUnavailable` | yes |
 | The keys at hand may be out of date | kept | `keysNotCurrent` | yes |
-| The refresh fails on the network, times out, gets a 5xx or an answer that isn't a token response | kept | `refreshUnavailable` | yes |
-| The refresh is refused with something other than `invalid_grant` | kept | `refreshRefused` | no |
+| The refresh fails on the network, times out, gets a 5xx, or a 2xx answer that isn't a token response | kept | `refreshUnavailable` | yes |
+| The refresh is refused with an OAuth error other than `invalid_grant`, or gets any other 4xx answer, such as a 403 with an HTML page | kept | `refreshRefused` | no |
+| The store can't save the checked session, or `getIdToken`, `getExpiresIn` or `isLoadedTokenAcceptable` throws | kept | `checkFailed` | yes |
+| With the cache-first start, the check that follows `init()` can't read the store, or `shouldRemoveInvalidToken` throws | kept | `checkFailed` | yes |
 | The refresh is refused with `invalid_grant` | deleted | | |
-| With the cache-first start, the check itself ends with an error, because the store itself throws (a read fails) or `shouldRemoveInvalidToken` does | kept | `checkFailed` | yes |
-| The ID token's signature is wrong | deleted | | |
+| The refresh works, but its new ID token has a wrong signature or claim | deleted | | |
+| The stored ID token's signature is wrong, or the key that signed it isn't among the provider's published keys, even if there is a refresh token | deleted | | |
 | A claim such as `iss` or `aud` is wrong, or the stored data is malformed | deleted | | |
-| The ID token has expired and there is no refresh token | deleted | | |
+| The ID token or the access token has expired and there is no refresh token | deleted | | |
+| `isLoadedTokenAcceptable` returns `false` | deleted | | |
+
+When `init()` itself can't read the store, it throws, and with the blocking start also when `shouldRemoveInvalidToken`
+throws. `restoreSession()` throws in both cases. The session stays stored.
 
 `OidcStoredSessionKeptEvent` carries the reason, and the OAuth error code and HTTP status when there are any.
 `retryMayHelp` says whether a later try can succeed. The event is easy to miss when it is raised during `init()`, so
@@ -32,20 +38,27 @@ if (manager.currentUser == null && (manager.keptSession?.retryMayHelp ?? false))
 }
 ```
 
+When the discovery document can't be loaded and no copy of it is stored, `init()` throws, as before. The session stays
+stored, but no event is raised, `keptSession` is null and `restoreSession()` throws the same error. Build a new manager
+to try again.
+
 With `supportOfflineAuth` on, start-up keeps and signs in as before. When it keeps a session without signing anybody in,
-it now raises the same event. The reason is `rejectedByPolicy` when the session was refused for good, for example with
+it now raises the same event. The reason is `sessionRejected` when the session was refused for good, for example with
 `invalid_grant`.
 
-`logout()` now works on a kept session: it deletes it, revokes its tokens and ends the session at the provider. It also
-clears the store after an `init()` that failed, for example without a discovery document.
+`logout()` now works on a kept session: it deletes it, revokes its tokens and ends the session at the provider. The
+session is deleted first, so it is gone even if the user cancels the provider's page. `logout()` also clears the store
+after an `init()` that failed, for example without a discovery document.
 
 ## A UserInfo 401 at start-up follows the refresh
 
 With `supportOfflineAuth` off, when UserInfo rejects the stored access token and the refresh that follows fails, the
-user is no longer signed in with the old token. `invalid_grant` deletes the session. Any other failure keeps it with
-nobody signed in. No `OidcUserInfoFailedEvent` is raised in either case.
+user is no longer signed in with the old token. The table above decides what happens to the session: `invalid_grant` or
+a new ID token that is refused deletes it, and a refresh that fails on the network keeps it. No
+`OidcUserInfoFailedEvent` is raised in these cases.
 
-Nothing changes when there is no refresh token, or when the refresh works: you stay signed in.
+Nothing changes when there is no refresh token, or when the refresh works: the user stays signed in. With
+`supportOfflineAuth` on, the user also stays signed in when the refresh fails, and `OidcUserInfoFailedEvent` is raised.
 
 If you subclass the manager and call `validateAndSaveUser` with `reactToUserInfoUnauthorized: true`, it now throws the
 refresh error in these cases.
@@ -60,7 +73,8 @@ refresh-failed event changes type the same way.
 ## `shouldRemoveInvalidToken` is not asked about keys
 
 At start-up it isn't asked any more when the keys couldn't be loaded or aren't current, so returning `true` there no
-longer deletes the session. Before 6.0 this happened when the keys failed during the refresh of a stored session.
+longer deletes the session. Before 6.0 this happened when the keys failed during the refresh of a stored session. It
+isn't asked either when the store or another callback threw.
 
 It is still asked when a user was built from the stored session and then:
 
@@ -68,8 +82,9 @@ It is still asked when a user was built from the stored session and then:
 - validation found a problem, such as an expired ID token or a wrong claim;
 - `isLoadedTokenAcceptable` returned `false`.
 
-Returning `true` deletes the session. Returning `false` keeps it, with the reason `rejectedByPolicy`. `null` keeps the
-default, which now keeps the session after a temporary failure.
+Returning `true` deletes the session. Returning `false` keeps it, and the event has the reason of the failure:
+`sessionRejected` when the session was refused for good, or for example `refreshUnavailable` after a network error.
+`null` keeps the default, which now keeps the session after a temporary failure.
 
 ## `OidcPreLogoutEvent` means the session is being deleted
 
@@ -86,7 +101,7 @@ null when the stored token can't be read. After a wrong signature they are the v
 manager.events().listen((event) {
   if (event case OidcPreLogoutEvent(:final currentUser, :final unverifiedSubject, :final unverifiedIssuer)) {
     final subject = currentUser?.claims.subject ?? unverifiedSubject;
-    final issuer = currentUser?.claims.issuer?.toString() ?? unverifiedIssuer;
+    final issuer = currentUser?.claims.issuer ?? unverifiedIssuer;
     // Remove the local data of this subject at this issuer.
   }
 });
@@ -104,8 +119,9 @@ unawaited call it started, return `null` without sending a request. `getAccessTo
 fresh, and `refreshToken()` still sends an `overrideRefreshToken` other than the stored one. `restoreSession()` called
 from there returns the current user at once.
 
-A string or other value that isn't an error object, thrown from a refresh hook, now reaches the caller wrapped in an
-`OidcException`, in `internalException`.
+A string or other value that isn't an error object now reaches the caller wrapped in an `OidcException`, in
+`internalException`, when it is thrown from a refresh hook, from `getIdToken`, from `getExpiresIn` during
+`refreshToken()`, or by the store while a session is saved.
 
 A refresh of a user restored from the store now needs the provider's keys, also when the answer has no new ID token.
 
@@ -118,6 +134,9 @@ restored user. Their refresh token, attributes and UserInfo aren't taken over, a
 
 A sign-in that is still running when you call `logout()` or `forgetUser()` now returns `null` and stores nothing. A
 refresh or a start-up check that finishes after a sign-in or a sign-out no longer overwrites it.
+
+When a `logout()` fails, for example because the user cancels it, a refresh or start-up check goes on and the user stays
+signed in. A sign-in that was still running ends all the same, unless its session was already being saved.
 
 ## New API
 

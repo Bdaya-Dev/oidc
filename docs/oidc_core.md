@@ -193,13 +193,14 @@ compares a hash the kept id_token carries, as before.
 a login or refresh response that fails validation leaves an already signed-in session in place.
 
 A stored session that can't be used during `init()` is handled by the cached-token loader. With
-`supportOfflineAuth` off it is deleted only on a definite answer, such as `invalid_grant`, a wrong signature or claim, or
-an expired ID token with no refresh token. When the keys can't be loaded or the refresh fails for another reason, the
-session stays in the store, no user is signed in, and `keptSession` and `OidcStoredSessionKeptEvent` say why. With
-`supportOfflineAuth` on, the session stays in the store in all of these cases.
-`OidcUserManagerSettings.shouldRemoveInvalidToken` can override the choice; it isn't asked when the keys couldn't be
-checked. [Migrating to 6.0](oidc-migrating-to-6.md) lists each case. Either way, if `init()` had already signed a user in
-with that session (by refreshing it, or by cache-first restoring it), that user is signed out again.
+`supportOfflineAuth` off it is deleted when it was refused, for example with `invalid_grant` or because of a wrong
+signature or claim, and when a token has expired and there is no refresh token. When the keys can't be loaded, the
+refresh fails for another reason, or the store or one of your callbacks throws, the session stays in the store, no user
+is signed in, and `keptSession` and `OidcStoredSessionKeptEvent` say why. With `supportOfflineAuth` on, the session stays
+in the store in all of these cases. `OidcUserManagerSettings.shouldRemoveInvalidToken` can override the choice; it isn't
+asked when the keys couldn't be checked, or when the store or another callback threw.
+[Migrating to 6.0](oidc-migrating-to-6.md) lists each case. Either way, if `init()` had already signed a user in with
+that session (by refreshing it, or by cache-first restoring it), that user is signed out again.
 
 A key set that can't be loaded (a timeout, a connection error or an error status, with no usable stored copy) is reported
 as an `OidcKeySetUnavailableException`, whose `internalException` is what the fetch failed with.
