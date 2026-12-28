@@ -411,10 +411,11 @@ jobs:
           # 2-way, time-balanced split and why it's 2 shards, not 4.
           case "${{ inputs.shard }}" in
             heavy) CONFORMANCE_SHARD_VALUE="hybrid,implicit"; CHAIN_503_VALUE=false ;;
-            # The #503 chain test (patrol_test/chain_503_test.dart) runs in the
-            # light shard only: it needs no conformance server and that shard
-            # is the shorter one. It uses ephemeral sessions, which show no
-            # consent alert, so nothing has to tap Continue.
+            # The #503 chain tests and the native event checks
+            # (patrol_test/chain_503_test.dart) run in the light shard only:
+            # they need no conformance server and that shard is the shorter
+            # one. Only the consent-alert test uses a standard session, and it
+            # cancels the alert itself, so nothing has to tap Continue.
             light) CONFORMANCE_SHARD_VALUE="basic,rest"; CHAIN_503_VALUE=true ;;
             *)
               echo "::error::unknown inputs.shard '${{ inputs.shard }}' - expected heavy or light"
@@ -461,11 +462,12 @@ jobs:
           # hung after this long, and CI simulators have taken 2.6 to 35 s to
           # show a sheet. The tests' own timeouts grow with it.
           #
-          # The light legs require the three chain tests by name
-          # (required_tests in tool/ios_expected_tests.json): with CHAIN_503
-          # lost, chain_503_test.dart registers a placeholder, and a count
-          # alone could miss the swap. The names must match
-          # shared_chain_503.dart.
+          # The light legs require the five chain tests by name, and every
+          # leg the oidc_darwin registration test (required_tests in
+          # tool/ios_expected_tests.json): with CHAIN_503 lost,
+          # chain_503_test.dart registers a placeholder, and a count alone
+          # could miss the swap. The names must match shared_chain_503.dart
+          # and shared_registration.dart.
           cp coverage/patrol_lcov.info "coverage/ios-${{ inputs.shard }}-coverage.info"
         working-directory: packages/oidc/example
         env:
@@ -539,6 +541,35 @@ jobs:
             --policy tool/conformance_http_policy.json --platform ios \
             --json-out "$RUNNER_TEMP/simlog/conformance-http.json" \
             "$RUNNER_TEMP/simlog/runner.log.gz"
+      # In the two lifecycle scenarios about unusual sheet endings, one run's
+      # second sign-in may time out under its own sheet. The app can't tell why
+      # the page never loaded, so this reads it from the simulator's log: the
+      # job fails unless the simulator had not started a web process for it. The
+      # scenarios are part of the `basic` conformance shard: this step has to run
+      # in whichever leg has it.
+      - name: Check iOS sheet scenario timeouts
+        id: sheet_runs
+        if: ${{ !cancelled() && inputs.shard == 'light' && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        env:
+          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+        run: |
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then
+            echo "No conformance token: the scenarios did not run, so there is nothing to check."
+            exit 0
+          fi
+          dart run tool/ios_sheet_runs.dart \
+            --runner-log "$RUNNER_TEMP/simlog/runner.log.gz" \
+            --launch-log "$RUNNER_TEMP/simlog/launches.log.gz" \
+            --json-out "$RUNNER_TEMP/simlog/ios-sheet-runs.json"
+      # After a failed test step or sheet check, or a sheet run left open:
+      # WebKit's named page-load and network lines, as webkit.log.gz.
+      - name: Keep WebKit lines of a failed or open sheet run
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        run: |
+          bash "$GITHUB_WORKSPACE/tool/ci/ios_webkit_log.sh" \
+            "$RUNNER_TEMP/simlog" "$SIMULATOR_UDID" \
+            "${{ steps.integration.outcome }}" "${{ steps.sheet_runs.outcome }}"
       # Per-shard name: this job is sharded 2 ways (see the job comment
       # above), and actions/upload-artifact requires unique artifact names
       # within one workflow run.
@@ -555,6 +586,7 @@ jobs:
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/host-probe.jsonl
             ${{ runner.temp }}/simlog/conformance-http.json
+            ${{ runner.temp }}/simlog/ios-sheet-runs.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
             ${{ runner.temp }}/simlog/xcresult-tally.json
@@ -569,6 +601,7 @@ jobs:
             ${{ runner.temp }}/simlog/metrics.txt
             ${{ runner.temp }}/simlog/host-probe.jsonl
             ${{ runner.temp }}/simlog/conformance-http.json
+            ${{ runner.temp }}/simlog/ios-sheet-runs.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
             ${{ runner.temp }}/simlog/xcresult-tally.json
