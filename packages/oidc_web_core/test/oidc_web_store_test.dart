@@ -78,6 +78,7 @@ const _prefixes = [
   'fallback-required',
   'tabs',
   'mig',
+  'index',
 ];
 
 /// Removes what these tests write. Other test files share this origin's
@@ -694,6 +695,7 @@ void main() {
   });
 
   group('an index of stored keys that cannot be read', () {
+    const store = OidcWebStore(storagePrefix: 'index');
     const unreadable = {
       'cut off': '["a","',
       'not a list': '{"a":1}',
@@ -713,47 +715,40 @@ void main() {
       for (final namespace in namespaces) {
         test('${entry.key} in ${namespace.value} reads as empty, on two '
             'starts, and the next write repairs it', () async {
-          final indexKey = 'oidc.keys.${namespace.value}';
+          final indexKey = 'index.keys.${namespace.value}';
           (namespace == OidcStoreNamespace.session
                   ? web.window.sessionStorage
                   : web.window.localStorage)
               .setItem(indexKey, entry.value);
 
           for (var start = 0; start < 2; start++) {
-            const store = OidcWebStore();
             await store.init();
             expect(await store.getAllKeys(namespace), isEmpty);
             expect(await store.getStatesWithResponses(), isEmpty);
           }
 
-          await const OidcWebStore().setMany(namespace, values: {'k': 'v'});
-          expect(await const OidcWebStore().getAllKeys(namespace), {'k'});
-          await const OidcWebStore().removeMany(namespace, keys: {'k'});
-          expect(await const OidcWebStore().getAllKeys(namespace), isEmpty);
+          await store.setMany(namespace, values: {'k': 'v'});
+          expect(await store.getAllKeys(namespace), {'k'});
+          await store.removeMany(namespace, keys: {'k'});
+          expect(await store.getAllKeys(namespace), isEmpty);
         });
       }
     }
 
     test('keeps the keys that are text in a partly readable list', () async {
-      web.window.localStorage.setItem('oidc.keys.state', '["a",1,null,"b"]');
+      web.window.localStorage.setItem('index.keys.state', '["a",1,null,"b"]');
 
-      expect(await const OidcWebStore().getAllKeys(OidcStoreNamespace.state), {
-        'a',
-        'b',
-      });
+      expect(await store.getAllKeys(OidcStoreNamespace.state), {'a', 'b'});
     });
 
     test('in the shared session index of an earlier version does not stop '
         'the tab from starting', () async {
-      web.window.localStorage.setItem('oidc.keys.session', '["a","');
-      web.window.sessionStorage.setItem('oidc.keys.session', '{');
-      web.window.sessionStorage.setItem('oidc.session.a', 'v');
+      web.window.localStorage.setItem('index.keys.session', '["a","');
+      web.window.sessionStorage.setItem('index.keys.session', '{');
+      web.window.sessionStorage.setItem('index.session.a', 'v');
 
       for (var start = 0; start < 2; start++) {
-        expect(
-          await const OidcWebStore().getAllKeys(OidcStoreNamespace.session),
-          {'a'},
-        );
+        expect(await store.getAllKeys(OidcStoreNamespace.session), {'a'});
       }
     });
   });
@@ -771,7 +766,7 @@ void main() {
       'partly readable': '["currentUserInfo",1]',
     };
     Future<OidcWebStore> start() async {
-      const store = OidcWebStore();
+      const store = OidcWebStore(storagePrefix: 'index');
       await store.init();
       return store;
     }
@@ -793,7 +788,7 @@ void main() {
             );
           }
           web.window.localStorage.setItem(
-            ['oidc', ?managerId, 'keys', 'secureTokens'].join('.'),
+            ['index', ?managerId, 'keys', 'secureTokens'].join('.'),
             index,
           );
 
