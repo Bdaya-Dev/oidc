@@ -6,7 +6,6 @@ import 'package:http/http.dart' as http;
 import 'package:jose_plus/jose.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_core/src/utils/nonce.dart';
-import 'package:uuid/uuid.dart';
 
 import '../models/key_verdict.dart';
 import '../utils/jwks_http_client.dart';
@@ -193,7 +192,7 @@ class OidcEndpoints {
     final hashedNonce = sha256.convert(bytes).toString();
 
     final stateData = OidcAuthorizeState(
-      id: const Uuid().v4(),
+      id: oidcGenerateNonce(),
       createdAt: clock.now(),
       codeChallenge: codeChallenge,
       redirectUri: input.redirectUri,
@@ -313,7 +312,7 @@ class OidcEndpoints {
     //
     final nonce = oidcGenerateNonce();
     final stateData = OidcAuthorizeState(
-      id: const Uuid().v4(),
+      id: oidcGenerateNonce(),
       createdAt: clock.now(),
       codeChallenge: null,
       redirectUri: input.redirectUri,

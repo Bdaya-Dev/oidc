@@ -6,7 +6,7 @@ import 'package:clock/clock.dart';
 import 'package:json_annotation/json_annotation.dart';
 import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
-import 'package:uuid/uuid.dart';
+import 'package:oidc_core/src/utils/nonce.dart';
 
 part 'state.g.dart';
 
@@ -26,7 +26,7 @@ class OidcState {
     DateTime? createdAt,
     this.data,
     this.managerId,
-  }) : id = id ?? const Uuid().v4(),
+  }) : id = id ?? oidcGenerateNonce(),
        _createdAt = createdAt ?? clock.now();
 
   ///

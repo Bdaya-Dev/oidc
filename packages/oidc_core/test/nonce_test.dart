@@ -108,6 +108,8 @@ void main() {
       final hashed = sha256.convert(utf8.encode(raw!)).toString();
       expect(container.request.nonce, hashed);
       expect(container.stateData.nonce, hashed);
+      expect(container.stateData.id, matches(_alphanumeric32));
+      expect(container.stateData.id, isNot(raw));
     });
 
     test('the implicit flow sends the nonce it stores', () async {

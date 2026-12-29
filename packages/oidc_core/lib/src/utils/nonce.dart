@@ -4,7 +4,7 @@ const _nonceAlphabet =
     'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
 /// Generates a random alphanumeric string for the OpenID Connect `nonce`
-/// parameter (OIDC Core §3.1.2.1, §15.5.2).
+/// parameter (OIDC Core §3.1.2.1, §15.5.2) and for the `state` of a request.
 ///
 /// Each of the [length] characters is drawn uniformly from the 62 letters and
 /// digits, so the default 32 characters carry about 190 bits of entropy.
