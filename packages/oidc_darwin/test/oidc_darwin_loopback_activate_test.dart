@@ -1,21 +1,23 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_darwin/oidc_darwin.dart';
+import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
 // In the macOS loopback mode the user signs in in the default browser, so
-// when the redirect arrives the browser is the frontmost app. oidc_desktop
-// brings its window back with `WindowToFront.activate()`
-// (NSApplication.activate on macOS); the macOS loopback mode must do the same
-// instead of leaving the user on the "return to the app" page.
+// when the redirect arrives the browser is the frontmost app. The app must ask
+// macOS to come back, as oidc_desktop does on Windows and Linux, instead of
+// leaving the user on the "return to the app" page.
 //
-// This file needs the binding for the mocked method channel. The binding
+// This file needs the binding for the mocked Pigeon channel. The binding
 // replaces HttpClient with a fake, which would stop the fake browser below
 // from reaching the real loopback server, so that override is removed.
-const _channel = MethodChannel('window_to_front');
+const _channel =
+    'dev.flutter.pigeon.oidc_platform_interface.OidcAppleHostApi.'
+    'bringAppToFrontApple';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -26,23 +28,33 @@ void main() {
     'end_session_endpoint': 'https://op.example.com/logout',
   });
 
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  /// Answers the native call with [reply], a list as Pigeon encodes it: one
+  /// value for success, three for an error.
+  void answerWith(Future<List<Object?>> Function() reply) =>
+      messenger.setMockMessageHandler(
+        _channel,
+        (_) async =>
+            OidcAppleHostApi.pigeonChannelCodec.encodeMessage(await reply()),
+      );
+
   late List<String> events;
 
   setUp(() {
     HttpOverrides.global = null;
     debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
     events = [];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(_channel, (call) async {
-          events.add('channel:${call.method}');
-          return null;
-        });
+    answerWith(() async {
+      events.add('front');
+      return [null];
+    });
   });
 
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(_channel, null);
+    messenger.setMockMessageHandler(_channel, null);
   });
 
   OidcPlatformSpecificOptions options(
@@ -88,7 +100,7 @@ void main() {
       const {},
     );
     expect(response!.code, 'c');
-    expect(events, ['redirect', 'channel:activate']);
+    expect(events, ['redirect', 'front']);
   });
 
   test(
@@ -109,7 +121,7 @@ void main() {
         const {},
       );
       expect(response, isNotNull);
-      expect(events, ['redirect', 'channel:activate']);
+      expect(events, ['redirect', 'front']);
     },
   );
 
@@ -127,17 +139,28 @@ void main() {
     expect(events, isEmpty);
   });
 
-  test('a failed activation does not fail the sign-in', () async {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(_channel, (call) async {
-          throw PlatformException(code: 'nope');
-        });
-    final response = await OidcDarwin().getAuthorizationResponse(
-      metadata,
-      request(),
-      options((uri) => redirectBack(uri, {'code': 'c', 'state': 'state-1'})),
-      const {},
-    );
-    expect(response!.code, 'c');
-  });
+  for (final (what, reply) in <(String, Future<List<Object?>> Function())>[
+    ('a failed native call', () async => ['nope', 'no', null]),
+    ('a native call that never returns', () => Completer<Never>().future),
+  ]) {
+    test('$what does not fail or hold up the sign-in', () async {
+      answerWith(() {
+        events.add('front');
+        return reply();
+      });
+      final response = await OidcDarwin()
+          .getAuthorizationResponse(
+            metadata,
+            request(),
+            options(
+              (uri) => redirectBack(uri, {'code': 'c', 'state': 'state-1'}),
+            ),
+            const {},
+          )
+          .timeout(const Duration(seconds: 10));
+      await pumpEventQueue();
+      expect(response!.code, 'c');
+      expect(events, ['redirect', 'front']);
+    });
+  }
 }

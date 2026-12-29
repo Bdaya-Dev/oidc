@@ -2,12 +2,11 @@
 
 #include <flutter_linux/flutter_linux.h>
 #include <gtk/gtk.h>
-#include <sys/utsname.h>
 
 #include <cstring>
 
 const char kChannelName[] = "com.bdayadev.oidc/linux";
-const char kGetPlatformName[] = "getPlatformName";
+const char kBringAppToFront[] = "bringAppToFront";
 
 struct _FlOidcPlugin {
   GObject parent_instance;
@@ -20,16 +19,36 @@ struct _FlOidcPlugin {
 
 G_DEFINE_TYPE(FlOidcPlugin, fl_oidc_plugin, g_object_get_type())
 
+// Asks the desktop to show the app's window and to give it the focus. The
+// desktop decides, and doesn't tell. Returns FALSE if this engine runs without
+// a window.
+static gboolean bring_app_to_front(FlOidcPlugin* self) {
+  FlView* view = fl_plugin_registrar_get_view(self->registrar);
+  if (view == nullptr)
+    return FALSE;
+
+  // Without a window around it, a widget is its own toplevel.
+  GtkWidget* toplevel = gtk_widget_get_toplevel(GTK_WIDGET(view));
+  if (!GTK_IS_WINDOW(toplevel))
+    return FALSE;
+
+  gtk_window_present(GTK_WINDOW(toplevel));
+  return TRUE;
+}
+
 // Called when a method call is received from Flutter.
 static void method_call_cb(FlMethodChannel* channel, FlMethodCall* method_call,
                            gpointer user_data) {
+  FlOidcPlugin* self = FL_OIDC_PLUGIN(user_data);
   const gchar* method = fl_method_call_get_name(method_call);
 
   g_autoptr(FlMethodResponse) response = nullptr;
-  if (strcmp(method, kGetPlatformName) == 0)
-    response = FL_METHOD_RESPONSE(fl_method_success_response_new(fl_value_new_string("Linux")));
-  else
+  if (strcmp(method, kBringAppToFront) == 0) {
+    g_autoptr(FlValue) has_window = fl_value_new_bool(bring_app_to_front(self));
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(has_window));
+  } else {
     response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  }
 
   g_autoptr(GError) error = nullptr;
   if (!fl_method_call_respond(method_call, response, &error))

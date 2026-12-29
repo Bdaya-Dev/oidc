@@ -19,6 +19,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:logging/logging.dart';
 import 'package:oidc/oidc.dart';
 
@@ -30,7 +31,9 @@ final Logger _log = Logger('oidc.conformance.desktop_shared_port');
 
 /// The scenarios, one `patrolTest` each.
 enum DesktopSharedPortScenario {
-  /// Two managers on the same fixed port, signing in one after the other.
+  /// Two managers on the same fixed port, signing in one after the other. Then
+  /// the native code that brings the app back in front of the browser must
+  /// answer.
   backToBack('two managers sharing one loopback port sign in back-to-back'),
 
   /// Two managers on the same fixed port, with both flows pending at once.
@@ -314,6 +317,7 @@ Future<void> runDesktopSharedPortScenario(
         _expectUser(await mb.loginAuthorizationCodeFlow(), 'second manager');
         await _expectVerdict(dio, a.instanceId);
         await _expectVerdict(dio, b.instanceId);
+        await _expectAppToFrontAnswers(platform);
 
       case DesktopSharedPortScenario.concurrent:
         final a = await prepare();
@@ -404,6 +408,27 @@ Future<void> runDesktopSharedPortScenario(
       _log.warning('could not delete plan $planId: $e');
     }
   }
+}
+
+/// Calls the native code that brings the app to the front.
+///
+/// Every sign-in calls it too, but only logs when it fails. Here an error, a
+/// missing answer or, on Linux and Windows, an app without a window ends the
+/// scenario. It can't tell whether a user would see the window in front: the
+/// desktop decides that and doesn't say.
+Future<void> _expectAppToFrontAnswers(String platform) async {
+  const limit = Duration(seconds: 10);
+  if (platform == 'macos') {
+    await OidcAppleHostApi().bringAppToFrontApple().timeout(limit);
+  } else {
+    final hasWindow = await MethodChannel(
+      'com.bdayadev.oidc/$platform',
+    ).invokeMethod<bool>('bringAppToFront').timeout(limit);
+    if (hasWindow != true) {
+      throw StateError('the native code on $platform found no app window');
+    }
+  }
+  print('[e2e-shared-port] the native code was asked to show the app');
 }
 
 Future<bool> _isListening(int port) async {

@@ -565,6 +565,17 @@ deprecated. It held the `MethodChannel` names of the native transport from
 before Pigeon, and no package of this project used them. If your own code
 refers to one, copy the string into your app.
 
+## `window_to_front` is gone
+
+`oidc_windows`, `oidc_linux` and `oidc_darwin` now bring the app to the front after a sign-in with their own code. On
+Windows, the app comes up in front of the browser, but the user may have to click it before typing.
+
+An app that only signs in needs no change. There are two exceptions:
+
+- A class of yours that mixes in `OidcDesktop` has to override `bringAppToFront()`. Otherwise the app stays behind the
+  browser after a sign-in.
+- If your own code uses `package:window_to_front`, add it to your `pubspec.yaml`.
+
 ## New API
 
 - `OidcUserManagerBase.restoreSession()` and `keptSession`.
