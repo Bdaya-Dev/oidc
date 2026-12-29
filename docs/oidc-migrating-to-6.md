@@ -293,8 +293,13 @@ A `refreshToken()` call and the refresh at start-up now schedule that retry too 
 `willRetry` of the `OidcTokenRefreshFailedEvent` is `true` for them. While the retry waits, `getAccessToken()` returns the
 cached token as long as that is valid. When a call throws the error, nothing is retried and `willRetry` is `false`.
 
-A failed refresh no longer starts offline mode when there is nothing to retry: nobody is signed in, the session has no
-refresh token, or `refreshToken()` was called with the discovery document of another provider.
+A failure no longer starts offline mode when there is nothing to retry: nobody is signed in, the session has no refresh
+token, or `refreshToken()` was called with the discovery document of another provider. When the UserInfo request at a
+sign-in or at start-up fails and offline mode starts, the retry is a refresh, which asks the UserInfo endpoint again.
+
+Offline mode now also ends when nobody is signed in any more. `networkRestored` of the `OidcOfflineModeExitedEvent` is
+`false` then, because nothing is known about the connection. So don't take the event itself for a sign that the network is
+back.
 
 See [Tune refresh timing](oidc-offline-auth.md#tune-refresh-timing).
 

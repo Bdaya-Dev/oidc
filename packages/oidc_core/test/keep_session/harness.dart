@@ -67,6 +67,10 @@ class TestManager extends OidcUserManagerBase {
   /// Publishes [user] as an app may do that has changed its attributes.
   void publish(OidcUser user) => userSubject.add(user);
 
+  /// Checks and saves the current user once more, as a subclass may.
+  Future<OidcUser?> saveCurrentUserAgain() =>
+      validateAndSaveUser(user: currentUser!, metadata: discoveryDocument);
+
   /// Ends offline mode, as a subclass may that knows the provider is back.
   void leaveOfflineMode() =>
       exitOfflineMode(networkRestored: true, newToken: null);
@@ -350,7 +354,15 @@ enum Refresh {
 
 /// What the UserInfo endpoint does. Absent from the discovery document with
 /// [off].
-enum UserInfo { off, ok, hangs, rejectsStoredToken, rejectsEveryToken }
+enum UserInfo {
+  off,
+  ok,
+  hangs,
+  connectionError,
+  status503,
+  rejectsStoredToken,
+  rejectsEveryToken,
+}
 
 /// The stored session and the scripted provider.
 class Scenario {
@@ -395,7 +407,7 @@ class Scenario {
   Set<String> refreshOmits;
 
   final OidcClientAuthentication clientCredentials;
-  final UserInfo userInfo;
+  UserInfo userInfo;
   final bool accessTokenExpired;
   final bool idTokenExpired;
   final String? refreshToken;
@@ -729,10 +741,14 @@ class Harness {
         if (scenario.userInfo == UserInfo.hangs) {
           await Completer<void>().future;
         }
+        if (scenario.userInfo == UserInfo.connectionError) return down();
+        if (scenario.userInfo == UserInfo.status503) {
+          return http.Response('', 503);
+        }
         final rejects = switch (scenario.userInfo) {
-          UserInfo.off || UserInfo.ok || UserInfo.hangs => false,
           UserInfo.rejectsStoredToken => old,
           UserInfo.rejectsEveryToken => true,
+          _ => false,
         };
         final signedIn = (request.headers['authorization'] ?? '').endsWith(
           ' at-pw',

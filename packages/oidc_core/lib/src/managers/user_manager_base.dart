@@ -550,7 +550,7 @@ abstract class OidcUserManagerBase {
 
   /// The retry after a refresh at start-up that offline mode absorbed. It is
   /// scheduled once the user of the stored session is signed in, which may take
-  /// longer than its delay.
+  /// longer than its delay, see [_settleOfflineMode].
   ({OidcToken token, Duration delay})? _retryAfterStart;
 
   /// When the last refresh started. While an offline retry is pending and the
@@ -3036,7 +3036,7 @@ abstract class OidcUserManagerBase {
       if (currentUser case final current?
           when identical(current.token, user?.token) ||
               (signedIn == _signedInCount && !hasTakenOver())) {
-        userSubject.add(null);
+        _publishNobody();
       }
     }
     return stored;
@@ -4967,7 +4967,7 @@ abstract class OidcUserManagerBase {
     if (identical(currentUser?.token, before!.token)) {
       // This session is gone. The one of somebody else can't be used now, or
       // there is a definite answer against the renewed one.
-      userSubject.add(null);
+      _publishNobody();
     }
     return true;
   }
@@ -4984,7 +4984,7 @@ abstract class OidcUserManagerBase {
     _rotatedRefreshTokens.clear();
     if (currentUser case final user?) {
       emitEvent(OidcPreLogoutEvent.now(currentUser: user));
-      userSubject.add(null);
+      _publishNobody();
     }
   }
 
@@ -5061,7 +5061,7 @@ abstract class OidcUserManagerBase {
       _reportKept(unused);
     }
     if (user != null) {
-      userSubject.add(null);
+      _publishNobody();
     }
   }
 
@@ -5113,7 +5113,6 @@ abstract class OidcUserManagerBase {
   /// user may stay.
   Future<_UnusedSession?> _takeOverStoredSession() async {
     final before = currentUser?.token;
-    final failures = consecutiveRefreshFailures;
     _UnusedSession? unused;
     await _loadStoredSession(
       forceRebuild: true,
@@ -5123,7 +5122,7 @@ abstract class OidcUserManagerBase {
     final token = currentUser?.token;
     if (token != null &&
         !identical(token, before) &&
-        failures == consecutiveRefreshFailures) {
+        !_isOfflineRetryPendingFor(token)) {
       recordSuccessfulServerContact(newToken: token);
     }
     return unused;
@@ -5229,10 +5228,25 @@ abstract class OidcUserManagerBase {
   /// False when a sign-in or a background pass has only made that user so far.
   final Expando<bool> _wasSignedIn = Expando<bool>();
 
+  /// Publishes that nobody is signed in, and ends offline mode with the user.
+  void _publishNobody() {
+    userSubject.add(null);
+    _endOfflineModeOfNobody();
+  }
+
+  /// Ends offline mode if nobody is signed in: no cached tokens are used any
+  /// more. That says nothing about whether the provider can be reached.
+  void _endOfflineModeOfNobody() {
+    if (currentUser == null) {
+      exitOfflineMode(networkRestored: false, newToken: null);
+    }
+  }
+
   /// Signs in [user], whose session is stored.
   void _publishUser(OidcUser user) {
     _wasSignedIn[user.token] = true;
     userSubject.add(user);
+    _settleOfflineMode(user.token, source: OidcIdTokenSource.storedSession);
   }
 
   /// Whether the current code is what some work left running when it ended, and
@@ -6522,7 +6536,8 @@ abstract class OidcUserManagerBase {
       // Start-up decides about the stored session itself.
       if (!atStart && isOfSession) {
         if (settings.supportOfflineAuth) {
-          _endOfflineMode();
+          // A user with a lost key gets here after a network error too.
+          _endOfflineMode(networkRestored: !_mayContinueOffline(e));
         }
         if (_isInvalidGrant(e)) {
           await _settleRefusedUser(refresh.sent, e);
@@ -6995,10 +7010,54 @@ abstract class OidcUserManagerBase {
         : null;
   }
 
-  /// Ends offline mode after the provider refused a refresh: it can be reached.
-  void _endOfflineMode() {
+  /// Ends offline mode after a refresh that isn't tried again. The provider can
+  /// be reached if it refused that.
+  void _endOfflineMode({bool networkRestored = true}) {
     _cancelOfflineRetry();
-    exitOfflineMode(networkRestored: true, newToken: null);
+    exitOfflineMode(networkRestored: networkRestored, newToken: null);
+  }
+
+  /// Brings offline mode in line with the user of [token], who has just been
+  /// signed in. It goes on only if a retry is scheduled for [token], because
+  /// nothing else would end it.
+  ///
+  /// [source] says where [token] is from. A new one shows that the provider can
+  /// be reached. A stored session says nothing about that, unless it replaces the
+  /// one whose refresh failed: another tab has reached the provider then.
+  ///
+  /// [userInfoFailure] is why the UserInfo endpoint couldn't be reached. The
+  /// retry for it is a refresh, which asks that endpoint again. It isn't needed
+  /// after a refresh that has just worked.
+  void _settleOfflineMode(
+    OidcToken token, {
+    required OidcIdTokenSource source,
+    ({OfflineModeReason reason, Object error})? userInfoFailure,
+  }) {
+    // An app may also save the current user again.
+    final isNew =
+        source != OidcIdTokenSource.storedSession &&
+        !_isOfflineRetryPendingFor(token);
+    if (isNew) {
+      exitOfflineMode(networkRestored: true, newToken: token);
+    }
+    if (userInfoFailure case (:final reason, :final error)?) {
+      if (source != OidcIdTokenSource.refresh && token.refreshToken != null) {
+        enterOfflineMode(reason: reason, currentToken: token, error: error);
+        _retryAfterStart ??= (token: token, delay: calculateRetryDelay());
+      }
+      if (reason == OfflineModeReason.userInfoUnavailable) {
+        emitOfflineAuthWarning(
+          warningType: OfflineAuthWarningType.staleUserInfo,
+          message: 'Using cached user information due to network error',
+        );
+      }
+    }
+    if (_retryAfterStart case final retry?) {
+      _scheduleOfflineRetry(retry.token, retry.delay);
+    }
+    if (!_isOfflineRetryPendingFor(token)) {
+      exitOfflineMode(networkRestored: true, newToken: token);
+    }
   }
 
   /// Calculates retry delay using the configured callback
@@ -7069,6 +7128,7 @@ abstract class OidcUserManagerBase {
     if (retryToken != null && !identical(currentUser?.token, retryToken)) {
       _cancelOfflineRetry();
     }
+    _endOfflineModeOfNobody();
   }
 
   /// Runs [action] while no other running copy of the app runs one with the same
@@ -7772,7 +7832,7 @@ abstract class OidcUserManagerBase {
       context: context,
     );
     OidcUserInfoResponse? userInfoResp;
-    var userInfoFailed = false;
+    ({OfflineModeReason reason, Object error})? userInfoFailure;
 
     if (errors.isEmpty) {
       final userInfoEP = resolveEndpoint(
@@ -7864,28 +7924,22 @@ abstract class OidcUserManagerBase {
                 st,
               );
           }
-          userInfoFailed = true;
 
-          // Check if this is a network/server error that should enter offline mode
+          // A network or server error starts offline mode, once the user is
+          // signed in.
           if (settings.supportOfflineAuth) {
-            if (errorType == OfflineAuthErrorType.networkUnavailable ||
-                errorType == OfflineAuthErrorType.networkTimeout) {
-              enterOfflineMode(
+            userInfoFailure = switch (errorType) {
+              OfflineAuthErrorType.networkUnavailable ||
+              OfflineAuthErrorType.networkTimeout => (
                 reason: OfflineModeReason.userInfoUnavailable,
-                currentToken: actualUser.token,
                 error: e,
-              );
-              emitOfflineAuthWarning(
-                warningType: OfflineAuthWarningType.staleUserInfo,
-                message: 'Using cached user information due to network error',
-              );
-            } else if (errorType == OfflineAuthErrorType.serverError) {
-              enterOfflineMode(
+              ),
+              OfflineAuthErrorType.serverError => (
                 reason: OfflineModeReason.serverUnavailable,
-                currentToken: actualUser.token,
                 error: e,
-              );
-            }
+              ),
+              _ => null,
+            };
           }
 
           // #302: a UserInfo `401` while re-validating an established session
@@ -7958,14 +8012,6 @@ abstract class OidcUserManagerBase {
         );
       }
 
-      // New tokens that pass every check end offline mode, once their user is
-      // signed in. The stored session says nothing about the token endpoint: the
-      // refresh before this may just have failed.
-      final endsOfflineMode =
-          errors.isEmpty &&
-          !userInfoFailed &&
-          context.source != OidcIdTokenSource.storedSession;
-
       // Emit warning if token validation was skipped
       if (hasExpiredTokenError &&
           settings.supportOfflineAuth &&
@@ -8008,12 +8054,11 @@ abstract class OidcUserManagerBase {
           _openLogout = null;
         }
         userSubject.add(savedUser);
-        if (endsOfflineMode) {
-          exitOfflineMode(networkRestored: true, newToken: savedUser.token);
-        }
-        if (_retryAfterStart case (:final token, :final delay)?) {
-          _scheduleOfflineRetry(token, delay);
-        }
+        _settleOfflineMode(
+          savedUser.token,
+          source: context.source,
+          userInfoFailure: userInfoFailure,
+        );
         return true;
       }
 
@@ -9845,6 +9890,23 @@ abstract class OidcUserManagerBase {
     void Function(_UnusedSession session)? onUnused,
     bool userMayStay = false,
   }) async {
+    try {
+      await _loadUntilUnchanged(
+        forceRebuild: forceRebuild,
+        onUnused: onUnused,
+        userMayStay: userMayStay,
+      );
+    } finally {
+      // A refresh may have begun it before its user turned out unusable.
+      _endOfflineModeOfNobody();
+    }
+  }
+
+  Future<void> _loadUntilUnchanged({
+    required bool forceRebuild,
+    required void Function(_UnusedSession session)? onUnused,
+    required bool userMayStay,
+  }) async {
     // Nobody is signed in when the app hears that the session is kept. So the
     // user that the cache-first start restored is signed out here, and not once
     // the check has ended: an app's override may take its time after this.
@@ -9972,7 +10034,7 @@ abstract class OidcUserManagerBase {
     void retractPublished({OidcUser? inFavorOf}) {
       if (publishedByRefresh != null &&
           identical(currentUser, publishedByRefresh)) {
-        userSubject.add(inFavorOf);
+        inFavorOf == null ? _publishNobody() : userSubject.add(inFavorOf);
       }
     }
 
@@ -11209,7 +11271,7 @@ abstract class OidcUserManagerBase {
     // the secureTokens namespace and defeat a reject-but-keep policy. The
     // null userChange also unloads the token-events timers (via the
     // userSubject listener), retiring the stale expired token's timers.
-    userSubject.add(null);
+    _publishNobody();
     return true;
   }
 

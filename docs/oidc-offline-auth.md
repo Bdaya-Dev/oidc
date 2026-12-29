@@ -85,13 +85,15 @@ While the network is available, the user signs in with the provider. The manager
 
 If a refresh fails because of a network or server error, offline mode starts: the manager keeps using the cached tokens, even expired ones, and the user stays authenticated with cached data. It emits an `OidcOfflineModeEnteredEvent`. Offline mode also starts when the refresh works but the new user can't be saved, for example because the store or your own `saveUser()` throws.
 
-A failed refresh doesn't start offline mode when there is nothing to retry. That is the case when nobody is signed in, when the session has no refresh token, or when `refreshToken()` was called with the discovery document of another provider.
+Offline mode also starts when the UserInfo request at a sign-in or at start-up fails because of a network or server error. The retry is a refresh then too, and it asks the UserInfo endpoint again.
+
+A failure doesn't start offline mode when there is nothing to retry. That is the case when nobody is signed in, when the session has no refresh token, or when `refreshToken()` was called with the discovery document of another provider.
 
 ### Network recovery
 
 When connectivity returns, the next retry refreshes the tokens, validates them with the server and updates the user data. Once the new user is saved and `currentUser` has the new token, offline mode ends and the manager emits an `OidcOfflineModeExitedEvent`. If saving the user fails, offline mode goes on and the refresh is tried again as usual. Offline mode also ends when the provider refuses the refresh, or when its answer isn't accepted, because the provider can be reached again. `newToken` of the event is `null` then, and the refresh isn't tried again until your app asks for a token.
 
-If offline mode started because the UserInfo request failed, no retry is scheduled, and it ends with the next refresh that works.
+Offline mode ends as well when nobody is signed in any more, for example after `logout()` or `forgetUser()`. Nothing is known about the connection then, so `networkRestored` of the event is `false`. If somebody else signs in, it is `true`, because that sign-in reached the provider.
 
 ## Monitor offline mode
 
@@ -113,6 +115,7 @@ manager.events().listen((event) {
     }
   } else if (event is OidcOfflineModeExitedEvent) {
     // Hide offline indicator
+    // networkRestored is false if it ended because the user signed out.
     print('Exited offline mode, network restored: ${event.networkRestored}');
     print('Synced at: ${event.lastSuccessfulServerContact}');
   } else if (event is OidcOfflineAuthWarningEvent) {
