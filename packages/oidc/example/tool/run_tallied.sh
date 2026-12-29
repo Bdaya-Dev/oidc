@@ -10,10 +10,11 @@
 # json: appends `--file-reporter json:<report.json>` and checks it with
 #   tool/test_json_tally.dart (a "done" event, every started test finished).
 #   Any runner that writes package:test's JSON reporter works.
-# patrol: tees the output to <output.log> and checks it with
-#   tool/patrol_tally.dart against leg <leg> of <json> (a complete summary
-#   whose buckets add up, exactly the leg's number of tests, and no skip the
-#   leg doesn't allow). <leg> takes the place of <min-tests>.
+# patrol: tees the output to <output.log>, appends
+#   `--results-json <output.log>.results.json` and checks that file with
+#   tool/patrol_tally.dart against leg <leg> of <json> (exactly the leg's number
+#   of tests, none failed or unfinished, and no skip the leg doesn't allow). A
+#   run that writes no file fails. <leg> takes the place of <min-tests>.
 # xcresult: tees the output to <output.log> and checks the one .xcresult
 #   bundle the run wrote to <dir> against leg <leg> of <json> with
 #   tool/xcresult_tally.dart (the expected number of tests ran, every one
@@ -215,7 +216,9 @@ case "$kind" in
     tally="$here/test_json_tally.dart"
     ;;
   patrol)
-    "$@" 2>&1 | tee "$report"
+    results="$report.results.json"
+    rm -f "$results"
+    "$@" --results-json "$results" 2>&1 | tee "$report"
     rc=${PIPESTATUS[0]}
     tally="$here/patrol_tally.dart"
     ;;
@@ -255,7 +258,7 @@ if [ "$kind" = xcresult ]; then
   tally_rc=$?
   rm -f "$preexisting"
 elif [ "$kind" = patrol ]; then
-  dart run "$tally" "$report" --expectations "$expectations" --leg "$min"
+  dart run "$tally" "$results" --expectations "$expectations" --leg "$min"
   tally_rc=$?
 else
   dart run "$tally" "$report" --minimum-tests "$min"

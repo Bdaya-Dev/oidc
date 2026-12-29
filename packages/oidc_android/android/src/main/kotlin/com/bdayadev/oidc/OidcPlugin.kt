@@ -479,9 +479,8 @@ class OidcPlugin :
      * resume can mean that it was closed. It does not have to: Android takes a
      * covered activity that it recreates through `onResume` to `onPause` in one
      * step (TransactionExecutorHelper.getLifecyclePath), with the tab still open.
-     * Android 9 does the same to one that comes back from a stop. So the cancel
-     * always waits here, and is dropped if the host is paused by then. The next
-     * resume decides.
+     * So the cancel always waits here, and is dropped if the host is paused by
+     * then. The next resume decides.
      */
     private val hostWatch = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityStopped(a: Activity) {

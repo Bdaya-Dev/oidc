@@ -100,6 +100,7 @@ abstract final class LifecycleScenario {
   static const cancelMidFlow = 'cancelInteraction() mid-flow';
   static const disposeMidFlow =
       'dispose() mid-flow, then another manager signs in';
+  static const refusedKeyUrl = 'a start-up with a refused key URL';
   static const handOver = 'cancelInteraction() hands over to a queued flow';
   static const cancelBeforeSheet = 'cancel before the sheet waits for it';
   static const unseenSheet = 'a flow that ends with its sheet unseen';
@@ -152,6 +153,7 @@ lifecycleExpectedFor(
     LifecycleScenario.silentNoRefresh,
     LifecycleScenario.cancelMidFlow,
     LifecycleScenario.disposeMidFlow,
+    LifecycleScenario.refusedKeyUrl,
   ];
   const tail = [
     LifecycleScenario.handOver,

@@ -36,8 +36,7 @@ import kotlin.test.assertTrue
  * Android only pauses a host that is partly covered, and never stops it. So the
  * host reports `pause`, then `resume` once the tab is closed. A resume alone is
  * no proof, though: when Android recreates a covered activity, that activity
- * reports `resume` and `pause` in a row while the tab is still open. On Android 9
- * one that comes back from a stop does so too.
+ * reports `resume` and `pause` in a row while the tab is still open.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -111,7 +110,10 @@ class OidcPluginPartialTabTest {
     /** The tab is gone, and the host stays in front. */
     private fun tabCloses() = host.resume()
 
-    /** A stopped host comes back behind the tab, which is still open, on Android 9. */
+    /**
+     * A stopped host comes back behind the tab, which is still open, and reports
+     * a resume on the way. Android 9 does this when the tab is in another task.
+     */
     private fun returnsBehindTheTab() = host.restart().start().resume().pause()
 
     /** Hands [to] the relaunch the plugin sent. Android resumes it only when nothing covers it. */
@@ -302,7 +304,7 @@ class OidcPluginPartialTabTest {
         tabOpens()
         host.stop()
 
-        host.restart().start() // from Android 10 on it is only started
+        host.restart().start() // Android does no more when the tab is in the same task
         settle()
         assertTrue(results.isEmpty(), "the tab is still open")
 
