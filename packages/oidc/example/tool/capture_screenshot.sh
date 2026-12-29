@@ -111,17 +111,30 @@ case "$CAPTURE_PLATFORM" in
     # notification icons. Set before every shot, because the mode does not
     # last the whole run on the emulator.
     demo() { adb shell am broadcast -a com.android.systemui.demo -e command "$@" >/dev/null; }
-    demo enter
+    # SystemUI takes both the setting and the broadcasts some time after adb
+    # returns, and drops a command while the mode is not allowed yet
+    # (DemoModeController in AOSP). So wait for its own state, allowed first,
+    # then entered.
+    state=""
+    for ((i = 0; i <= tries; i++)); do
+      state="$(adb shell dumpsys activity service com.android.systemui/.SystemUIService DemoModeController)"
+      [[ "$state" == *isInDemoMode=true* ]] && break
+      if ((i == tries)); then
+        printf 'the status bar never entered demo mode:\n%s\n' "$state" >&2
+        exit 1
+      fi
+      if [[ "$state" == *isDemoModeAllowed=true* ]]; then
+        demo enter
+      else
+        adb shell settings put global sysui_demo_allowed 1
+      fi
+      sleep 1
+    done
     demo clock -e hhmm 1200
     demo battery -e level 100 -e plugged false
     demo network -e mobile hide
     demo notifications -e visible false
-    sleep 1
-    state="$(adb shell dumpsys activity service com.android.systemui/.SystemUIService DemoModeController)"
-    if [[ "$state" != *isInDemoMode=true* ]]; then
-      echo "the status bar is not in demo mode: ${state:0:300}" >&2
-      exit 1
-    fi
+    sleep 1 # repaint
     adb exec-out screencap -p >"$out"
     ;;
   ios)

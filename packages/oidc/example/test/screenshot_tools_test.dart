@@ -100,15 +100,16 @@ void main() {
     Future<ProcessResult> capture(
       String platform,
       String name,
-      Map<String, String> stubs,
-    ) {
+      Map<String, String> stubs, {
+      int tries = 1,
+    }) {
       for (final MapEntry(key: stub, value: body) in stubs.entries) {
         write('stubs/$stub', '#!/bin/sh\n$body\n');
       }
       return Process.run(_bash, [
         '-c',
         r'chmod +x "$1"/*; PATH="$(cd "$1" && pwd):$PATH"; '
-            r'CAPTURE_PLATFORM="$3" CAPTURE_DIR="$4" CAPTURE_TRIES=1 '
+            r'CAPTURE_PLATFORM="$3" CAPTURE_DIR="$4" CAPTURE_TRIES="$6" '
             r'exec "$BASH" "$2" "$5"',
         'run',
         path('stubs'),
@@ -116,6 +117,7 @@ void main() {
         platform,
         path('out'),
         name,
+        '$tries',
       ]);
     }
 
@@ -174,6 +176,24 @@ esac''',
       );
       expect(result.exitCode, 1, reason: '${result.stdout}${result.stderr}');
       expect(File(path('out/sign-in.png')).existsSync(), isFalse);
+    });
+
+    test('enters the status bar demo mode before an Android shot', () async {
+      // Demo mode is on only once `enter` has been sent.
+      final entered = path('entered');
+      final result = await capture('android', 'sign-in', {
+        'adb':
+            '''
+case "\$*" in
+  *"command enter"*) : >"$entered" ;;
+  *DemoModeController*)
+    echo '  isDemoModeAllowed=true'
+    if [ -e "$entered" ]; then echo '  isInDemoMode=true'; fi ;;
+  *dumpsys*) echo '  mCurrentFocus=Window{1 u0 com.bdayadev.oidc.example/.A}' ;;
+  *screencap*) echo png ;;
+esac''',
+      }, tries: 2);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
     });
 
     test('fails on Linux when the window is not there', () async {
