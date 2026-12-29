@@ -10,7 +10,7 @@
 // macos-26 runner it does. In run 51688884935 (ios light), xcodebuild printed
 // "Executed 16 tests, with 0 failures" while patrol printed "Total: 14,
 // Successful: 13": two tests lost their opening line and one ("Back-Channel
-// Logout") lost its closing line. tool/patrol_tally.dart, which reconciles
+// Logout") lost its closing line. The gate of that time, which reconciled
 // patrol's printed summary, then failed a run that had passed.
 //
 // xcodebuild writes the result bundle itself, from XCTest, so nothing in it

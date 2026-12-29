@@ -118,6 +118,34 @@ void main() {
       });
     });
 
+    for (final (name, stamp) in [
+      ('one minute in the future', '${t0Ms + 60000}'),
+      ('later than any date', '8640000000000001'),
+      ('earlier than any date', '-8640000000000001'),
+      ('the smallest integer', '-9223372036854775808'),
+      ('not a number', 'yesterday'),
+    ]) {
+      test('a timestamp that is $name: the copy is not served, and the fetch '
+          'error is reported', () async {
+        final store = await _store();
+        await store.setMany(
+          OidcStoreNamespace.discoveryDocument,
+          values: {'$_jwksUri': _jwksBody, _sidecarKey: stamp},
+        );
+        await withClock(Clock.fixed(t0), () async {
+          final loader = OidcJwksStoreLoader(
+            store: store,
+            httpClient: _failing(),
+            staleCacheMaxAge: const Duration(days: 36500),
+          );
+          await expectLater(
+            loader.readAsString(_jwksUri),
+            throwsA(_unavailableBecause(isA<SocketException>())),
+          );
+        });
+      });
+    }
+
     test('no cache at all rethrows the original error', () async {
       final store = await _store();
       await withClock(Clock.fixed(t0), () async {

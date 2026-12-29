@@ -16,13 +16,11 @@ import 'package:patrol_plus/patrol.dart';
 
 import '../integration_test/desktop_shared_port_e2e.dart';
 import '../integration_test/helpers.dart';
-import '../integration_test/platform_semantics.dart';
 import '../integration_test/shared_e2e.dart' show oidcConformanceToken;
 
 const _shard = String.fromEnvironment('CONFORMANCE_SHARD', defaultValue: 'all');
 
 void main() {
-  guardPlatformSemantics();
   final run =
       canRunDesktopSharedPort(
         platformName: getPlatformName(),

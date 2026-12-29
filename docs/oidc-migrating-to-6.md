@@ -10,6 +10,7 @@ whether it is deleted. If it is kept, nobody is signed in, the session stays in 
 |---|---|---|---|
 | The provider's keys can't be loaded, its discovery document has no `jwks_uri`, or its key set is empty | kept | `keysUnavailable` | yes |
 | The keys at hand may be out of date | kept | `keysNotCurrent` | yes |
+| No key fits the stored ID token, and the provider's `jwks_uri` or a key URL in your own `keyStore` is an `http` URL that [isn't accepted any more](#the-providers-keys-need-https). If the other keys are missing or may be out of date, the reason is one of the two above | kept | `keyUrlRefused` | no |
 | The refresh fails on the network, times out, gets a 5xx, 408 or 429, an OAuth error such as `temporarily_unavailable`, or a 2xx answer that isn't a token response | kept | `refreshUnavailable` | yes |
 | The refresh is refused with an OAuth error other than `invalid_grant`, or gets any other 4xx answer, such as a 403 with an HTML page | kept | `refreshRefused` | no |
 | The refresh brings an ID token that isn't accepted: a wrong signature or claim, or already expired | kept, with the new refresh token | `newIdTokenRejected` | yes |
@@ -188,6 +189,39 @@ has renewed the session in the meantime, this one uses that session and sends no
 - A class that `implements OidcPlatform` needs `runExclusively()`, and so does a mock of it in your tests: without one
   every refresh fails. `=> action(() => true)` is enough there. A class that extends `OidcPlatform` inherits a version
   that runs the code at once.
+
+## The provider's keys need `https`
+
+A `jwks_uri` that uses `http` is now refused, unless its host is `localhost`, `::1` or an address that starts with `127.`.
+The manager sends no request to it and doesn't use keys it stored from there earlier. A sign-in throws an
+`OidcKeySetUrlRefusedException`. This mostly affects test setups:
+
+- A provider in a container or on your network, such as `http://keycloak:8080` or `http://192.168.1.10`: serve it over
+  `https`.
+- A provider on your computer that the Android emulator reaches as `http://10.0.2.2:8080`: run
+  `adb reverse tcp:8080 tcp:8080`, use `http://localhost:8080` and set the provider's issuer to match, or serve it over
+  `https`.
+
+Sessions that users already have with such a provider stay in the store, but nobody is signed in with them. After the
+provider names an `https` URL in its discovery document, the first start that fetches the document signs the user in. A
+start does that when the stored document is older than `discoveryDocumentMaxAge`, which is one day by default. If your app
+passes its own `discoveryDocument` to the manager, change the URL there.
+
+The same rule applies to key URLs that you add to your own `keyStore`. Tokens signed with any other key still work.
+
+Fetching the keys now also fails in these cases:
+
+- The `https` URL redirects to `http`. Point the redirect at an `https` URL.
+- The provider takes more than 10 seconds to answer. Set `httpTimeout` if yours needs longer. It then applies to every
+  request.
+- The key set is larger than 1 MiB. You can't change that limit.
+
+As after any failed fetch, the stored keys are used until they are older than `jwksCacheMaxAge`. Without them, a sign-in
+throws an `OidcKeySetUnavailableException`, and a stored session is kept with the reason `keysUnavailable`.
+
+The manager no longer adds the provider's `jwks_uri` to a `keyStore` that you pass to it. If your app checks its own JWTs
+with that object, use `manager.keyStore`, or add the URL to your store yourself. When one key URL can't be loaded, the
+others are now still tried.
 
 ## A failed key fetch has its own exception type
 
@@ -431,7 +465,7 @@ user minimizes the tab into Chrome's floating window and closes it there, the ca
 - `OidcInterruptedSignInFailedEvent`.
 - `OidcStoredSessionKeptEvent`, with `OidcStoredSessionKeptReason` and `retryMayHelp`.
 - `OidcTokenRefreshFailedEvent.failedCallback`, the name of your callback that threw during a refresh.
-- `OidcKeySetUnavailableException`.
+- `OidcKeySetUnavailableException` and its subclass `OidcKeySetUrlRefusedException`.
 - `runExclusively()` on `OidcUserManagerBase`, `OidcPlatform` and `OidcWebCore` (experimental): runs code in one tab at a
   time.
 - `OidcPreLogoutEvent.unverifiedSubject` and `unverifiedIssuer`; `currentUser` is nullable.

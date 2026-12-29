@@ -49,7 +49,6 @@ import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:patrol_plus/patrol.dart';
 
 import '../integration_test/e2e_events/recorder.dart';
-import '../integration_test/platform_semantics.dart';
 import '../integration_test/shared_e2e.dart';
 import '../integration_test/shared_lifecycle_e2e.dart';
 import '../integration_test/shared_registration.dart';
@@ -141,7 +140,6 @@ void _registerPlan(
 }
 
 void main() {
-  guardPlatformSemantics();
   // Before any test can replace it.
   final registered = OidcPlatform.instance;
   ensureLoggingConfigured();

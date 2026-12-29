@@ -2,8 +2,9 @@
 //
 // Multi-manager lifecycle scenarios against the hosted OpenID conformance
 // suite (e2e-gap-audit section (c)): several managers at once, overlapping
-// logins and logouts, flowTimeoutSeconds, signInSilent on native, and
-// cancelInteraction()/dispose() while a flow is open.
+// logins and logouts, flowTimeoutSeconds, signInSilent on native,
+// cancelInteraction()/dispose() while a flow is open, a start-up whose
+// provider names a key URL that is refused, and closing a partial Custom Tab.
 //
 // The conformance plans certify one RP doing one flow at a time. Every
 // scenario here instead runs one or more managers, each against its OWN
@@ -24,6 +25,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
+import 'package:oidc_default_store/oidc_default_store.dart';
 import 'package:oidc_example/app_state.dart' as app_state;
 
 import 'conformance/api.dart';
@@ -133,12 +135,19 @@ Future<void> runLifecycleConformanceTest(
 
   final managers = <OidcUserManager>[];
   final disposed = <OidcUserManager>{};
+  Future<OidcUserManager> startManager(OidcUserManager manager) async {
+    managers.add(manager);
+    app_state.managersRx.update((all) => all..add(manager));
+    await manager.init();
+    return manager;
+  }
+
   Future<OidcUserManager> newManager(
     String id,
     String issuer, {
     OidcPlatformSpecificOptions? options,
-  }) async {
-    final manager = conformanceManager(
+  }) => startManager(
+    conformanceManager(
       issuer,
       id: id,
       clientId: _clientId,
@@ -147,12 +156,8 @@ Future<void> runLifecycleConformanceTest(
       postLogoutRedirectUri: redirectUri,
       frontChannelLogoutUri: Uri(path: 'redirect.html'),
       options: options,
-    );
-    managers.add(manager);
-    app_state.managersRx.update((all) => all..add(manager));
-    await manager.init();
-    return manager;
-  }
+    ),
+  );
 
   Future<void> disposeManager(OidcUserManager manager) async {
     if (!disposed.add(manager)) return;
@@ -1020,7 +1025,75 @@ Future<void> runLifecycleConformanceTest(
       });
     }
 
-    // L12: a Custom Tab that covers only the lower part of the app. Android
+    // L12: a start-up whose discovery document names an http key URL. The
+    // suite serves its keys over https, so the second manager gets the live
+    // document with only the jwks_uri changed. `.invalid` never resolves (RFC
+    // 6761). All three managers use the platform's own store.
+    await scenario(LifecycleScenario.refusedKeyUrl, () async {
+      const name = LifecycleScenario.refusedKeyUrl;
+      const id = 'lifecycle-refused-key-url';
+      // init() shows the stored user before the session is checked, and
+      // getAccessToken() waits for that check.
+      Future<void> sessionChecked(OidcUserManager manager) async {
+        await manager.getAccessToken().timeout(_flowBound);
+        // The events of the check arrive one step later.
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      final live = await readyInstance();
+      final first = await newManager(id, live.issuer);
+      final user = await first.loginAuthorizationCodeFlow().timeout(_flowBound);
+      final document = first.discoveryDocument.src;
+      await disposeManager(first);
+
+      final refused = OidcUserManager(
+        id: id,
+        discoveryDocument: OidcProviderMetadata.fromJson({
+          ...document,
+          'jwks_uri': 'http://keys.invalid/jwks',
+        }),
+        clientCredentials: first.clientCredentials,
+        store: OidcDefaultStore(),
+        httpClient: first.httpClient,
+        settings: first.settings,
+      );
+      const reason = OidcStoredSessionKeptReason.keyUrlRefused;
+      final events = <OidcStoredSessionKeptReason>[];
+      eventSubs.add(
+        refused.events().listen((e) {
+          if (e is OidcStoredSessionKeptEvent) events.add(e.reason);
+        }),
+      );
+      await startManager(refused);
+      await sessionChecked(refused);
+      final kept = refused.keptSession?.reason;
+      final problems = [
+        if (user == null) 'the sign-in got no user',
+        if (refused.currentUser != null) 'signed in with a refused key URL',
+        if (kept != reason) 'expected keptSession to say $reason, got $kept',
+        if (!listEquals(events, [reason]))
+          'expected one event with $reason, got $events',
+      ];
+      await disposeManager(refused);
+
+      final next = await newManager(id, live.issuer);
+      await sessionChecked(next);
+      if (next.currentUser == null || next.currentUser?.uid != user?.uid) {
+        problems.add(
+          'the https key URL did not sign the user in: ${next.keptSession}',
+        );
+      }
+      if (plan.logsOut && next.currentUser != null) {
+        await next.logout().timeout(_flowBound);
+      }
+      final v = await verdictOf(live.id);
+      if (!accepted(v)) problems.add('instance verdict $v');
+      return problems.isEmpty
+          ? LifecycleOutcome.passed(name, v)
+          : LifecycleOutcome.failed(name, problems.join('; '));
+    });
+
+    // L13: a Custom Tab that covers only the lower part of the app. Android
     // pauses the app behind it and never stops it, so the plugin learns of a
     // closed tab in another way than with a full one.
     if (platform == 'android') {
