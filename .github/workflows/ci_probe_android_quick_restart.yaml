@@ -400,18 +400,28 @@ jobs:
         # recorded and killed while the step still has time to upload it
         # (tool/ci/android_patrol_watchdog.sh, tested in
         # tool/ci/test_android_patrol_watchdog.py). Status 124.
-        # Android's own accessibility window list and the activity in front.
+        # On a miss the test prints PROBE_DUMP. Nothing is read from the device
+        # before that, so that the run stays like a normal one.
         (
+          seen=0
           while true; do
-            timeout -k 2 10 adb -s "$EMU_ID" shell "date '+=== %m-%d %H:%M:%S.%N'; dumpsys accessibility | grep -E 'A11yWindow|Window Id|Automation'; dumpsys activity activities | grep -E 'ResumedActivity'" >> a11y-windows.txt 2>&1 < /dev/null || echo "dump failed" >> a11y-windows.txt
-            sleep 5
+            n="$(grep -acF PROBE_DUMP logcat-android.txt || true)"
+            if [ "${n:-0}" -gt "$seen" ]; then
+              seen="$n"
+              timeout -k 2 20 adb -s "$EMU_ID" shell "date '+=== %m-%d %H:%M:%S.%N'; dumpsys accessibility; dumpsys window windows; dumpsys input | grep -E 'name=|Focused'" >> a11y-windows.txt 2>&1 < /dev/null || echo "dump failed" >> a11y-windows.txt
+            fi
+            sleep 2
           done
-        ) &
+        ) > /dev/null 2>&1 &
         DUMP_PID=$!
         PATROL_RC=0
         "$GITHUB_WORKSPACE/tool/ci/android_patrol_watchdog.sh" "$EMU_ID" patrol-hang-diagnostics -- \
         patrol_plus test \
           --target patrol_test/app_test.dart \
+          --coverage \
+          --coverage-ignore="**/*.g.dart" \
+          --coverage-workspace \
+          --dart-define=PROBE_DEADLINE=$(($(date +%s) + 3240)) \
           -d "$EMU_ID" \
           --verbose \
           --dart-define=CI=true \
@@ -496,14 +506,14 @@ jobs:
         chmod +x android_emulator_ci.sh
     - name: Run Android Emulator and Integration Tests
       id: integration
-      timeout-minutes: 50
+      timeout-minutes: 69
       uses: reactivecircus/android-emulator-runner@v2
       env:
         OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
         CONFORMANCE_SHARD: ${{ matrix.shard }}
         API_LEVEL: ${{ matrix.api-level }}
         FORCE_STALL_MODULE: ''
-        WATCHDOG_SECONDS: '2400'
+        WATCHDOG_SECONDS: '3840'
       with:
         working-directory: packages/oidc/example
         api-level: ${{ matrix.api-level }}

@@ -42,22 +42,18 @@
 // that selects zero plans fails loudly at the end of main() instead of
 // letting `patrol test` report a quiet, empty green.
 
-import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
 import 'package:bdaya_shared_value/bdaya_shared_value.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:http/http.dart' as http;
-import 'package:oidc/oidc.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:patrol_plus/patrol.dart';
 import 'package:patrol_plus/src/platform/contracts/contracts.dart'
     show ConfigureRequest;
 import 'package:patrol_plus/src/platform/contracts/mobile_automator_client.dart';
-import 'package:patrol_plus/src/platform/mobile/mobile_automator_config.dart';
 
 import '../integration_test/conformance/lifecycle.dart';
 import '../integration_test/e2e_events/recorder.dart';
@@ -86,9 +82,10 @@ Future<void> _launch(PatrolIntegrationTester $) async {
 Future<ClosedCustomTab> _closeCustomTab(
   PatrolIntegrationTester $, {
   required void Function() beforeTap,
-  _Force force = _Force.none,
-  AndroidSelector button = _closeButton,
 }) async {
+  const button = AndroidSelector(
+    resourceName: 'com.android.chrome:id/close_button',
+  );
   final android = $.platform.android;
   Future<bool> isFound({required Duration within}) async {
     final waiting = Stopwatch()..start();
@@ -99,48 +96,86 @@ Future<ClosedCustomTab> _closeCustomTab(
     return true;
   }
 
-  // Patrol searches the windows in Android's accessibility list. A tab that has
-  // just opened can be missing there, and can stay missing while no window
-  // changes. The volume panel is such a change.
+  Future<List<String>> windows() async => [
+    for (final w in (await android.getNativeViews(null)).roots)
+      '${w.applicationPackage} ${w.className} ${w.visibleBounds}',
+  ];
+
+  // Now and then Patrol doesn't find the button of an open tab. It searches the
+  // windows in Android's accessibility list, so the tab is probably missing
+  // there. The volume panel is a new window, which should make Android build
+  // the list again.
   final search = Stopwatch()..start();
-  var windowListUpdates = 0;
-  var found = await isFound(
-    within: force == _Force.zeroTime
-        ? Duration.zero
-        : const Duration(seconds: 15),
-  );
-  if (force != _Force.none) {
-    _probe('forced', {'force': force.name, 'found_before': found});
+  List<String>? windowsBeforePanel;
+  // The search that failed twice.
+  bool found;
+  try {
+    await android.waitUntilVisible(
+      button,
+      timeout: const Duration(seconds: 15),
+    );
+    found = true;
+  } on Object catch (e) {
     found = false;
+    _probe('not_visible', {'error': '$e'});
   }
+  final miss = <String, Object?>{
+    'missing': !found,
+    'search_ms': search.elapsedMilliseconds,
+  };
   if (!found) {
-    final before = await _windows($);
-    final panel = Stopwatch()..start();
-    windowListUpdates++;
-    await $.platform.mobile.pressVolumeUp();
-    final pressed = panel.elapsedMilliseconds;
-    found = await isFound(within: const Duration(seconds: 30));
-    _probe('panel', {
-      'pressed_ms': pressed,
-      'found': found,
-      'found_ms': panel.elapsedMilliseconds,
-      'windows_before': before,
-      'windows_after': await _windows($),
-    });
+    // The host sees this line and dumps what Android knows.
+    debugPrint('PROBE_DUMP 15 s without the button');
+    miss['windows_at_15s'] = await windows();
+    miss['other_search_found'] = await isFound(within: Duration.zero);
+    // Does it come back by itself?
+    found = await isFound(within: const Duration(seconds: 60) - search.elapsed);
+    miss['back_by_itself'] = found;
+    miss['waited_ms'] = search.elapsedMilliseconds;
+    if (!found) {
+      debugPrint('PROBE_DUMP 60 s without the button');
+      windowsBeforePanel = await windows();
+      miss['windows_at_60s'] = windowsBeforePanel;
+      final panel = Stopwatch()..start();
+      await $.platform.mobile.pressVolumeUp();
+      miss['pressed_ms'] = panel.elapsedMilliseconds;
+      found = await isFound(within: const Duration(seconds: 15));
+      miss['back_after_panel'] = found;
+      miss['back_after_panel_ms'] = panel.elapsedMilliseconds;
+      miss['windows_after_panel'] = await windows();
+      debugPrint('PROBE_DUMP after the panel');
+      if (!found) {
+        const config = MobileAutomatorConfig();
+        final client = MobileAutomatorClient(
+          http.Client(),
+          Uri.http('${config.host}:${config.port}'),
+        );
+        for (final dontSuppress in [false, true]) {
+          await client.configure(
+            ConfigureRequest(
+              findTimeoutMillis: 10000,
+              androidDontSuppressAccessibilityServices: dontSuppress,
+            ),
+          );
+        }
+        found = await isFound(within: const Duration(seconds: 10));
+        miss['back_after_reconnect'] = found;
+        miss['windows_after_reconnect'] = await windows();
+        debugPrint('PROBE_DUMP after the new connection');
+      }
+    }
   }
+  _probe('search', miss);
   final record = customTabSearchRecord(
     found: found,
-    windowListUpdates: windowListUpdates,
+    windowsBeforePanel: windowsBeforePanel,
     searchTime: search.elapsed,
   );
   debugPrint('$lifecycleEventMarker ${jsonEncode(record)}');
   if (!found) {
-    final windows = (await android.getNativeViews(null)).roots.map(
-      (w) => '${w.applicationPackage} ${w.className} ${w.visibleBounds}',
-    );
     throw StateError(
       "Chrome's close button is missing, also after the volume panel opened. "
-      'Windows: ${windows.join('; ')}',
+      'Windows: ${(await windows()).join('; ')}',
     );
   }
   // Longer than the second the plugin waits before it takes a tab for closed.
@@ -156,7 +191,7 @@ Future<ClosedCustomTab> _closeCustomTab(
     // opens the tab at full height until it has been restarted once. Its window
     // is translucent all the same, so the app is only paused there too.
     canBePartial: await $.platform.mobile.getOsVersion() >= 35,
-    foundAfterPanel: windowListUpdates > 0,
+    foundAfterPanel: windowsBeforePanel != null,
   );
 }
 
@@ -208,20 +243,6 @@ void _registerPlan(
   patrolTest(name, body);
 }
 
-enum _Force {
-  none,
-
-  /// The panel opens right away, while the tab may still be opening.
-  zeroTime,
-
-  /// The panel opens over a tab whose button was found.
-  afterFound,
-}
-
-const _closeButton = AndroidSelector(
-  resourceName: 'com.android.chrome:id/close_button',
-);
-
 var _probeLines = 0;
 
 /// Android cuts a log line after 1023 characters, so this prints parts.
@@ -235,175 +256,31 @@ void _probe(String type, Map<String, Object?> fields) {
   }
 }
 
-/// The windows Patrol can see.
-Future<List<String>> _windows(PatrolIntegrationTester $) async => [
-  for (final w in (await $.platform.android.getNativeViews(null)).roots)
-    '${w.applicationPackage} ${w.className} '
-        '${w.visibleBounds.minY.round()}-${w.visibleBounds.maxY.round()}',
-];
-
-/// Milliseconds between the start of the tab and that of the search.
-const _offsets = [-150, -100, -50, 50, 100, 150, 200, 250, 300, 350, 400, 500];
-
-/// Opens the partial tab, searches for its button and closes it, 25 times. Each
-/// round starts with a new connection between Patrol and Android, so its first
-/// search switches Android's window tracking on, as in a new test process.
-Future<void> _probeLoop(
-  PatrolIntegrationTester $,
-  OidcUserManager manager,
-  int process,
-) async {
-  final android = $.platform.android;
-  const config = MobileAutomatorConfig();
-  final client = MobileAutomatorClient(
-    http.Client(),
-    Uri.http('${config.host}:${config.port}'),
-    timeout: const Duration(seconds: 60),
-  );
-  Future<bool> isFound({required Duration within}) async {
-    final waiting = Stopwatch()..start();
-    while ((await android.getNativeViews(_closeButton)).roots.isEmpty) {
-      if (waiting.elapsed > within) return false;
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-    }
-    return true;
-  }
-
-  final problems = <String>[];
-  var missing = 0;
-  var broughtBack = 0;
-  for (var round = 1; round <= 25; round++) {
-    final offset = round.isOdd
-        ? 0
-        : _offsets[(round ~/ 2 - 1) % _offsets.length];
-    final record = <String, Object?>{
-      'process': process,
-      'round': round,
-      'offset_ms': offset,
-    };
-    try {
-      for (final dontSuppress in [false, true]) {
-        await client.configure(
-          ConfigureRequest(
-            findTimeoutMillis: 10000,
-            androidDontSuppressAccessibilityServices: dontSuppress,
-          ),
-        );
-      }
-      var ended = false;
-      final sinceTap = Stopwatch();
-      final call = Future<void>.delayed(
-        Duration(milliseconds: max(0, -offset)),
-      ).then((_) => manager.loginAuthorizationCodeFlow());
-      void onEnd() {
-        ended = true;
-        sinceTap.stop();
-      }
-
-      unawaited(call.then<void>((_) => onEnd(), onError: (_) => onEnd()));
-      await Future<void>.delayed(Duration(milliseconds: max(0, offset)));
-      final search = Stopwatch()..start();
-      var found = await isFound(within: const Duration(seconds: 15));
-      record['missing'] = !found;
-      record['first_search_ms'] = search.elapsedMilliseconds;
-      if (!found) {
-        missing++;
-        record['windows_before'] = await _windows($);
-        if (missing == 1) {
-          // Does it come back without the panel?
-          found = await isFound(within: const Duration(seconds: 30));
-          record['back_without_panel'] = found;
-          record['waited_ms'] = search.elapsedMilliseconds;
-        }
-        if (!found) {
-          final panel = Stopwatch()..start();
-          await $.platform.mobile.pressVolumeUp();
-          record['pressed_ms'] = panel.elapsedMilliseconds;
-          found = await isFound(within: const Duration(seconds: 30));
-          record['panel_brought_it_back'] = found;
-          record['back_ms'] = panel.elapsedMilliseconds;
-          record['windows_after'] = await _windows($);
-          if (found) broughtBack++;
-        }
-      }
-      record['ended_before_tap'] = ended;
-      if (ended) problems.add('round $round ended before the tap');
-      if (found) {
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-        sinceTap.start();
-        await android.tap(_closeButton);
-      } else {
-        problems.add('round $round: the button stayed missing');
-        await manager.cancelInteraction();
-      }
-      final user = await call.timeout(const Duration(seconds: 20));
-      record['ended_ms'] = sinceTap.elapsedMilliseconds;
-      if (user != null) problems.add('round $round has a user');
-    } on Object catch (e) {
-      record['error'] = '$e';
-      problems.add('round $round threw $e');
-      try {
-        await manager.cancelInteraction();
-      } on Object catch (e) {
-        record['cancel_error'] = '$e';
-      }
-    }
-    _probe('round', record);
-    // Leaves the app time to come to the front again.
-    await Future<void>.delayed(const Duration(seconds: 1));
-  }
-  _probe('loop', {
-    'process': process,
-    'missing': missing,
-    'panel_brought_back': broughtBack,
-    'problems': problems,
-  });
-  expect(problems, isEmpty);
-}
+/// Seconds since the epoch after which no new round starts.
+const _deadline = int.fromEnvironment('PROBE_DEADLINE');
 
 void main() {
   ensureLoggingConfigured();
   e2eHarness = 'patrol';
-  for (var process = 1; process <= 4; process++) {
-    patrolTest('Probe $process: forced panel, then the loop', ($) async {
-      final lifecycle = AppLifecycleListener(
-        onStateChange: (s) => _probe('app_state', {'state': s.name}),
-      );
-      addTearDown(lifecycle.dispose);
+  if (_deadline == 0) throw StateError('PROBE_DEADLINE is missing');
+  patrolTest('Probe 00: Basic RP', ($) async {
+    await runOidcConformanceTest(() => _launch($));
+  });
+  for (var round = 1; round <= 24; round++) {
+    final name = 'Probe ${'$round'.padLeft(2, '0')}: up to the partial tab';
+    patrolTest(name, ($) async {
+      if (DateTime.now().millisecondsSinceEpoch ~/ 1000 > _deadline) {
+        _probe('skipped', {'round': round});
+        return;
+      }
+      _probe('start', {'round': round});
       await runLifecycleConformanceTest(
         () => _launch($),
-        closeCustomTab: ({required beforeTap}) => _closeCustomTab(
-          $,
-          beforeTap: () {
-            _probe('before_tap', {'process': process});
-            beforeTap();
-          },
-          force: process.isOdd ? _Force.afterFound : _Force.zeroTime,
-        ),
-        probeLoop: (manager) => _probeLoop($, manager, process),
+        closeCustomTab: ({required beforeTap}) =>
+            _closeCustomTab($, beforeTap: beforeTap),
       );
     });
   }
-  patrolTest('Probe 5: a button that does not exist', ($) async {
-    String? message;
-    try {
-      await runLifecycleConformanceTest(
-        () => _launch($),
-        closeCustomTab: ({required beforeTap}) => _closeCustomTab(
-          $,
-          beforeTap: beforeTap,
-          button: const AndroidSelector(
-            resourceName: 'com.android.chrome:id/no_such_button',
-          ),
-        ),
-      );
-    } on TestFailure catch (e) {
-      message = e.message;
-    }
-    _probe('missing_button', {'message': message});
-    expect(message, contains('Windows: '));
-    expect(message, contains('com.android.chrome'));
-  });
 }
 
 // ignore: unused_element

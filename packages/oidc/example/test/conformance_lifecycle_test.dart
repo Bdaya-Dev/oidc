@@ -240,18 +240,33 @@ void main() {
       }
     });
 
-    test('a search for a Custom Tab says how often the list was updated', () {
+    test('a search for a Custom Tab says whether it needed the panel', () {
       expect(
         customTabSearchRecord(
           found: true,
-          windowListUpdates: 1,
+          windowsBeforePanel: null,
+          searchTime: const Duration(seconds: 1),
+        ),
+        {
+          'schema': 'oidc.e2e_event/1',
+          'type': 'custom_tab_search',
+          'found': true,
+          'volume_panels': 0,
+          'search_ms': 1000,
+        },
+      );
+      expect(
+        customTabSearchRecord(
+          found: true,
+          windowsBeforePanel: ['com.example.app'],
           searchTime: const Duration(seconds: 16),
         ),
         {
           'schema': 'oidc.e2e_event/1',
           'type': 'custom_tab_search',
           'found': true,
-          'window_list_updates': 1,
+          'volume_panels': 1,
+          'windows_before_panel': ['com.example.app'],
           'search_ms': 16000,
         },
       );

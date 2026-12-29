@@ -397,18 +397,21 @@ Map<String, Object?> lifecycleSuiteRequestRecord({
   'reached_suite': reached,
 };
 
-/// The structured line for one search for the close button of a Custom Tab:
-/// whether it was found, and how often Android first had to be made to update
-/// the window list that Patrol searches.
+/// The structured line for one search for the close button of a Custom Tab.
+///
+/// [windowsBeforePanel] are the windows Patrol could see when it had not found
+/// the button and the test opened the volume panel. Null when the panel wasn't
+/// needed.
 Map<String, Object?> customTabSearchRecord({
   required bool found,
-  required int windowListUpdates,
+  required List<String>? windowsBeforePanel,
   required Duration searchTime,
 }) => {
   'schema': 'oidc.e2e_event/1',
   'type': 'custom_tab_search',
   'found': found,
-  'window_list_updates': windowListUpdates,
+  'volume_panels': windowsBeforePanel == null ? 0 : 1,
+  'windows_before_panel': ?windowsBeforePanel,
   'search_ms': searchTime.inMilliseconds,
 };
 
