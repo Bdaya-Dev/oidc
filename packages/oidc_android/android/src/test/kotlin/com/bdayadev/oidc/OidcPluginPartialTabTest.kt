@@ -35,9 +35,9 @@ import kotlin.test.assertTrue
  *
  * Android only pauses a host that is partly covered, and never stops it. So the
  * host reports `pause`, then `resume` once the tab is closed. A resume alone is
- * no proof, though: Android brings a covered activity from stopped to paused by
- * way of `resume`, and does the same when it recreates one. The host then
- * reports `resume` and `pause` in a row while the tab is still open.
+ * no proof, though: when Android recreates a covered activity, that activity
+ * reports `resume` and `pause` in a row while the tab is still open. On Android 9
+ * one that comes back from a stop does so too.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -111,18 +111,33 @@ class OidcPluginPartialTabTest {
     /** The tab is gone, and the host stays in front. */
     private fun tabCloses() = host.resume()
 
-    /** A stopped host comes back behind the tab, which is still open. */
+    /** A stopped host comes back behind the tab, which is still open, on Android 9. */
     private fun returnsBehindTheTab() = host.restart().start().resume().pause()
 
-    /** Hands the host the relaunch the plugin sent. Android resumes it only when nothing covers it. */
-    private fun deliverRelaunch() {
-        var intent = shadowOf(activity).nextStartedActivity
+    /** Hands [to] the relaunch the plugin sent. Android resumes it only when nothing covers it. */
+    private fun deliverRelaunch(to: Activity = activity) {
+        var intent = shadowOf(to).nextStartedActivity
         while (intent != null && !intent.getBooleanExtra("com.bdayadev.oidc.dismiss", false)) {
-            intent = shadowOf(activity).nextStartedActivity
+            intent = shadowOf(to).nextStartedActivity
         }
         assertNotNull(intent, "the plugin must have relaunched the host")
         newIntentListener!!.onNewIntent(intent)
     }
+
+    /** Moves the plugin to a host that can open an Auth Tab. */
+    private fun componentHost(): ActivityController<ComponentActivity> {
+        val component = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        plugin.onDetachedFromActivity()
+        plugin.onAttachedToActivity(bindingOf(component.get()))
+        shadowOf(Looper.getMainLooper()).idle()
+        return component
+    }
+
+    /** Only an Auth Tab is started for a result. A Custom Tab has the request code -1. */
+    private fun assertAuthTabOpened(on: Activity) = assertTrue(
+        generateSequence { shadowOf(on).nextStartedActivityForResult }.any { it.requestCode >= 0 },
+        "the Auth Tab is open",
+    )
 
     private fun errorOf(results: List<Result<String?>>) = results.single().exceptionOrNull() as? FlutterError
 
@@ -188,17 +203,20 @@ class OidcPluginPartialTabTest {
     }
 
     @Test
-    fun `a side sheet that only the raw extras ask for counts as partial`() {
-        val results = signIn(
-            mapOf(
-                "rawIntentExtras" to mapOf(CustomTabsIntent.EXTRA_INITIAL_ACTIVITY_WIDTH_PX to 600),
-            ),
+    fun `a tab that only the raw extras ask to leave the host visible counts as partial`() {
+        val extras = mapOf(
+            CustomTabsIntent.EXTRA_INITIAL_ACTIVITY_WIDTH_PX to 600,
+            "androidx.browser.customtabs.extra.INITIAL_ACTIVITY_HEIGHT_IN_PIXEL" to 500,
+            "androidx.browser.customtabs.extra.TRANSLUCENT_BACKGROUND" to 0x66000000,
         )
-        tabOpens()
-        tabCloses()
-        settle()
+        for (extra in extras) {
+            val results = signIn(mapOf("rawIntentExtras" to mapOf(extra.toPair())))
+            tabOpens()
+            tabCloses()
+            settle()
 
-        assertCancelled(results, "the tab was closed")
+            assertCancelled(results, extra.key)
+        }
     }
 
     @Test
@@ -262,12 +280,29 @@ class OidcPluginPartialTabTest {
     }
 
     @Test
+    fun `a host that comes back behind a partial tab without a session keeps the sign-in`() {
+        plugin.tabSessionFactory = null
+        plugin.startBind = { _, _ -> false }
+        val results = signIn()
+        tabOpens()
+        host.stop()
+
+        returnsBehindTheTab()
+        settle()
+        assertTrue(results.isEmpty(), "the tab is still open")
+
+        tabCloses()
+        settle()
+        assertCancelled(results, "now the tab was closed")
+    }
+
+    @Test
     fun `a host that comes back behind its partial tab without a resume keeps the sign-in`() {
         val results = signIn()
         tabOpens()
         host.stop()
 
-        host.restart().start() // some Android versions leave it started
+        host.restart().start() // from Android 10 on it is only started
         settle()
         assertTrue(results.isEmpty(), "the tab is still open")
 
@@ -438,6 +473,25 @@ class OidcPluginPartialTabTest {
     }
 
     @Test
+    fun `a partial tab leaves nothing behind for the next Auth Tab`() {
+        val component = componentHost()
+        val first = signIn(partial + ("useAuthTab" to "never"))
+        component.pause()
+        assertTrue(redirect("a"))
+        assertEquals(1, first.size)
+        deliverRelaunch(component.get())
+        component.resume()
+
+        val second = signIn(emptyMap())
+        assertAuthTabOpened(component.get())
+        component.pause()
+        component.resume()
+        settle()
+
+        assertTrue(second.isEmpty(), "a pause is no sign of a closed Auth Tab")
+    }
+
+    @Test
     fun `partial tab options without a height leave the tab full`() {
         val results = signIn(mapOf("partialCustomTabs" to mapOf("toolbarCornerRadiusDp" to 8)))
         host.pause()
@@ -450,12 +504,9 @@ class OidcPluginPartialTabTest {
     @Test
     fun `an Auth Tab ignores the partial tab options`() {
         // It never opens partially, and it reports its own result.
-        val component = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        plugin.onDetachedFromActivity()
-        plugin.onAttachedToActivity(bindingOf(component.get()))
-        shadowOf(Looper.getMainLooper()).idle()
+        val component = componentHost()
         val results = signIn()
-        assertNotNull(shadowOf(component.get()).nextStartedActivityForResult, "the Auth Tab is open")
+        assertAuthTabOpened(component.get())
 
         component.pause()
         component.resume()

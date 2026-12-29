@@ -180,9 +180,9 @@ class OidcPlugin :
     // cannot report its minimize; the resume then has nothing to wait for.
     private var tabHasSession = false
 
-    // Whether the tab of the flow in flight was asked to leave part of the host
-    // visible. Android then only pauses the host and never stops it, so
-    // [hostLeft] says nothing; see [hostWatch].
+    // Whether the tab of the flow in flight was asked to leave the host visible,
+    // see [asksForPartialTab]. Android then only pauses the host and never stops
+    // it, so [hostLeft] says nothing; see [hostWatch].
     private var tabIsPartial = false
 
     // Whether anything covers the host, if only partly.
@@ -477,10 +477,11 @@ class OidcPlugin :
      *
      * A partial tab ([tabIsPartial]) pauses the host without stopping it, so any
      * resume can mean that it was closed. It does not have to: Android takes a
-     * covered activity that it restarts or recreates through `onResume` to
-     * `onPause` in one step (TransactionExecutorHelper.getLifecyclePath), with
-     * the tab still open. So the cancel always waits here, and is dropped if the
-     * host is paused by then. The next resume decides.
+     * covered activity that it recreates through `onResume` to `onPause` in one
+     * step (TransactionExecutorHelper.getLifecyclePath), with the tab still open.
+     * Android 9 does the same to one that comes back from a stop. So the cancel
+     * always waits here, and is dropped if the host is paused by then. The next
+     * resume decides.
      */
     private val hostWatch = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityStopped(a: Activity) {
@@ -1219,13 +1220,20 @@ class OidcPlugin :
     }
 
     /**
-     * Whether [intent] asks for a tab that leaves part of the host visible. Read
-     * from the Intent, because `rawIntentExtras` can ask for one as well. The
-     * browser may still open a full tab, which stops the host as always.
+     * Whether [intent] asks for a tab that leaves the host visible, beside it or
+     * through its background. Read from the Intent, because `rawIntentExtras` can
+     * ask for one as well.
+     *
+     * The tab may still open at full height. Chrome uses a translucent activity
+     * for every such request (configureIntentForResizableCustomTab), so the host
+     * is only paused then too. Another browser may stop it. [hostWatch] handles
+     * both.
      */
     private fun asksForPartialTab(intent: Intent) =
         CustomTabsIntent.getInitialActivityHeightPx(intent) > 0 ||
-            CustomTabsIntent.getInitialActivityWidthPx(intent) > 0
+            CustomTabsIntent.getInitialActivityWidthPx(intent) > 0 ||
+            intent.getIntExtra(EXTRA_LEGACY_INITIAL_HEIGHT, 0) > 0 ||
+            intent.hasExtra(EXTRA_TRANSLUCENT_BACKGROUND)
 
     /**
      * Forwards `rawIntentExtras` verbatim onto the built Intent.
@@ -1505,6 +1513,14 @@ class OidcPlugin :
     companion object {
         // Marks the relaunch intent that [dismissBrowser] sends the host.
         private const val EXTRA_DISMISS = "com.bdayadev.oidc.dismiss"
+
+        // Two extras that Chrome reads and androidx.browser has no constant for:
+        // the older name of the initial height, and a see-through background.
+        private const val EXTRA_LEGACY_INITIAL_HEIGHT =
+            "androidx.browser.customtabs.extra.INITIAL_ACTIVITY_HEIGHT_IN_PIXEL"
+        private const val EXTRA_TRANSLUCENT_BACKGROUND =
+            "androidx.browser.customtabs.extra.TRANSLUCENT_BACKGROUND"
+
         private const val MAX_TRACKED_AUTH_TABS = 8
         private const val TAG = "OidcPlugin"
 

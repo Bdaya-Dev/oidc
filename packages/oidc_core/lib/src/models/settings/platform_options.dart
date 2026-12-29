@@ -333,8 +333,8 @@ class OidcNativeOptionsAndroid implements OidcPlatformOptionsMarker {
 
   /// Partial (bottom-sheet) Custom Tab configuration.
   ///
-  /// The browser may open a full-height tab instead. In both, the call ends when
-  /// the user closes the tab. An Auth Tab ignores this setting.
+  /// The browser may open a full-height tab instead. Either way, the call ends
+  /// when the user closes the tab. An Auth Tab ignores this setting.
   final OidcPartialCustomTabs? partialCustomTabs;
 
   /// Optional Custom Tabs service pre-warming.
