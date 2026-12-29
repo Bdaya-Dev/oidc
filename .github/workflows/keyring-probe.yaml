@@ -37,12 +37,14 @@ jobs:
         run: |
           git -C "$GITHUB_WORKSPACE/oidc" apply "$GITHUB_WORKSPACE/probe/fix.patch"
           cp "$GITHUB_WORKSPACE/probe/sign_in_app.dart" integration_test/
-          mkdir "$RUNNER_TEMP/bundles"
-          cp tool/keyring_restart.py "$RUNNER_TEMP/bundles/"
           flutter pub get
           build() {
-            time flutter build linux --debug --target integration_test/sign_in_app.dart
-            cp -r build/linux/x64/debug/bundle "$RUNNER_TEMP/bundles/$1"
+            for app in sign_in_app keyring_restart_app; do
+              time flutter build linux --debug --target integration_test/$app.dart
+              mkdir -p "$RUNNER_TEMP/$app"
+              cp -r build/linux/x64/debug/bundle "$RUNNER_TEMP/$app/$1"
+              cp tool/keyring_restart.py "$RUNNER_TEMP/$app/"
+            done
           }
           build fixed
           store=../../oidc_default_store/lib/src/oidc_default_store.dart
@@ -52,7 +54,8 @@ jobs:
       - name: Run
         run: |
           dpkg-query -W gnome-keyring
-          time bash probe/same_process.sh "$RUNNER_TEMP/bundles"
+          time bash probe/restart_proof.sh "$RUNNER_TEMP/keyring_restart_app"
+          time bash probe/same_process.sh "$RUNNER_TEMP/sign_in_app"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:

@@ -15,7 +15,7 @@ Future<void> main() async {
     for (final timing in ['later second', 'same second']) {
       for (var round = 0; round < 8; round++) {
         out.writeAsStringSync(
-          '${jsonEncode(await signIn(timing, 'manager-$round'))}\n',
+          '${jsonEncode(await signIn(timing, round.isEven ? 'user $round' : 'user "$round"'))}\n',
           mode: FileMode.append,
           flush: true,
         );

@@ -1,5 +1,5 @@
 diff --git a/.github/workflows/tests.yaml b/.github/workflows/tests.yaml
-index f90b40dc..13c80d6f 100644
+index f90b40dc..0fe2b236 100644
 --- a/.github/workflows/tests.yaml
 +++ b/.github/workflows/tests.yaml
 @@ -2947,7 +2947,7 @@ jobs:
@@ -11,12 +11,13 @@ index f90b40dc..13c80d6f 100644
          shell: bash
        - name: Run flutter precache
          run: flutter precache -v
-@@ -3020,6 +3020,15 @@ jobs:
+@@ -3020,6 +3020,16 @@ jobs:
              xvfb-run --auto-servernum dbus-run-session -- \
                bash "$RUNNER_TEMP/run_patrol_in_keyring.sh" "${{ matrix.shard }}"
            cp coverage/patrol_lcov.info "coverage/linux-${{ matrix.shard }}-coverage.info"
-+      # The run above never restarts the keyring daemon, which answers from
-+      # memory, so it can't notice a token that the daemon can't read back.
++      # In the run above the keyring daemon reads its file again only after some
++      # writes, so whether a lost token is noticed there depends on the timing.
++      # Here the daemon is restarted.
 +      - name: Keep a session over a restart of the keyring
 +        if: ${{ !cancelled() && matrix.shard == 'basic' && steps.integration.outcome != 'skipped' }}
 +        timeout-minutes: 10
@@ -27,25 +28,51 @@ index f90b40dc..13c80d6f 100644
        # Each conformance module rerun (conformanceRerunReason, api.dart) is
        # printed by the harness as one OIDC_E2E_EVENT line. This reads them
        # back from the log, annotates each one with its reason and timing,
+diff --git a/docs/oidc-migrating-to-6.md b/docs/oidc-migrating-to-6.md
+index 1dcfb8af..e0e24f15 100644
+--- a/docs/oidc-migrating-to-6.md
++++ b/docs/oidc-migrating-to-6.md
+@@ -12,6 +12,12 @@ platform you ship, or use `OidcDefaultStore.insecure()` to keep plaintext.
+ and for widget tests. On Android, exclude the store's
+ [new files from backups](oidc-getting-started.md#secure-storage-disable-backup).
+ 
++On Linux the store writes its values in a new form, also into a storage you pass. If you go back to 2.x of the store,
++your users have to sign in again there, and an app with dynamic client registration registers a new client. Code of your
++own that reads the tokens from that storage gets the new form, so read them through the store instead.
++[Values that your app stores itself](oidc_default_store.md#platform-notes-for-secure-storage) can sign users out on Linux
++if they contain quotes.
++
+ ## A stored session is no longer deleted because it couldn't be checked
+ 
+ This applies with `supportOfflineAuth` off, the default. When start-up can't use the stored session, the table says
 diff --git a/docs/oidc_default_store.md b/docs/oidc_default_store.md
-index 1f8fd71a..8ab7bbed 100644
+index 1f8fd71a..4061c713 100644
 --- a/docs/oidc_default_store.md
 +++ b/docs/oidc_default_store.md
-@@ -107,6 +107,8 @@ testWidgets('signs in', (tester) async {
+@@ -93,6 +93,8 @@ if (kIsWeb || defaultTargetPlatform == TargetPlatform.android) {
  
- Tests that don't build widgets can use `test()` instead, which runs on the real event loop.
+ Run it once after the update and catch its errors: it throws if the Keystore fails, and each run on a device without old tokens creates an empty file and a key. `oidc` is the default `storagePrefix`; use yours if you set one. The snippet leaves other values in that storage alone. If you passed a storage with options of your own, such as another `accountName`, dropping it can sign users out on the other platforms too.
  
 +On Linux the store writes values in a new form, also into a storage you pass (see [Platform notes](#platform-notes-for-secure-storage)). Values that 2.x wrote there are read as before and get the new form when they are saved again. If your code reads tokens from that storage directly, read them through the store instead.
 +
+ Web widget tests that build `OidcDefaultStore()` can hang now. On web the default store's `init()` opens IndexedDB, and its token reads and writes go through WebCrypto. Those browser callbacks arrive on the real event loop, but `testWidgets` runs its body in a fake-async zone, so an `await` on them never resumes and the test sits until it times out. In widget tests, use `OidcMemoryStore` from `oidc_core` or `OidcDefaultStore.insecure()`. If the test needs the secure store itself, run `init()` and every call that reads or writes tokens inside `tester.runAsync`:
+ 
+ ```dart
+@@ -109,7 +111,7 @@ Tests that don't build widgets can use `test()` instead, which runs on the real
+ 
  ### Migrating existing plaintext tokens
  
- The default store migrates on read. If a key has no value in secure storage but a plaintext copy exists, and the key is on the store's list of keys, the value is written to secure storage first, and the plaintext copy is deleted only after that write succeeds. If the write fails the plaintext stays and an `OidcException` is thrown, so an upgrade does not log users out. A plaintext copy whose key isn't on the list was left behind after a sign-out, so it is deleted instead. While the list can't be read, nothing is moved or deleted. `OidcDefaultStore.insecure()` goes by the list in the same way.
+-The default store migrates on read. If a key has no value in secure storage but a plaintext copy exists, and the key is on the store's list of keys, the value is written to secure storage first, and the plaintext copy is deleted only after that write succeeds. If the write fails the plaintext stays and an `OidcException` is thrown, so an upgrade does not log users out. A plaintext copy whose key isn't on the list was left behind after a sign-out, so it is deleted instead. While the list can't be read, nothing is moved or deleted. `OidcDefaultStore.insecure()` goes by the list in the same way.
++The default store migrates on read. If a key has no value in secure storage but a plaintext copy exists, and the key is on the store's list of keys, the value is written to secure storage first, and the plaintext copy is deleted only after the value could be read back. If that fails, the plaintext stays and an `OidcException` is thrown, so an upgrade does not log users out. The next read tries again. A plaintext copy whose key isn't on the list was left behind after a sign-out, so it is deleted instead. While the list can't be read, nothing is moved or deleted. `OidcDefaultStore.insecure()` goes by the list in the same way.
+ 
+ If a session has two stored copies on iOS, macOS, Linux or Windows, one in plaintext and one that an earlier version put into secure storage, the store keeps the newer one and deletes the other. If it can't tell which one is newer, it keeps the plaintext copy.
+ 
 @@ -126,7 +128,7 @@ There are two cases the store can't handle for you, both on Windows and Linux:
  
  This section is for apps that already shipped with 3.0. If you come from the 2.x default, you can choose `OidcDefaultStore()` or `.insecure()` and your users stay signed in: both read the plaintext tokens that 2.x wrote.
  
 -Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore()`, a storage you pass, and the plaintext that `.insecure()` and the 2.x default use. If you change the kind, sign the user out first, or the store starts from what that storage last held. After a change from `OidcDefaultStore()` to another kind, or back to 2.x, users have to sign in again. If you return to `OidcDefaultStore()` later, it finds the session from before, even if the user has signed out since.
-+Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore()`, a storage you pass, and the plaintext that `.insecure()` and the 2.x default use. If you change the kind, sign the user out first, or the store starts from what that storage last held. After a change from `OidcDefaultStore()` to another kind, or back to 2.x, users have to sign in again. On Linux, going back to 2.x has the same effect with a storage you pass. If you return to `OidcDefaultStore()` later, it finds the session from before, even if the user has signed out since.
++Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore()`, a storage you pass, and the plaintext that `.insecure()` and the 2.x default use. If you change the kind, sign the user out first, or the store starts from what that storage last held. After a change from `OidcDefaultStore()` to another kind, or back to 2.x, users have to sign in again. On Linux that is also true for going back to 2.x with a storage you pass, and dynamic client registration registers a new client then. If you return to `OidcDefaultStore()` later, it finds the session from before, even if the user has signed out since.
  
  ### Platform notes for secure storage
  
@@ -65,7 +92,7 @@ index 1f8fd71a..8ab7bbed 100644
 -    Run that and your app under `dbus-run-session`. The keyring file is unencrypted, so the Secret Service only protects tokens from other users and processes, not from anyone who can read that home directory. The example's CI job uses this recipe.
 +    Run that and your app under `dbus-run-session`. Without a password the keyring is a plain text file, so anyone who can read that home directory can read the tokens. The example's CI job uses this recipe.
 +
-+    GNOME Keyring can't read every value back from a keyring without a password. A single value with a quote, a backslash or a control character costs all values of your app, because `flutter_secure_storage` keeps them in one entry. They are gone when the daemon reads its file again, for example after a restart. The store writes its tokens in a form without those characters. If your app keeps values of its own in `FlutterSecureStorage`, encode them too, for example with `base64Url`. Otherwise one of them can sign the user out. Desktop users can have such a keyring as well, if they chose an empty password for it.
++    GNOME Keyring can't read every value back from a keyring without a password. A single value with a quote, a backslash or a control character costs all values of your app, because `flutter_secure_storage` keeps them in one entry. They are gone when the daemon reads its file again, which can be right after the value was saved. The store writes its tokens in a form without those characters. If your app keeps values of its own in `FlutterSecureStorage`, encode them too, for example with `base64Url`. Otherwise one of them can sign the user out. If you pass a storage, the same characters in your `storagePrefix` or in the `id` of a manager have that effect too. Desktop users can have such a keyring as well, if they chose an empty password for it.
  - **Windows**: no extra setup. `flutter_secure_storage` keeps all values in one file, including the ones your app stores itself. If Windows can't decrypt that file, or the app is closed while it is being written, the plugin deletes it. If another process locks the file for a moment, the plugin takes it for empty, and the next write drops the other values. The user then has to sign in again, and `restoreSession()` can't bring the session back, even where `keptSession` reports `storeUnavailable`. If the file can't be written, saving never ends. No option changes any of this.
  
  ### When the Android Keystore fails
@@ -116,17 +143,18 @@ index 00000000..ac7210a0
 +}
 diff --git a/packages/oidc/example/tool/keyring_restart.py b/packages/oidc/example/tool/keyring_restart.py
 new file mode 100644
-index 00000000..b9c3064e
+index 00000000..7b8419c8
 --- /dev/null
 +++ b/packages/oidc/example/tool/keyring_restart.py
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,157 @@
 +"""Checks that a session is still there after GNOME Keyring was restarted.
 +
 +    xvfb-run --auto-servernum /usr/bin/python3 tool/keyring_restart.py <app>
 +
 +<app> is the example built with integration_test/keyring_restart_app.dart. It is
-+started once for each step, and so is the daemon, because it answers from memory
-+until it reads its file again.
++started once for each step, and so is the daemon, which then has to read its file.
++Without a restart it reads the file again only when the time of the file has
++changed, in whole seconds, so a lost value can go unnoticed for a while.
 +
 +A keyring without a password is a text file, and the daemon can't read a value
 +with a quote back from it. One with a password is encrypted and takes any value.
@@ -278,13 +306,14 @@ index 00000000..b9c3064e
 +        sys.exit(main(os.path.abspath(sys.argv[1])))
 diff --git a/packages/oidc_default_store/lib/src/keyring_value.dart b/packages/oidc_default_store/lib/src/keyring_value.dart
 new file mode 100644
-index 00000000..6a153513
+index 00000000..8d49a6ba
 --- /dev/null
 +++ b/packages/oidc_default_store/lib/src/keyring_value.dart
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,39 @@
 +import 'dart:convert';
 +
-+const _marker = 'oidcb64.v1.';
++const _prefix = 'oidcb64.';
++const _marker = '${_prefix}v1.';
 +
 +/// [value] in a form that every Linux keyring gives back.
 +///
@@ -295,20 +324,33 @@ index 00000000..6a153513
 +String toKeyringValue(String value) =>
 +    '$_marker${base64Url.encode(utf8.encode(value))}';
 +
++/// [name] in a form that every Linux keyring gives back. The names are in the
++/// same entry as the values, and an app chooses a part of them.
++String toKeyringName(String name) =>
++    name.contains(_escaped) ? toKeyringValue(name) : name;
++
++final _escaped = RegExp(r'["\\\x00-\x1f]');
++
 +/// The value that [toKeyringValue] was given, or [stored] itself if it is one
 +/// that 2.x or 0.x wrote.
-+String fromKeyringValue(String stored) {
-+  if (!stored.startsWith(_marker)) {
++///
++/// `null` if it is damaged or in the form of a later version. It must not be
++/// taken for a token then.
++String? fromKeyringValue(String stored) {
++  if (!stored.startsWith(_prefix)) {
 +    return stored;
++  }
++  if (!stored.startsWith(_marker)) {
++    return null;
 +  }
 +  try {
 +    return utf8.decode(base64Url.decode(stored.substring(_marker.length)));
 +  } on FormatException {
-+    return stored;
++    return null;
 +  }
 +}
 diff --git a/packages/oidc_default_store/lib/src/oidc_default_store.dart b/packages/oidc_default_store/lib/src/oidc_default_store.dart
-index 35a29a5b..f2f56395 100644
+index 35a29a5b..8c72dbc2 100644
 --- a/packages/oidc_default_store/lib/src/oidc_default_store.dart
 +++ b/packages/oidc_default_store/lib/src/oidc_default_store.dart
 @@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
@@ -319,20 +361,60 @@ index 35a29a5b..f2f56395 100644
  import 'newer_token.dart';
  import 'web_secure_tokens.dart';
  import 'web_secure_tokens_stub.dart'
-@@ -77,6 +78,12 @@ class OidcDefaultStore implements OidcStore {
+@@ -77,21 +78,28 @@ class OidcDefaultStore implements OidcStore {
    /// - On Android the tokens have a file and a Keystore key of their own, apart
    ///   from any other `FlutterSecureStorage` in the app. See
    ///   [recommendedAndroidOptions] for what happens when the key doesn't work.
-+  /// - On Linux the values are written in a form that every keyring gives back,
-+  ///   also into a [secureStorageInstance], where values from 2.x are read as
-+  ///   before. GNOME Keyring can't read a value with a quote, a backslash or a
-+  ///   control character back from a keyring without a password, and then all
-+  ///   values of the app are lost. Encode what your app keeps in
-+  ///   `FlutterSecureStorage` itself.
++  /// - On Linux the store writes values in a form of its own, also into a
++  ///   [secureStorageInstance]. Values that 2.x wrote there are read as before.
++  ///   The reason is that GNOME Keyring can't read a quote, a backslash or a
++  ///   control character back from a keyring without a password, and then loses
++  ///   all values of the app. So if your app keeps values of its own in
++  ///   `FlutterSecureStorage`, encode them too.
    /// - If your app passed a [secureStorageInstance] in 2.x, keep passing it.
    ///   Without it the store looks in a different place on Android and web, so
    ///   users there are signed out once and the old encrypted tokens stay on the
-@@ -893,9 +900,22 @@ class OidcDefaultStore implements OidcStore {
+   ///   device.
+   /// - Plaintext migration: when a read finds no value in secure storage but a
+   ///   plaintext (`shared_preferences`) value exists for the same key, the value
+-  ///   is written to secure storage and only after that write succeeds is the
+-  ///   plaintext copy deleted. If the write fails the plaintext is left intact
+-  ///   and an [OidcException] is thrown, so upgrading never logs users out. The
+-  ///   key registry (key names only, no secrets) stays in `shared_preferences`
+-  ///   and needs no migration. Later reads and writes also try to delete a
+-  ///   plaintext copy of the key, and only log it when that fails. A removal
+-  ///   throws an [OidcException] instead, because the next read could migrate a
+-  ///   copy that is left behind and bring a removed token back. Remove the keys
+-  ///   again in that case: they stay in [getAllKeys] until a removal succeeds.
++  ///   is written to secure storage and read back, and only then is the
++  ///   plaintext copy deleted. If that fails the plaintext is left intact and an
++  ///   [OidcException] is thrown, so upgrading never logs users out, and the
++  ///   next read tries again. The key registry (key names only, no secrets)
++  ///   stays in `shared_preferences` and needs no migration. Later reads and
++  ///   writes also try to delete a plaintext copy of the key, and only log it
++  ///   when that fails. A removal throws an [OidcException] instead, because the
++  ///   next read could migrate a copy that is left behind and bring a removed
++  ///   token back. Remove the keys again in that case: they stay in [getAllKeys]
++  ///   until a removal succeeds.
+   /// - On iOS, macOS, Linux and Windows, a token that 0.x left in secure storage
+   ///   is used only if its key is in [getAllKeys], and otherwise removed. On
+   ///   Android and web it is always ignored.
+@@ -448,7 +456,13 @@ class OidcDefaultStore implements OidcStore {
+     OidcStoreNamespace namespace,
+     String key,
+     String? managerId,
+-  ) => _getKey(namespace, _storageIsOlder ? 'v3.$key' : key, managerId);
++  ) {
++    if (!_storageIsOlder) {
++      return _getKey(namespace, key, managerId);
++    }
++    final name = _getKey(namespace, 'v3.$key', managerId);
++    return _usesKeyring ? toKeyringName(name) : name;
++  }
+ 
+   Set<String> _getKeys(
+     OidcStoreNamespace namespace,
+@@ -893,9 +907,35 @@ class OidcDefaultStore implements OidcStore {
      }
    }
  
@@ -344,8 +426,21 @@ index 35a29a5b..f2f56395 100644
 +  String _toStored(String value) =>
 +      _usesKeyring ? toKeyringValue(value) : value;
 +
-+  String? _fromStored(String? stored) =>
-+      _usesKeyring && stored != null ? fromKeyringValue(stored) : stored;
++  String? _fromStored(String? stored) {
++    if (!_usesKeyring || stored == null) {
++      return stored;
++    }
++    final value = fromKeyringValue(stored);
++    if (value == null) {
++      _warnDamaged();
++    }
++    return value;
++  }
++
++  static void _warnDamaged() => _logger.warning(
++    'OidcDefaultStore: a value in secure storage is damaged and counts as '
++    'missing.',
++  );
 +
    Future<String?> _readSecure(FlutterSecureStorage storage, String key) async {
      try {
@@ -356,7 +451,19 @@ index 35a29a5b..f2f56395 100644
      } on PlatformException {
        if (!_handlesAndroidErrors(storage) || !await _canOpen(storage, key)) {
          rethrow;
-@@ -926,7 +946,7 @@ class OidcDefaultStore implements OidcStore {
+@@ -906,10 +946,7 @@ class OidcDefaultStore implements OidcStore {
+     try {
+       return await storage.read(key: key);
+     } on PlatformException {
+-      _logger.warning(
+-        'OidcDefaultStore: a value in secure storage is damaged and counts as '
+-        'missing.',
+-      );
++      _warnDamaged();
+       return null;
+     }
+   }
+@@ -926,7 +963,7 @@ class OidcDefaultStore implements OidcStore {
      try {
        return await _callSecure(
          storage,
@@ -365,7 +472,97 @@ index 35a29a5b..f2f56395 100644
        );
      } on PlatformException {
        if (!_handlesAndroidErrors(storage)) {
-@@ -1104,7 +1124,7 @@ class OidcDefaultStore implements OidcStore {
+@@ -953,6 +990,7 @@ class OidcDefaultStore implements OidcStore {
+   ) async {
+     await _keepNewerCopy(storage, namespace, managerId);
+     final res = <String, String>{};
++    final moved = <String>{};
+     // Sequential on purpose, see flutter_secure_storage issue #381.
+     for (final k in keys) {
+       String? value;
+@@ -966,19 +1004,66 @@ class OidcDefaultStore implements OidcStore {
+       }
+       if (value == null) {
+         value = await _moveToSecure(storage, namespace, k, managerId);
+-      } else {
+-        await _removeOldSecureBestEffort(storage, namespace, {k}, managerId);
+-        if (await _hasPlaintext(namespace, k, managerId)) {
+-          await _removePlaintextBestEffort(namespace, {k}, managerId);
++        if (value != null) {
++          moved.add(k);
+         }
+       }
+       if (value != null) {
+         res[k] = value;
+       }
+     }
++    if (moved.isNotEmpty) {
++      await _checkMove(storage, namespace, res, moved, managerId);
++    }
++    for (final k in res.keys) {
++      await _removeOldSecureBestEffort(storage, namespace, {k}, managerId);
++      if (moved.contains(k) || await _hasPlaintext(namespace, k, managerId)) {
++        await _removePlaintextBestEffort(namespace, {k}, managerId);
++      }
++    }
+     return res;
+   }
+ 
++  /// Reads [values] back after the ones in [moved] were written, and throws if
++  /// one is missing or a moved one is different, before any older copy is
++  /// deleted.
++  ///
++  /// All of them, because a Linux keyring keeps the values of an app in one
++  /// entry: writing one can lose the others.
++  Future<void> _checkMove(
++    FlutterSecureStorage storage,
++    OidcStoreNamespace namespace,
++    Map<String, String> values,
++    Set<String> moved,
++    String? managerId,
++  ) async {
++    var isComplete = true;
++    for (final MapEntry(:key, :value) in values.entries) {
++      final name = _secureName(namespace, key, managerId);
++      try {
++        final stored = await _readSecure(storage, name);
++        // One that was there before can be newer by now, from another copy of
++        // the app.
++        if (stored == value || (stored != null && !moved.contains(key))) {
++          continue;
++        }
++        isComplete = false;
++        if (stored != null) {
++          // Or the next start would use it and delete the older copy.
++          await _callSecure(storage, () => storage.delete(key: name));
++        }
++      } catch (e, st) {
++        throw _secureStorageFailure('read a moved value back from', e, st);
++      }
++    }
++    if (!isComplete) {
++      throw const OidcException(
++        'OidcDefaultStore: secure storage did not keep a value that was moved '
++        'into it. The older copy is unchanged, and the next read tries again.',
++      );
++    }
++  }
++
+   /// The keys that a manager writes together for one session. The others, such
+   /// as a client registration, are written once and outlive a session.
+   static const _sessionKeys = {
+@@ -1061,8 +1146,8 @@ class OidcDefaultStore implements OidcStore {
+   }
+ 
+   /// Moves one key to where 3.0 keeps it: from plaintext prefs, or else from
+-  /// its old name in secure storage. The old copies are deleted only after the
+-  /// write succeeded.
++  /// its old name in secure storage. The caller deletes the old copies of a
++  /// value that this returns.
+   ///
+   /// Only a listed key counts: every version lists a key before it writes the
+   /// value, and a sign-out takes it off the list. An unlisted value was left
+@@ -1104,16 +1189,17 @@ class OidcDefaultStore implements OidcStore {
            storage,
            () => storage.write(
              key: _secureName(namespace, key, managerId),
@@ -374,22 +571,39 @@ index 35a29a5b..f2f56395 100644
            ),
          );
        } catch (e, st) {
-@@ -1128,7 +1148,8 @@ class OidcDefaultStore implements OidcStore {
+         throw _secureStorageFailure('move a value into', e, st);
+       }
++      return value;
+     }
+     await _removeOldSecureBestEffort(storage, namespace, {key}, managerId);
+     await _removePlaintextBestEffort(namespace, {key}, managerId);
+-    return listed ? value : null;
++    return null;
+   }
+ 
+   /// The value of [key] under its old name in secure storage.
+@@ -1128,11 +1214,12 @@ class OidcDefaultStore implements OidcStore {
        return null;
      }
      try {
 -      final value = await storage.read(key: name);
-+      // An app that passed a storage to 3.0 has the new form there.
-+      final value = _fromStored(await storage.read(key: name));
-       if (value == null) {
+-      if (value == null) {
++      final stored = await storage.read(key: name);
++      if (stored == null) {
          _oldNamesGone.add(name);
        }
+-      return value;
++      // An app that passed a storage to 3.0 has the new form there.
++      return _fromStored(stored);
+     } catch (e, st) {
+       throw _secureStorageFailure('read', e, st);
+     }
 diff --git a/packages/oidc_default_store/test/linux_keyring_test.dart b/packages/oidc_default_store/test/linux_keyring_test.dart
 new file mode 100644
-index 00000000..b5c27c27
+index 00000000..7dec6426
 --- /dev/null
 +++ b/packages/oidc_default_store/test/linux_keyring_test.dart
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,445 @@
 +// GNOME Keyring keeps a keyring without a password as a text file and can't read
 +// a value with a quote back from it. `flutter_secure_storage` keeps all values of
 +// an app in one entry, so one such value costs all of them. The E2E job on Linux
@@ -401,13 +615,17 @@ index 00000000..b5c27c27
 +import 'dart:convert';
 +
 +import 'package:flutter/foundation.dart';
++import 'package:flutter/services.dart';
 +import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 +import 'package:flutter_test/flutter_test.dart';
 +import 'package:oidc_core/oidc_core.dart';
 +import 'package:oidc_default_store/oidc_default_store.dart';
++import 'package:oidc_default_store/src/keyring_value.dart';
 +import 'package:shared_preferences/shared_preferences.dart';
 +import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 +import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
++
++import 'support/signed_in_app.dart';
 +
 +const _tokens = OidcStoreNamespace.secureTokens;
 +const _token = 'currentToken';
@@ -428,6 +646,10 @@ index 00000000..b5c27c27
 +class _Keyring extends MapBase<String, String> {
 +  final _values = <String, String>{};
 +
++  /// What goes wrong after a write.
++  void Function(String key)? afterWrite;
++  bool failsRead = false;
++
 +  /// The daemon reads its file again.
 +  void restart() {
 +    if (jsonEncode(_values).contains(r'\')) {
@@ -436,10 +658,15 @@ index 00000000..b5c27c27
 +  }
 +
 +  @override
-+  String? operator [](Object? key) => _values[key];
++  String? operator [](Object? key) => failsRead
++      ? throw PlatformException(code: 'Libsecret error')
++      : _values[key];
 +
 +  @override
-+  void operator []=(String key, String value) => _values[key] = value;
++  void operator []=(String key, String value) {
++    _values[key] = value;
++    afterWrite?.call(key);
++  }
 +
 +  @override
 +  String? remove(Object? key) => _values.remove(key);
@@ -449,6 +676,18 @@ index 00000000..b5c27c27
 +
 +  @override
 +  Iterable<String> get keys => _values.keys;
++}
++
++/// An app that keeps its session in plaintext, as 2.x did, until [isUpdated].
++class _App extends SignedInApp {
++  _App(super.mode)
++    : super(registersClient: true, newStore: OidcDefaultStore.insecure);
++
++  bool isUpdated = false;
++
++  @override
++  OidcDefaultStore Function() get newStore =>
++      isUpdated ? OidcDefaultStore.new : super.newStore;
 +}
 +
 +void main() {
@@ -470,12 +709,15 @@ index 00000000..b5c27c27
 +  /// A new start of the app, after a restart of the keyring.
 +  Future<OidcDefaultStore> start({
 +    FlutterSecureStorage? own,
++    String prefix = 'oidc',
 +    bool isWeb = false,
 +  }) async {
 +    keyring.restart();
 +    SharedPreferences.resetStatic();
-+    final store = OidcDefaultStore(secureStorageInstance: own)
-+      ..testHostSharesPrefsFile = false;
++    final store = OidcDefaultStore(
++      storagePrefix: prefix,
++      secureStorageInstance: own,
++    )..testHostSharesPrefsFile = false;
 +    await store.init();
 +    return store..testIsWeb = isWeb;
 +  }
@@ -492,6 +734,13 @@ index 00000000..b5c27c27
 +    }
 +  }
 +
++  Future<Map<String, String>> leftInPlaintext() async => {
++    for (final MapEntry(:key, :value)
++        in (await SharedPreferencesAsync().getAll()).entries)
++      if (value is String && key.startsWith('oidc.secureTokens.'))
++        key.substring('oidc.secureTokens.'.length): value,
++  };
++
 +  final session = _savedAt(DateTime.utc(2026));
 +  final newer = _savedAt(DateTime.utc(2026, 2));
 +  const own = FlutterSecureStorage();
@@ -507,7 +756,141 @@ index 00000000..b5c27c27
 +      test('keeps a session that is moved from plaintext', () async {
 +        await plaintext(session);
 +        expect(await readAll(await start(own: storage)), session);
++        expect(await leftInPlaintext(), isEmpty);
 +        expect(await readAll(await start(own: storage)), session);
++      });
++
++      // Each at the first value that is moved, at the last and in between.
++      for (var nth = 1; nth <= session.length; nth++) {
++        for (final (fault, happens) in <(String, void Function(String))>[
++          ('cannot be read back', (_) => keyring.failsRead = true),
++          ('is lost with all others', (_) => keyring.clear()),
++          (
++            'comes back as another one',
++            (key) {
++              keyring._values[key] = toKeyringValue('another');
++            },
++          ),
++          (
++            'comes back damaged',
++            (key) {
++              keyring._values[key] = 'oidcb64.v1.damaged';
++            },
++          ),
++        ]) {
++          test('moved value $nth $fault: the plaintext stays, and the next '
++              'start moves the session', () async {
++            await plaintext(session);
++            var writes = 0;
++            keyring.afterWrite = (key) {
++              if (++writes == nth) {
++                happens(key);
++              }
++            };
++            await expectLater(
++              readAll(await start(own: storage)),
++              throwsA(isA<OidcException>()),
++            );
++            expect(await leftInPlaintext(), session);
++
++            keyring
++              ..afterWrite = null
++              ..failsRead = false;
++            expect(await readAll(await start(own: storage)), session);
++            expect(await leftInPlaintext(), isEmpty);
++            expect(await readAll(await start(own: storage)), session);
++          });
++        }
++      }
++
++      test('of several wrong values, none is used at the next start', () async {
++        await plaintext(session);
++        var writes = 0;
++        keyring.afterWrite = (key) => ++writes == 1
++            ? keyring.remove(key)
++            : keyring._values[key] = toKeyringValue('another');
++        await expectLater(
++          readAll(await start(own: storage)),
++          throwsA(isA<OidcException>()),
++        );
++        expect(await leftInPlaintext(), session);
++
++        keyring.afterWrite = null;
++        expect(await readAll(await start(own: storage)), session);
++      });
++
++      test('a value that another copy of the app renews during a move '
++          'stays', () async {
++        await (await start(
++          own: storage,
++        )).set(_tokens, key: _token, value: 'older');
++        final name = keyring.keys.single;
++        final prefs = SharedPreferencesAsync();
++        await prefs.setString('oidc.secureTokens.userInfo', 'info');
++        await prefs.setStringList('oidc.keys.secureTokens', [
++          _token,
++          'userInfo',
++        ]);
++
++        keyring.afterWrite = (_) =>
++            keyring._values[name] = toKeyringValue('newer');
++        expect(await readAll(await start(own: storage)), {
++          _token: 'older',
++          'userInfo': 'info',
++        });
++        keyring.afterWrite = null;
++        expect(await readAll(await start(own: storage)), {
++          _token: 'newer',
++          'userInfo': 'info',
++        });
++      });
++
++      test('a write that loses the other values is noticed, even if an earlier '
++          'start moved those', () async {
++        await plaintext(session);
++        var writes = 0;
++        keyring.afterWrite = (_) => keyring.failsRead = ++writes == 2;
++        await expectLater(
++          readAll(await start(own: storage)),
++          throwsA(isA<OidcException>()),
++        );
++
++        keyring
++          ..failsRead = false
++          ..afterWrite = (key) => keyring
++            ..afterWrite = null
++            .._values.removeWhere((other, _) => other != key);
++        await expectLater(
++          readAll(await start(own: storage)),
++          throwsA(isA<OidcException>()),
++        );
++        expect(await leftInPlaintext(), session);
++        expect(await readAll(await start(own: storage)), session);
++      });
++
++      test('a value of its own form that is damaged counts as missing, and a '
++          'sign-out removes it', () async {
++        for (final damaged in [
++          'oidcb64.v1.not base64',
++          'oidcb64.v1.YQ',
++          // Not UTF-8.
++          'oidcb64.v1._w==',
++          // From a later version.
++          'oidcb64.v2.YQ==',
++        ]) {
++          await (await start(own: storage)).setMany(_tokens, values: session);
++          for (final name in [...keyring.keys]) {
++            keyring[name] = damaged;
++          }
++          expect(await readAll(await start(own: storage)), isEmpty);
++
++          final store = await start(own: storage);
++          await store.removeMany(
++            _tokens,
++            keys: await store.getAllKeys(_tokens),
++          );
++          expect(keyring, isEmpty);
++        }
 +      });
 +
 +      test('returns every value as it was', () async {
@@ -537,14 +920,10 @@ index 00000000..b5c27c27
 +    "a value that 2.x wrote into an app's storage is read as it is, and gets "
 +    'the new form when it is saved again',
 +    () async {
-+      // 2.x writes these two as they are, and they have nothing to escape.
++      // It has nothing to escape, so it is still there.
 +      keyring['oidc.secureTokens.nonce'] = 'raw';
-+      keyring['oidc.secureTokens.other'] = 'oidcb64.v1.not base64';
 +      final store = await start(own: own);
-+      expect(await store.getMany(_tokens, keys: {'nonce', 'other'}), {
-+        'nonce': 'raw',
-+        'other': 'oidcb64.v1.not base64',
-+      });
++      expect(await store.get(_tokens, key: 'nonce'), 'raw');
 +      expect(keyring['oidc.secureTokens.nonce'], 'raw');
 +
 +      await store.set(_tokens, key: 'nonce', value: 'next');
@@ -566,6 +945,93 @@ index 00000000..b5c27c27
 +    }
 +  });
 +
++  test('a damaged value under an old name is not used either, and a sign-out '
++      'removes it', () async {
++    await (await start(own: own)).setMany(_tokens, values: session);
++    for (final name in [...keyring.keys]) {
++      keyring[name] = 'oidcb64.v1.damaged';
++    }
++    final store = await start();
++    expect(await readAll(store), isEmpty);
++    await store.removeMany(_tokens, keys: await store.getAllKeys(_tokens));
++    expect(keyring, isEmpty);
++  });
++
++  group('names', () {
++    for (final (prefix, id) in [
++      ('my "app"', null),
++      (r'C:\app', null),
++      ('oidc', 'user "1"'),
++      ('oidc', 'line\nbreak\u0001'),
++    ]) {
++      test('prefix ${jsonEncode(prefix)}, manager ${jsonEncode(id)}: a session '
++          'is kept, moved and removed', () async {
++        final keys = session.keys.toSet();
++        final old = OidcDefaultStore.insecure(storagePrefix: prefix)
++          ..testHostSharesPrefsFile = false;
++        await old.init();
++        await old.setMany(_tokens, values: session, managerId: id);
++
++        for (var i = 0; i < 2; i++) {
++          final store = await start(prefix: prefix);
++          expect(
++            await store.getMany(_tokens, keys: keys, managerId: id),
++            session,
++          );
++        }
++        var store = await start(prefix: prefix);
++        await store.setMany(_tokens, values: newer, managerId: id);
++        store = await start(prefix: prefix);
++        expect(await store.getMany(_tokens, keys: keys, managerId: id), newer);
++
++        expect(await store.getAllKeys(_tokens, managerId: id), keys);
++        await store.removeMany(_tokens, keys: keys, managerId: id);
++        expect(keyring, isEmpty);
++      });
++    }
++
++    test("others stay readable, and so do all in an app's storage", () async {
++      await (await start()).set(
++        _tokens,
++        key: _token,
++        value: 'a',
++        managerId: 'ü 1',
++      );
++      expect(keyring.keys, ['oidc.ü 1.secureTokens.v3.$_token']);
++      keyring.clear();
++
++      await (await start(
++        own: own,
++        prefix: '"',
++      )).set(_tokens, key: _token, value: 'a');
++      expect(keyring.keys, ['".secureTokens.$_token']);
++    });
++  });
++
++  for (final mode in OidcInitMode.values) {
++    test('an update whose tokens cannot be read back keeps the session for the '
++        'next start (${mode.name})', () async {
++      final app = _App(mode);
++      await app.start();
++      await app.manager.loginAuthorizationCodeFlow();
++      final before = await leftInPlaintext();
++
++      app.isUpdated = true;
++      keyring.afterWrite = (_) => keyring.clear();
++      await app.restart();
++      expect(app.manager.currentUser, isNull);
++      expect(app.manager.keptSession, isNotNull);
++      expect(await leftInPlaintext(), before);
++
++      keyring.afterWrite = null;
++      await app.restart();
++      expect(await app.signedInWith(), 'rt-1');
++      expect(app.registrations, 1);
++      // Nobody reads the nonce of a finished sign-in again.
++      expect((await leftInPlaintext()).keys, ['nonce']);
++    });
++  }
++
 +  test('other platforms and the web store the values as they are', () async {
 +    for (final (platform, isWeb) in [
 +      (TargetPlatform.iOS, false),
@@ -582,6 +1048,461 @@ index 00000000..b5c27c27
 +      expect(await store.get(_tokens, key: 'nonce'), 'oidcb64.v1.YQ==');
 +    }
 +  });
++}
+diff --git a/packages/oidc_default_store/test/start_up_with_unreadable_tokens_test.dart b/packages/oidc_default_store/test/start_up_with_unreadable_tokens_test.dart
+index 306e088c..f81eb91d 100644
+--- a/packages/oidc_default_store/test/start_up_with_unreadable_tokens_test.dart
++++ b/packages/oidc_default_store/test/start_up_with_unreadable_tokens_test.dart
+@@ -3,13 +3,8 @@
+ @TestOn('vm')
+ library;
+ 
+-import 'dart:convert';
+-
+ import 'package:flutter/foundation.dart';
+ import 'package:flutter_test/flutter_test.dart';
+-import 'package:http/http.dart' as http;
+-import 'package:http/testing.dart';
+-import 'package:jose_plus/jose.dart';
+ import 'package:oidc_core/oidc_core.dart';
+ import 'package:oidc_default_store/oidc_default_store.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
+@@ -17,209 +12,21 @@ import 'package:shared_preferences_platform_interface/in_memory_shared_preferenc
+ import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+ 
+ import 'support/android_plugin.dart';
++import 'support/signed_in_app.dart';
+ 
+-class _Manager extends OidcUserManagerBase {
+-  _Manager(
+-    this.app, {
+-    required super.discoveryDocument,
+-    required super.clientCredentials,
+-    required super.store,
+-    required super.settings,
+-    super.httpClient,
+-  });
+-
+-  final _App app;
+-
+-  @override
+-  bool get isWeb => false;
+-
+-  @override
+-  Map<String, dynamic> prepareForRedirectFlow(
+-    OidcPlatformSpecificOptions options,
+-  ) => const {};
+-
+-  @override
+-  Future<OidcAuthorizeResponse?> getAuthorizationResponse(
+-    OidcProviderMetadata metadata,
+-    OidcAuthorizeRequest request,
+-    OidcPlatformSpecificOptions options,
+-    Map<String, dynamic> preparationResult,
+-  ) async {
+-    app.nonce = request.nonce;
+-    final answer = {'code': 'code', 'state': request.state!};
+-    if (app.interruptsSignIn) {
+-      app.redirects[request.state!] = request.redirectUri.replace(
+-        queryParameters: answer,
+-      );
+-      throw const _Interrupted();
+-    }
+-    return OidcAuthorizeResponse.fromJson(answer);
+-  }
+-
+-  @override
+-  Future<Map<String, Uri>> interruptedRedirects() async => {...app.redirects};
+-
+-  @override
+-  Future<Set<String>> forgetInterruptedSignIns(Set<String> states) async => {
+-    for (final state in states)
+-      if (app.redirects.remove(state) != null) state,
+-  };
+-
+-  @override
+-  Future<OidcEndSessionResponse?> getEndSessionResponse(
+-    OidcProviderMetadata metadata,
+-    OidcEndSessionRequest request,
+-    OidcPlatformSpecificOptions options,
+-    Map<String, dynamic> preparationResult,
+-  ) async => null;
+-
+-  @override
+-  Stream<OidcFrontChannelLogoutIncomingRequest>
+-  listenToFrontChannelLogoutRequests(
+-    Uri listenOn,
+-    OidcFrontChannelRequestListeningOptions options,
+-  ) => const Stream.empty();
+-
+-  @override
+-  Stream<OidcMonitorSessionResult> monitorSessionStatus({
+-    required Uri checkSessionIframe,
+-    required OidcMonitorSessionStatusRequest request,
+-  }) => const Stream.empty();
+-}
+-
+-/// Stands in for the end of the process while the browser is open.
+-class _Interrupted implements Exception {
+-  const _Interrupted();
+-}
+-
+-var _issuerCount = 0;
+-
+-/// An app, its device and its provider.
+-class _App {
+-  _App(this.mode, {required this.registersClient});
+-
+-  final OidcInitMode mode;
+-
+-  /// Whether the client is registered dynamically: `client-1` first, then
+-  /// `client-2`.
+-  final bool registersClient;
++class _App extends SignedInApp {
++  _App(super.mode, {required super.registersClient})
++    : super(newStore: OidcDefaultStore.new);
+ 
+   final plugin = AndroidPlugin();
+-  late _Manager manager;
+-
+-  /// New per app, because the limit on key requests is per issuer.
+-  final String _issuer = 'https://op-${_issuerCount++}.example.com';
+-  final JsonWebKey _key = JsonWebKey.generate('ES256');
+-  int registrations = 0;
+-  int _signIns = 0;
+-
+-  /// The nonce of the last sign-in.
+-  String? nonce;
+-
+-  /// Whether Android ends the app while the browser is open.
+-  bool interruptsSignIn = false;
+-
+-  /// The redirects that arrived after that, by `state`.
+-  final redirects = <String, Uri>{};
+-  final events = <OidcEvent>[];
+ 
+   /// What is in the encrypted file.
+   Map<String, String> get stored => {...?plugin.files[ownFile]};
+ 
++  @override
+   Future<void> start() async {
+     plugin.restartApp();
+-    manager = _Manager(
+-      this,
+-      discoveryDocument: OidcProviderMetadata.fromJson({
+-        'issuer': _issuer,
+-        'authorization_endpoint': '$_issuer/authorize',
+-        'token_endpoint': '$_issuer/token',
+-        'registration_endpoint': '$_issuer/register',
+-        'jwks_uri': '$_issuer/jwks',
+-        'id_token_signing_alg_values_supported': ['ES256'],
+-      }),
+-      clientCredentials: OidcClientAuthentication.none(
+-        clientId: registersClient ? 'not-registered' : 'client-1',
+-      ),
+-      store: OidcDefaultStore(),
+-      httpClient: MockClient(_answer),
+-      settings: OidcUserManagerSettings(
+-        redirectUri: Uri.parse('app://cb'),
+-        initMode: mode,
+-        dynamicClientRegistration: registersClient
+-            ? OidcDynamicClientRegistrationSettings(
+-                buildRequest: (_) => OidcClientRegistrationRequest(
+-                  redirectUris: [Uri.parse('app://cb')],
+-                ),
+-              )
+-            : null,
+-      ),
+-    );
+-    events.clear();
+-    manager.events().listen(events.add);
+-    await manager.init();
+-  }
+-
+-  Future<void> restart() async {
+-    await manager.dispose();
+-    await start();
+-  }
+-
+-  /// Starts a sign-in that Android interrupts.
+-  Future<void> signInInterrupted() async {
+-    interruptsSignIn = true;
+-    await expectLater(
+-      manager.loginAuthorizationCodeFlow(),
+-      throwsA(isA<_Interrupted>()),
+-    );
+-    interruptsSignIn = false;
+-    expect(redirects, hasLength(1));
+-  }
+-
+-  /// The refresh token of the user that the start signed in, once a check in
+-  /// the background is through. The n-th sign-in gets `rt-n`.
+-  Future<String?> signedInWith() async => manager.currentUser == null
+-      ? null
+-      : (await manager.restoreSession())?.token.refreshToken;
+-
+-  Future<http.Response> _answer(http.Request request) async {
+-    final body = switch (request.url.path) {
+-      '/jwks' => {
+-        'keys': [_key.toJson()],
+-      },
+-      '/register' => {
+-        'client_id': 'client-${++registrations}',
+-        'token_endpoint_auth_method': 'none',
+-      },
+-      '/token' => {
+-        'access_token': 'at',
+-        'token_type': 'Bearer',
+-        'expires_in': 3600,
+-        'refresh_token': 'rt-${++_signIns}',
+-        'id_token': _idToken(request.bodyFields['client_id']!),
+-      },
+-      final path => throw StateError('Unexpected request to $path'),
+-    };
+-    return http.Response(
+-      jsonEncode(body),
+-      request.url.path == '/register' ? 201 : 200,
+-      headers: {'content-type': 'application/json'},
+-    );
+-  }
+-
+-  String _idToken(String client) {
+-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+-    final builder = JsonWebSignatureBuilder()
+-      ..jsonContent = {
+-        'iss': _issuer,
+-        'sub': 'user',
+-        'aud': client,
+-        'exp': now + 3600,
+-        'iat': now,
+-        'nonce': nonce,
+-      }
+-      ..addRecipient(_key, algorithm: 'ES256');
+-    return builder.build().toCompactSerialization();
++    await super.start();
+   }
+ }
+ 
+diff --git a/packages/oidc_default_store/test/support/signed_in_app.dart b/packages/oidc_default_store/test/support/signed_in_app.dart
+new file mode 100644
+index 00000000..3b3dcba5
+--- /dev/null
++++ b/packages/oidc_default_store/test/support/signed_in_app.dart
+@@ -0,0 +1,215 @@
++import 'dart:convert';
++
++import 'package:flutter_test/flutter_test.dart';
++import 'package:http/http.dart' as http;
++import 'package:http/testing.dart';
++import 'package:jose_plus/jose.dart';
++import 'package:oidc_core/oidc_core.dart';
++import 'package:oidc_default_store/oidc_default_store.dart';
++
++/// A manager over the default store, from one start of the app to the next, and
++/// its provider.
++class SignedInApp {
++  SignedInApp(
++    this.mode, {
++    required this.registersClient,
++    required this.newStore,
++  });
++
++  final OidcInitMode mode;
++
++  /// Whether the client is registered dynamically: `client-1` first, then
++  /// `client-2`.
++  final bool registersClient;
++
++  /// Creates the store at each start.
++  final OidcDefaultStore Function() newStore;
++
++  late TestManager manager;
++
++  /// New per app, because the limit on key requests is per issuer.
++  final String _issuer = 'https://op-${_issuerCount++}.example.com';
++  static var _issuerCount = 0;
++  final JsonWebKey _key = JsonWebKey.generate('ES256');
++  int registrations = 0;
++  int _signIns = 0;
++
++  /// The nonce of the last sign-in.
++  String? nonce;
++
++  /// Whether Android ends the app while the browser is open.
++  bool interruptsSignIn = false;
++
++  /// The redirects that arrived after that, by `state`.
++  final redirects = <String, Uri>{};
++  final events = <OidcEvent>[];
++
++  Future<void> start() async {
++    manager = TestManager(
++      this,
++      discoveryDocument: OidcProviderMetadata.fromJson({
++        'issuer': _issuer,
++        'authorization_endpoint': '$_issuer/authorize',
++        'token_endpoint': '$_issuer/token',
++        'registration_endpoint': '$_issuer/register',
++        'jwks_uri': '$_issuer/jwks',
++        'id_token_signing_alg_values_supported': ['ES256'],
++      }),
++      clientCredentials: OidcClientAuthentication.none(
++        clientId: registersClient ? 'not-registered' : 'client-1',
++      ),
++      store: newStore(),
++      httpClient: MockClient(_answer),
++      settings: OidcUserManagerSettings(
++        redirectUri: Uri.parse('app://cb'),
++        initMode: mode,
++        dynamicClientRegistration: registersClient
++            ? OidcDynamicClientRegistrationSettings(
++                buildRequest: (_) => OidcClientRegistrationRequest(
++                  redirectUris: [Uri.parse('app://cb')],
++                ),
++              )
++            : null,
++      ),
++    );
++    events.clear();
++    manager.events().listen(events.add);
++    await manager.init();
++  }
++
++  Future<void> restart() async {
++    await manager.dispose();
++    await start();
++  }
++
++  /// Starts a sign-in that Android interrupts.
++  Future<void> signInInterrupted() async {
++    interruptsSignIn = true;
++    await expectLater(
++      manager.loginAuthorizationCodeFlow(),
++      throwsA(isA<_Interrupted>()),
++    );
++    interruptsSignIn = false;
++    expect(redirects, hasLength(1));
++  }
++
++  /// The refresh token of the user that the start signed in, once a check in
++  /// the background is through. The n-th sign-in gets `rt-n`.
++  Future<String?> signedInWith() async => manager.currentUser == null
++      ? null
++      : (await manager.restoreSession())?.token.refreshToken;
++
++  Future<http.Response> _answer(http.Request request) async {
++    final body = switch (request.url.path) {
++      '/jwks' => {
++        'keys': [_key.toJson()],
++      },
++      '/register' => {
++        'client_id': 'client-${++registrations}',
++        'token_endpoint_auth_method': 'none',
++      },
++      '/token' => {
++        'access_token': 'at',
++        'token_type': 'Bearer',
++        'expires_in': 3600,
++        'refresh_token': 'rt-${++_signIns}',
++        'id_token': _idToken(request.bodyFields['client_id']!),
++      },
++      final path => throw StateError('Unexpected request to $path'),
++    };
++    return http.Response(
++      jsonEncode(body),
++      request.url.path == '/register' ? 201 : 200,
++      headers: {'content-type': 'application/json'},
++    );
++  }
++
++  String _idToken(String client) {
++    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
++    final builder = JsonWebSignatureBuilder()
++      ..jsonContent = {
++        'iss': _issuer,
++        'sub': 'user',
++        'aud': client,
++        'exp': now + 3600,
++        'iat': now,
++        'nonce': nonce,
++      }
++      ..addRecipient(_key, algorithm: 'ES256');
++    return builder.build().toCompactSerialization();
++  }
++}
++
++class TestManager extends OidcUserManagerBase {
++  TestManager(
++    this.app, {
++    required super.discoveryDocument,
++    required super.clientCredentials,
++    required super.store,
++    required super.settings,
++    super.httpClient,
++  });
++
++  final SignedInApp app;
++
++  @override
++  bool get isWeb => false;
++
++  @override
++  Map<String, dynamic> prepareForRedirectFlow(
++    OidcPlatformSpecificOptions options,
++  ) => const {};
++
++  @override
++  Future<OidcAuthorizeResponse?> getAuthorizationResponse(
++    OidcProviderMetadata metadata,
++    OidcAuthorizeRequest request,
++    OidcPlatformSpecificOptions options,
++    Map<String, dynamic> preparationResult,
++  ) async {
++    app.nonce = request.nonce;
++    final answer = {'code': 'code', 'state': request.state!};
++    if (app.interruptsSignIn) {
++      app.redirects[request.state!] = request.redirectUri.replace(
++        queryParameters: answer,
++      );
++      throw const _Interrupted();
++    }
++    return OidcAuthorizeResponse.fromJson(answer);
++  }
++
++  @override
++  Future<Map<String, Uri>> interruptedRedirects() async => {...app.redirects};
++
++  @override
++  Future<Set<String>> forgetInterruptedSignIns(Set<String> states) async => {
++    for (final state in states)
++      if (app.redirects.remove(state) != null) state,
++  };
++
++  @override
++  Future<OidcEndSessionResponse?> getEndSessionResponse(
++    OidcProviderMetadata metadata,
++    OidcEndSessionRequest request,
++    OidcPlatformSpecificOptions options,
++    Map<String, dynamic> preparationResult,
++  ) async => null;
++
++  @override
++  Stream<OidcFrontChannelLogoutIncomingRequest>
++  listenToFrontChannelLogoutRequests(
++    Uri listenOn,
++    OidcFrontChannelRequestListeningOptions options,
++  ) => const Stream.empty();
++
++  @override
++  Stream<OidcMonitorSessionResult> monitorSessionStatus({
++    required Uri checkSessionIframe,
++    required OidcMonitorSessionStatusRequest request,
++  }) => const Stream.empty();
++}
++
++/// Stands in for the end of the process while the browser is open.
++class _Interrupted implements Exception {
++  const _Interrupted();
 +}
 diff --git a/packages/oidc_default_store/test/tokens_from_earlier_versions_test.dart b/packages/oidc_default_store/test/tokens_from_earlier_versions_test.dart
 index 8c93d924..8ebeeba4 100644
