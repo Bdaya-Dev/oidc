@@ -11,156 +11,43 @@ concurrency:
   group: keyring-probe
   cancel-in-progress: true
 
-env:
-  TEST_PRESET: all
-  CHROME_FLAGS: --headless --no-sandbox --disable-dev-shm-usage --disable-gpu
-
 jobs:
-  # The Linux E2E job, shard basic, with and without the change. Without it, the
-  # result of the Patrol step depends on the timing.
-  linux:
-    name: linux (basic, ${{ matrix.change }} the change)
+  entry:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        change: [with, without]
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
-        working-directory: packages/oidc/example
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: b7e34084ea36caa724ffc11092ca39ea69a27dcd
+          path: probe
       - uses: actions/checkout@v7
         with:
-          path: probe
-      - name: Apply the state to test
-        working-directory: ${{ github.workspace }}
-        run: |
-          mv probe "$RUNNER_TEMP/probe"
-          git apply "$RUNNER_TEMP/probe/state.patch"
-          if [ "${{ matrix.change }}" = with ]; then git apply "$RUNNER_TEMP/probe/fix.patch"; fi
-          git status --short | wc -l
-      - name: Set up Environment
-        uses: ./.github/actions/integration_test_base
-      - name: Install Dependencies
+          path: oidc
+          ref: 9b8afd9055e0c4c0c2f1895efdba7cb68e97f150
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.50.4"
+          cache: false
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb gnome-keyring dbus python3-gi libsecret-1-dev libsecret-tools libgtk-3-dev libx11-dev pkg-config cmake ninja-build libblkid-dev liblzma-dev xdg-utils libvulkan1 fonts-liberation libatspi2.0-dev xdotool
-        shell: bash
-      - name: Run flutter precache
-        run: flutter precache -v
-      - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 6.1.0
-      - name: Integration Tests (Patrol)
-        id: integration
-        working-directory: packages/oidc/example
+          sudo apt-get install -y xvfb gnome-keyring dbus gdb libsecret-1-dev libgtk-3-dev pkg-config cmake ninja-build clang liblzma-dev
+      - name: Build
+        working-directory: oidc/packages/oidc/example
+        run: |
+          cp "$GITHUB_WORKSPACE/probe/broken_entry_app.dart" integration_test/
+          flutter pub get
+          grep -A2 '"flutter_secure_storage_linux"' ../../../.dart_tool/package_config.json
+          for mode in debug release; do
+            flutter build linux --$mode --target integration_test/broken_entry_app.dart
+          done
+      - name: Debug build
         env:
-          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
-        run: |
-          export PATH="$PATH:$HOME/.pub-cache/bin"
-          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then
-            echo "OIDC_CONFORMANCE_TOKEN is not set or is empty"
-          else
-            echo "OIDC_CONFORMANCE_TOKEN is set (value is masked for security)"
-          fi
-          google-chrome --version
-          chmod +x .ci/scripts/set_default_linux_apps.sh
-          ./.ci/scripts/set_default_linux_apps.sh
-          # patrol_cli_plus drives the Linux desktop backend (via AT-SPI2 /
-          # xdotool, installed above). A single invocation runs every
-          # patrol_test/*_test.dart (conformance + e2e + offline) and collects
-          # Dart coverage via the VM service.
-          # --verbose because patrol forwards NO test stdout to the job log by
-          # default: a failing test reports only "1 test(s) failed", with the
-          # reason, the module name, and even plain print() output all dropped.
-          # The ios job already runs verbose for the same reason.
-          # The example stores tokens with OidcDefaultStore.secure(), which on
-          # Linux talks to the Secret Service over D-Bus (libsecret) and throws
-          # instead of falling back to plaintext. A CI runner has no session bus
-          # or keyring, so run everything inside a private D-Bus session (under
-          # the virtual display) with gnome-keyring running and unlocked.
-          #
-          # gnome-keyring 50 (Ubuntu 26.04) does not create a keyring on --unlock:
-          # the first write opens a graphical "choose a password" prompt, which
-          # cannot work on a headless runner (libsecret then fails with "Object
-          # does not exist at path /org/freedesktop/secrets/collection/login").
-          # So seed an unencrypted login keyring and mark it the default before
-          # the daemon starts; the daemon then loads it and needs no prompt.
-          #
-          # The script's first argument is the shard. run_tallied.sh appends
-          # --results-json to its command, so the rest has to reach patrol.
-          cat > "$RUNNER_TEMP/run_patrol_in_keyring.sh" <<'KEYRING_EOF'
-          set -eo pipefail
-          shard="$1"
-          shift
-          mkdir -p ~/.local/share/keyrings
-          chmod 700 ~/.local/share/keyrings
-          printf '[keyring]\ndisplay-name=login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' > ~/.local/share/keyrings/login.keyring
-          printf login > ~/.local/share/keyrings/default
-          chmod 600 ~/.local/share/keyrings/login.keyring ~/.local/share/keyrings/default
-          eval "$(printf '' | gnome-keyring-daemon --unlock --components=secrets)"
-          export GNOME_KEYRING_CONTROL SSH_AUTH_SOCK
-          printf 'ci-probe' | timeout 30 secret-tool store --label=oidc-ci-probe oidc-ci probe
-          test "$(secret-tool lookup oidc-ci probe)" = ci-probe
-          echo "Secret Service reachable: tokens will be stored with OidcDefaultStore.secure()"
-          exec patrol_plus test \
-            --coverage \
-            --coverage-ignore="**/*.g.dart" \
-            --coverage-workspace \
-            -d linux \
-            --verbose \
-            --dart-define=CI=true \
-            --dart-define=CONFORMANCE_SHARD="$shard" \
-            --dart-define=OIDC_CONFORMANCE_TOKEN="$OIDC_CONFORMANCE_TOKEN" \
-            "$@"
-          KEYRING_EOF
-          # run_tallied.sh: see the ios job. The leg in
-          # tool/patrol_expected_tests.json is <os>-<shard>, or <os>-no-token
-          # when the token is absent (the harness then ignores the shard).
-          EXPECTED_LEG="linux-basic"
-          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG=linux-no-token; fi
-          bash tool/run_tallied.sh patrol "$EXPECTED_LEG" patrol-linux.log \
-            --expectations tool/patrol_expected_tests.json -- \
-            xvfb-run --auto-servernum dbus-run-session -- \
-              bash "$RUNNER_TEMP/run_patrol_in_keyring.sh" "basic"
-          cp coverage/patrol_lcov.info "coverage/linux-basic-coverage.info"
-      - name: Take the change off again, but keep its tests
-        if: ${{ !cancelled() && matrix.change == 'without' && steps.integration.outcome != 'skipped' }}
-        working-directory: ${{ github.workspace }}
-        run: |
-          git apply --exclude='packages/oidc_default_store/test/*' "$RUNNER_TEMP/probe/fix.patch"
-          store=packages/oidc_default_store/lib/src/oidc_default_store.dart
-          sed -i 's/!testIsWeb && defaultTargetPlatform == TargetPlatform.linux;/false;/' "$store"
-          grep -n 'false;$' "$store"
-      - name: Keep a session in the keyring
-        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
-        timeout-minutes: 10
-        run: |
-          flutter build linux --debug --target integration_test/keyring_restart_app.dart
-          xvfb-run --auto-servernum /usr/bin/python3 tool/keyring_restart.py \
-            build/linux/x64/debug/bundle/example
-      - name: The keyring check needs the app to do something
-        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
-        run: |
-          if xvfb-run --auto-servernum /usr/bin/python3 tool/keyring_restart.py /bin/true; then
-            echo "::error::it passes without an app"
-            exit 1
-          fi
-      - name: What an app's own values do
-        if: ${{ !cancelled() && matrix.change == 'with' && steps.integration.outcome != 'skipped' }}
-        env:
-          PROBE: ${{ runner.temp }}/probe
-        run: |
-          cp "$PROBE/broken_entry_app.dart" integration_test/
-          flutter build linux --debug --target integration_test/broken_entry_app.dart
-          home="$(mktemp -d)"
-          mkdir -m 700 "$home/run"
-          export RESULTS="$home/results.jsonl"
-          env -u XDG_DATA_HOME -u XDG_CONFIG_HOME HOME="$home" XDG_RUNTIME_DIR="$home/run" \
-            timeout 120 xvfb-run --auto-servernum dbus-run-session -- \
-              bash "$PROBE/same_process.sh" seeded "$PWD/build/linux/x64/debug/bundle"
-          sed 's/^/record: /' "$RESULTS"
+          BACKTRACE: "1"
+        run: bash probe/broken_entry.sh all "$PWD/oidc/packages/oidc/example/build/linux/x64/debug/bundle/example"
+      - name: Release build
+        if: ${{ !cancelled() }}
+        run: bash probe/broken_entry.sh all "$PWD/oidc/packages/oidc/example/build/linux/x64/release/bundle/example"
