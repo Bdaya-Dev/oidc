@@ -332,8 +332,8 @@ attributes.
   signed in yet then, so the event has `unverifiedSubject` and `unverifiedIssuer` instead of `currentUser`. It is raised
   during `init()`, so listen to `events()` before you call that.
 - If your own manager class calls `saveUser()` or `validateAndSaveUser()` with a user who is signed in, the call works for
-  that user's session. It saves nothing, and `validateAndSaveUser()` returns `null`, once somebody has signed in or out
-  before it is done.
+  that user's session. It saves nothing, and `validateAndSaveUser()` returns `null`, if you call `logout()` or
+  `forgetUser()`, or somebody signs in, before it is done.
 
 To keep users from switching, override `validateUser()` in your own manager class. Compare the new user with the last one
 you saw on `userChanges()`, and add an error if they differ. The sign-in then returns `null`, and the earlier user stays
