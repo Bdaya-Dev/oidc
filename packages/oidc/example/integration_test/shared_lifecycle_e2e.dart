@@ -55,14 +55,9 @@ const _promptBound = Duration(seconds: 20);
 /// The short flowTimeoutSeconds the timeout scenario uses.
 const lifecycleTimeoutSeconds = 8;
 
-/// The top edge of a closed tab's close button in physical pixels, whether the
-/// device's Chrome opens a partial tab when asked to, and whether the button was
-/// found only after the volume panel had opened.
-typedef ClosedCustomTab = ({
-  double top,
-  bool canBePartial,
-  bool foundAfterPanel,
-});
+/// The top edge of a closed tab's close button in physical pixels, and whether
+/// the device's Chrome opens a partial tab when asked to.
+typedef ClosedCustomTab = ({double top, bool canBePartial});
 
 /// Waits for a Custom Tab, leaves it open for a few seconds, and closes it with
 /// its close button. Calls [beforeTap] right before it taps the button.
@@ -1291,7 +1286,7 @@ Future<void> runLifecycleConformanceTest(
           if (!ended) rethrow;
           throw StateError('the $what had already ended: $e');
         }
-        final (:top, :canBePartial, :foundAfterPanel) = closed;
+        final (:top, :canBePartial) = closed;
         final partial = top > screen * 0.2;
         if (askedForPartial && canBePartial && !partial) {
           problems.add(
@@ -1307,8 +1302,7 @@ Future<void> runLifecycleConformanceTest(
           problems.add('the $what threw $e after its tab was closed');
         }
         return '$what: ${partial ? 'partial' : 'full'} tab, top at $top of '
-            '$screen, ended ${sinceTap.elapsedMilliseconds}ms after the tap'
-            '${foundAfterPanel ? ', found after panel' : ''}';
+            '$screen, ended ${sinceTap.elapsedMilliseconds}ms after the tap';
       }
 
       // L15: the app cancels a sign-in and starts the next one at once. The

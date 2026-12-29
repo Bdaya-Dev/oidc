@@ -402,25 +402,6 @@ Map<String, Object?> lifecycleSuiteRequestRecord({
   'reached_suite': reached,
 };
 
-/// The structured line for one search for the close button of a Custom Tab.
-///
-/// [windowsBeforePanel] are the windows Patrol could see when it had not found
-/// the button and the test opened the volume panel. Null when the panel wasn't
-/// needed. The record has at most six of them, because Android cuts a log line
-/// after 1023 characters.
-Map<String, Object?> customTabSearchRecord({
-  required bool found,
-  required List<String>? windowsBeforePanel,
-  required Duration searchTime,
-}) => {
-  'schema': 'oidc.e2e_event/1',
-  'type': 'custom_tab_search',
-  'found': found,
-  'volume_panels': windowsBeforePanel == null ? 0 : 1,
-  'windows_before_panel': ?windowsBeforePanel?.take(6).toList(),
-  'search_ms': searchTime.inMilliseconds,
-};
-
 /// The native events of one scenario in order, for its failure message:
 /// `+<ms since the scenario's first event> <event>[:<code>]#<flow>`. Only the
 /// last [keep] events are listed, after a note of how many earlier ones were
