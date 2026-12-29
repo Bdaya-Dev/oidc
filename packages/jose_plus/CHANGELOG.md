@@ -1,3 +1,15 @@
+## 2.0.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(jose_plus,oidc_core): a JWKS fetch that returns an HTTP error no longer replaces the cached keys. ([fac7aefc](https://github.com/Bdaya-Dev/oidc/commit/fac7aefcfe9ed347203820ca488b1bd28273fabe))
+ - **DOCS**: fix final-review findings (WASM claims, popup mode, fork metadata). ([824943de](https://github.com/Bdaya-Dev/oidc/commit/824943de353e22b3864367bd2133f5112c66f431))
+ - **DOCS**(jose_plus): add a sign, verify and decode example for pub.dev. ([67766262](https://github.com/Bdaya-Dev/oidc/commit/67766262f6e33e279f1de90c9837b14ebd99b824))
+ - **DOCS**(jose_plus,crypto_keys_plus,x509_plus): rewrite READMEs as maintained forks. ([6de8ca1e](https://github.com/Bdaya-Dev/oidc/commit/6de8ca1ed35e8d3060f0718884b9467acf98a351))
+ - **BREAKING** **FIX**(oidc_core,jose_plus): error messages name a claim without its value ([#712](https://github.com/Bdaya-Dev/oidc/issues/712)). ([cea9a9dd](https://github.com/Bdaya-Dev/oidc/commit/cea9a9ddf938193264920d9dc7a8f13f083b32c1))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_web_core,oidc_core,oidc_android,oidc_platform_interface,oidc_cli,oidc_default_store,jose_plus): log lines and error messages keep less detail ([#694](https://github.com/Bdaya-Dev/oidc/issues/694)). ([52e0346b](https://github.com/Bdaya-Dev/oidc/commit/52e0346b1828180780eec7e3fc65c8f0ad16f360))
+ - **BREAKING** **FEAT**(jose_plus,oidc_core): require https for jwks_uri and limit how long and how large a key set fetch can be ([#635](https://github.com/Bdaya-Dev/oidc/issues/635)). ([5bf56973](https://github.com/Bdaya-Dev/oidc/commit/5bf569738ae965d09a243171a745e5185650842e))
+
 ## 1.0.1
 
  - **FIX**(jose_plus): pass apu/apv to the ECDH-ES Concat KDF in build(). ([aa20db62](https://github.com/Bdaya-Dev/oidc/commit/aa20db62140e7a43cf60224f2a163515aa101314))
