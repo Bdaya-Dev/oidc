@@ -408,7 +408,6 @@ Future<void> example10() async {
 
   // set the content encryption algorithm to use
   builder.encryptionAlgorithm = 'A128CBC-HS256';
-  builder.compressionAlgorithm = 'DEF';
 
   // build the jws
   var jwe = builder.build();
