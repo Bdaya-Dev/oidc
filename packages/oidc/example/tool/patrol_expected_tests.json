@@ -1,11 +1,18 @@
 {
   "schema": "oidc.patrol_expected_tests/1",
-  "comment": "What each patrol leg of the web, linux and windows jobs in .github/workflows/tests.yaml must report, checked by tool/patrol_tally.dart. Leg names: web, or <os>-<shard>, or <job>-no-token when OIDC_CONFORMANCE_TOKEN is empty. tests: the exact number of tests in patrol's summary. allowed_skips maps a test name, as patrol prints it with its file (app_test <test name>), to the reason it may skip; any other skip fails the job, and an entry for a test that ran is reported as stale. Update the count in the same change that adds or removes a test.",
+  "comment": "What each patrol leg of the web, android, linux and windows jobs in .github/workflows/tests.yaml must report. web, linux and windows are checked by tool/patrol_tally.dart from patrol's --results-json file, android by the junit_tally.py CI tool from Gradle's JUnit XML. Leg names: web, or <os>-<shard>, or <job>-no-token when OIDC_CONFORMANCE_TOKEN is empty. tests: the exact number of tests. allowed_skips maps a test name with its file (app_test <test name>) to the reason it may skip; any other skip fails the job, and an entry for a test that ran is reported as stale. Update the count in the same change that adds or removes a test.",
   "legs": {
     "web": {
       "comment": "The web job with OIDC_CONFORMANCE_TOKEN: app_test's 13 conformance plans and the lifecycle test.",
       "tests": 14,
-      "allowed_skips": {}
+      "allowed_skips": {
+        "app_test OIDC Conformance: Back-Channel Logout": "The OP posts the logout token to the RP, and a CI runner on loopback can't be reached.",
+        "app_test OIDC Conformance: Form Post Basic RP": "A page script can't read the body of a form POST.",
+        "app_test OIDC Conformance: Form Post Hybrid RP": "A page script can't read the body of a form POST.",
+        "app_test OIDC Conformance: Form Post Implicit RP": "A page script can't read the body of a form POST.",
+        "app_test OIDC Conformance: 3rd Party-Init Login RP": "The example app has no initiate_login_uri route, so the module waits for a login that never begins.",
+        "app_test OIDC Conformance: Dynamic RP": "The plan needs the RP to host a request object at a public https URL, which a CI runner can't."
+      }
     },
     "web-no-token": {
       "comment": "The web job without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test only.",
@@ -30,7 +37,13 @@
     "linux-rest": {
       "comment": "CONFORMANCE_SHARD=rest: the remaining conformance plans, the desktop shared-port test, 3 offline-mode tests, the #503 chain placeholder.",
       "tests": 18,
-      "allowed_skips": {}
+      "allowed_skips": {
+        "app_test OIDC Conformance: Front-Channel Logout": "package:oidc handles front-channel logout on the web only.",
+        "app_test OIDC Conformance: Back-Channel Logout": "The OP posts the logout token to the RP, and a CI runner on loopback can't be reached.",
+        "app_test OIDC Conformance: Session Management": "package:oidc monitors the session status on the web only.",
+        "app_test OIDC Conformance: 3rd Party-Init Login RP": "The example app has no initiate_login_uri route, so the module waits for a login that never begins.",
+        "app_test OIDC Conformance: Dynamic RP": "The plan needs the RP to host a request object at a public https URL, which a CI runner can't."
+      }
     },
     "linux-no-token": {
       "comment": "Any shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the desktop shared-port test, 3 offline-mode tests, the #503 chain placeholder.",
@@ -55,10 +68,50 @@
     "windows-rest": {
       "comment": "CONFORMANCE_SHARD=rest: the remaining conformance plans, the desktop shared-port test, 3 offline-mode tests, the #503 chain placeholder.",
       "tests": 18,
-      "allowed_skips": {}
+      "allowed_skips": {
+        "app_test OIDC Conformance: Front-Channel Logout": "package:oidc handles front-channel logout on the web only.",
+        "app_test OIDC Conformance: Back-Channel Logout": "The OP posts the logout token to the RP, and a CI runner on loopback can't be reached.",
+        "app_test OIDC Conformance: Session Management": "package:oidc monitors the session status on the web only.",
+        "app_test OIDC Conformance: 3rd Party-Init Login RP": "The example app has no initiate_login_uri route, so the module waits for a login that never begins.",
+        "app_test OIDC Conformance: Dynamic RP": "The plan needs the RP to host a request object at a public https URL, which a CI runner can't."
+      }
     },
     "windows-no-token": {
       "comment": "Any shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the desktop shared-port test, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 6,
+      "allowed_skips": {}
+    },
+    "android-basic": {
+      "comment": "CONFORMANCE_SHARD=basic on every API level: Basic RP and the lifecycle test, the desktop shared-port placeholder, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 7,
+      "allowed_skips": {}
+    },
+    "android-implicit": {
+      "comment": "CONFORMANCE_SHARD=implicit: Implicit RP, the desktop shared-port placeholder, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 6,
+      "allowed_skips": {}
+    },
+    "android-hybrid": {
+      "comment": "CONFORMANCE_SHARD=hybrid: Hybrid RP, the desktop shared-port placeholder, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 6,
+      "allowed_skips": {}
+    },
+    "android-rest": {
+      "comment": "CONFORMANCE_SHARD=rest: the 10 remaining conformance plans, the desktop shared-port placeholder, 3 offline-mode tests, the #503 chain placeholder.",
+      "tests": 15,
+      "allowed_skips": {
+        "app_test OIDC Conformance: Front-Channel Logout": "package:oidc handles front-channel logout on the web only.",
+        "app_test OIDC Conformance: Back-Channel Logout": "The OP posts the logout token to the RP, and a CI runner on loopback can't be reached.",
+        "app_test OIDC Conformance: Session Management": "package:oidc monitors the session status on the web only.",
+        "app_test OIDC Conformance: Form Post Basic RP": "A custom-scheme redirect can't receive a form POST.",
+        "app_test OIDC Conformance: Form Post Hybrid RP": "A custom-scheme redirect can't receive a form POST.",
+        "app_test OIDC Conformance: Form Post Implicit RP": "A custom-scheme redirect can't receive a form POST.",
+        "app_test OIDC Conformance: 3rd Party-Init Login RP": "The example app has no initiate_login_uri route, so the module waits for a login that never begins.",
+        "app_test OIDC Conformance: Dynamic RP": "The plan needs the RP to host a request object at a public https URL, which a CI runner can't."
+      }
+    },
+    "android-no-token": {
+      "comment": "Any shard without OIDC_CONFORMANCE_TOKEN: the manager smoke test instead of any plan, the desktop shared-port placeholder, 3 offline-mode tests, the #503 chain placeholder.",
       "tests": 6,
       "allowed_skips": {}
     }
