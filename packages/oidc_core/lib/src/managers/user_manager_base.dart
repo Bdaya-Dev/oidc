@@ -4132,6 +4132,10 @@ abstract class OidcUserManagerBase {
   /// The user of the stored session [token], unchecked, when [error] says that
   /// the provider doesn't publish the key that signed its id_token and there is
   /// a refresh token to try. Otherwise null.
+  ///
+  /// Also null when the key set URL of the provider was refused, or any when the
+  /// provider names none. A new id_token couldn't be checked either, so a refresh
+  /// would only use up the token.
   Future<OidcUser?> _userWithLostKey(
     Object error,
     StackTrace stackTrace, {
@@ -4141,6 +4145,12 @@ abstract class OidcUserManagerBase {
   }) async {
     final idToken = oidcUnknownSignerOf(error);
     if (idToken == null || token.refreshToken == null) {
+      return null;
+    }
+    final refused = oidcMarkOf(oidcRefusedKeyUrls, error);
+    final providerUrl = _discoveryJwksUri;
+    if (refused != null &&
+        (providerUrl == null || refused.contains(providerUrl))) {
       return null;
     }
     // Keys that may be out of date mean that no forced refetch was allowed yet.

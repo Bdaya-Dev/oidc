@@ -29,6 +29,10 @@ final Expando<bool> oidcNoKeys = Expando<bool>();
 /// [oidcUnknownSignerOf].
 final Expando<String> _unknownSigner = Expando<String>();
 
+/// Holds, for a verification error, the key set URLs that were refused, if any.
+/// Read it with [oidcMarkOf].
+final Expando<Set<Uri>> oidcRefusedKeyUrls = Expando<Set<Uri>>();
+
 /// Whether [error] can carry a mark. An [Expando] refuses strings, numbers,
 /// booleans and records.
 bool _canMark(Object error) =>
@@ -68,12 +72,12 @@ class OidcKeyAttempt {
   /// Whether a stored key set stood in for a fetch that failed.
   bool storedCopyUsed = false;
 
-  /// Whether a key source failed. A refused URL doesn't count, see [refusal].
+  /// Whether a key source failed. A refused URL doesn't count, see [refusals].
   bool failed = false;
 
-  /// The error of the first key set URL that was refused, if any. Its keys stay
+  /// The key set URLs that were refused, with their errors. Their keys stay
   /// unknown, and loading them again would not help.
-  Object? refusal;
+  final Map<Uri, Object> refusals = {};
 
   /// Whether the last lookup ended without a key that fits. It is stopped at the
   /// first key that does.
@@ -93,14 +97,14 @@ class OidcKeyAttempt {
   bool get _signerUnknown =>
       consulted && !failed && !storedCopyUsed && !offered && anyKey;
 
-  /// The [refusal], when only that URL can explain why no key fits.
+  /// The first of the [refusals], when only those can explain why no key fits.
   ///
   /// A load that fails ends the lookup, and its error is thrown. A stored copy or
   /// an empty key set may be replaced, so a later attempt may work without the
-  /// refused URL.
+  /// refused URLs.
   Object? get _refusalToBlame =>
       noKeyFits && !storedCopyUsed && !(emptyKeySet && !offered && !anyKey)
-      ? refusal
+      ? refusals.values.firstOrNull
       : null;
 
   /// The error to report for this attempt, which ended with [error].
@@ -135,6 +139,9 @@ class OidcKeyAttempt {
       if (!failed && !storedCopyUsed && !offered && !anyKey) {
         oidcNoKeys[marked] = true;
       }
+    }
+    if (refusals.isNotEmpty) {
+      oidcRefusedKeyUrls[marked] = refusals.keys.toSet();
     }
     if (_signerUnknown) {
       _unknownSigner[marked] = idToken;
@@ -251,7 +258,7 @@ class OidcRecordingKeySetLoader extends JsonWebKeySetLoader {
         loader: inner,
       );
     } on OidcKeySetUrlRefusedException catch (e) {
-      attempt.refusal ??= e;
+      attempt.refusals[uri] = e;
       return _loaded[uri] = JsonWebKeySet.fromKeys(const []);
     }
     if (keySet.keys.isNotEmpty) {

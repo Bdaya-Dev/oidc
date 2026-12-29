@@ -37,6 +37,12 @@ JsonWebKeyStore _appStore([List<String> others = const []]) {
   return store;
 }
 
+/// A key the app registers itself. It signed none of the ID tokens.
+final JsonWebKey _appKey = JsonWebKey.fromJson({
+  ...rotatedKey.toJson(),
+  'kid': 'app-own-key',
+})!;
+
 void main() {
   test(
     'a signed ID token without claims is rejected, also when an http key URL '
@@ -184,6 +190,40 @@ void main() {
           await h.manager.dispose();
         });
       });
+
+      // The provider signs a new ID token with the keys that are refused, so a
+      // refresh can't help.
+      for (final (keys, name, store) in [
+        (Keys.httpUrl, 'a key of its own', JsonWebKeyStore.new),
+        (Keys.httpUrl, 'a key of its own and an http URL', _appStore),
+        // Then the URL of the app is where the provider's keys are.
+        (Keys.noUrl, 'a key of its own and an http URL', _appStore),
+      ]) {
+        for (final refresh in [Refresh.ok, Refresh.invalidGrant]) {
+          test('${keys.name}: no refresh is sent when the app has $name '
+              '(${refresh.name}, $how)', () async {
+            await inFakeTime(() async {
+              final h = Harness(
+                Scenario(
+                  keys: keys,
+                  refresh: refresh,
+                  offlineAuth: offlineAuth,
+                  keyStore: store()..addKey(_appKey),
+                ),
+              )..rotating = true;
+              await h.start(mode);
+
+              await expectKept(h, _refused);
+              expect(await h.storedRefreshToken(), 'rt');
+
+              expect(await h.manager.restoreSession(), isNull);
+              expect(h.sentRefreshTokens, isEmpty);
+              expect(await h.storedRefreshToken(), 'rt');
+              await h.manager.dispose();
+            });
+          });
+        }
+      }
 
       group('an http URL in the keyStore of the app ($how):', () {
         Scenario withAppUrl(
