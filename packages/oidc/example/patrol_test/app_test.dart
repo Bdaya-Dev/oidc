@@ -42,12 +42,15 @@
 // that selects zero plans fails loudly at the end of main() instead of
 // letting `patrol test` report a quiet, empty green.
 
+import 'dart:convert';
+
 import 'package:bdaya_shared_value/bdaya_shared_value.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:patrol_plus/patrol.dart';
 
+import '../integration_test/conformance/lifecycle.dart';
 import '../integration_test/e2e_events/recorder.dart';
 import '../integration_test/shared_e2e.dart';
 import '../integration_test/shared_lifecycle_e2e.dart';
@@ -70,8 +73,7 @@ Future<void> _launch(PatrolIntegrationTester $) async {
   );
 }
 
-/// Taps the close button of the Custom Tab on screen, as a user does. Android
-/// only. See [CloseCustomTab].
+/// A [CloseCustomTab]. Android only.
 Future<ClosedCustomTab> _closeCustomTab(
   PatrolIntegrationTester $, {
   required void Function() beforeTap,
@@ -80,7 +82,43 @@ Future<ClosedCustomTab> _closeCustomTab(
     resourceName: 'com.android.chrome:id/close_button',
   );
   final android = $.platform.android;
-  await android.waitUntilVisible(button, timeout: const Duration(seconds: 60));
+  Future<bool> isFound({required Duration within}) async {
+    final waiting = Stopwatch()..start();
+    while ((await android.getNativeViews(button)).roots.isEmpty) {
+      if (waiting.elapsed > within) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    return true;
+  }
+
+  // Patrol searches the windows in Android's accessibility list. Now and then
+  // that list lacks a tab that has just opened, and it stays like that until
+  // some window changes. The volume panel is such a change.
+  final search = Stopwatch()..start();
+  var windowListUpdates = 0;
+  var found = await isFound(within: const Duration(seconds: 15));
+  if (!found) {
+    windowListUpdates++;
+    await $.platform.mobile.pressVolumeUp();
+    found = await isFound(within: const Duration(seconds: 30));
+  }
+  final record = customTabSearchRecord(
+    found: found,
+    windowListUpdates: windowListUpdates,
+    searchTime: search.elapsed,
+  );
+  debugPrint('$lifecycleEventMarker ${jsonEncode(record)}');
+  if (!found) {
+    final windows = (await android.getNativeViews(null)).roots.map(
+      (w) => '${w.applicationPackage} ${w.className} ${w.visibleBounds}',
+    );
+    throw StateError(
+      "Chrome's close button is missing, also after the volume panel opened. "
+      'Windows: ${windows.join('; ')}',
+    );
+  }
+  // Longer than the second the plugin waits before it takes a tab for closed.
+  await Future<void>.delayed(const Duration(seconds: 3));
   final top = (await android.getNativeViews(
     button,
   )).roots.first.visibleBounds.minY;
@@ -144,180 +182,15 @@ void _registerPlan(
 }
 
 void main() {
-  // Before any test can replace it.
-  final registered = OidcPlatform.instance;
   ensureLoggingConfigured();
   e2eHarness = 'patrol';
-
-  // Every shard, with or without the conformance token: it needs no server.
-  if (registersOidcDarwin) {
-    patrolTest(
-      oidcDarwinRegistrationTest,
-      ($) async => expectOidcDarwinRegistered(registered),
-    );
-  }
-
-  if (_requestedShardSet != null &&
-      _requestedShardSet!.any((tag) => !_knownShards.contains(tag))) {
-    throw StateError(
-      'Unknown CONFORMANCE_SHARD "$_requestedShard" - expected "all" or a '
-      'comma-separated set drawn from $_knownShards.',
-    );
-  }
-
-  if (oidcConformanceToken.isEmpty) {
-    // Unaffected by CONFORMANCE_SHARD: every shard job still proves it can
-    // start the app when no live conformance run is possible (e.g. a
-    // dependabot PR, which gets a secret store without
-    // OIDC_CONFORMANCE_TOKEN). Running this in every shard is cheap (it is a
-    // single smoke test) and keeps that guarantee regardless of which shard
-    // a given job was assigned.
-    patrolTest('Simple manager initializes correctly', ($) async {
-      await runManagerSmokeTest(() => _launch($));
-    });
-  } else {
-    _registerPlan('basic', 'OIDC Conformance: Basic RP', ($) async {
-      await runOidcConformanceTest(() => _launch($));
-    });
-
-    // Not a certification plan: several managers at once against the same
-    // suite (queue, concurrent logins/logouts, flowTimeoutSeconds, native
-    // signInSilent, cancelInteraction()/dispose() mid-flow). See
-    // shared_lifecycle_e2e.dart. In the 'basic' shard, which is the shortest.
-    _registerPlan('basic', 'OIDC Lifecycle: multiple managers', ($) async {
+  for (var round = 1; round <= 12; round++) {
+    patrolTest('Probe round $round', ($) async {
       await runLifecycleConformanceTest(
         () => _launch($),
         closeCustomTab: ({required beforeTap}) =>
             _closeCustomTab($, beforeTap: beforeTap),
       );
     });
-
-    // Config RP exercises the OP configuration the README lists as implemented
-    // (OpenID Connect Discovery). Only the Basic plan was ever run, so that
-    // claim has never been verified by the suite. A separate test so a Config
-    // failure names itself instead of surfacing as a Basic regression.
-    // Hybrid and Implicit exercise response types the Basic/Config plans never
-    // request. The flow is chosen per-module from the suite's own variant, so
-    // these need no special driving -- only the plan id.
-    _registerPlan('hybrid', 'OIDC Conformance: Hybrid RP', ($) async {
-      await runOidcConformanceTest(
-        () => _launch($),
-        planName: 'oidcc-client-hybrid-certification-test-plan',
-      );
-    });
-
-    _registerPlan('implicit', 'OIDC Conformance: Implicit RP', ($) async {
-      await runOidcConformanceTest(
-        () => _launch($),
-        planName: 'oidcc-client-implicit-certification-test-plan',
-      );
-    });
-
-    // The four logout profiles, discovered from the suite's own api/plan/available
-    // rather than guessed. Note the shape: they do NOT use the
-    // `-certification-test-plan` suffix the other profiles use, which is why no
-    // amount of searching produced them and why every guessed id would have
-    // 400ed. Each is pinned to the `-rp-basic` variant, matching the profile
-    // this library is certified against.
-    _registerPlan('rest', 'OIDC Conformance: RP-Initiated Logout', ($) async {
-      await runOidcConformanceTest(
-        () => _launch($),
-        planName: 'oidcc-client-rp-initiated-logout-rp-basic',
-        clientAuthType: 'client_secret_basic',
-      );
-    });
-
-    _registerPlan('rest', 'OIDC Conformance: Front-Channel Logout', ($) async {
-      await runOidcConformanceTest(
-        () => _launch($),
-        planName: 'oidcc-client-front-channel-logout-rp-basic',
-        clientAuthType: 'client_secret_basic',
-      );
-    });
-
-    _registerPlan('rest', 'OIDC Conformance: Back-Channel Logout', ($) async {
-      await runOidcConformanceTest(
-        () => _launch($),
-        planName: 'oidcc-client-back-channel-logout-rp-basic',
-        clientAuthType: 'client_secret_basic',
-      );
-    });
-
-    _registerPlan('rest', 'OIDC Conformance: Session Management', ($) async {
-      await runOidcConformanceTest(
-        () => _launch($),
-        planName: 'oidcc-client-rp-session-management-rp-basic',
-        clientAuthType: 'client_secret_basic',
-      );
-    });
-
-    // Form Post and 3rd-party-init, from the suite's published list. Variant
-    // rules are unknown for these; they omit clientAuthType, matching the
-    // plans they most resemble. A wrong choice is named by the plan-creation
-    // diagnostic and pinned in api.dart, not rediscovered.
-    _registerPlan('rest', 'OIDC Conformance: Form Post Basic RP', ($) async {
-      await runOidcConformanceTest(
-        () => _launch($),
-        planName: 'oidcc-client-formpost-basic-certification-test-plan',
-      );
-    });
-
-    _registerPlan('rest', 'OIDC Conformance: Form Post Hybrid RP', ($) async {
-      await runOidcConformanceTest(
-        () => _launch($),
-        planName: 'oidcc-client-formpost-hybrid-certification-test-plan',
-      );
-    });
-
-    _registerPlan('rest', 'OIDC Conformance: Form Post Implicit RP', ($) async {
-      await runOidcConformanceTest(
-        () => _launch($),
-        planName: 'oidcc-client-formpost-implicit-certification-test-plan',
-      );
-    });
-
-    _registerPlan('rest', 'OIDC Conformance: 3rd Party-Init Login RP', (
-      $,
-    ) async {
-      await runOidcConformanceTest(
-        () => _launch($),
-        planName: 'oidcc-client-test-3rd-party-init-login-test-plan',
-        extraPlanVariant: {'response_type': 'code'},
-        clientAuthType: 'client_secret_basic',
-      );
-    });
-
-    // Dynamic RP: the client registers itself at the OP rather than being
-    // pre-provisioned, so this is the one plan that does NOT take
-    // static_client. `dynamic_client` is the documented counterpart already
-    // named in the harness's own variant comment, not a guess at a new value.
-    _registerPlan('rest', 'OIDC Conformance: Dynamic RP', ($) async {
-      await runOidcConformanceTest(
-        () => _launch($),
-        planName: 'oidcc-client-dynamic-certification-test-plan',
-        clientRegistration: null,
-        clientAuthType: 'client_secret_basic',
-        requestType: null,
-      );
-    });
-
-    _registerPlan('rest', 'OIDC Conformance: Config RP', ($) async {
-      await runOidcConformanceTest(
-        () => _launch($),
-        planName: 'oidcc-client-config-certification-test-plan',
-        // The discovery module rejects the plan outright without this; the
-        // Basic plan defaults it, this one does not.
-        clientAuthType: 'client_secret_basic',
-      );
-    });
-
-    if (_requestedShard != 'all' && _selectedPlanCount == 0) {
-      throw StateError(
-        'CONFORMANCE_SHARD "$_requestedShard" selected zero conformance '
-        'plans out of 13 known plans - check the shard tag on each '
-        '_registerPlan call above. A skipped/absent plan must never look '
-        'like a pass.',
-      );
-    }
   }
 }

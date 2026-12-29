@@ -13,6 +13,11 @@ name: Screenshots
 
 on:
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: Platforms to capture (comma-separated, no spaces)
+        type: string
+        default: web,linux,windows,android,ios
 
 permissions:
   contents: read
@@ -27,7 +32,34 @@ env:
   OIDC_ISSUER: http://127.0.0.1:8765
 
 jobs:
+  # A typo in the input would skip jobs and leave the run green without their
+  # pictures.
+  check-platforms:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the platforms input
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          IFS=, read -r -a names <<<"$PLATFORMS"
+          if [ "${#names[@]}" -eq 0 ]; then
+            echo "::error::no platform was named"
+            exit 1
+          fi
+          for name in "${names[@]}"; do
+            case "$name" in
+              web | linux | windows | android | ios) ;;
+              *)
+                echo "::error::unknown platform '$name' (web, linux, windows, android, ios; no spaces)"
+                exit 1
+                ;;
+            esac
+          done
+
   web:
+    needs: check-platforms
+    if: contains(format(',{0},', inputs.platforms), ',web,')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -38,7 +70,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/integration_test_base
       - name: Build the example for web
-        run: flutter build web --release --dart-define=OIDC_ISSUER=$OIDC_ISSUER
+        run: flutter build web --release -t lib/screenshot_app.dart --dart-define=OIDC_ISSUER="$OIDC_ISSUER"
       - name: Install Playwright
         run: |
           npm install --prefix "$RUNNER_TEMP/pw" playwright@1.52.0
@@ -64,6 +96,8 @@ jobs:
           if-no-files-found: error
 
   linux:
+    needs: check-platforms
+    if: contains(format(',{0},', inputs.platforms), ',linux,')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     defaults:
@@ -76,7 +110,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb libsecret-1-dev libgtk-3-dev libx11-dev pkg-config cmake ninja-build libblkid-dev liblzma-dev xdg-utils libvulkan1 fonts-liberation libatspi2.0-dev xdotool imagemagick
+          sudo apt-get install -y xvfb libsecret-1-dev libgtk-3-dev libx11-dev pkg-config cmake ninja-build libblkid-dev liblzma-dev xdg-utils libvulkan1 fonts-liberation libatspi2.0-dev xdotool imagemagick gnome-keyring dbus libsecret-tools
       - run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
         run: dart pub global activate patrol_cli_plus 6.1.0
@@ -88,12 +122,15 @@ jobs:
           [Desktop Entry]
           Version=1.0
           Name=Google Chrome
-          Exec=/usr/bin/google-chrome --no-sandbox --no-first-run --no-default-browser-check --user-data-dir=/tmp/shots-chrome --window-size=1100,760 --window-position=60,20 %U
+          Exec=/usr/bin/google-chrome --no-sandbox --no-first-run --no-default-browser-check --password-store=basic --test-type --user-data-dir=/tmp/shots-chrome --window-size=1100,760 --window-position=60,20 %U
           Terminal=false
           Type=Application
           Categories=Network;WebBrowser;
           MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
           EOF
+          # No "Sign in to Chrome?" button in the picture.
+          sudo mkdir -p /etc/opt/chrome/policies/managed
+          echo '{"BrowserSignin": 0}' | sudo tee /etc/opt/chrome/policies/managed/shots.json
           export DESKTOP_SESSION=gnome
           xdg-mime default shots-chrome.desktop inode/directory
           xdg-settings set default-web-browser shots-chrome.desktop
@@ -101,10 +138,26 @@ jobs:
         run: |
           export PATH="$PATH:$HOME/.pub-cache/bin"
           export DESKTOP_SESSION=gnome
-          xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" \
+          # The app keeps tokens in the secret service. gnome-keyring 50 does
+          # not create a keyring on --unlock, so an unencrypted login keyring
+          # is written first; it dies with the runner.
+          cat > "$RUNNER_TEMP/keyring_session.sh" <<'EOF'
+          set -euo pipefail
+          mkdir -p ~/.local/share/keyrings
+          chmod 700 ~/.local/share/keyrings
+          printf '[keyring]\ndisplay-name=login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' > ~/.local/share/keyrings/login.keyring
+          printf login > ~/.local/share/keyrings/default
+          chmod 600 ~/.local/share/keyrings/login.keyring ~/.local/share/keyrings/default
+          eval "$(printf '' | gnome-keyring-daemon --unlock --components=secrets)"
+          export GNOME_KEYRING_CONTROL SSH_AUTH_SOCK
+          printf 'ci-probe' | timeout 30 secret-tool store --label=oidc-ci-probe oidc-ci probe
+          test "$(secret-tool lookup oidc-ci probe)" = ci-probe
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1200x24" \
             bash tool/run_screenshots.sh linux "$GITHUB_WORKSPACE/shots/linux" -- \
-              patrol_plus test --target patrol_test/screenshots_test.dart \
-                -d linux --verbose --dart-define=OIDC_ISSUER=$OIDC_ISSUER
+              patrol_plus test --target patrol_test/screenshots_test.dart --no-label \
+                -d linux --verbose --dart-define=OIDC_ISSUER="$OIDC_ISSUER"
+          EOF
+          dbus-run-session -- bash "$RUNNER_TEMP/keyring_session.sh"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -113,6 +166,8 @@ jobs:
           if-no-files-found: error
 
   windows:
+    needs: check-platforms
+    if: contains(format(',{0},', inputs.platforms), ',windows,')
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
@@ -125,12 +180,22 @@ jobs:
       - run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
         run: dart pub global activate patrol_cli_plus 6.1.0
+      - name: Switch off Edge's first-run screens
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name HideFirstRunExperience -PropertyType DWord -Value 1 -Force | Out-Null
+          New-ItemProperty -Path $key -Name AutoImportAtFirstRun -PropertyType DWord -Value 4 -Force | Out-Null
+          New-ItemProperty -Path $key -Name DefaultBrowserSettingEnabled -PropertyType DWord -Value 0 -Force | Out-Null
+          New-ItemProperty -Path $key -Name HubsSidebarEnabled -PropertyType DWord -Value 0 -Force | Out-Null
+          New-ItemProperty -Path $key -Name Microsoft365CopilotChatIconEnabled -PropertyType DWord -Value 0 -Force | Out-Null
       - name: Take the screenshots
         run: |
           export PATH="$PATH:$HOME/AppData/Local/Pub/Cache/bin:$HOME/.pub-cache/bin"
           bash tool/run_screenshots.sh windows "$GITHUB_WORKSPACE/shots/windows" -- \
-            patrol_plus.bat test --target patrol_test/screenshots_test.dart \
-              -d windows --verbose --dart-define=OIDC_ISSUER=$OIDC_ISSUER
+            patrol_plus.bat test --target patrol_test/screenshots_test.dart --no-label \
+              -d windows --verbose --dart-define=OIDC_ISSUER="$OIDC_ISSUER"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -139,6 +204,8 @@ jobs:
           if-no-files-found: error
 
   android:
+    needs: check-platforms
+    if: contains(format(',{0},', inputs.platforms), ',android,')
     runs-on: ubuntu-latest
     timeout-minutes: 55
     defaults:
@@ -178,8 +245,13 @@ jobs:
           adb -s "$EMU_ID" reverse tcp:8765 tcp:8765
           adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line'
           adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome'
+          # Lets the capture script put the status bar in demo mode.
+          adb -s "$EMU_ID" shell settings put global sysui_demo_allowed 1
+          # No wifi icon: the emulator's shows twice, with a "no internet" mark.
+          # The app reaches the provider through adb, not through a network.
+          adb -s "$EMU_ID" shell svc wifi disable
           bash tool/run_screenshots.sh android "$GITHUB_WORKSPACE/shots/android" -- \
-            patrol_plus test --target patrol_test/screenshots_test.dart \
+            patrol_plus test --target patrol_test/screenshots_test.dart --no-label \
               -d "$EMU_ID" --verbose --dart-define=OIDC_ISSUER=http://127.0.0.1:8765
           EOF
           chmod +x android_shots.sh
@@ -205,6 +277,8 @@ jobs:
           if-no-files-found: error
 
   ios:
+    needs: check-platforms
+    if: contains(format(',{0},', inputs.platforms), ',ios,')
     # Hosted macOS only: this never runs on the owner's own Mac.
     runs-on: macos-26
     timeout-minutes: 50
@@ -230,6 +304,11 @@ jobs:
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
           echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
+          # A clean status bar, as on Android.
+          xcrun simctl status_bar "$UDID" override --time 9:41 \
+            --dataNetwork wifi --wifiMode active --wifiBars 3 \
+            --cellularMode active --cellularBars 4 \
+            --batteryState charged --batteryLevel 100
       - run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
         run: dart pub global activate patrol_cli_plus 6.1.0
@@ -237,8 +316,8 @@ jobs:
         run: |
           export PATH="$PATH:${PUB_CACHE:-$HOME/.pub-cache}/bin"
           bash tool/run_screenshots.sh ios "$GITHUB_WORKSPACE/shots/ios" -- \
-            patrol_plus test --target patrol_test/screenshots_test.dart \
-              -d "$SIMULATOR_UDID" --verbose --dart-define=OIDC_ISSUER=$OIDC_ISSUER --dart-define=OIDC_PREFERS_EPHEMERAL=true
+            patrol_plus test --target patrol_test/screenshots_test.dart --no-label \
+              -d "$SIMULATOR_UDID" --verbose --dart-define=OIDC_ISSUER="$OIDC_ISSUER" --dart-define=OIDC_PREFERS_EPHEMERAL=true
       - uses: actions/upload-artifact@v7
         if: always()
         with:

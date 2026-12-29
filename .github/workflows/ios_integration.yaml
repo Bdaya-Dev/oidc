@@ -457,7 +457,7 @@ jobs:
           # Runs every patrol_test/*_test.dart (conformance + e2e + offline) on
           # the iOS simulator and collects Dart coverage via the VM service.
           # CONFORMANCE_SHARD (read by patrol_test/app_test.dart) restricts
-          # which of the 13 conformance plans this matrix leg registers; the 3
+          # which of the 13 conformance plans this matrix leg registers; the 4
           # offline-mode tests in patrol_test/offline_mode_test.dart are not
           # sharded and run in every leg (they're fast and run no network
           # conformance flow).
@@ -603,19 +603,14 @@ jobs:
             --runner-log "$RUNNER_TEMP/simlog/runner.log.gz" \
             --launch-log "$RUNNER_TEMP/simlog/launches.log.gz" \
             --json-out "$RUNNER_TEMP/simlog/ios-sheet-runs.json"
-      # After a failed test step or sheet check, or a sheet run left open:
-      # WebKit's named page-load and network lines, as webkit.log.gz.
-      - name: Keep WebKit lines of a failed or open sheet run
-        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
-        run: |
-          bash "$GITHUB_WORKSPACE/tool/ci/ios_webkit_log.sh" \
-            "$RUNNER_TEMP/simlog" "$SIMULATOR_UDID" \
-            "${{ steps.integration.outcome }}" "${{ steps.sheet_runs.outcome }}"
       # Each conformance module rerun (conformanceRerunReason, api.dart) is
       # printed by the harness as one OIDC_E2E_EVENT line. This reads them
       # back from the log, annotates each one with its reason and timing,
       # adds the count to the step summary, and fails the job past
-      # max_reruns_per_job (tool/conformance_rerun_policy.json).
+      # max_reruns_per_job (tool/conformance_rerun_policy.json). A lifecycle
+      # scenario that ran again after a stalled sign-out (signOutRepeatReason,
+      # sign_out_repeat.dart) is counted the same way, against
+      # max_sign_out_repeats_per_job.
       - name: Check conformance reruns
         if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
         working-directory: packages/oidc/example
@@ -625,6 +620,16 @@ jobs:
             --policy tool/conformance_rerun_policy.json \
             --json-out "$RUNNER_TEMP/simlog/conformance-reruns.json" \
             "$RUNNER_TEMP/simlog/runner.log.gz"
+      # On every run, how often WebKit's GPU process ended (webkit-gpu.json).
+      # When a page got lost (a failed test step or sheet check, a sheet run left
+      # open, a rerun), also WebKit's named page-load, network and GPU process
+      # lines, as webkit.log.gz. After the rerun check, whose report it reads.
+      - name: Keep WebKit lines of a run that lost a page
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        run: |
+          bash "$GITHUB_WORKSPACE/tool/ci/ios_webkit_log.sh" \
+            "$RUNNER_TEMP/simlog" "$SIMULATOR_UDID" \
+            "${{ steps.integration.outcome }}" "${{ steps.sheet_runs.outcome }}"
       # Per-shard name: this job is sharded 2 ways (see the job comment
       # above), and actions/upload-artifact requires unique artifact names
       # within one workflow run.
@@ -643,6 +648,7 @@ jobs:
             ${{ runner.temp }}/simlog/host-probe.jsonl
             ${{ runner.temp }}/simlog/conformance-http.json
             ${{ runner.temp }}/simlog/ios-sheet-runs.json
+            ${{ runner.temp }}/simlog/webkit-gpu.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
             ${{ runner.temp }}/simlog/conformance-reruns.json
@@ -660,6 +666,7 @@ jobs:
             ${{ runner.temp }}/simlog/host-probe.jsonl
             ${{ runner.temp }}/simlog/conformance-http.json
             ${{ runner.temp }}/simlog/ios-sheet-runs.json
+            ${{ runner.temp }}/simlog/webkit-gpu.json
             ${{ runner.temp }}/simlog/final.png
             ${{ runner.temp }}/simlog/screen.mp4
             ${{ runner.temp }}/simlog/conformance-reruns.json

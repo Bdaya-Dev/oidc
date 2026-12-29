@@ -24,6 +24,9 @@ class _BreakableStore extends OidcMemoryStore {
   /// The keys of every secure write and removal.
   final List<String> changes = [];
 
+  /// How often a write started the file over.
+  int startedOver = 0;
+
   Never _fail() => throw StateError('stored-text');
 
   @override
@@ -49,6 +52,7 @@ class _BreakableStore extends OidcMemoryStore {
       changes.addAll(values.keys);
       if (broken) {
         broken = false;
+        startedOver++;
         await super.removeMany(_secure, keys: await super.getAllKeys(_secure));
       }
     }
@@ -648,6 +652,30 @@ void main() {
       expect(await s.h.storedRefreshToken(), 'rt-2');
       await s.restart();
       expect(s.manager.currentUser?.token.refreshToken, 'rt-2');
+      await s.dispose();
+    });
+
+    _test('a refresh whose last read fails loses no client', (mode) async {
+      final s = _Setup(mode, registersClient: true);
+      await s.h.start(mode);
+      s.forgetHistory();
+      s.h.onRequest = (request) async {
+        if (request.url.path == '/token') {
+          s.store.onRead = (_) => s.store.broken = true;
+        }
+      };
+      await Future<void>.delayed(const Duration(hours: 1));
+      expect(s.h.sentRefreshTokens, ['rt']);
+      expect(s.store.startedOver, 1);
+
+      s.h.onRequest = null;
+      s.store
+        ..onRead = null
+        ..broken = false;
+      await s.restart();
+      expect(s.manager.currentUser?.token.refreshToken, 'rt-2');
+      expect(s.manager.clientCredentials.clientId, 'client-1');
+      expect(s.h.registrations, 1);
       await s.dispose();
     });
 

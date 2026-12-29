@@ -1,5 +1,23 @@
 # Migrating to 6.0
 
+## `OidcDefaultStore()` keeps tokens in secure storage
+
+`oidc` 6.0 goes with `oidc_default_store` 3.0.0. There, `OidcDefaultStore()` keeps tokens in the platform's secure
+storage, and encrypted on web. Before, it wrote them in plaintext unless you passed a `secureStorageInstance`. Your users
+stay signed in: the first read moves their tokens.
+
+Where secure storage isn't available, the store throws an `OidcException` instead of writing plaintext. Check every
+platform you ship, or use `OidcDefaultStore.insecure()` to keep plaintext.
+[Migrating from 2.x](oidc_default_store.md#migrating-from-2x) has the details, also for apps that pass their own storage
+and for widget tests. On Android, exclude the store's
+[new files from backups](oidc-getting-started.md#secure-storage-disable-backup).
+
+On Linux the store writes its values in a new form, also into a storage you pass. If you go back to 2.x of the store,
+your users have to sign in again there, and an app with dynamic client registration registers a new client. Code of your
+own that reads the tokens from that storage gets the new form, so read them through the store instead.
+[Values that your app stores itself](oidc_default_store.md#platform-notes-for-secure-storage) can sign users out on Linux,
+or crash the app, if they contain quotes, backslashes or line breaks.
+
 ## A stored session is no longer deleted because it couldn't be checked
 
 This applies with `supportOfflineAuth` off, the default. When start-up can't use the stored session, the table says
@@ -317,8 +335,32 @@ Set `httpTimeout`, which has no default. Without it, a call that has joined a re
 answer. A call that sends its own request goes ahead after 30 seconds. If that request is refused, it may wait for the
 earlier one for another 30 seconds.
 
-With `supportOfflineAuth`, a `refreshToken()` call that fails now schedules the usual retry if an automatic refresh,
-`getAccessToken()` or `signInSilent()` has joined it. `willRetry` of the `OidcTokenRefreshFailedEvent` is `true` then.
+## Retries in offline mode always send a request
+
+With `supportOfflineAuth`, a retry now sends a refresh request even if the access token is still valid or its lifetime is
+unknown. The first one that works ends offline mode, so you don't need to call `getAccessToken(forceRefresh: true)` for
+that.
+
+A `refreshToken()` call and the refresh at start-up now schedule that retry too when they fail for a temporary reason, and
+`willRetry` of the `OidcTokenRefreshFailedEvent` is `true` for them. While the retry waits, `getAccessToken()` returns the
+cached token as long as that is valid. When a call throws the error, nothing is retried and `willRetry` is `false`.
+
+The `repeatRefreshFailure` warning now also comes when an automatic refresh or a retry fails. By default that is from the
+third failure in a row on. `offlineRepeatFailureWarningThreshold` changes the number.
+
+A failure no longer starts offline mode when there is nothing to retry: nobody is signed in, the session has no refresh
+token, or `refreshToken()` was called with the discovery document of another provider. When the UserInfo request at a
+sign-in or at start-up fails and offline mode starts, the retry is a refresh, which asks the UserInfo endpoint again.
+
+A UserInfo request that fails after a refresh in a running app no longer starts offline mode either, because the refresh
+itself has worked. Only the `staleUserInfo` warning comes then, as it does for a session without a refresh token. That
+warning now also comes when the UserInfo endpoint answers with a server error, such as a 503.
+
+Offline mode now also ends when nobody is signed in any more. `networkRestored` of the `OidcOfflineModeExitedEvent` is
+`false` then, because nothing is known about the connection. So don't take the event itself for a sign that the network is
+back.
+
+See [Tune refresh timing](oidc-offline-auth.md#tune-refresh-timing).
 
 ## Offline mode ends once the new user is saved
 
@@ -458,6 +500,13 @@ runs again. You don't have to turn anything on, but check these places in your a
   `pendingRedirects()`, `forgetSignIns()` and `pendingRedirectArrivals()`. A class that extends it needs no change.
 
 The [oidc_android README](https://pub.dev/packages/oidc_android) has the details.
+
+## `OidcNativeChannels` is gone
+
+`oidc_platform_interface` 2.0.0 removes `OidcNativeChannels`, which was
+deprecated. It held the `MethodChannel` names of the native transport from
+before Pigeon, and no package of this project used them. If your own code
+refers to one, copy the string into your app.
 
 ## New API
 

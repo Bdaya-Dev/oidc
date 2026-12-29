@@ -111,7 +111,7 @@ abstract final class LifecycleScenario {
       'an interrupted sign-in is finished when its redirect comes after init()';
 
   /// Only Android has a tab that covers part of the app.
-  static const closePartialTab = 'closing a partial Custom Tab returns null';
+  static const closePartialTab = 'closing a partial Custom Tab ends the call';
 
   /// Only Android has a tab that ends without telling the app.
   static const closeRestartedTab =
@@ -263,10 +263,13 @@ List<String> lifecycleOutcomeProblems(
 /// `lifecycle_check` record with the verdict of [lifecycleOutcomeProblems].
 /// The problem texts stay out of the records, so each printed line stays
 /// short: platform logs cut long lines, and a cut marker line fails the job.
-/// The check record names [browser] as `native` or `devtools`.
+/// The check record names [browser] as `native` or `devtools`, and says how
+/// many scenarios ran again after a stalled sign-out ([signOutRepeats]);
+/// tool/conformance_reruns.dart holds that against the records of the repeats.
 List<Map<String, Object?>> lifecycleRecords(
   String platform,
   List<LifecycleOutcome> outcomes, {
+  int signOutRepeats = 0,
   ConformanceBrowser browser = ConformanceBrowser.native,
 }) {
   final expected = lifecycleExpectedFor(platform, browser: browser);
@@ -297,6 +300,7 @@ List<Map<String, Object?>> lifecycleRecords(
         outcomes,
         browser: browser,
       ).length,
+      'sign_out_repeats': signOutRepeats,
       'stale_allowed_skips': [
         for (final o in outcomes)
           if (!o.skipped &&
@@ -391,6 +395,21 @@ Map<String, Object?> lifecycleSuiteRequestRecord({
   'type': 'sign_in_reached_suite',
   'scenario': scenario,
   'reached_suite': reached,
+};
+
+/// The structured line for one search for the close button of a Custom Tab:
+/// whether it was found, and how often Android first had to be made to update
+/// the window list that Patrol searches.
+Map<String, Object?> customTabSearchRecord({
+  required bool found,
+  required int windowListUpdates,
+  required Duration searchTime,
+}) => {
+  'schema': 'oidc.e2e_event/1',
+  'type': 'custom_tab_search',
+  'found': found,
+  'window_list_updates': windowListUpdates,
+  'search_ms': searchTime.inMilliseconds,
 };
 
 /// The native events of one scenario in order, for its failure message:
