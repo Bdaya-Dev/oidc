@@ -3,9 +3,9 @@
 # browser. Every row of <Out>/window-front.jsonl has the order of the two
 # windows and the foreground window, before and after.
 #
-# A row is only worth something when the browser was in front before. The script
-# fails when that wasn't so, or when a call failed. Whether the app's window
-# came up is the result and fails nothing.
+# Each case starts with the browser in front. If it doesn't, the script tries
+# again, and fails after three attempts. It also fails when a call fails.
+# Whether the app's window came up is the result and fails nothing.
 param(
   [Parameter(Mandatory)] [string] $App,
   [Parameter(Mandatory)] [string] $Browser,
@@ -203,6 +203,19 @@ function Reset-Windows {
   Invoke-BrowserClick
 }
 
+# What is wrong with the state a case starts from, or nothing.
+function Get-WrongStart([string] $case, $state, [int] $redMore) {
+  if ($state.foreground -ne 'browser') { return "the focus is with '$($state.foreground)'" }
+  if ($redMore -gt 500) { return 'the taskbar button is still marked' }
+  if ($case -eq 'plugin_always_on_top') {
+    if (-not $state.app_always_on_top) { return 'the app is not always on top' }
+  } elseif ($case -eq 'plugin_minimized') {
+    if (-not $state.app_minimized) { return 'the app is not minimized' }
+  } elseif ($state.app_above_browser -or $state.seen_where_both_are -ne 'browser') {
+    return 'the browser is not above the app'
+  }
+}
+
 $cases = [ordered]@{
   # The control: nothing raises the window by itself.
   no_call = @{ act = { $true } }
@@ -269,6 +282,7 @@ try {
       foreground_lock_ms = $lockFound
       state = Get-State
     })
+  $redClean = Get-TaskbarRed
   Save-Screen 'start'
 
   # How long after the last input Windows refuses the foreground to other
@@ -288,12 +302,21 @@ try {
         $case = $cases[$name]
         $row = [ordered]@{ kind = 'case'; foreground_lock_ms = $lock; case = $name; round = $round }
         try {
-          Reset-Windows
-          if ($case.ContainsKey('prepare')) { & $case.prepare }
-          Start-Sleep -Milliseconds 300
-          $row.before = Get-State
+          # Nothing is measured from a wrong starting position.
+          foreach ($attempt in 1..3) {
+            Reset-Windows
+            if ($case.ContainsKey('prepare')) { & $case.prepare }
+            Start-Sleep -Milliseconds 300
+            $row.before = Get-State
+            $redBefore = Get-TaskbarRed
+            $wrong = Get-WrongStart $name $row.before ($redBefore - $redClean)
+            $row.attempts = $attempt
+            if (-not $wrong) { break }
+            Write-Host "$lock ms, $name, round ${round}, attempt ${attempt}: $wrong"
+          }
+          if ($wrong) { throw "wrong starting position after 3 attempts: $wrong" }
+          $row.valid = $true
           $flashes = Get-Flashes
-          $redBefore = Get-TaskbarRed
           $row.returned = & $case.act
           Start-Sleep -Milliseconds 2500
           $row.after = Get-State
@@ -304,14 +327,6 @@ try {
           $row.button_stays_marked = $row.taskbar_red_pixels.after - $redBefore -gt 500
           if ($round -eq 1) { Save-Screen "$lock-$name" }
 
-          $ready = $row.before.foreground -eq 'browser'
-          switch ($name) {
-            'plugin_always_on_top' { $ready = $ready -and $row.before.app_always_on_top }
-            'plugin_minimized' { $ready = $ready -and $row.before.app_minimized }
-            default { $ready = $ready -and -not $row.before.app_above_browser -and $row.before.seen_where_both_are -eq 'browser' }
-          }
-          $row.valid = $ready
-          if (-not $ready) { $problems += "$lock ms, $name, round ${round}: the browser was not in front before" }
           if ($row.returned -is [bool] -and -not $row.returned) { $problems += "$lock ms, $name, round ${round}: returned $($row.returned)" }
         } catch {
           $row.valid = $false
