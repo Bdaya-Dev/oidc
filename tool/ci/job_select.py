@@ -805,6 +805,7 @@ def decide(env):
         if queue.get("tested") is True:
             mode = "tested"
             reason = f"merge_group run {queue.get('run_id')} already passed for this commit"
+            code = e2e = "false"
             run = {g: False for g in GROUPS}
         else:
             mode = "full"

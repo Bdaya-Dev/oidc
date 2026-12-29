@@ -52,6 +52,16 @@ selected job fails or doesn't run. One exception: see
 The queue is the only run of those tests before the merge. Don't merge around
 it.
 
+## Pushes to main
+
+The merge queue lands the commit it tested. When a merge group run passed for
+exactly that commit with `ci-gate` green, the push to `main` runs only the jobs
+that decide what to run and `ci-gate`: no unit jobs, no device jobs and no
+coverage upload, because the queue run already sent Codecov the coverage of that
+commit. If there is no such run, or GitHub can't be asked, everything runs. The
+nightly always runs everything, and it saves the pub cache when a pubspec
+changed.
+
 ## The CocoaPods build
 
 The last steps of `macos` build the example for the iOS simulator and for macOS

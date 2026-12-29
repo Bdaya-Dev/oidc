@@ -130,10 +130,11 @@ jobs:
   #         every queued entry main does not have yet. Not base_sha: with
   #         stacked entries that is the previous entry's head. Everything
   #         when that range cannot be computed or is empty.
-  #   push to main: no E2E group when a merge_group run of this workflow
-  #         already passed for this exact commit with ci-gate green (the
-  #         queue lands the commit it tested); everything otherwise,
-  #         including when the API call fails.
+  #   push to main: nothing when a merge_group run of this workflow already
+  #         passed for this exact commit with ci-gate green (the queue lands
+  #         the commit it tested, and it sent Codecov that commit's
+  #         coverage); everything otherwise, including when the API call
+  #         fails.
   #   schedule (nightly), workflow_dispatch, tags, and any other
   #         pull_request activity (a `labeled` event): everything.
   # Analyze, format and the unit tests still run on comment-only changes.
@@ -302,7 +303,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           if ! python3 tool/ci/job_select.py queue-tested "$SHA" > "$RUNNER_TEMP/queue.json"; then
-            echo "::warning::job_select.py queue-tested failed; running every E2E job"
+            echo "::warning::job_select.py queue-tested failed; running every job"
             rm -f "$RUNNER_TEMP/queue.json"
           fi
           if [ -f "$RUNNER_TEMP/queue.json" ]; then
