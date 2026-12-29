@@ -82,10 +82,10 @@ class OidcDefaultStore implements OidcStore {
   ///   [secureStorageInstance]. Values that 2.x wrote there are read as before.
   ///   The reason is that GNOME Keyring can't read a quote, a backslash or a
   ///   control character back from a keyring without a password. All values of
-  ///   the app are lost then, or the app crashes. So if your app keeps values of
-  ///   its own in `FlutterSecureStorage`, encode them and their names too. If
-  ///   you pass a [secureStorageInstance], use none of these characters in
-  ///   [storagePrefix] or in the `id` of a manager.
+  ///   the app are lost then, or can't be read any more. So if your app keeps
+  ///   values of its own in `FlutterSecureStorage`, encode them and their names
+  ///   too. If you pass a [secureStorageInstance], use none of these characters
+  ///   in [storagePrefix] or in the `id` of a manager.
   /// - If your app passed a [secureStorageInstance] in 2.x, keep passing it.
   ///   Without it the store looks in a different place on Android and web, so
   ///   users there are signed out once and the old encrypted tokens stay on the

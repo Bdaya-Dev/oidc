@@ -160,11 +160,22 @@ Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore
 
     Run that and your app under `dbus-run-session`. Without a password the keyring is a plain text file, so anyone who can read that home directory can read the tokens. The example's CI job uses this recipe.
 
-    GNOME Keyring can't read a quote, a backslash or a control character back from a keyring without a password. One value or name with such a character affects all values of your app, because `flutter_secure_storage` keeps them in one entry. After a quote, all of them are gone. After a value such as `C:\x` or one with a line break, the app crashes at the next read or write, and again at every start. Neither needs a restart of the keyring: it can happen right after the value was saved.
+    GNOME Keyring can't read a quote, a backslash or a control character back from a keyring without a password. One value or name with such a character affects all values of your app, because `flutter_secure_storage` keeps them in one entry. After a quote, all of them are gone. After a value such as `C:\x` or one with a line break, every read and every save fails, also after a restart of the app. Neither needs a restart of the keyring: it can happen right after the value was saved.
 
     The store writes its tokens in a form without those characters. If your app keeps values of its own in `FlutterSecureStorage`, encode them and their names too, for example with `base64Url`. If you pass a storage, use none of those characters in `storagePrefix` or in the `id` of a manager. Desktop users can have such a keyring as well, if they chose an empty password for it.
 
-    If your app crashes already, call `deleteAll()` on your `FlutterSecureStorage` once, before anything else uses it. It works because it doesn't read the entry. It deletes all values of your app, and users have to sign in again.
+    If that has happened, call `deleteAll()` on your `FlutterSecureStorage` once. It works because it doesn't read the entry. It deletes all values of your app, and users have to sign in again.
+
+    Without a keyring that can be used, the store throws an `OidcException`, also with a storage you pass. The `code` of the `PlatformException` in its `internalException` is `KeyringLocked` if the keyring is locked. Calls that your app makes on a `FlutterSecureStorage` itself throw the `PlatformException`.
+
+    Flutter 3.50 and 3.51 have [a bug](https://github.com/flutter/flutter/issues/196402) that ends the app at such an error, before Dart sees it. Apps that use `package:oidc` get a workaround through `oidc_linux`. If your app uses this store without `package:oidc`, add the workaround to `linux/CMakeLists.txt` or `linux/runner/CMakeLists.txt`, after `add_executable`:
+
+    ```cmake
+    target_link_options(${BINARY_NAME} PRIVATE
+      "LINKER:--push-state,--no-as-needed,-lgcc_s,--pop-state")
+    ```
+
+    Let only one copy of your app run at a time. All its values are in one entry, so two copies that save at the same moment can undo each other's changes.
 - **Windows**: no extra setup. `flutter_secure_storage` keeps all values in one file, including the ones your app stores itself. If Windows can't decrypt that file, or the app is closed while it is being written, the plugin deletes it. If another process locks the file for a moment, the plugin takes it for empty, and the next write drops the other values. The user then has to sign in again, and `restoreSession()` can't bring the session back, even where `keptSession` reports `storeUnavailable`. If the file can't be written, saving never ends. No option changes any of this.
 
 ### When the Android Keystore fails

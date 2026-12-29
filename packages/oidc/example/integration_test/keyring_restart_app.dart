@@ -1,8 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc/oidc.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
 
 /// One start of an app, for `tool/keyring_restart.py`. The environment has an
@@ -14,6 +15,9 @@ import 'package:oidc_default_store/oidc_default_store.dart';
 ///
 /// Then a new store reads the keys of `VALUES`, and the file `RESULT` gets what
 /// it finds.
+///
+/// With `unavailable`, the keyring can't be used. The app reads, saves, starts a
+/// manager and signs in, and `RESULT` gets what each of these ends with.
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const SizedBox());
@@ -33,7 +37,7 @@ Future<void> main() async {
   }
 
   try {
-    if (action != 'read') {
+    if (action != 'read' && action != 'unavailable') {
       final store = await newStore();
       // A sign-in stores its nonce first and the tokens in a later second. The
       // daemon notices only then that its file has changed.
@@ -43,16 +47,62 @@ Future<void> main() async {
       );
       await store.setMany(tokens, values: values);
     }
-    final stored = await (await newStore()).getMany(
-      tokens,
-      keys: values.keys.toSet(),
-    );
+    final store = await newStore();
+    final result = action == 'unavailable'
+        ? await _withoutKeyring(store, values)
+        : await store.getMany(tokens, keys: values.keys.toSet());
     File(
       environment['RESULT']!,
-    ).writeAsStringSync(jsonEncode(stored), flush: true);
+    ).writeAsStringSync(jsonEncode(result), flush: true);
   } catch (error) {
     stderr.writeln(error);
     exit(1);
   }
   exit(0);
+}
+
+Future<Map<String, String?>> _withoutKeyring(
+  OidcStore store,
+  Map<String, String> values,
+) async {
+  const tokens = OidcStoreNamespace.secureTokens;
+  final manager = OidcUserManager(
+    // The sign-in has to end before it opens a browser.
+    discoveryDocument: OidcProviderMetadata.fromJson({
+      'issuer': 'https://op.invalid',
+      'authorization_endpoint': 'https://op.invalid/authorize',
+      'token_endpoint': 'https://op.invalid/token',
+      'jwks_uri': 'https://op.invalid/jwks',
+      'response_types_supported': ['code'],
+      'subject_types_supported': ['public'],
+      'id_token_signing_alg_values_supported': ['RS256'],
+    }),
+    clientCredentials: const OidcClientAuthentication.none(clientId: 'client'),
+    store: store,
+    settings: OidcUserManagerSettings(
+      redirectUri: Uri.parse('http://127.0.0.1:0/callback'),
+    ),
+  );
+  return {
+    'read': await _outcome(
+      () => store.getMany(tokens, keys: values.keys.toSet()),
+    ),
+    'save': await _outcome(() => store.setMany(tokens, values: values)),
+    'start': await _outcome(manager.init),
+    'session': manager.keptSession?.reason.name,
+    'sign-in': await _outcome(manager.loginAuthorizationCodeFlow),
+  };
+}
+
+/// `done`, or the error of [call] with the code that the storage plugin gave it.
+Future<String> _outcome(Future<Object?> Function() call) async {
+  try {
+    await call();
+    return 'done';
+  } on OidcException catch (error) {
+    final cause = error.internalException;
+    return 'OidcException, ${cause is PlatformException ? cause.code : cause}';
+  } on Object catch (error) {
+    return '${error.runtimeType}';
+  }
 }
