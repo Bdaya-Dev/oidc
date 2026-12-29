@@ -2,10 +2,12 @@
 
 import 'dart:convert';
 
-/// The `sub` and `iss` of the ID token in [rawToken], a stored token as JSON,
-/// without verifying it. Both are null when they can't be read; this never
+/// The `sub`, `iss` and `sid` of the ID token in [rawToken], a stored token as
+/// JSON, without verifying it. Each is null when it can't be read; this never
 /// throws.
-({String? subject, Uri? issuer}) oidcUnverifiedIdentity(String rawToken) {
+({String? subject, Uri? issuer, String? sid}) oidcUnverifiedIdentity(
+  String rawToken,
+) {
   try {
     final token = jsonDecode(rawToken) as Map<String, dynamic>;
     final payload = (token['id_token'] as String).split('.')[1];
@@ -14,12 +16,14 @@ import 'dart:convert';
             as Map<String, dynamic>;
     final subject = claims['sub'];
     final issuer = claims['iss'];
+    final sid = claims['sid'];
     return (
       subject: subject is String ? subject : null,
       // A Uri like the verified claim, so that both compare equal.
       issuer: issuer is String ? Uri.tryParse(issuer) : null,
+      sid: sid is String ? sid : null,
     );
   } on Object {
-    return (subject: null, issuer: null);
+    return (subject: null, issuer: null, sid: null);
   }
 }

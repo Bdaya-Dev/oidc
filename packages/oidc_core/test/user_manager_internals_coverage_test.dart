@@ -1592,6 +1592,7 @@ void main() {
         store: store,
         settings: OidcUserManagerSettings(
           redirectUri: Uri.parse('com.example.app://cb'),
+          frontChannelLogoutUri: requestUri,
           userInfoSettings: const OidcUserInfoSettings(
             sendUserInfoRequest: false,
           ),

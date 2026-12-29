@@ -164,6 +164,7 @@ Future<void> runLifecycleConformanceTest(
     OidcPlatformSpecificOptions? options,
     Duration? expiryTolerance,
     bool sendUserInfoRequest = true,
+    Uri? frontChannelLogoutUri,
   }) => startManager(
     conformanceManager(
       issuer,
@@ -172,7 +173,8 @@ Future<void> runLifecycleConformanceTest(
       clientSecret: _clientSecret,
       redirectUri: redirectUri,
       postLogoutRedirectUri: redirectUri,
-      frontChannelLogoutUri: Uri(path: 'redirect.html'),
+      frontChannelLogoutUri:
+          frontChannelLogoutUri ?? Uri(path: 'redirect.html'),
       options: options,
       expiryTolerance: expiryTolerance,
       sendUserInfoRequest: sendUserInfoRequest,
@@ -1571,6 +1573,109 @@ Future<void> runLifecycleConformanceTest(
         ];
         if (plan.logsOut && user != null) {
           await manager.logout().timeout(_flowBound);
+        }
+        final v = await verdictOf(live.id);
+        if (!accepted(v)) problems.add('instance verdict $v');
+        return problems.isEmpty
+            ? LifecycleOutcome.passed(name, v)
+            : LifecycleOutcome.failed(name, problems.join('; '));
+      });
+    }
+
+    // L17: the provider loads the app's logout address while no manager with
+    // that id runs. The next start leaves the session alone when the request
+    // names another provider, and deletes it when it names the session. The
+    // suite loads that address only during a logout() of the app, so another
+    // manager opens it in a tab. It is the app's redirect page, which stores the
+    // request for the next start.
+    if (kIsWeb) {
+      const name = LifecycleScenario.loggedOutWhileClosed;
+      await scenario(name, () async {
+        const id = 'lifecycle-logged-out-while-closed';
+        final base = getPlatformFrontChannelLogoutUri(
+          suiteBase: Uri.parse(conformanceBaseUrl),
+        );
+        // The other managers of this run have the plain address, and leave a
+        // request alone that names this one.
+        final address = base.replace(
+          queryParameters: {
+            ...base.queryParameters,
+            OidcConstants_Store.managerId: id,
+          },
+        );
+        final live = await readyInstance();
+        Future<OidcUserManager> start() =>
+            newManager(id, live.issuer, frontChannelLogoutUri: address);
+        final opener = await newManager('$id-opener', live.issuer);
+
+        Future<bool> isStored() async {
+          final raw = await opener.store.getCurrentFrontChannelLogoutRequest();
+          return raw != null &&
+              Uri.parse(raw).queryParameters[OidcConstants_Store.managerId] ==
+                  id;
+        }
+
+        // Loads the logout address with [session], which says whose it is.
+        Future<void> logOutAtProvider(Map<String, String> session) async {
+          final page = address.replace(
+            queryParameters: {...address.queryParameters, ...session},
+          );
+          final tab = opener.loginAuthorizationCodeFlow(
+            discoveryDocumentOverride: withSignInPage(opener, page),
+            // Longer than the poll below, so the cancel ends the flow.
+            options: conformanceOptionsWithFlowTimeout(120),
+          );
+          final storedBy = DateTime.now().add(_promptBound);
+          while (!await isStored() && DateTime.now().isBefore(storedBy)) {
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+          await opener.cancelInteraction();
+          await tab.timeout(_promptBound);
+        }
+
+        final first = await start();
+        final user = await first.loginAuthorizationCodeFlow().timeout(
+          _flowBound,
+        );
+        if (user == null) {
+          return LifecycleOutcome.failed(
+            name,
+            'the sign-in got no user; ${await suiteNote(live.id)}',
+          );
+        }
+        final claims = user.parsedIdToken.claims;
+        await disposeManager(first);
+
+        final problems = <String>[];
+        await logOutAtProvider({'iss': 'https://other.example.com'});
+        if (!await isStored()) problems.add('the page stored no request');
+        final kept = await start();
+        // Ends when the session is checked.
+        await kept.getAccessToken().timeout(_flowBound);
+        if (kept.currentUser?.uid != user.uid) {
+          problems.add('a logout by another provider ended the session');
+        }
+        await disposeManager(kept);
+
+        await logOutAtProvider({'iss': '${claims.issuer}', 'sid': ?claims.sid});
+        if (!await isStored()) problems.add('the page stored no 2nd request');
+        final next = await start();
+        final stored = await next.store.get(
+          OidcStoreNamespace.secureTokens,
+          key: OidcConstants_Store.currentToken,
+          managerId: id,
+        );
+        if (next.currentUser != null) problems.add('still signed in');
+        if (stored != null) problems.add('the session is still stored');
+        if (await isStored()) problems.add('the request is still stored');
+
+        final again = await next.loginAuthorizationCodeFlow().timeout(
+          _flowBound,
+        );
+        if (again == null) {
+          problems.add('the next sign-in got no user');
+        } else if (plan.logsOut) {
+          await next.logout().timeout(_flowBound);
         }
         final v = await verdictOf(live.id);
         if (!accepted(v)) problems.add('instance verdict $v');

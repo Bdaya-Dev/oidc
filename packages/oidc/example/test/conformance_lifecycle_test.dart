@@ -715,15 +715,16 @@ void main() {
         ]),
       );
       expect(lifecycleExpectedFor('ios')!.scenarios, hasLength(11));
-      expect(web.scenarios, hasLength(16));
+      expect(web.scenarios, hasLength(17));
     });
 
-    test("only the web runs those with the app's own sign-in page, and may not "
+    test('only the web runs those with a page of the app itself, and may not '
         'skip them', () {
       final own = [
         LifecycleScenario.cancelledAtProvider,
         LifecycleScenario.popup(LifecycleScenario.cancelledAtProvider),
         LifecycleScenario.newerSignIn,
+        LifecycleScenario.loggedOutWhileClosed,
       ];
       for (final platform in lifecyclePlatforms) {
         final expected = lifecycleExpectedFor(platform)!;

@@ -75,8 +75,10 @@ works again or the user signs in, nothing else writes to the secure store: `sign
 
 If a sign-in has just come back, by a redirect in the same tab or after Android closed the app, it waits as long as the
 store can't be read. The next `restoreSession()` or the next start finishes it, and then its user is signed in instead of
-the one from the stored session. A sign-in or sign-out in between ends it. A sign-in that is still waiting after a day
-has failed: the next `restoreSession()` reports it in `failedRedirectSignIn`, and a new start removes it without a report.
+the one from the stored session. A sign-in or sign-out in between ends it, also a
+[logout by the provider](#a-logout-by-the-provider-always-deletes-the-stored-session). A sign-in that is still waiting
+after a day has failed: the next `restoreSession()` reports it in `failedRedirectSignIn`, and a new start removes it
+without a report.
 
 Before a refresh at start-up, the manager now writes a key of its own to the secure store and removes it again. If the
 write fails, it doesn't send the refresh token: many providers accept each one only once, and the new one couldn't be
@@ -572,6 +574,34 @@ Tab: a sign-in returns `null`, and a logout signs the user out. The same goes fo
 
 If you set `flowTimeoutSeconds` only for this, you can usually remove it. Keep it if the call must always end: when the
 user minimizes the tab into Chrome's floating window and closes it there, the call can still wait.
+
+## A logout by the provider always deletes the stored session
+
+On the web, a provider can sign the user out by loading your `frontChannelLogoutUri` (front-channel logout). One rule now
+holds for that, whether or not the app is running:
+
+- The stored session is deleted, unless the request names another `iss` or `sid` than the session has. A request that
+  names neither deletes it too. That includes a session that
+  [is kept](#a-stored-session-is-no-longer-deleted-because-it-couldnt-be-checked) while nobody is signed in.
+- A request about another session is ignored, so the user is still signed in at the next start.
+- A sign-in that has come back but isn't finished yet when the request arrives is over as well, unless its ID token
+  shows that the request is about another session. After a redirect in the same tab, the manager can't tell which of the
+  two came first, so the same goes for a sign-in that comes back together with a stored request. A sign-in that is still
+  open in the browser goes on, but a `signInSilent()` under way is over too, unless the request is about another
+  session.
+- A request that is still waiting when somebody signs in is dropped.
+
+Check two things:
+
+- If you have registered the address with your provider, set `frontChannelLogoutUri` to the same one. A request that
+  arrived while the app was closed is now ignored unless it has the path and the query parameters of that setting. While
+  the app runs, that was already the case.
+- With several managers, add the `managerId` parameter to the address of
+  [each manager](oidc-multiple-managers.md#web-one-redirecthtml-is-enough). Each one now handles only its own requests.
+
+As before, the tokens are deleted on the device and not revoked. If you subclass the manager, `loadLogoutRequests()` now
+returns `true` only when the store failed and the logout has to wait. `init()` calls it before it loads the discovery
+document, and `restoreSession()` calls it too.
 
 ## A sign-in that Android interrupts is finished
 

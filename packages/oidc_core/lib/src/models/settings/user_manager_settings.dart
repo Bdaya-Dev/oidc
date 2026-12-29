@@ -587,9 +587,16 @@ class OidcUserManagerSettings {
   /// see [OidcEndSessionRequest.postLogoutRedirectUri].
   final Uri? postLogoutRedirectUri;
 
-  /// the uri of the front channel logout flow.
-  /// this Uri MUST be registered with the OP first.
-  /// the OP will call this Uri when it wants to logout the user.
+  /// The address that the provider loads to sign the user out (front-channel
+  /// logout), on the web only. Register it with the provider first.
+  ///
+  /// A request there deletes the stored session unless it names another `iss` or
+  /// `sid`. That goes for one that arrives while the app is closed too, which
+  /// `init()` carries out. Without this address, all of them are ignored.
+  ///
+  /// A request is for this manager when it has the path and the query parameters
+  /// of this address. With several managers, add the id of this one as the
+  /// `managerId` parameter.
   final Uri? frontChannelLogoutUri;
 
   /// The options to use when listening to platform channels.

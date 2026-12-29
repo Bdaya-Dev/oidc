@@ -123,6 +123,10 @@ abstract final class LifecycleScenario {
   static const newerSignIn =
       'a sign-in that works ends an older one that is open in a popup';
 
+  /// Only the web has a page that the provider can load to sign the user out.
+  static const loggedOutWhileClosed =
+      'a logout by the provider while the app is closed ends the session';
+
   /// The web runs [cancelMidFlow], [disposeMidFlow] and [cancelledAtProvider]
   /// again in a popup.
   static String popup(String name) => '$name (popup)';
@@ -211,6 +215,7 @@ lifecycleExpectedFor(
           LifecycleScenario.cancelledAtProvider,
           LifecycleScenario.popup(LifecycleScenario.cancelledAtProvider),
           LifecycleScenario.newerSignIn,
+          LifecycleScenario.loggedOutWhileClosed,
         ],
         allowedSkips: const {
           LifecycleScenario.silentNoRefresh:

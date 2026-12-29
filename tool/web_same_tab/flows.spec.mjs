@@ -81,6 +81,71 @@ test('sign-out returns with nobody signed in and nothing stored', async ({
   await expect(body(page)).not.toHaveAttribute('data-error');
 });
 
+/**
+ * Opens a page of the provider that signs the person out of the app: it loads
+ * the app's logout address in a frame (OpenID Connect Front-Channel Logout).
+ */
+async function logOutAtProvider(page, app, provider, issuer) {
+  await page.goto(`${provider.origin}/authorize`);
+  const address =
+    `${app.origin}/redirect.html?` +
+    new URLSearchParams({ requestType: 'front-channel-logout', iss: issuer });
+  await page.evaluate(
+    (src) =>
+      new Promise((resolve) => {
+        const frame = document.createElement('iframe');
+        frame.onload = resolve;
+        frame.src = src;
+        document.body.append(frame);
+      }),
+    address,
+  );
+}
+
+test('a logout by the provider while the app is closed ends the session', async ({
+  page,
+  app,
+  provider,
+}) => {
+  await signIn(page, app);
+  await logOutAtProvider(page, app, provider, provider.origin);
+  await page.goto(startPage(app));
+  await expectApp(page, '');
+  await expect(body(page)).not.toHaveAttribute('data-error');
+  expect(await sessionEntries(page)).toEqual([]);
+  await signIn(page, app);
+  await page.reload();
+  await expectApp(page, subject);
+});
+
+test('a logout by the provider while the app runs ends the session', async ({
+  page,
+  app,
+  provider,
+  context,
+}) => {
+  await signIn(page, app);
+  const other = await context.newPage();
+  await logOutAtProvider(other, app, provider, provider.origin);
+  await expectApp(page, '');
+  await expect(body(page)).not.toHaveAttribute('data-error');
+  await page.reload();
+  await expectApp(page, '');
+  expect(await sessionEntries(page)).toEqual([]);
+});
+
+test('a logout by another provider changes nothing', async ({
+  page,
+  app,
+  provider,
+}) => {
+  await signIn(page, app);
+  await logOutAtProvider(page, app, provider, 'https://other.example.com');
+  await page.goto(startPage(app));
+  await expectApp(page, subject);
+  await expect(body(page)).not.toHaveAttribute('data-error');
+});
+
 test('an error from the provider reaches the app', async ({
   page,
   app,

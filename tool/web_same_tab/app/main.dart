@@ -36,6 +36,9 @@ Future<void> main() async {
     settings: OidcUserManagerSettings(
       redirectUri: redirectUri,
       postLogoutRedirectUri: redirectUri,
+      frontChannelLogoutUri: redirectUri.replace(
+        queryParameters: {'requestType': 'front-channel-logout'},
+      ),
       scope: ['openid', 'offline_access'],
       options: OidcPlatformSpecificOptions(
         web: OidcPlatformSpecificOptions_Web(navigationMode: navigationMode),
