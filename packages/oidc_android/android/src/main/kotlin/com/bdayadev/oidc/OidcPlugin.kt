@@ -1552,8 +1552,10 @@ class OidcPlugin :
         // How long after [dismissBrowser] the host's first resume still counts
         // as our own relaunch on a host whose new intents are not visible. A
         // heuristic: long enough for a slow device, short enough that a
-        // relaunch the system blocked stops shielding the next flow soon. The
-        // next flow's own tab stops the host, which closes the window earlier.
+        // relaunch the system blocked soon stops mattering. It hides a resume
+        // from the next flow only until that flow's Custom Tab opens. After
+        // that, the end of the flow just waits [MINIMIZE_GRACE_MS]. A stop of
+        // the host closes the window earlier.
         private const val RELAUNCH_WINDOW_MS = 5_000L
 
         // How long a host resume waits for a minimize report before it counts
