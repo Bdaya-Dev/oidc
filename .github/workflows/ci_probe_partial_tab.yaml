@@ -19,7 +19,7 @@ jobs:
       matrix:
         include:
           - name: head
-            ref: 8a81ccc139e31574a651de6a7b4d60255857a2eb
+            ref: 2d591e4a8907fe2e6c1b06a2a07e0cdf03364310
     defaults:
       run:
         shell: bash
@@ -61,71 +61,25 @@ jobs:
                   print(f"PROBE   FAILED {case.get('name')} :: {(why.get('message') or '').splitlines()[:1]}")
           print(f"PROBE total {total} tests, {failed} failed")
           EOF
-      - name: Setup
+      # As in tests.yaml, plus a log of the memory.
+      - name: Tests
         run: |
           flutter build apk --config-only
           cat <<'EOF' > "$RUNNER_TEMP/gc.gradle"
           allprojects { tasks.withType(Test).configureEach {
             jvmArgs "-Xlog:gc:file=${System.getenv('RUNNER_TEMP')}/gc.log::filecount=0"
-            if (System.getenv('PROBE_HEAP')) maxHeapSize = System.getenv('PROBE_HEAP')
           } }
           EOF
-      # Only printed; the job is green whatever the tests say.
-      - name: Memory and broken lines
+          cd android
+          ./gradlew -I "$RUNNER_TEMP/gc.gradle" :oidc_android:testDebugUnitTest -PoidcNativeTests
+      - name: Results
+        if: always()
         run: |
-          cat <<'EOF' > "$RUNNER_TEMP/break.py"
-          import glob, os, pathlib, re, shutil, subprocess, sys, xml.etree.ElementTree as ET
-          temp = os.environ["RUNNER_TEMP"]
-          plugin = pathlib.Path(os.environ["PLUGIN"])
-          reports = pathlib.Path(os.environ["REPORTS"])
-          tests = pathlib.Path(str(plugin).replace("src/main", "src/test")).with_name("OidcPluginPartialTabTest.kt")
-          good, good_tests = plugin.read_text(), tests.read_text()
-
-          def run(name, heap=""):
-              shutil.rmtree(reports, ignore_errors=True)
-              gc = pathlib.Path(temp, "gc.log")
-              gc.unlink(missing_ok=True)
-              print(f"PROBE == {name} (heap {heap or 'default'})", flush=True)
-              done = subprocess.run(
-                  ["./gradlew", "-I", temp + "/gc.gradle", ":oidc_android:testDebugUnitTest", "-PoidcNativeTests"],
-                  cwd="android", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                  env={**os.environ, "PROBE_HEAP": heap})
-              print(f"PROBE gradle exit {done.returncode}, OutOfMemoryError lines {done.stdout.count('OutOfMemoryError')}", flush=True)
-              text = gc.read_text() if gc.exists() else ""
-              sizes = [tuple(map(int, m)) for m in re.findall(r"(\d+)M->(\d+)M\((\d+)M\)", text)]
-              if sizes:
-                  print(f"PROBE gc: {len(sizes)} pauses, {text.count('Pause Full')} full, last {sizes[-1]}, most left after one {max(x[1] for x in sizes)}M")
-              for path in glob.glob(str(reports) + "/*.xml"):
-                  suite = ET.parse(path).getroot()
-                  if suite.get("name").endswith("RedirectMatchTest"):
-                      print(f"PROBE RedirectMatchTest took {suite.get('time')} s")
-              if reports.exists():
-                  subprocess.run([sys.executable, temp + "/report.py", str(reports)])
-              else:
-                  print(done.stdout[-3000:], flush=True)
-
-          def swap(text, old, new):
-              assert text.count(old) == 1, (old, text.count(old))
-              return text.replace(old, new)
-
-          run("the commit as it is")
-          run("the commit as it is, again")
-          tests.unlink()
-          run("without the new test class")
-          tests.write_text(swap(good_tests, "    fun tearDown() {\n        plugin.cancel()\n",
-              "    fun tearDown() {\n        plugin.cancel()\n        if (!host.get().isDestroyed) host.destroy()\n"))
-          run("the new test class destroys its host")
-          tests.write_text(good_tests)
-          run("the commit as it is", heap="2g")
-          cases = {
-              "pause no longer drops the check": (" &&\n                    !(tabIsPartial && hostPaused)\n", "\n"),
-              "a tab without a session ends at once": ("if (!tabHasSession && !tabIsPartial) {", "if (!tabHasSession) {"),
-              "the flag survives the flow": ("        tabIsPartial = false\n        pendingCallback = null\n", "        pendingCallback = null\n"),
-              "the older height extra is not read": ("            intent.getIntExtra(EXTRA_LEGACY_INITIAL_HEIGHT, 0) > 0 ||\n", ""),
-              "the translucent background is not read": (" ||\n            intent.hasExtra(EXTRA_TRANSLUCENT_BACKGROUND)\n", "\n"),
-          }
-          for name, (old, new) in cases.items():
-              plugin.write_text(swap(good, old, new))
-              run(name, heap="2g")
-          EOF
-          python3 "$RUNNER_TEMP/break.py"
+          python3 "$RUNNER_TEMP/report.py" "$REPORTS"
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_test_reports.py" --root "$GITHUB_WORKSPACE" --reports 'packages/oidc/example/build/oidc_android/test-results/testDebugUnitTest/*.xml' --package oidc_android
+          echo "PROBE gc: $(wc -l < "$RUNNER_TEMP/gc.log") lines, $(grep -c 'Pause Full' "$RUNNER_TEMP/gc.log" || true) full, last $(tail -1 "$RUNNER_TEMP/gc.log")"
+      - name: Dart
+        if: always()
+        run: |
+          flutter analyze --no-fatal-infos integration_test patrol_test/app_test.dart test/conformance_lifecycle_test.dart
+          flutter test test/conformance_lifecycle_test.dart
