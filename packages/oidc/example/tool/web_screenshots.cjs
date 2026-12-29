@@ -35,15 +35,14 @@ fs.mkdirSync(outDir, { recursive: true });
     .evaluate((el) => el.click(), undefined, { timeout: 60000 });
   const button = (name) => page.getByRole('button', { name });
 
-  await button('Go to Auth Page').click({ timeout: 60000 });
-  await button('Start Auth code flow').waitFor({ timeout: 30000 });
+  await button('Sign in').waitFor({ timeout: 60000 });
   await page.waitForTimeout(800);
   await page.screenshot({ path: `${outDir}/sign-in.png` });
 
   // The sign-in opens the provider in a new tab.
   const [popup] = await Promise.all([
     context.waitForEvent('page', { timeout: 30000 }),
-    button('Start Auth code flow').click(),
+    button('Sign in').click(),
   ]);
   await popup.waitForLoadState('load');
   const signIn = popup.getByRole('button', { name: 'Continue as Demo User' });
@@ -53,10 +52,6 @@ fs.mkdirSync(outDir, { recursive: true });
 
   await page.getByText('Protected Area').first().waitFor({ timeout: 90000 });
   await page.getByText('Demo User').first().waitFor({ timeout: 30000 });
-  // The "returned user id" message bar covers the bottom of the page.
-  const bar = page.getByText('returned user id').first();
-  await bar.waitFor({ state: 'attached', timeout: 30000 });
-  await bar.waitFor({ state: 'detached', timeout: 30000 });
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${outDir}/signed-in.png` });
 

@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/integration_test_base
       - name: Build the example for web
-        run: flutter build web --release --dart-define=OIDC_ISSUER="$OIDC_ISSUER"
+        run: flutter build web --release -t lib/screenshot_app.dart --dart-define=OIDC_ISSUER="$OIDC_ISSUER"
       - name: Install Playwright
         run: |
           npm install --prefix "$RUNNER_TEMP/pw" playwright@1.52.0
@@ -88,12 +88,15 @@ jobs:
           [Desktop Entry]
           Version=1.0
           Name=Google Chrome
-          Exec=/usr/bin/google-chrome --no-sandbox --no-first-run --no-default-browser-check --password-store=basic --user-data-dir=/tmp/shots-chrome --window-size=1100,760 --window-position=60,20 %U
+          Exec=/usr/bin/google-chrome --no-sandbox --no-first-run --no-default-browser-check --password-store=basic --test-type --user-data-dir=/tmp/shots-chrome --window-size=1100,760 --window-position=60,20 %U
           Terminal=false
           Type=Application
           Categories=Network;WebBrowser;
           MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
           EOF
+          # No "Sign in to Chrome?" button in the picture.
+          sudo mkdir -p /etc/opt/chrome/policies/managed
+          echo '{"BrowserSignin": 0}' | sudo tee /etc/opt/chrome/policies/managed/shots.json
           export DESKTOP_SESSION=gnome
           xdg-mime default shots-chrome.desktop inode/directory
           xdg-settings set default-web-browser shots-chrome.desktop
@@ -109,9 +112,9 @@ jobs:
           printf 'shots' | gnome-keyring-daemon --unlock --components=secrets >/dev/null
           printf 'ok' | secret-tool store --label=probe probe shots
           test "$(secret-tool lookup probe shots)" = ok
-          xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" \
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1200x24" \
             bash tool/run_screenshots.sh linux "$GITHUB_WORKSPACE/shots/linux" -- \
-              patrol_plus test --target patrol_test/screenshots_test.dart \
+              patrol_plus test --target patrol_test/screenshots_test.dart --no-label \
                 -d linux --verbose --dart-define=OIDC_ISSUER="$OIDC_ISSUER"
           EOF
           dbus-run-session -- bash "$RUNNER_TEMP/keyring_session.sh"
@@ -143,11 +146,13 @@ jobs:
           New-ItemProperty -Path $key -Name HideFirstRunExperience -PropertyType DWord -Value 1 -Force | Out-Null
           New-ItemProperty -Path $key -Name AutoImportAtFirstRun -PropertyType DWord -Value 4 -Force | Out-Null
           New-ItemProperty -Path $key -Name DefaultBrowserSettingEnabled -PropertyType DWord -Value 0 -Force | Out-Null
+          New-ItemProperty -Path $key -Name HubsSidebarEnabled -PropertyType DWord -Value 0 -Force | Out-Null
+          New-ItemProperty -Path $key -Name Microsoft365CopilotChatIconEnabled -PropertyType DWord -Value 0 -Force | Out-Null
       - name: Take the screenshots
         run: |
           export PATH="$PATH:$HOME/AppData/Local/Pub/Cache/bin:$HOME/.pub-cache/bin"
           bash tool/run_screenshots.sh windows "$GITHUB_WORKSPACE/shots/windows" -- \
-            patrol_plus.bat test --target patrol_test/screenshots_test.dart \
+            patrol_plus.bat test --target patrol_test/screenshots_test.dart --no-label \
               -d windows --verbose --dart-define=OIDC_ISSUER="$OIDC_ISSUER"
       - uses: actions/upload-artifact@v7
         if: always()
@@ -207,7 +212,7 @@ jobs:
           demo network -e mobile show -e datatype none -e level 4
           demo notifications -e visible false
           bash tool/run_screenshots.sh android "$GITHUB_WORKSPACE/shots/android" -- \
-            patrol_plus test --target patrol_test/screenshots_test.dart \
+            patrol_plus test --target patrol_test/screenshots_test.dart --no-label \
               -d "$EMU_ID" --verbose --dart-define=OIDC_ISSUER=http://127.0.0.1:8765
           EOF
           chmod +x android_shots.sh
@@ -265,7 +270,7 @@ jobs:
         run: |
           export PATH="$PATH:${PUB_CACHE:-$HOME/.pub-cache}/bin"
           bash tool/run_screenshots.sh ios "$GITHUB_WORKSPACE/shots/ios" -- \
-            patrol_plus test --target patrol_test/screenshots_test.dart \
+            patrol_plus test --target patrol_test/screenshots_test.dart --no-label \
               -d "$SIMULATOR_UDID" --verbose --dart-define=OIDC_ISSUER="$OIDC_ISSUER" --dart-define=OIDC_PREFERS_EPHEMERAL=true
       - uses: actions/upload-artifact@v7
         if: always()

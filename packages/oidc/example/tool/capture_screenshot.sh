@@ -17,15 +17,17 @@ tries="${CAPTURE_TRIES:-30}"
 mkdir -p "$CAPTURE_DIR"
 out="$CAPTURE_DIR/$name.png"
 
-# The window titles, and on Android what the accessibility tree must hold.
+# The window titles, and on Android the focused window.
 if [ "$name" = "provider-page" ]; then
   x_title='^Example sign-in'
   win_title='Example sign-in*'
-  android_node='text="Continue as Demo User"'
+  # The page reported its own rendering; this rules out another activity
+  # over it, such as Chrome's first-run screen.
+  android_focus='com.android.chrome/'
 else
   x_title='^example$'
   win_title='example'
-  android_node='package="com.bdayadev.oidc.example"'
+  android_focus='com.bdayadev.oidc.example/'
 fi
 
 case "$CAPTURE_PLATFORM" in
@@ -68,20 +70,21 @@ case "$CAPTURE_PLATFORM" in
       "$(cygpath -w "$out")" -Title "$win_title" -Tries "$tries"
     ;;
   android)
-    found=""
+    # Not uiautomator: the running Patrol test owns the one UiAutomation
+    # connection, and a second one is killed.
+    focus=""
     for ((i = 0; i < tries; i++)); do
-      # The dump fails while the screen is still moving. The old file is removed
-      # first, so a failed dump cannot be read as the current screen.
-      if adb shell 'rm -f /sdcard/shot-ui.xml && uiautomator dump /sdcard/shot-ui.xml' >/dev/null &&
-        tree="$(adb exec-out cat /sdcard/shot-ui.xml)" &&
-        [[ "$tree" == *"$android_node"* ]]; then
-        found=1
-        break
+      windows="$(adb shell dumpsys window)"
+      # No line at all is one more look, not an error of its own.
+      if ! focus="$(grep -F -m 1 'mCurrentFocus=' <<<"$windows")"; then
+        focus=""
       fi
+      [[ "$focus" == *"$android_focus"* && "$focus" != *FirstRun* ]] && break
+      focus=""
       sleep 1
     done
-    if [ -z "$found" ]; then
-      echo "the screen never held $android_node" >&2
+    if [ -z "$focus" ]; then
+      echo "$android_focus never had the focus: ${windows:0:200}" >&2
       exit 1
     fi
     adb exec-out screencap -p >"$out"

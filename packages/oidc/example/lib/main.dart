@@ -28,7 +28,13 @@ void main() {
 /// The whole example app, so a test harness that has already started the
 /// engine (Patrol on the desktop backends) can pump it without calling
 /// [runApp] a second time.
-Widget buildExampleApp() {
+///
+/// [initialLocation] and [extraRoutes] are for the screenshot entry point
+/// (screenshot_app.dart); the example itself passes neither.
+Widget buildExampleApp({
+  String? initialLocation,
+  List<RouteBase> extraRoutes = const [],
+}) {
   return SharedValue.wrapApp(
     MaterialApp.router(
       debugShowCheckedModeBanner: false,
@@ -42,6 +48,7 @@ Widget buildExampleApp() {
         },
       ),
       routerConfig: GoRouter(
+        initialLocation: initialLocation,
         routes: [
           ShellRoute(
             builder: (context, state, child) {
@@ -161,6 +168,7 @@ Widget buildExampleApp() {
               );
             },
             routes: [
+              ...extraRoutes,
               GoRoute(path: '/', builder: (context, state) => const HomePage()),
               GoRoute(
                 path: '/managers',

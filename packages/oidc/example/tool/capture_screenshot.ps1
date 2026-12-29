@@ -37,7 +37,8 @@ function Get-ShotBounds($handle) {
     if ([Shot.Native]::DwmGetWindowAttribute($handle, 9, [ref]$r, 16) -ne 0) {
         throw 'the window bounds could not be read'
     }
-    New-Object System.Drawing.Rectangle $r.Left, $r.Top, ($r.Right - $r.Left), ($r.Bottom - $r.Top)
+    # One pixel in: the border lets the desktop behind show through.
+    New-Object System.Drawing.Rectangle ($r.Left + 1), ($r.Top + 1), ($r.Right - $r.Left - 2), ($r.Bottom - $r.Top - 2)
 }
 
 $window = Find-ShotWindow

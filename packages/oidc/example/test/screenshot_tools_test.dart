@@ -116,32 +116,28 @@ void main() {
       ]);
     }
 
-    Map<String, String> android(String tree) => {
+    Map<String, String> android(String focused) => {
       'adb':
           '''
 case "\$*" in
   *screencap*) echo png ;;
-  *cat*) echo '$tree' ;;
+  *dumpsys*) echo '  mCurrentFocus=Window{1 u0 $focused}' ;;
 esac''',
     };
 
-    const provider = '<node text="Continue as Demo User" />';
+    const chrome = 'com.android.chrome/org.chromium.CustomTabActivity';
 
-    test('takes the Android shot when the expected page is up', () async {
-      final result = await capture(
-        'android',
-        'provider-page',
-        android(provider),
-      );
+    test('takes the Android shot when the expected window is up', () async {
+      final result = await capture('android', 'provider-page', android(chrome));
       expect(result.exitCode, 0, reason: '${result.stderr}');
       expect(File(path('out/provider-page.png')).existsSync(), isTrue);
     });
 
-    test('fails on Android when another page is up', () async {
+    test('fails on Android when another window is up', () async {
       final result = await capture(
         'android',
         'provider-page',
-        android('<node text="Make Chrome your own" />'),
+        android('com.android.chrome/org.chromium.FirstRunActivity'),
       );
       expect(result.exitCode, 1, reason: '${result.stdout}${result.stderr}');
       expect(File(path('out/provider-page.png')).existsSync(), isFalse);

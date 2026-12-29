@@ -14,7 +14,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:oidc_example/main.dart' show buildExampleApp;
+import 'package:oidc_example/screenshot_app.dart';
 import 'package:patrol_plus/patrol.dart';
 
 const _issuer = String.fromEnvironment('OIDC_ISSUER');
@@ -41,33 +41,23 @@ void main() {
       throw StateError('pass --dart-define=OIDC_ISSUER=<screenshot provider>');
     }
     // The host resizes the desktop window, so every frame is drawn, not only
-    // pumped ones. The binding paints the test's name over the app; an empty
-    // label, set after runTest set it and before the first frame, takes it away.
-    final binding = ($.tester.binding as LiveTestWidgetsFlutterBinding)
-      ..framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive
-      // ignore: invalid_use_of_protected_member
-      ..setLabel('');
-    await $.pumpWidgetAndSettle(buildExampleApp());
-    // ignore: invalid_use_of_visible_for_testing_member
-    expect(binding.label, isNull);
+    // pumped ones.
+    ($.tester.binding as LiveTestWidgetsFlutterBinding).framePolicy =
+        LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
+    await $.pumpWidgetAndSettle(buildScreenshotApp());
+    // Patrol draws the test's name over the app unless run with --no-label.
+    expect(find.textContaining('sign-in screenshots'), findsNothing);
 
-    await $('Go to Auth Page').tap();
-    await $('Start Auth code flow').waitUntilVisible();
+    await $('Sign in').waitUntilVisible();
     await _capture($, 'sign-in');
 
     // The browser takes over; the provider's page has its picture taken, signs
     // the demo user in, and the redirect brings the app back here.
-    await $('Start Auth code flow').tap(settlePolicy: SettlePolicy.noSettle);
+    await $('Sign in').tap(settlePolicy: SettlePolicy.noSettle);
     await $(
       'Protected Area',
     ).waitUntilVisible(timeout: const Duration(seconds: 120));
     await $('Demo User').waitUntilVisible();
-
-    // The "returned user id" message bar covers the bottom of the page.
-    await $(SnackBar).waitUntilExists();
-    $.tester
-        .state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger).first)
-        .removeCurrentSnackBar();
     await $.pump(const Duration(seconds: 2));
     expect(find.byType(SnackBar), findsNothing);
     await _capture($, 'signed-in');
