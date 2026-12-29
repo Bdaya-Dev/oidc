@@ -1,6 +1,6 @@
 #!/bin/bash
-# Asks the keychains of this Mac and of an iOS simulator what they do. Every
-# step reports, none stops the next.
+# Asks the keychain of an iOS simulator what it does, and the login keychain of
+# this Mac when it asks the user. Every step reports, none stops the next.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
@@ -9,108 +9,100 @@ exec > >(tee "$log") 2>&1
 
 # There is no `timeout` on macOS.
 limited() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
-run() { limited 90 "$@" || echo "PROBE-EXIT $? $*"; }
 
 echo "== system"
 sw_vers
-csrutil status
+xcodebuild -version
 
-echo "== a keychain of its own"
-# In this folder, because an app in the sandbox can open it nowhere else.
+echo "== iOS app: build"
+id=com.example.probe.probeApp
+cd "$work"
+flutter create --platforms ios --org com.example.probe probe_app > create.log || tail -20 create.log
+cd probe_app
+flutter pub add ffi:^2.2.0 flutter_secure_storage:11.2.0 > pub.log || tail -20 pub.log
+cp "$here"/common/*.dart "$here/app/main.dart" lib/
+rm -rf test
+cat "$here/app/probe_shim.swift" >> ios/Runner/AppDelegate.swift
+limited 1200 flutter build ios --simulator --debug > build.log 2>&1 || {
+  echo "PROBE-EXIT $? build"
+  tail -40 build.log
+}
+
+echo "== iOS app: simulator"
+device="$(xcrun simctl list devices available --json | python3 -c '
+import json, re, sys
+devices = json.load(sys.stdin)["devices"]
+runtimes = [r for r in devices if "iOS" in r and any("iPhone" in d["name"] for d in devices[r])]
+newest = max(runtimes, key=lambda r: [int(n) for n in re.findall(r"\d+", r)])
+print(next(d["udid"] for d in devices[newest] if "iPhone" in d["name"]))
+print(newest, file=sys.stderr)')"
+xcrun simctl boot "$device"
+limited 400 xcrun simctl bootstatus "$device" | tail -1
+limited 120 xcrun simctl install "$device" build/ios/iphonesimulator/Runner.app ||
+  echo "PROBE-EXIT $? install"
+
+# Runs the app until it has written its last line.
+launch() {
+  local data file
+  limited 120 xcrun simctl launch --terminate-running-process "$device" "$id" ||
+    echo "PROBE-EXIT $? launch"
+  data="$(xcrun simctl get_app_container "$device" "$id" data)"
+  file=/dev/null
+  for _ in $(seq 1 180); do
+    file="$(find "$data" -name probe.log | head -1)"
+    if [ -n "$file" ] && grep -q PROBE-END "$file"; then
+      cat "$file"
+      rm "$file"
+      return
+    fi
+    sleep 1
+  done
+  echo "PROBE-EXIT the app did not finish"
+  find "$data" -maxdepth 2
+  [ -z "$file" ] || cat "$file"
+  xcrun simctl io "$device" screenshot "$here/screen.png"
+  xcrun simctl spawn "$device" log show --last 5m --style compact \
+    --predicate 'process == "Runner"' | tail -60
+  ls -t "$HOME/Library/Logs/DiagnosticReports" | head -5
+}
+
+echo "== iOS app: first run"
+launch
+echo "== iOS app: second run"
+launch
+echo "== iOS app: after a new installation"
+xcrun simctl uninstall "$device" "$id"
+xcrun simctl install "$device" build/ios/iphonesimulator/Runner.app
+launch
+xcrun simctl shutdown "$device"
+
+echo "== login keychain of its own"
 keychain="$HOME/Library/Keychains/probe.keychain-db"
 security create-keychain -p probe "$keychain"
 security set-keychain-settings "$keychain"
 security unlock-keychain -p probe "$keychain"
 security list-keychains -d user -s "$keychain"
 security default-keychain -d user -s "$keychain"
-
-echo "== command line"
 cp "$here"/common/*.dart "$here/cli/bin/"
-(cd "$here/cli" && dart pub get && dart compile exe bin/cli.dart -o "$work/cli")
-mkdir -p "$work/a" "$work/a2" "$work/b" "$work/p"
-cp "$work/cli" "$work/a/ProbeA"
-cp "$work/cli" "$work/a2/ProbeA"
-cp "$work/cli" "$work/b/ProbeB"
-cp "$work/cli" "$work/p/ProbeP"
-codesign -f -s - -i com.example.probe.a "$work/a/ProbeA"
-codesign -f -s - -i com.example.probe.a2 "$work/a2/ProbeA"
-codesign -f -s - -i com.example.probe.b "$work/b/ProbeB"
-A="$work/a/ProbeA" A2="$work/a2/ProbeA" B="$work/b/ProbeB" P="$work/p/ProbeP"
-
-run "$A" A info
-run "$A" A calls-login
-run "$A" A calls-protected
-run "$A" A sizes-login
-run "$A" A isolates-login
-run "$A" A isolates-login-locked
-
-for kind in count count-locked; do
-  echo "== four processes, $kind"
-  run "$A" A start
-  run "$A" watcher watch &
-  for i in 1 2 3 4; do run "$A" "process $i" $kind & done
-  # Not a bare `wait`: that would also wait for tee.
-  wait $(jobs -p)
-  run "$A" A end
+(cd "$here/cli" && dart pub get > /dev/null && dart compile exe bin/cli.dart -o "$work/cli")
+for name in A B; do
+  mkdir "$work/$name"
+  cp "$work/cli" "$work/$name/Probe$name"
+  codesign -f -s - -i "com.example.probe.$name" "$work/$name/Probe$name"
 done
+A="$work/A/ProbeA" B="$work/B/ProbeB"
+run() { limited 20 "$@" || echo "PROBE-EXIT $? ${*:2}"; }
 
-echo "== another app, and a new build of the same one"
-run "$A" A add shared oidc.x
-for command in list read replace; do
-  run "$A2" "A, new build" $command shared oidc.x
-  run "$B" B $command shared oidc.x
-done
-run "$B" B delete shared oidc.x
-run "$A" "A after B" list shared
-run "$A2" "A, new build" delete shared oidc.x
-run "$A" "A after its new build" list shared
-
-echo "== a locked keychain"
-run "$A" A add locked x
+echo "== may the system ask? Another app looks for an item"
+run "$A" A add probe x
+run "$B" B list probe x
+run "$B" B contains probe x
 security lock-keychain "$keychain"
-for command in list read replace add delete; do
-  run "$A" "locked" $command locked x
-done
-run "$A" "locked, no item" read locked y
+echo "== the same with a locked keychain"
+run "$B" "B, locked" list probe x
+run "$B" "B, locked" contains probe x
+run "$B" "B, locked" contains probe y
+echo "== last, what should ask and get no answer"
 security unlock-keychain -p probe "$keychain"
-run "$A" "unlocked" list locked
-
-echo "== entitlement for the data protection keychain, without a team"
-cat > "$work/p.entitlements" <<'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>keychain-access-groups</key><array><string>com.example.probe</string></array>
-</dict></plist>
-EOF
-codesign -f -s - -i com.example.probe.p --entitlements "$work/p.entitlements" "$P"
-run "$P" P calls-protected
-run "$P" P isolates-protected
-run "$P" P sizes-protected
-
-echo "== app"
-cd "$work"
-flutter create --platforms ios,macos --org com.example.probe probe_app > create.log || tail -20 create.log
-cd probe_app
-flutter pub add ffi:^2.2.0 flutter_secure_storage:11.2.0 \
-  'dev:integration_test:{"sdk":"flutter"}' > pub.log || tail -20 pub.log
-cp "$here"/common/*.dart lib/
-mkdir -p integration_test
-cp "$here/app/probe_test.dart" integration_test/
-cat "$here/app/probe_shim.swift" >> ios/Runner/AppDelegate.swift
-
-echo "== macOS app"
-limited 900 flutter test integration_test/probe_test.dart -d macos -r expanded ||
-  echo "PROBE-EXIT $? macos app"
-
-echo "== iOS app"
-device="$(xcrun simctl list devices available --json | python3 -c '
-import json, sys
-devices = json.load(sys.stdin)["devices"]
-print(next(d["udid"] for runtime in sorted(devices, reverse=True)
-           if "iOS" in runtime for d in devices[runtime] if "iPhone" in d["name"]))')"
-xcrun simctl boot "$device"
-limited 300 xcrun simctl bootstatus "$device" -b | tail -1
-limited 1200 flutter test integration_test/probe_test.dart -d "$device" -r expanded ||
-  echo "PROBE-EXIT $? ios app"
+run "$B" B read probe x
 echo "== end"

@@ -15,8 +15,12 @@ typedef KeychainItem = ({Uint8List data, Uint8List stamp});
 /// ask the user first. Every answer that a method doesn't mention is a
 /// [KeychainException].
 abstract interface class Keychain {
-  /// The account names of [service].
+  /// The account names of [service]. Never asks the user, because the names
+  /// aren't protected.
   List<String> accounts(String service);
+
+  /// Whether there is an item with this name. Never asks the user either.
+  bool contains(String service, String account);
 
   /// The item, or `null` if there is none.
   KeychainItem? read(String service, String account);
@@ -98,6 +102,14 @@ final class SystemKeychain implements Keychain {
         ],
       ) ??
       [];
+
+  @override
+  bool contains(String service, String account) =>
+      _find({
+        ..._query(service, account),
+        'kSecReturnAttributes': true,
+      }, (_) => true) ??
+      false;
 
   @override
   KeychainItem? read(String service, String account) => _find(

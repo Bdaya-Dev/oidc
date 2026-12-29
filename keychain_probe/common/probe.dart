@@ -9,9 +9,11 @@ import 'apple_keychain.dart';
 
 const pluginService = 'flutter_secure_storage_service';
 
+/// Where [report] writes its lines.
+void Function(String line) write = print;
+
 void report(String what, Object? result) =>
-    // ignore: avoid_print
-    print('PROBE ${jsonEncode({'what': what, 'result': result})}');
+    write('PROBE ${jsonEncode({'what': what, 'result': result})}');
 
 KeychainItem itemOf(List<int> data) {
   final random = Random.secure();

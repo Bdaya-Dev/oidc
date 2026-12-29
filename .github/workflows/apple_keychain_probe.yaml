@@ -25,4 +25,6 @@ jobs:
         if: always()
         with:
           name: probe
-          path: keychain_probe/probe.log
+          path: |
+            keychain_probe/probe.log
+            keychain_probe/screen.png
