@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Proves that each published package works with the lowest versions it allows.
+
+Every package is copied out of the workspace, which would otherwise hide a
+constraint that is too low, and stripped of its dev dependencies, which an app
+that depends on it never resolves. Then `pub downgrade` takes every direct
+dependency to its lowest version, `dart analyze` checks lib/ and bin/, and a compile of every public
+library catches an old dependency that no longer builds.
+
+Only the constraints in our own pubspecs are judged. Transitive dependencies
+stay as new as those allow: a too-low bound in somebody else's pubspec is not
+one we can repair without adding dependencies we do not use.
+
+Our own packages come from the copies next to it (--workspace local), so only
+third-party bounds are judged: inside one pull request the code of two packages
+changes together, and their versions do not. --workspace published, for the
+release pull request, takes them from pub.dev at their lowest allowed version,
+except where that version is not published yet.
+
+    check_lower_bounds.py --workspace local|published [--package NAME ...]
+    check_lower_bounds.py needed BASE    (writes needed=true|false)
+"""
+
+import argparse
+import concurrent.futures
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+
+import yaml
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+# Compiled for the web: their libraries do not build for the VM.
+WEB = {"oidc_web", "oidc_web_core"}
+PROBE = "lower_bounds_probe.dart"
+
+
+def published_packages(root):
+    """{name: (directory, pubspec)} of every package that goes to pub.dev."""
+    found = {}
+    for path in sorted(glob.glob(os.path.join(root, "packages", "*", "pubspec.yaml"))):
+        with open(path, encoding="utf-8") as f:
+            spec = yaml.safe_load(f)
+        if spec.get("publish_to") != "none":
+            found[spec["name"]] = (os.path.dirname(path), spec)
+    return found
+
+
+def affects(changed, directories):
+    """Whether these paths can change what a lower bound is checked against."""
+    watched = [f"packages/{d}/{what}" for d in directories
+               for what in ("pubspec.yaml", "lib/", "bin/")]
+    return any(path == "tool/ci/check_lower_bounds.py"
+               or any(path == w or (w.endswith("/") and path.startswith(w))
+                      for w in watched)
+               for path in changed)
+
+
+def lower_bound(constraint):
+    match = re.match(r"\s*(?:\^|>=)?\s*(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)", str(constraint))
+    return match.group(1) if match else None
+
+
+def published_versions(name):
+    try:
+        with urllib.request.urlopen(f"https://pub.dev/api/packages/{name}", timeout=30) as r:
+            return {v["version"] for v in json.load(r)["versions"]}
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return set()
+        raise
+
+
+def local_dependencies(name, packages, workspace, versions):
+    """Our packages that [name] must take from the copies instead of pub.dev."""
+    local, seen, queue = set(), {name}, [name]
+    while queue:
+        spec = packages[queue.pop()][1]
+        for dep, constraint in (spec.get("dependencies") or {}).items():
+            if dep not in packages:
+                continue
+            bound = lower_bound(constraint)
+            if workspace == "local" or bound not in versions(dep):
+                have = packages[dep][1]["version"]
+                if workspace == "published" and bound != have:
+                    raise ValueError(f"{spec['name']} needs {dep} {bound}, which is neither "
+                                     f"on pub.dev nor the version here ({have})")
+                local.add(dep)
+                if dep not in seen:
+                    seen.add(dep)
+                    queue.append(dep)
+    return local
+
+
+def standalone(spec, overrides):
+    """[spec] as a package on its own, outside the workspace."""
+    out = {k: v for k, v in spec.items()
+           if k not in ("resolution", "dev_dependencies", "dependency_overrides")}
+    if overrides:
+        out["dependency_overrides"] = {n: {"path": p} for n, p in sorted(overrides.items())}
+    return out
+
+
+def direct_dependencies(spec, local):
+    """The dependencies `pub downgrade` can move: hosted, and not from a copy."""
+    return sorted(n for n, c in (spec.get("dependencies") or {}).items()
+                  if n not in local and not (isinstance(c, dict) and "sdk" in c))
+
+
+def copy_package(source, target, overrides):
+    shutil.copytree(source, target, ignore=shutil.ignore_patterns(
+        ".dart_tool", "build", "example", "test", "pubspec.lock",
+        "pubspec_overrides.yaml", "analysis_options.yaml"))
+    path = os.path.join(target, "pubspec.yaml")
+    with open(path, encoding="utf-8") as f:
+        spec = yaml.safe_load(f)
+    with open(path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(standalone(spec, overrides), f, sort_keys=False)
+
+
+def run(args, cwd):
+    program = shutil.which(args[0]) or args[0]
+    return subprocess.run([program, *args[1:]], cwd=cwd, capture_output=True,
+                          encoding="utf-8", errors="replace", timeout=900)
+
+
+def analyzer_errors(output):
+    """The errors in `dart analyze --format=json` output."""
+    start = output.index('{"version"')
+    report = json.JSONDecoder().raw_decode(output[start:])[0]
+    return [f"{d['location']['file']}:{d['location']['range']['start']['line']}: "
+            f"{d['problemMessage']}"
+            for d in report["diagnostics"] if d["severity"] == "ERROR"]
+
+
+def build_commands(name, flutter, directory):
+    """The probe's source and the commands that compile it and the binaries."""
+    libs = sorted(f for f in os.listdir(os.path.join(directory, "lib")) if f.endswith(".dart"))
+    source = "".join(f"// ignore: unused_import\nimport 'package:{name}/{f}' as l{i};\n"
+                     for i, f in enumerate(libs)) + "\nvoid main() {}\n"
+    entry = f"lib/{PROBE}"
+    if flutter and name in WEB:
+        commands = [["flutter", "build", "web", "--no-pub", "-t", entry]]
+    elif flutter:
+        commands = [["flutter", "build", "bundle", "--no-pub", "-t", entry]]
+    elif name in WEB:
+        commands = [["dart", "compile", "js", "-o", "probe.js", entry]]
+    else:
+        bins = sorted(glob.glob("bin/*.dart", root_dir=directory))
+        commands = [["dart", "compile", "kernel", "-o", f"probe{i}.dill", f]
+                    for i, f in enumerate([entry, *bins])]
+    return source, commands
+
+
+def check(name, packages, shared, work, local):
+    """One package's result: {"package", "ok", "step", "detail"}."""
+    source, spec = packages[name]
+    directory = os.path.join(work, name)
+    copy_package(source, directory, {d: os.path.join(shared, d) for d in local})
+    flutter = "flutter" in (spec.get("dependencies") or {})
+    tool = "flutter" if flutter else "dart"
+
+    def failed(step, detail):
+        return {"package": name, "ok": False, "step": step, "detail": detail[-4000:]}
+
+    r = run([tool, "pub", "get"], directory)
+    names = direct_dependencies(spec, local)
+    if not r.returncode and names:
+        r = run([tool, "pub", "downgrade", *names], directory)
+    if r.returncode:
+        return failed("resolve", r.stdout + r.stderr)
+    targets = [d for d in ("lib", "bin") if os.path.isdir(os.path.join(directory, d))]
+    r = run(["dart", "analyze", "--no-fatal-warnings", "--format=json", *targets], directory)
+    if r.returncode:
+        try:
+            errors = analyzer_errors(r.stdout)
+        except (ValueError, KeyError):
+            errors = []
+        return failed("analyze", "\n".join(errors) or r.stdout + r.stderr)
+    probe, commands = build_commands(name, flutter, directory)
+    with open(os.path.join(directory, "lib", PROBE), "w", encoding="utf-8") as f:
+        f.write(probe)
+    if flutter and name in WEB:
+        os.makedirs(os.path.join(directory, "web"), exist_ok=True)
+        with open(os.path.join(directory, "web", "index.html"), "w", encoding="utf-8") as f:
+            f.write('<!DOCTYPE html><html><head></head><body>'
+                    '<script src="flutter_bootstrap.js" async></script></body></html>\n')
+    for command in commands:
+        r = run(command, directory)
+        if r.returncode:
+            return failed("build", r.stdout + r.stderr)
+    return {"package": name, "ok": True}
+
+
+def main(argv):
+    if argv[:1] == ["needed"]:
+        packages = published_packages(ROOT)
+        changed = subprocess.run(
+            ["git", "diff", "--name-only", "--no-renames", f"{argv[1]}...HEAD"],
+            cwd=ROOT, check=True, capture_output=True, encoding="utf-8").stdout.splitlines()
+        answer = affects(changed, [os.path.basename(d) for d, _ in packages.values()])
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write(f"needed={'true' if answer else 'false'}\n")
+        print(f"needed={answer}")
+        return 0
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--workspace", choices=["local", "published"], required=True)
+    parser.add_argument("--package", action="append")
+    parser.add_argument("--jobs", type=int, default=4)
+    args = parser.parse_args(argv)
+    packages = published_packages(ROOT)
+    names = args.package or list(packages)
+    cache = {}
+
+    def versions(name):
+        if name not in cache:
+            cache[name] = published_versions(name)
+        return cache[name]
+
+    results, plans = [], {}
+    for name in names:
+        try:
+            plans[name] = local_dependencies(name, packages, args.workspace, versions)
+        except ValueError as e:
+            results.append({"package": name, "ok": False, "step": "constraints",
+                            "detail": str(e)})
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        shared, work = os.path.join(tmp, "shared"), os.path.join(tmp, "work")
+        for name, (source, _) in packages.items():
+            copy_package(source, os.path.join(shared, name), {})
+        with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+            futures = [pool.submit(check, n, packages, shared, work, local)
+                       for n, local in plans.items()]
+            for future in concurrent.futures.as_completed(futures):
+                result = future.result()
+                print(f"{result['package']}: {'ok' if result['ok'] else 'FAILED'}", flush=True)
+                results.append(result)
+    bad = sorted((r for r in results if not r["ok"]), key=lambda r: r["package"])
+    for r in bad:
+        print(f"::error title=Lowest versions::{r['package']} does not {r['step']}")
+        print(r["detail"])
+    print(json.dumps({"workspace": args.workspace, "checked": len(results),
+                      "failed": [r["package"] for r in bad]}))
+    return 1 if bad or not results else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
