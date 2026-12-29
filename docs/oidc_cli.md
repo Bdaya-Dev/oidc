@@ -226,6 +226,8 @@ Tab after `oidc` then prints an error and the usage text; bash only completes fi
 Your `.bashrc`, `.bash_profile` or `.zshrc` has a block from `## [Completion]` to `## [/Completion]`. Other Dart tools use
 it too, so delete it only if that folder has no other tool left.
 
+Then open a new shell. A shell that is already open keeps the completion it has loaded.
+
 ## Output (for scripts)
 
 ??? info "Token output"
