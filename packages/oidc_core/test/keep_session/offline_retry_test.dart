@@ -376,6 +376,34 @@ void main() {
       });
     });
 
+    for (final mode in OidcInitMode.values) {
+      test('30 seconds after a start whose access token UserInfo refuses as '
+          'well, with one request and one event, ${mode.name}', () async {
+        await inFakeTime(() async {
+          final h = Harness(
+            Scenario(
+              storedKeys: true,
+              offlineAuth: true,
+              accessTokenExpired: true,
+              userInfo: UserInfo.rejectsStoredToken,
+              refresh: Refresh.status503,
+            ),
+          );
+          final sends = _watchSends(h);
+          await h.prepare(mode);
+          await h.manager.init();
+          await _wait(_second * 5);
+          expect(sends, hasLength(1));
+          expect(_failures(h).single.willRetry, isTrue);
+          h.scenario.refresh = Refresh.ok;
+          await _wait(_second * 27);
+          expect(_pausesOf(sends), [_second * 30]);
+          expect(h.manager.isInOfflineMode, isFalse);
+          await h.manager.dispose();
+        });
+      });
+    }
+
     test('it joins a refresh that is running', () async {
       await _run((h, sends) async {
         await h.manager.refreshToken();
@@ -394,42 +422,216 @@ void main() {
       });
     });
 
-    test('several tabs send one refresh when the provider is back', () async {
-      await inFakeTime(seconds: 2000, () async {
-        Scenario scenario() => Scenario(
+    for (final userInfo in [UserInfo.off, UserInfo.ok]) {
+      test('several tabs send one refresh when the provider is back, UserInfo '
+          '${userInfo.name}', () async {
+        await inFakeTime(seconds: 2000, () async {
+          Scenario scenario() => Scenario(
+            storedKeys: true,
+            offlineAuth: true,
+            userInfo: userInfo,
+            refresh: Refresh.status503,
+          );
+          final a = Harness(scenario());
+          final b = Harness(scenario(), issuer: a.issuer, store: a.store);
+          final locks = FakeLocks();
+          await a.prepare(OidcInitMode.blockingValidate);
+          await b.prepare(OidcInitMode.blockingValidate);
+          await a.prepare(OidcInitMode.blockingValidate);
+          for (final tab in [a, b]) {
+            tab.manager
+              ..web = true
+              ..locks = locks;
+            await tab.manager.init();
+          }
+          await Future.wait([
+            a.manager.refreshToken(),
+            b.manager.refreshToken(),
+          ]);
+          expect(
+            a.manager.isInOfflineMode && b.manager.isInOfflineMode,
+            isTrue,
+          );
+          a.scenario.refresh = b.scenario.refresh = Refresh.ok;
+          await _wait(const Duration(minutes: 1));
+          expect(
+            [...a.sentRefreshTokens, ...b.sentRefreshTokens],
+            [
+              'rt',
+              'rt',
+              'rt',
+            ],
+          );
+          for (final tab in [a, b]) {
+            expect(tab.manager.isInOfflineMode, isFalse);
+            expect(tab.manager.currentUser?.token.accessToken, 'at-2');
+            await tab.manager.dispose();
+          }
+        });
+      });
+    }
+
+    for (final userInfo in [UserInfo.off, UserInfo.ok]) {
+      test('the pauses grow when the new user cannot be saved, UserInfo '
+          '${userInfo.name}', () async {
+        await _run(
+          scenario: Scenario(
+            storedKeys: true,
+            offlineAuth: true,
+            userInfo: userInfo,
+          ),
+          refresh: Refresh.ok,
+          (h, sends) async {
+            h.rotating = true;
+            void fail() => h.manager.inOverride = () {
+              fail();
+              throw StateError('no space left');
+            };
+            fail();
+            await h.manager.refreshToken();
+            await _wait(const Duration(minutes: 13));
+            expect(_pausesOf(sends), const [
+              Duration(seconds: 30),
+              Duration(minutes: 1),
+              Duration(minutes: 2),
+              Duration(minutes: 4),
+              Duration(minutes: 5),
+            ]);
+            expect(
+              h.events.whereType<OidcOfflineAuthWarningEvent>().map(
+                (e) => e.warningType,
+              ),
+              contains(OfflineAuthWarningType.repeatRefreshFailure),
+            );
+          },
+        );
+      });
+    }
+
+    test('the pauses start over after a refresh that worked', () async {
+      await _run((h, sends) async {
+        await h.manager.refreshToken();
+        await _wait(_second * 35);
+        h.scenario.refresh = Refresh.ok;
+        await _wait(_second * 60);
+        expect(_pausesOf(sends), [_second * 30, _second * 60]);
+        expect(h.manager.isInOfflineMode, isFalse);
+        sends.clear();
+        h.scenario.refresh = Refresh.status503;
+        await h.manager.refreshToken();
+        await _wait(_second * 35);
+        expect(_pausesOf(sends), [_second * 30]);
+      });
+    });
+
+    for (final hasHeader in [true, false]) {
+      test('not right after a refresh with fields that it waited for, '
+          'Retry-After $hasHeader', () async {
+        await _run((h, sends) async {
+          await h.manager.refreshToken();
+          await _wait(_second * 28);
+          h
+            ..refreshGate = Completer<void>()
+            ..refreshResponse = () => http.Response(
+              '',
+              503,
+              headers: {if (hasHeader) 'retry-after': '600'},
+            );
+          final running = _withFields(h.manager);
+          await _wait(_second * 4);
+          expect(sends, hasLength(2));
+          h.refreshGate!.complete();
+          await running;
+          h.refreshResponse = null;
+          h.scenario.refresh = Refresh.ok;
+          final pause = hasHeader ? _second * 600 : _second * 60;
+          await _wait(pause - _second * 2);
+          expect(sends, hasLength(2));
+          await _wait(_second * 4);
+          expect(sends, hasLength(3));
+          expect(h.manager.isInOfflineMode, isFalse);
+        });
+      });
+    }
+
+    test('as soon as the provider has refused the fields of a refresh that it '
+        'waited for', () async {
+      await _run((h, sends) async {
+        await h.manager.refreshToken();
+        await _wait(_second * 28);
+        h
+          ..refreshGate = Completer<void>()
+          ..refreshResponse = () =>
+              http.Response('{"error":"invalid_request"}', 400);
+        final refused = expectLater(
+          _withFields(h.manager),
+          throwsA(isA<OidcException>()),
+        );
+        await _wait(_second * 4);
+        expect(sends, hasLength(2));
+        h.refreshGate!.complete();
+        await refused;
+        h.refreshResponse = null;
+        h.scenario.refresh = Refresh.ok;
+        await _wait(_second);
+        expect(sends, hasLength(3));
+        expect(h.manager.currentUser?.token.accessToken, 'at-2');
+        expect(h.manager.isInOfflineMode, isFalse);
+      });
+    });
+
+    test('after a refresh with fields that is never answered', () async {
+      await _run(
+        scenario: Scenario(
           storedKeys: true,
           offlineAuth: true,
-          refresh: Refresh.status503,
-        );
-        final a = Harness(scenario());
-        final b = Harness(scenario(), issuer: a.issuer, store: a.store);
-        final locks = FakeLocks();
-        await a.prepare(OidcInitMode.blockingValidate);
-        await b.prepare(OidcInitMode.blockingValidate);
-        await a.prepare(OidcInitMode.blockingValidate);
-        for (final tab in [a, b]) {
-          tab.manager
-            ..web = true
-            ..locks = locks;
-          await tab.manager.init();
-        }
-        await Future.wait([a.manager.refreshToken(), b.manager.refreshToken()]);
-        expect(a.manager.isInOfflineMode && b.manager.isInOfflineMode, isTrue);
-        a.scenario.refresh = b.scenario.refresh = Refresh.ok;
-        await _wait(const Duration(minutes: 1));
-        expect(
-          [...a.sentRefreshTokens, ...b.sentRefreshTokens],
-          [
-            'rt',
-            'rt',
-            'rt',
-          ],
-        );
-        for (final tab in [a, b]) {
-          expect(tab.manager.isInOfflineMode, isFalse);
-          expect(tab.manager.currentUser?.token.accessToken, 'at-2');
-          await tab.manager.dispose();
-        }
+          httpTimeout: null,
+        ),
+        (h, sends) async {
+          await h.manager.refreshToken();
+          await _wait(_second * 28);
+          h.refreshGate = Completer<void>();
+          unawaited(_withFields(h.manager));
+          await _wait(_second * 20);
+          expect(sends, hasLength(2));
+          h
+            ..refreshGate = null
+            ..scenario.refresh = Refresh.ok;
+          await _wait(_second * 45);
+          expect(sends, hasLength(3));
+          expect(h.manager.currentUser?.token.accessToken, 'at-2');
+        },
+      );
+    });
+  });
+
+  group('when offlineRefreshRetryDelay throws, the default is used:', () {
+    Scenario scenario({bool accessTokenExpired = false}) => Scenario(
+      storedKeys: true,
+      offlineAuth: true,
+      accessTokenExpired: accessTokenExpired,
+      refresh: accessTokenExpired ? Refresh.status503 : Refresh.ok,
+      retryDelay: (failures) => const [_second][failures],
+    );
+
+    for (final mode in OidcInitMode.values) {
+      test('at start-up, ${mode.name}', () async {
+        await inFakeTime(() async {
+          final h = Harness(scenario(accessTokenExpired: true));
+          await h.start(mode);
+          expect(h.signedIn, isTrue);
+          h.scenario.refresh = Refresh.ok;
+          await _wait(const Duration(minutes: 2));
+          expect(h.manager.isInOfflineMode, isFalse);
+          await h.manager.dispose();
+        });
+      });
+    }
+
+    test('in a running app', () async {
+      await _run(scenario: scenario(), (h, sends) async {
+        expect(await h.manager.refreshToken(), same(h.manager.currentUser));
+        await _expectRecovers(h, sends, source: OidcTokenRefreshSource.manual);
       });
     });
   });

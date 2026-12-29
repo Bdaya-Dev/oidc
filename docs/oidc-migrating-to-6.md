@@ -293,6 +293,9 @@ A `refreshToken()` call and the refresh at start-up now schedule that retry too 
 `willRetry` of the `OidcTokenRefreshFailedEvent` is `true` for them. While the retry waits, `getAccessToken()` returns the
 cached token as long as that is valid. When a call throws the error, nothing is retried and `willRetry` is `false`.
 
+The `repeatRefreshFailure` warning now also comes when an automatic refresh or a retry fails. By default that is from the
+third failure in a row on. `offlineRepeatFailureWarningThreshold` changes the number.
+
 A failure no longer starts offline mode when there is nothing to retry: nobody is signed in, the session has no refresh
 token, or `refreshToken()` was called with the discovery document of another provider. When the UserInfo request at a
 sign-in or at start-up fails and offline mode starts, the retry is a refresh, which asks the UserInfo endpoint again.

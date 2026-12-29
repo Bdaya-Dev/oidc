@@ -257,18 +257,21 @@ Future<void> performSensitiveOperation() async {
 
   // Check if token is expired
   if (user.token.isAccessTokenExpired()) {
-    // Try to refresh
-    try {
-      await manager.refreshToken();
-    } catch (e) {
-      // If refresh fails and we're using cached data, deny operation
-      throw Exception('Cannot perform this operation while offline');
-    }
+    // Try to refresh. This throws if the provider refuses it
+    await manager.refreshToken();
+  }
+
+  // Deny the operation if we're still using cached data
+  final token = manager.currentUser?.token;
+  if (token == null || token.isAccessTokenExpired() || manager.isInOfflineMode) {
+    throw Exception('Cannot perform this operation while offline');
   }
 
   // Proceed with operation
 }
 ```
+
+With `supportOfflineAuth`, `refreshToken()` doesn't throw when the provider can't be reached. It returns the current user with the old token, so check the token after the call.
 
 #### Let the manager check the session when the network returns
 
@@ -346,7 +349,7 @@ Either `supportOfflineAuth` is `false`, the provider answered and refused the re
 
 ### Token refresh loops
 
-The refresh token may have expired, the server may keep returning errors, or the network may be unstable. Check when the refresh token expires and how stable the connection is. If you override `offlineRefreshRetryDelay`, use a delay that grows with each failure, and cap it without letting it overflow: the callback can be called with large failure counts during a long outage. The manager raises any delay shorter than 1 second to 1 second.
+The refresh token may have expired, the server may keep returning errors, or the network may be unstable. Check when the refresh token expires and how stable the connection is. If you override `offlineRefreshRetryDelay`, use a delay that grows with each failure, and cap it without letting it overflow: the callback can be called with large failure counts during a long outage. The manager raises any delay shorter than 1 second to 1 second, and uses the default delay if the callback throws.
 
 ### Stale user data
 

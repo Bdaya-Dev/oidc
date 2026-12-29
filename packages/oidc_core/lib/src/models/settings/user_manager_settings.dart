@@ -571,7 +571,8 @@ class OidcUserManagerSettings {
   /// `Access-Control-Expose-Headers`.
   ///
   /// A custom callback may be called with large failure
-  /// counts during a long outage, so it should return a capped delay.
+  /// counts during a long outage, so it should return a capped delay. If it
+  /// throws, the default delay is used.
   final OidcOfflineRefreshRetryDelayCallback offlineRefreshRetryDelay;
 
   /// The number of consecutive refresh failures before emitting a warning.

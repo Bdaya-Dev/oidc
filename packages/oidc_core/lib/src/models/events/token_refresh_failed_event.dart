@@ -183,7 +183,9 @@ class OidcTokenRefreshFailedEvent extends OidcEvent {
   /// The retry comes after [OidcUserManagerSettings.offlineRefreshRetryDelay],
   /// or later if the provider asked for that with `Retry-After`, even if the
   /// access token is still valid by then. For [OidcTokenRefreshSource.startupLoad]
-  /// that time starts once the user of the stored session is signed in.
+  /// that time starts once the user of the stored session is signed in. If the
+  /// start then signs nobody in, for example because the session can't be saved,
+  /// no retry comes.
   ///
   /// It is `false` when offline support is disabled or the provider refused the
   /// refresh. A call throws the error then, and its caller decides about another
