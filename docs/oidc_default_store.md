@@ -166,7 +166,7 @@ Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore
 
     If that has happened, call `deleteAll()` on your `FlutterSecureStorage` once, before anything else uses it. It works because it doesn't read the entry. It deletes all values of your app, and users have to sign in again.
 
-    Without a keyring that can be used, saving throws an `OidcException`, also with a storage you pass. So does reading, unless the keyring service runs but has no default keyring yet: then the store looks empty. The `code` of the `PlatformException` in its `internalException` is `KeyringLocked` if the keyring is locked. Calls that your app makes on a `FlutterSecureStorage` itself throw the `PlatformException`.
+    Without a keyring that can be used, saving throws an `OidcException`, also with a storage you pass. So does reading, unless the keyring service runs but has no default keyring yet: then the store looks empty. If the keyring is locked, the `internalException` of the `OidcException` is a `PlatformException` with the `code` `KeyringLocked`. Calls that your app makes on a `FlutterSecureStorage` itself throw the `PlatformException`.
 
     Flutter 3.50 and 3.51 have [a bug](https://github.com/flutter/flutter/issues/196402) that ends the app at such an error, and also when the entry can't be read, before Dart sees it. Apps that use `package:oidc` get a workaround through `oidc_linux`. If your app uses this store without `package:oidc`, add the workaround to `linux/CMakeLists.txt` or `linux/runner/CMakeLists.txt`, after `add_executable`:
 
