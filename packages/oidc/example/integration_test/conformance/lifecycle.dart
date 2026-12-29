@@ -110,6 +110,9 @@ abstract final class LifecycleScenario {
   static const interruptedAfterInit =
       'an interrupted sign-in is finished when its redirect comes after init()';
 
+  /// Only Android has a tab that covers part of the app.
+  static const closePartialTab = 'closing a partial Custom Tab ends the call';
+
   /// The web runs [cancelMidFlow] and [disposeMidFlow] again in a popup.
   static String popup(String name) => '$name (popup)';
 }
@@ -178,6 +181,7 @@ lifecycleExpectedFor(
           if (platform == 'android') ...[
             LifecycleScenario.interruptedInit,
             LifecycleScenario.interruptedAfterInit,
+            LifecycleScenario.closePartialTab,
           ],
         ],
         allowedSkips: const {
