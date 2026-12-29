@@ -1,0 +1,5 @@
+{
+  "schema": "oidc.conformance_rerun_policy/1",
+  "comment": "Read by tool/conformance_reruns.dart. max_reruns_per_job: the most conformance modules one CI job may rerun on a fresh instance (each module at most once, maxModuleReruns in integration_test/conformance/api.dart) and still pass. More than that in one job means the runner is broken, not one unlucky module.",
+  "max_reruns_per_job": 2
+}

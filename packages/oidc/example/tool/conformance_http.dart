@@ -32,9 +32,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../integration_test/e2e_events/schema.dart';
+
 const reportSchema = 'oidc.conformance_http/1';
 const policySchema = 'oidc.conformance_http_policy/1';
-const eventSchema = 'oidc.e2e_event/1';
+const eventSchema = e2eEventSchema;
 const eventMarker = 'OIDC_E2E_EVENT';
 const attemptType = 'conformance_http_attempt';
 
