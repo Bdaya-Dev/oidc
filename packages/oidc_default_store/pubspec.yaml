@@ -10,9 +10,23 @@ homepage: https://bdaya-dev.github.io/oidc/
 topics: ["oidc", "openidconnect", "oauth", "authentication"]
 resolution: workspace
 environment:
-  # flutter_secure_storage ^11.0.0 requires Dart >=3.8.0.
-  sdk: ">=3.8.0 <4.0.0"
-  flutter: ">=3.22.0"
+  sdk: ^3.11.0
+  flutter: ">=3.44.0"
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.bdayadev.oidc.store
+        pluginClass: OidcDefaultStorePlugin
+
+platforms:
+  android:
+  ios:
+  linux:
+  macos:
+  web:
+  windows:
 
 dependencies:
   async: ^2.13.0
