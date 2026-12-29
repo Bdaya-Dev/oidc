@@ -2,7 +2,6 @@ import 'dart:io' show stdout;
 
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
-import 'package:cli_completion/cli_completion.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:oidc_cli/src/commands/commands.dart';
 import 'package:oidc_cli/src/error_report.dart';
@@ -26,7 +25,7 @@ const description = 'A small provider-agnostic CLI for OpenID Connect (OIDC).';
 /// $ oidc --version
 /// ```
 /// {@endtemplate}
-class OidcCliCommandRunner extends CompletionCommandRunner<int> {
+class OidcCliCommandRunner extends CommandRunner<int> {
   /// {@macro oidc_cli_command_runner}
   OidcCliCommandRunner({
     Logger? logger,
@@ -120,12 +119,6 @@ class OidcCliCommandRunner extends CompletionCommandRunner<int> {
 
   @override
   Future<int?> runCommand(ArgResults topLevelResults) async {
-    // Fast track completion command
-    if (topLevelResults.command?.name == 'completion') {
-      await super.runCommand(topLevelResults);
-      return ExitCode.success.code;
-    }
-
     // --verbose argument dump. On stderr, so it never mixes with a command's
     // result on stdout. Gated on the flag (which is also what raises the
     // level to verbose in run()).
