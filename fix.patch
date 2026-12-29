@@ -30,7 +30,7 @@ index 1ae2d9a9..2b611f80 100644
        # printed by the harness as one OIDC_E2E_EVENT line. This reads them
        # back from the log, annotates each one with its reason and timing,
 diff --git a/docs/oidc-migrating-to-6.md b/docs/oidc-migrating-to-6.md
-index df698ae5..dd405084 100644
+index df698ae5..d15076bf 100644
 --- a/docs/oidc-migrating-to-6.md
 +++ b/docs/oidc-migrating-to-6.md
 @@ -12,6 +12,12 @@ platform you ship, or use `OidcDefaultStore.insecure()` to keep plaintext.
@@ -40,8 +40,8 @@ index df698ae5..dd405084 100644
 +On Linux the store writes its values in a new form, also into a storage you pass. If you go back to 2.x of the store,
 +your users have to sign in again there, and an app with dynamic client registration registers a new client. Code of your
 +own that reads the tokens from that storage gets the new form, so read them through the store instead.
-+[Values that your app stores itself](oidc_default_store.md#platform-notes-for-secure-storage) can sign users out on Linux
-+if they contain quotes, backslashes or line breaks.
++[Values that your app stores itself](oidc_default_store.md#platform-notes-for-secure-storage) can sign users out on Linux,
++or crash the app, if they contain quotes, backslashes or line breaks.
 +
  ## A stored session is no longer deleted because it couldn't be checked
  
@@ -60,7 +60,7 @@ index ac87146f..4af2f2d0 100644
  ### Call `init()` and `dispose()` on each manager
  
 diff --git a/docs/oidc_default_store.md b/docs/oidc_default_store.md
-index 1f8fd71a..c7c743fd 100644
+index 1f8fd71a..bada7972 100644
 --- a/docs/oidc_default_store.md
 +++ b/docs/oidc_default_store.md
 @@ -93,6 +93,8 @@ if (kIsWeb || defaultTargetPlatform == TargetPlatform.android) {
@@ -99,16 +99,18 @@ index 1f8fd71a..c7c743fd 100644
  
      ```sh
      mkdir -p ~/.local/share/keyrings && chmod 700 ~/.local/share/keyrings
-@@ -156,7 +158,11 @@ Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore
+@@ -156,7 +158,13 @@ Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore
      export GNOME_KEYRING_CONTROL
      ```
  
 -    Run that and your app under `dbus-run-session`. The keyring file is unencrypted, so the Secret Service only protects tokens from other users and processes, not from anyone who can read that home directory. The example's CI job uses this recipe.
 +    Run that and your app under `dbus-run-session`. Without a password the keyring is a plain text file, so anyone who can read that home directory can read the tokens. The example's CI job uses this recipe.
 +
-+    GNOME Keyring can't read a quote, a backslash or a control character back from a keyring without a password. One value or name with such a character affects all values of your app, because `flutter_secure_storage` keeps them in one entry. After a quote, all of them are gone. After a value such as `C:\x` or one with a line break, every read and write fails, so nobody can sign in. Neither needs a restart: it can happen right after the value was saved.
++    GNOME Keyring can't read a quote, a backslash or a control character back from a keyring without a password. One value or name with such a character affects all values of your app, because `flutter_secure_storage` keeps them in one entry. After a quote, all of them are gone. After a value such as `C:\x` or one with a line break, the app crashes at the next read or write, and again at every start. Neither needs a restart of the keyring: it can happen right after the value was saved.
 +
-+    The store writes its tokens in a form without those characters. If your app keeps values of its own in `FlutterSecureStorage`, encode them and their names too, for example with `base64Url`. If you pass a storage, use none of those characters in `storagePrefix` or in the `id` of a manager. If every read and write fails already, call `deleteAll()` on your `FlutterSecureStorage`. That deletes all values of your app, and users have to sign in again. Desktop users can have such a keyring as well, if they chose an empty password for it.
++    The store writes its tokens in a form without those characters. If your app keeps values of its own in `FlutterSecureStorage`, encode them and their names too, for example with `base64Url`. If you pass a storage, use none of those characters in `storagePrefix` or in the `id` of a manager. Desktop users can have such a keyring as well, if they chose an empty password for it.
++
++    If your app crashes already, call `deleteAll()` on your `FlutterSecureStorage` once, before anything else uses it. It works because it doesn't read the entry. It deletes all values of your app, and users have to sign in again.
  - **Windows**: no extra setup. `flutter_secure_storage` keeps all values in one file, including the ones your app stores itself. If Windows can't decrypt that file, or the app is closed while it is being written, the plugin deletes it. If another process locks the file for a moment, the plugin takes it for empty, and the next write drops the other values. The user then has to sign in again, and `restoreSession()` can't bring the session back, even where `keptSession` reports `storeUnavailable`. If the file can't be written, saving never ends. No option changes any of this.
  
  ### When the Android Keystore fails
@@ -388,7 +390,7 @@ index 00000000..8d49a6ba
 +  }
 +}
 diff --git a/packages/oidc_default_store/lib/src/oidc_default_store.dart b/packages/oidc_default_store/lib/src/oidc_default_store.dart
-index 35a29a5b..e4b9ba5e 100644
+index 35a29a5b..f80d7fdf 100644
 --- a/packages/oidc_default_store/lib/src/oidc_default_store.dart
 +++ b/packages/oidc_default_store/lib/src/oidc_default_store.dart
 @@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
@@ -406,8 +408,8 @@ index 35a29a5b..e4b9ba5e 100644
 +  /// - On Linux the store writes values in a form of its own, also into a
 +  ///   [secureStorageInstance]. Values that 2.x wrote there are read as before.
 +  ///   The reason is that GNOME Keyring can't read a quote, a backslash or a
-+  ///   control character back from a keyring without a password, and then loses
-+  ///   all values of the app or fails every call. So if your app keeps values of
++  ///   control character back from a keyring without a password. All values of
++  ///   the app are lost then, or the app crashes. So if your app keeps values of
 +  ///   its own in `FlutterSecureStorage`, encode them and their names too. If
 +  ///   you pass a [secureStorageInstance], use none of these characters in
 +  ///   [storagePrefix] or in the `id` of a manager.
