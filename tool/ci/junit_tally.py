@@ -18,6 +18,7 @@ The run passes when:
   * each <testsuite>'s tests/failures/errors/skipped attributes, where
     present, agree with the <testcase> elements it contains;
   * no <testcase> has a <failure> or <error>;
+  * no test name appears twice;
   * no <testcase> is skipped, unless leg LEG of JSON
     (packages/oidc/example/tool/patrol_expected_tests.json) names it in
     "allowed_skips" (`<file> <test name>`); with a leg, its "tests" is also the
@@ -227,6 +228,15 @@ def tally(
         if c.outcome in ("failed", "error"):
             detail = f": {c.message.splitlines()[0]}" if c.message else ""
             result.errors.append(f"{c.outcome}: {c.classname}.{c.name}{detail}")
+
+    seen: set[str] = set()
+    for c in result.cases:
+        if c.name in seen:
+            result.errors.append(
+                f"{dart_test_name(c.name)} is reported more than once. A repeat "
+                "can hide a test that never ran from the count."
+            )
+        seen.add(c.name)
 
     for c in result.cases:
         name = dart_test_name(c.name)

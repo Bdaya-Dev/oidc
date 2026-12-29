@@ -355,6 +355,15 @@ class ExpectationsTest(unittest.TestCase):
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
         self.assertIn(f"not allowed: {SKIPPED}", run.stdout)
 
+    def test_fails_a_repeated_test_name(self) -> None:
+        # Two of one test make up the count while another never ran.
+        path = os.path.join(self.dir.name, "repeat.xml")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(suite(case("app_test a") + case("app_test a"), tests="2"))
+        result = junit_tally.tally([path], 1, expected_tests=2)
+        self.assertEqual(len(result.errors), 1, result.errors)
+        self.assertIn("app_test a is reported more than once", result.errors[0])
+
     def test_fails_another_count(self) -> None:
         run = self.run_script(3, {SKIPPED: "reason"})
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
