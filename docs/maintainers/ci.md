@@ -95,7 +95,7 @@ package's pubspec is not one we can repair.
 | Run | `ios` | `macos` |
 | --- | --- | --- |
 | Merge queue, every PR from a branch of this repo | hosted first, Mac as backup | hosted first, Mac as backup |
-| The same, changing the native macOS sign-in path | hosted first, Mac as backup | hosted |
+| The same, changing the native macOS sign-in path or the token storage | hosted first, Mac as backup | hosted |
 | Merge queue holding a fork or Dependabot PR | hosted | hosted |
 | PR from a branch of this repo labelled `ci:self-hosted-mac` | self-hosted | self-hosted |
 | Any other PR, pushes, manual runs | hosted | hosted |
@@ -189,26 +189,32 @@ The workflow file comes from the dispatched ref, so **approving a PR into the
 merge queue is the real gate**: read its changes to `.github/workflows/` and
 `tool/ci/` first, as before approving a fork's workflow run.
 
-## Which run proves native macOS sign-in
+## Which run proves native macOS sign-in and the keychain
 
 Only a hosted `macos` job runs `ASWebAuthenticationSession`. On the self-hosted
 Mac the job signs in over loopback with a headless Chrome, because the Mac's
 default browser is a personal one and the native sheet times out on a locked
 screen. A green self-hosted `macos` job says nothing about the native sheet.
 
+It says nothing about the keychain either. The example keeps its tokens in the
+login keychain on macOS, and on the self-hosted Mac that one is personal too, so
+the workflow builds the example with `EXAMPLE_STORE=memory` there. The job
+summary says so.
+
 So a merge group keeps `macos` hosted when it changes a path in
 `NATIVE_MACOS_PATHS` (`tool/ci/apple_runner.py`): `oidc_darwin`,
-`oidc_platform_interface`, the platform options in `oidc_core`, the example's
-`macos` project, `app_state.dart` and `pages/auth.dart`, the conformance harness
-and test helpers, or `macos_integration.yaml`. In those folders, a `*.md`, a
-`LICENSE` and a package's `test/` or `example/` don't count (not the `oidc`
-example's): the sheet isn't built from them. A `pubspec.yaml`, `Package.swift`,
-a podspec and lock files do count. Add to that list any new code the
-native sheet depends on. `test_apple_runner.py` fails when a Dart file names
-something macOS-specific and is neither listed nor excluded there with a
-reason. A labelled PR runs loopback whatever it changes;
-when the change counts as above, the merge queue still runs the native sheet
-before it merges.
+`oidc_platform_interface`, `oidc_default_store`, the platform options in
+`oidc_core`, the example's `macos` project, `app_state.dart`,
+`example_store.dart`, `host_os_io.dart` and `pages/auth.dart`, the conformance
+harness and test helpers, or `macos_integration.yaml`. In those folders, a
+`*.md`, a `LICENSE` and a package's `test/` or `example/` don't count (not the
+`oidc` example's): neither the sheet nor the store is built from them. A
+`pubspec.yaml`, `Package.swift`, a podspec and lock files do count. Add to that
+list any new code the native sheet or the keychain depends on.
+`test_apple_runner.py` fails when a Dart file names something macOS-specific and
+is neither listed nor excluded there with a reason. A labelled PR runs loopback
+and the memory store whatever it changes; when the change counts as above, the
+merge queue still runs the native sheet and the keychain before it merges.
 
 The `ios` job uses the native sheet on the simulator on either runner.
 
