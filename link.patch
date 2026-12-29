@@ -1,0 +1,385 @@
+diff --git a/.github/workflows/tests.yaml b/.github/workflows/tests.yaml
+index a44c1e4c..45fcc44d 100644
+--- a/.github/workflows/tests.yaml
++++ b/.github/workflows/tests.yaml
+@@ -3046,8 +3046,10 @@ jobs:
+       # The daemon can lose a token without a restart: it reads its file again
+       # when a write has changed the time of the file, in whole seconds. So the
+       # run above notices a loss only sometimes. This one reads the session back
+-      # in the same process, and again after a restart of the daemon.
+-      - name: Keep a session in the keyring
++      # in the same process, and again after a restart of the daemon. It also
++      # starts the app without a keyring service and with a locked keyring:
++      # storing and signing in must fail with an OidcException, not end the app.
++      - name: Keep a session in the keyring, and go on without one
+         if: ${{ !cancelled() && matrix.shard == 'basic' && steps.integration.outcome != 'skipped' }}
+         timeout-minutes: 10
+         run: |
+diff --git a/docs/oidc_default_store.md b/docs/oidc_default_store.md
+index bada7972..1dd6c82a 100644
+--- a/docs/oidc_default_store.md
++++ b/docs/oidc_default_store.md
+@@ -160,11 +160,22 @@ Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore
+ 
+     Run that and your app under `dbus-run-session`. Without a password the keyring is a plain text file, so anyone who can read that home directory can read the tokens. The example's CI job uses this recipe.
+ 
+-    GNOME Keyring can't read a quote, a backslash or a control character back from a keyring without a password. One value or name with such a character affects all values of your app, because `flutter_secure_storage` keeps them in one entry. After a quote, all of them are gone. After a value such as `C:\x` or one with a line break, the app crashes at the next read or write, and again at every start. Neither needs a restart of the keyring: it can happen right after the value was saved.
++    GNOME Keyring can't read a quote, a backslash or a control character back from a keyring without a password. One value or name with such a character affects all values of your app, because `flutter_secure_storage` keeps them in one entry. After a quote, all of them are gone. After a value such as `C:\x` or one with a line break, every read and every save fails, also after a restart of the app. Neither needs a restart of the keyring: it can happen right after the value was saved.
+ 
+     The store writes its tokens in a form without those characters. If your app keeps values of its own in `FlutterSecureStorage`, encode them and their names too, for example with `base64Url`. If you pass a storage, use none of those characters in `storagePrefix` or in the `id` of a manager. Desktop users can have such a keyring as well, if they chose an empty password for it.
+ 
+-    If your app crashes already, call `deleteAll()` on your `FlutterSecureStorage` once, before anything else uses it. It works because it doesn't read the entry. It deletes all values of your app, and users have to sign in again.
++    If that has happened, call `deleteAll()` on your `FlutterSecureStorage` once. It works because it doesn't read the entry. It deletes all values of your app, and users have to sign in again.
++
++    Without a keyring that can be used, the store throws an `OidcException`, also with a storage you pass. The `code` of the `PlatformException` in its `internalException` is `KeyringLocked` if the keyring is locked. Calls that your app makes on a `FlutterSecureStorage` itself throw the `PlatformException`.
++
++    Flutter 3.50 and 3.51 have [a bug](https://github.com/flutter/flutter/issues/196402) that ends the app at such an error, before Dart sees it. Apps that use `package:oidc` get a workaround through `oidc_linux`. If your app uses this store without `package:oidc`, add the workaround to `linux/CMakeLists.txt` or `linux/runner/CMakeLists.txt`, after `add_executable`:
++
++    ```cmake
++    target_link_options(${BINARY_NAME} PRIVATE
++      "LINKER:--push-state,--no-as-needed,-lgcc_s,--pop-state")
++    ```
++
++    Let only one copy of your app run at a time. All its values are in one entry, so two copies that save at the same moment can undo each other's changes.
+ - **Windows**: no extra setup. `flutter_secure_storage` keeps all values in one file, including the ones your app stores itself. If Windows can't decrypt that file, or the app is closed while it is being written, the plugin deletes it. If another process locks the file for a moment, the plugin takes it for empty, and the next write drops the other values. The user then has to sign in again, and `restoreSession()` can't bring the session back, even where `keptSession` reports `storeUnavailable`. If the file can't be written, saving never ends. No option changes any of this.
+ 
+ ### When the Android Keystore fails
+diff --git a/packages/oidc/example/integration_test/keyring_restart_app.dart b/packages/oidc/example/integration_test/keyring_restart_app.dart
+index cb970ef3..5934fdc0 100644
+--- a/packages/oidc/example/integration_test/keyring_restart_app.dart
++++ b/packages/oidc/example/integration_test/keyring_restart_app.dart
+@@ -1,8 +1,9 @@
+ import 'dart:convert';
+ import 'dart:io';
+ 
++import 'package:flutter/services.dart';
+ import 'package:flutter/widgets.dart';
+-import 'package:oidc_core/oidc_core.dart';
++import 'package:oidc/oidc.dart';
+ import 'package:oidc_default_store/oidc_default_store.dart';
+ 
+ /// One start of an app, for `tool/keyring_restart.py`. The environment has an
+@@ -14,6 +15,9 @@ import 'package:oidc_default_store/oidc_default_store.dart';
+ ///
+ /// Then a new store reads the keys of `VALUES`, and the file `RESULT` gets what
+ /// it finds.
++///
++/// With `unavailable`, the keyring can't be used. The app reads, saves, starts a
++/// manager and signs in, and `RESULT` gets what each of these ends with.
+ Future<void> main() async {
+   WidgetsFlutterBinding.ensureInitialized();
+   runApp(const SizedBox());
+@@ -33,7 +37,7 @@ Future<void> main() async {
+   }
+ 
+   try {
+-    if (action != 'read') {
++    if (action != 'read' && action != 'unavailable') {
+       final store = await newStore();
+       // A sign-in stores its nonce first and the tokens in a later second. The
+       // daemon notices only then that its file has changed.
+@@ -43,16 +47,62 @@ Future<void> main() async {
+       );
+       await store.setMany(tokens, values: values);
+     }
+-    final stored = await (await newStore()).getMany(
+-      tokens,
+-      keys: values.keys.toSet(),
+-    );
++    final store = await newStore();
++    final result = action == 'unavailable'
++        ? await _withoutKeyring(store, values)
++        : await store.getMany(tokens, keys: values.keys.toSet());
+     File(
+       environment['RESULT']!,
+-    ).writeAsStringSync(jsonEncode(stored), flush: true);
++    ).writeAsStringSync(jsonEncode(result), flush: true);
+   } catch (error) {
+     stderr.writeln(error);
+     exit(1);
+   }
+   exit(0);
+ }
++
++Future<Map<String, String?>> _withoutKeyring(
++  OidcStore store,
++  Map<String, String> values,
++) async {
++  const tokens = OidcStoreNamespace.secureTokens;
++  final manager = OidcUserManager(
++    // The sign-in has to end before it opens a browser.
++    discoveryDocument: OidcProviderMetadata.fromJson({
++      'issuer': 'https://op.invalid',
++      'authorization_endpoint': 'https://op.invalid/authorize',
++      'token_endpoint': 'https://op.invalid/token',
++      'jwks_uri': 'https://op.invalid/jwks',
++      'response_types_supported': ['code'],
++      'subject_types_supported': ['public'],
++      'id_token_signing_alg_values_supported': ['RS256'],
++    }),
++    clientCredentials: const OidcClientAuthentication.none(clientId: 'client'),
++    store: store,
++    settings: OidcUserManagerSettings(
++      redirectUri: Uri.parse('http://127.0.0.1:0/callback'),
++    ),
++  );
++  return {
++    'read': await _outcome(
++      () => store.getMany(tokens, keys: values.keys.toSet()),
++    ),
++    'save': await _outcome(() => store.setMany(tokens, values: values)),
++    'start': await _outcome(manager.init),
++    'session': manager.keptSession?.reason.name,
++    'sign-in': await _outcome(manager.loginAuthorizationCodeFlow),
++  };
++}
++
++/// `done`, or the error of [call] with the code that the storage plugin gave it.
++Future<String> _outcome(Future<Object?> Function() call) async {
++  try {
++    await call();
++    return 'done';
++  } on OidcException catch (error) {
++    final cause = error.internalException;
++    return 'OidcException, ${cause is PlatformException ? cause.code : cause}';
++  } on Object catch (error) {
++    return '${error.runtimeType}';
++  }
++}
+diff --git a/packages/oidc/example/tool/keyring_restart.py b/packages/oidc/example/tool/keyring_restart.py
+index 06f0ec6f..3f54bafd 100644
+--- a/packages/oidc/example/tool/keyring_restart.py
++++ b/packages/oidc/example/tool/keyring_restart.py
+@@ -1,4 +1,4 @@
+-"""Checks that GNOME Keyring keeps a session.
++"""Checks that GNOME Keyring keeps a session, and what happens without one.
+ 
+     xvfb-run --auto-servernum /usr/bin/python3 tool/keyring_restart.py <app>
+ 
+@@ -11,6 +11,9 @@ with a quote back from it. One with a password is encrypted and takes any value.
+ The daemon reads the file again after a restart, but also when a write has
+ changed the time of the file, in whole seconds.
+ 
++Without a keyring service, or with a locked keyring that nobody can unlock, the
++app has to go on: every call ends with an OidcException, also a sign-in.
++
+ Needs gnome-keyring, dbus and python3-gi.
+ """
+ 
+@@ -32,6 +35,24 @@ SESSION = {
+     "userInfo": json.dumps({"sub": "1", "name": 'Zoë "Z" \\ 北\n'}, ensure_ascii=False),
+ }
+ 
++# A session bus that starts nothing by itself: neither the daemon, nor the
++# window that asks for a password and waits.
++BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
++  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
++<busconfig>
++  <type>session</type>
++  <listen>unix:tmpdir=/tmp</listen>
++  <policy context="default">
++    <allow send_destination="*" eavesdrop="true"/>
++    <allow eavesdrop="true"/>
++    <allow own="*"/>
++  </policy>
++</busconfig>
++"""
++
++# The keyrings an app can't use, and the code of the plugin's error.
++UNAVAILABLE = {"no service": "Libsecret error", "locked": "KeyringLocked"}
++
+ 
+ class Keyring:
+     """A daemon whose default keyring has `password`."""
+@@ -100,56 +121,99 @@ class Keyring:
+             return file.read(9) == b"[keyring]"
+ 
+ 
+-def run_case(app: str, password: str, action: str) -> None:
++def start_app(app: str, folder: str, action: str, when: str) -> dict:
++    values = os.path.join(folder, "values.json")
++    result = os.path.join(folder, "result.json")
++    # Only a start that saves gets the values. One that reads has to find them,
++    # and one that does nothing leaves no result.
++    with open(values, "w", encoding="utf-8") as file:
++        json.dump(dict.fromkeys(SESSION, "") if action == "read" else SESSION, file)
++    if os.path.exists(result):
++        os.remove(result)
++    # The example takes arguments for files to open. A daemon that asks for a
++    # password never answers.
++    env = {**os.environ, "ACTION": action, "VALUES": values, "RESULT": result}
++    code = subprocess.run([app], timeout=60, env=env).returncode
++    if code != 0:
++        sys.exit(f"{when}: the app ended with exit code {code}")
++    with open(result, encoding="utf-8") as file:
++        return json.load(file)
++
++
++def run_unavailable(app: str, state: str, folder: str) -> None:
++    keyring = None
++    if state == "locked":
++        keyring = Keyring(folder, "a password")
++        keyring.stop()
++        keyring.start()
++    try:
++        result = start_app(app, folder, "unavailable", "the start without a keyring")
++    finally:
++        if keyring:
++            keyring.stop()
++    error = f"OidcException, {UNAVAILABLE[state]}"
++    expected = {
++        "read": error,
++        "save": error,
++        "start": "done",
++        "session": "storeUnavailable",
++        "sign-in": error,
++    }
++    if result != expected:
++        sys.exit(f"expected {json.dumps(expected)}, got {json.dumps(result)}")
++
++
++def run_session(app: str, password: str, action: str, folder: str) -> None:
++    def expect_session(action: str, when: str) -> None:
++        stored = start_app(app, folder, action, when)
++        if stored != SESSION:
++            lost = [key for key in SESSION if stored.get(key) != SESSION[key]]
++            sys.exit(f"{when}: {', '.join(lost)} lost")
++
++    keyring = Keyring(folder, password)
++    try:
++        expect_session(action, "the start that saves the session")
++        if action == "save-plaintext":
++            expect_session("read", "the start that moves the session")
++        keyring.restart()
++        if keyring.is_text() != (not password):
++            sys.exit("the keyring does not have the expected format")
++        expect_session("read", "the start after a restart of the keyring")
++    finally:
++        keyring.stop()
++
++
++def run_case(app: str, keyring: str, action: str) -> None:
+     with tempfile.TemporaryDirectory() as folder:
+         for name in ("XDG_DATA_HOME", "XDG_RUNTIME_DIR"):
+             os.environ[name] = os.path.join(folder, name)
+             os.mkdir(os.environ[name], 0o700)
+-        values = os.path.join(folder, "values.json")
+-        result = os.path.join(folder, "result.json")
+-
+-        def start_app(action: str, when: str) -> None:
+-            # Only a start that saves gets the values. One that reads has to find
+-            # them, and one that does nothing leaves no result.
+-            with open(values, "w", encoding="utf-8") as file:
+-                json.dump(dict.fromkeys(SESSION, "") if action == "read" else SESSION, file)
+-            if os.path.exists(result):
+-                os.remove(result)
+-            # The example takes arguments for files to open. A daemon that asks
+-            # for a password never answers.
+-            env = {**os.environ, "ACTION": action, "VALUES": values, "RESULT": result}
+-            subprocess.run([app], check=True, timeout=60, env=env)
+-            with open(result, encoding="utf-8") as file:
+-                stored = json.load(file)
+-            if stored != SESSION:
+-                lost = [key for key in SESSION if stored.get(key) != SESSION[key]]
+-                sys.exit(f"{when}: {', '.join(lost)} lost")
+-
+-        keyring = Keyring(folder, password)
+-        try:
+-            start_app(action, "the start that saves the session")
+-            if action == "save-plaintext":
+-                start_app("read", "the start that moves the session")
+-            keyring.restart()
+-            if keyring.is_text() != (not password):
+-                sys.exit("the keyring does not have the expected format")
+-            start_app("read", "the start after a restart of the keyring")
+-        finally:
+-            keyring.stop()
++        if action == "unavailable":
++            run_unavailable(app, keyring, folder)
++        else:
++            run_session(app, keyring, action, folder)
+ 
+ 
+ def main(app: str) -> int:
+     failed = 0
++
++    def run(name: str, keyring: str, action: str, *bus: str) -> None:
++        nonlocal failed
++        done = subprocess.run(
++            ["dbus-run-session", *bus, "--", sys.executable, __file__, app, keyring, action],
++            timeout=300,
++        )
++        print(f"{name}, {action}: {'ok' if done.returncode == 0 else 'FAILED'}", flush=True)
++        failed += done.returncode != 0
++
+     for password in ("", "a password"):
+         for action in ("save", "save-plaintext"):
+-            done = subprocess.run(
+-                ["dbus-run-session", "--", sys.executable, __file__, app, password, action],
+-                timeout=300,
+-            )
+-            kind = "with" if password else "without"
+-            result = "ok" if done.returncode == 0 else "FAILED"
+-            print(f"keyring {kind} a password, {action}: {result}", flush=True)
+-            failed += done.returncode != 0
++            run(f"keyring {'with' if password else 'without'} a password", password, action)
++    with tempfile.NamedTemporaryFile("w", suffix=".conf") as config:
++        config.write(BUS)
++        config.flush()
++        for state in UNAVAILABLE:
++            run(f"keyring: {state}", state, "unavailable", f"--config-file={config.name}")
+     return 1 if failed else 0
+ 
+ 
+diff --git a/packages/oidc_default_store/lib/src/oidc_default_store.dart b/packages/oidc_default_store/lib/src/oidc_default_store.dart
+index c029f8f9..6933b3d2 100644
+--- a/packages/oidc_default_store/lib/src/oidc_default_store.dart
++++ b/packages/oidc_default_store/lib/src/oidc_default_store.dart
+@@ -82,10 +82,10 @@ class OidcDefaultStore implements OidcStore {
+   ///   [secureStorageInstance]. Values that 2.x wrote there are read as before.
+   ///   The reason is that GNOME Keyring can't read a quote, a backslash or a
+   ///   control character back from a keyring without a password. All values of
+-  ///   the app are lost then, or the app crashes. So if your app keeps values of
+-  ///   its own in `FlutterSecureStorage`, encode them and their names too. If
+-  ///   you pass a [secureStorageInstance], use none of these characters in
+-  ///   [storagePrefix] or in the `id` of a manager.
++  ///   the app are lost then, or can't be read any more. So if your app keeps
++  ///   values of its own in `FlutterSecureStorage`, encode them and their names
++  ///   too. If you pass a [secureStorageInstance], use none of these characters
++  ///   in [storagePrefix] or in the `id` of a manager.
+   /// - If your app passed a [secureStorageInstance] in 2.x, keep passing it.
+   ///   Without it the store looks in a different place on Android and web, so
+   ///   users there are signed out once and the old encrypted tokens stay on the
+diff --git a/packages/oidc_linux/linux/CMakeLists.txt b/packages/oidc_linux/linux/CMakeLists.txt
+index 805e8966..e451c6c5 100644
+--- a/packages/oidc_linux/linux/CMakeLists.txt
++++ b/packages/oidc_linux/linux/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-cmake_minimum_required(VERSION 3.10)
++cmake_minimum_required(VERSION 3.13)
+ set(PROJECT_NAME "oidc_linux")
+ project(${PROJECT_NAME} LANGUAGES CXX)
+ 
+@@ -19,3 +19,22 @@ target_include_directories(${PLUGIN_NAME} INTERFACE
+   "${CMAKE_CURRENT_SOURCE_DIR}/include")
+ target_link_libraries(${PLUGIN_NAME} PRIVATE flutter)
+ target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::GTK)
++
++# In Flutter 3.50 and 3.51 the engine exports part of its own unwinder. A plugin
++# that throws a C++ exception then ends the app, even if it catches it itself:
++# https://github.com/flutter/flutter/issues/196402
++# It works if the app loads libgcc_s before the engine. INTERFACE hands the
++# option to the app, because Flutter links the app against every plugin.
++# This can go once the oldest Flutter that `oidc` supports has the engine fix.
++include(CheckCXXSourceCompiles)
++set(LIBGCC_FIRST "LINKER:--push-state,--no-as-needed,-lgcc_s,--pop-state")
++set(CMAKE_REQUIRED_LINK_OPTIONS "${LIBGCC_FIRST}")
++check_cxx_source_compiles("int main() { return 0; }" OIDC_LINUX_LINKS_LIBGCC)
++if(OIDC_LINUX_LINKS_LIBGCC)
++  target_link_options(${PLUGIN_NAME} INTERFACE "${LIBGCC_FIRST}")
++else()
++  message(WARNING
++    "oidc_linux: can't link libgcc_s. With Flutter 3.50 and 3.51 the app ends "
++    "when a plugin throws a C++ exception, for example without a keyring. See "
++    "https://github.com/flutter/flutter/issues/196402")
++endif()

@@ -12,96 +12,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  service:
-    name: Flutter ${{ matrix.flutter }}
+  link:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        include:
-          - { flutter: "3.44.0", channel: stable }
-          - { flutter: "3.50.4", channel: stable }
-          - { flutter: "3.52.0-0.2.pre", channel: beta }
     defaults:
       run:
         shell: bash
+        working-directory: packages/oidc/example
     steps:
       - uses: actions/checkout@v7
         with:
-          path: probe
+          ref: 338e1539dd78e3f493fe5463832a50e9007b3946
       - uses: actions/checkout@v7
         with:
-          path: oidc
-          ref: 9b8afd9055e0c4c0c2f1895efdba7cb68e97f150
+          path: probe
+      - name: Apply the change
+        working-directory: ${{ github.workspace }}
+        run: |
+          mv probe "$RUNNER_TEMP/probe"
+          git apply "$RUNNER_TEMP/probe/link.patch"
+          git status --short
       - uses: subosito/flutter-action@v2
         with:
-          channel: ${{ matrix.channel }}
-          flutter-version: ${{ matrix.flutter }}
+          channel: stable
+          flutter-version: "3.50.4"
           cache: false
+      # The same packages as job `linux` of tests.yaml.
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xdotool gnome-keyring gcr dbus python3-gi binutils libsecret-1-dev libgtk-3-dev pkg-config cmake ninja-build clang liblzma-dev
-          lsb_release -d; gnome-keyring-daemon --version | head -1; clang --version | head -1; cmake --version | head -1
-          grep -H Exec /usr/share/dbus-1/services/*rompter*.service || true
-      - name: Build
-        run: |
-          flutter create --platforms=linux --project-name service_app app
-          cp probe/service_app.dart app/lib/main.dart
-          rm -rf app/test
-          {
-            printf 'name: service_app\npublish_to: none\nenvironment:\n  sdk: ^3.12.0\n'
-            printf 'dependencies:\n  flutter:\n    sdk: flutter\n  flutter_secure_storage: any\n'
-            printf '  oidc_core: any\n  oidc_default_store: any\n  oidc_linux: any\n'
-            printf 'dependency_overrides:\n'
-            for package in crypto_keys_plus jose_plus oidc_core oidc_default_store oidc_desktop oidc_linux \
-              oidc_loopback_listener oidc_platform_interface oidc_web_core pointycastle_plus x509_plus; do
-              printf '  %s:\n    path: ../oidc/packages/%s\n' "$package" "$package"
-            done
-          } > app/pubspec.yaml
-          cd app
-          flutter pub get
-          grep -A2 '"flutter_secure_storage_linux"' .dart_tool/package_config.json | head -3
-          flutter build linux --release
-          cp -r build/linux/x64/release/bundle ../default-order
-          cat >> ../oidc/packages/oidc_linux/linux/CMakeLists.txt <<'CMAKE'
-
-          target_link_options(${PLUGIN_NAME} INTERFACE
-            "LINKER:--push-state,--no-as-needed,-lgcc_s,--pop-state")
-          CMAKE
+          sudo apt-get install -y xvfb gnome-keyring dbus python3-gi libsecret-1-dev libsecret-tools libgtk-3-dev libx11-dev pkg-config cmake ninja-build libblkid-dev liblzma-dev xdg-utils libvulkan1 fonts-liberation libatspi2.0-dev xdotool
+          cat > "$RUNNER_TEMP/check.sh" <<'EOF'
+          set -eo pipefail
           rm -rf build/linux
-          flutter build linux --release
-          cp -r build/linux/x64/release/bundle ../gcc-first
-      - name: Libraries
+          flutter build linux "--$1" --target integration_test/keyring_restart_app.dart 2>&1 | tee "$RUNNER_TEMP/build.log"
+          app="build/linux/x64/$1/bundle/example"
+          echo "first libraries: $(readelf -d "$app" | grep NEEDED | head -3 | sed 's/.*\[\(.*\)\]/\1/' | tr '\n' ' ')"
+          xvfb-run --auto-servernum /usr/bin/python3 tool/keyring_restart.py "$app"
+          EOF
+          flutter pub get
+      - name: Debug, with the option
+        run: bash "$RUNNER_TEMP/check.sh" debug
+      - name: Release, with the option
+        if: ${{ !cancelled() }}
+        run: bash "$RUNNER_TEMP/check.sh" release
+      # The build has to go on with a warning.
+      - name: Debug, with a library that is not there
+        if: ${{ !cancelled() }}
+        continue-on-error: true
         run: |
-          for order in default-order gcc-first; do
-            echo "$order: $(readelf -d $order/service_app | grep NEEDED | sed 's/.*\[\(.*\)\]/\1/' | tr '\n' ' ')"
-          done
-          echo "exported by the engine: $(nm -D --defined-only default-order/lib/libflutter_linux_gtk.so | grep -cE ' _Unwind_') _Unwind_*"
-      - name: Default order
-        run: xvfb-run --auto-servernum /usr/bin/python3 probe/service_cases.py "$PWD/default-order/service_app" "default order"
-      - name: Default order, preloaded
+          sed -i 's/-lgcc_s/-lnot_there/' ../../oidc_linux/linux/CMakeLists.txt
+          bash "$RUNNER_TEMP/check.sh" debug
+      # Has to fail.
+      - name: Debug, without the option
         if: ${{ !cancelled() }}
         run: |
-          LD_PRELOAD=libgcc_s.so.1 xvfb-run --auto-servernum /usr/bin/python3 probe/service_cases.py \
-            "$PWD/default-order/service_app" "preloaded" "no service" "entry not readable"
-      - name: libgcc_s first
-        if: ${{ !cancelled() }}
-        run: xvfb-run --auto-servernum /usr/bin/python3 probe/service_cases.py "$PWD/gcc-first/service_app" "libgcc_s first"
-      - name: Engine versions
-        if: ${{ !cancelled() && matrix.flutter == '3.50.4' }}
-        run: |
-          for version in 3.35.0 3.41.0 3.44.0 3.47.9 3.50.0 3.50.4 3.51.0-0.3.pre 3.52.0-0.1.pre 3.52.0-0.2.pre; do
-            engine="$(curl -sfL "https://raw.githubusercontent.com/flutter/flutter/$version/bin/internal/engine.version" || true)"
-            for arch in x64 arm64; do
-              rm -rf engine; mkdir engine
-              if curl -sfL -o engine.zip "https://storage.googleapis.com/flutter_infra_release/flutter/$engine/linux-$arch-release/linux-$arch-flutter-gtk.zip" \
-                && unzip -q -o engine.zip -d engine; then
-                echo "$version $arch ${engine:0:10}: $(nm -D --defined-only engine/libflutter_linux_gtk.so | grep -cE ' _Unwind_' || true)"
-              else
-                echo "$version $arch ${engine:0:10}: not found"
-              fi
-            done
-          done
+          git checkout ../../oidc_linux/linux/CMakeLists.txt
+          bash "$RUNNER_TEMP/check.sh" debug
