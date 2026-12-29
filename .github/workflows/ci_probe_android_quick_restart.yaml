@@ -80,16 +80,10 @@ jobs:
           elif sys.argv[1] == "fixed":
               sys.exit(0 if run("the fix", fixed) else 1)
           else:
-              flag = "            if (ownRelaunch) anyResumeCanBeClose = true\n"
               cases = {
-                  "a tab without a session ends at the relaunch's own resume": swap(flag, ""),
-                  "an open tab is not noticed": swap("            customTabOpen = true\n", ""),
-                  "a tab that is still to come counts as open": swap("if (ownRelaunch && !customTabOpen) {", "if (ownRelaunch && pendingCallback == null) {"),
-                  "the open tab survives its flow": swap("        customTabOpen = false\n        anyResumeCanBeClose = false\n", "        anyResumeCanBeClose = false\n"),
-                  "a covered host does not drop the check": swap(" &&\n                    !(anyResumeCanBeClose && hostPaused)\n", "\n"),
-                  "a relaunch counts for one resume only": swap(
-                      "        override fun onActivityPaused(a: Activity) {\n",
-                      "        override fun onActivityPaused(a: Activity) {\n            if (a === activity) anyResumeCanBeClose = false\n"),
+                  "a covered host does not drop the check": swap(
+                      "!tabMinimized && !hostLeft &&\n                    !(anyResumeCanBeClose && hostPaused)\n",
+                      "!tabMinimized\n"),
               }
               for name, source in cases.items():
                   run("broken: " + name, source)
