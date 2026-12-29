@@ -25,16 +25,21 @@ dir="$1"
 udid="$2"
 
 # One line per process pool when the GPU process ends (WebProcessPool.cpp), so
-# each process counts once. Diagnostics must not change the job's verdict: a
-# failed read is a warning, here and below.
+# each process counts once. `log show` ends its ndjson with a "finished" line;
+# without it nothing says that zero ends is the whole answer. Diagnostics must
+# not change the job's verdict: a failed read is a warning, here and below.
 if xcrun simctl spawn "$udid" log show --style ndjson --last 2h \
   --predicate 'eventMessage CONTAINS "WebProcessPool::gpuProcessDidExit: PID="' |
   python3 -c 'import collections, json, re, sys
 exits = set()
+finished = False
 for line in sys.stdin:
     if line.startswith("{"):
-        message = json.loads(line).get("eventMessage", "")
-        exits.update(re.findall(r"PID=(\d+), reason=(\w+)", message))
+        entry = json.loads(line)
+        finished = finished or "finished" in entry
+        exits.update(re.findall(r"PID=(\d+), reason=(\w+)", entry.get("eventMessage", "")))
+if not finished:
+    sys.exit("log show did not finish")
 reasons = collections.Counter(reason for _, reason in exits)
 print(json.dumps({"schema": "oidc.webkit_gpu/1", "exits": reasons}))' \
     > "$dir/webkit-gpu.json"; then

@@ -175,6 +175,72 @@ bool _isSameRequest(Map<String, dynamic> a, Map<String, dynamic> b) {
   return contents(a) != null && contents(a) == contents(b);
 }
 
+/// A sign-out that failed. `firstEvent` is how many native browser events the
+/// scenario had seen when it began; for `otherChecks` see [AttemptSignOuts].
+typedef FailedSignOut = ({
+  OidcUserManager manager,
+  String instanceId,
+  Object error,
+  int firstEvent,
+  List<String> Function() otherChecks,
+});
+
+/// The sign-outs of one attempt at a scenario, and what else went wrong in it.
+///
+/// A sign-out that fails ends the scenario before the scenario has reported
+/// its own checks. So each sign-out names them, and [otherProblems] asks those
+/// of the failed one: a repeat can't hide what they would have found.
+class AttemptSignOuts {
+  final _signedOut = <({OidcUserManager manager, String instanceId})>[];
+  final _failed = <FailedSignOut>[];
+  final _problems = <String>[];
+
+  /// Signs [manager] out at the suite's [instanceId]. [otherChecks] returns
+  /// what the scenario's own checks find wrong if this sign-out is its end.
+  Future<void> signOut(
+    OidcUserManager manager,
+    String instanceId, {
+    required int firstEvent,
+    required List<String> Function() otherChecks,
+  }) async {
+    if (manager.currentUser == null) {
+      _problems.add('${manager.id} had no user to sign out');
+    }
+    try {
+      await manager.logout();
+    } on Object catch (error) {
+      _failed.add((
+        manager: manager,
+        instanceId: instanceId,
+        error: error,
+        firstEvent: firstEvent,
+        otherChecks: otherChecks,
+      ));
+      rethrow;
+    }
+    _signedOut.add((manager: manager, instanceId: instanceId));
+  }
+
+  /// The sign-out that ended in this very [error], if one did.
+  FailedSignOut? endedIn(Object error) =>
+      _failed.where((f) => identical(f.error, error)).firstOrNull;
+
+  /// Everything wrong in the attempt apart from its one failed sign-out.
+  Future<List<String>> otherProblems({
+    required Future<String> Function(String instanceId) verdictOf,
+    required bool Function(String verdict) accepted,
+  }) async => [
+    ..._problems,
+    if (_failed.length > 1) '${_failed.length} failed sign-outs',
+    for (final f in _failed) ...f.otherChecks(),
+    for (final (:manager, :instanceId) in _signedOut) ...[
+      if (manager.currentUser != null) '${manager.id} still signed in',
+      if (await verdictOf(instanceId) case final v when !accepted(v))
+        'instance $instanceId verdict $v',
+    ],
+  ];
+}
+
 /// The `OIDC_E2E_EVENT` record of a sign-out that timed out: what the suite
 /// saw of it, and with [reason] set, that the scenario runs again because of
 /// it. tool/conformance_reruns.dart counts those with a reason. The times of
@@ -210,8 +276,8 @@ Map<String, Object?> signOutTimeoutRecord({
 ///
 /// [body] runs once. When it throws, [repeatReason] says whether it may run
 /// again from the start (see [signOutRepeatReason]); the outcome is then the
-/// repeat's. [startAttempt] prepares each
-/// attempt, and [endAttempt] sees the result of each.
+/// repeat's. A [repeatReason] that throws gives no repeat. [startAttempt]
+/// prepares each attempt, and [endAttempt] sees the result of each.
 Future<LifecycleOutcome> runLifecycleScenario(
   String name, {
   required Future<LifecycleOutcome> Function() body,
@@ -228,8 +294,13 @@ Future<LifecycleOutcome> runLifecycleScenario(
       await startAttempt(attempt);
       outcome = await body();
     } on Object catch (e, st) {
-      outcome = LifecycleOutcome.failed(name, 'threw $e\n$st');
-      reason = await repeatReason(e, attempt);
+      var detail = 'threw $e\n$st';
+      try {
+        reason = await repeatReason(e, attempt);
+      } on Object catch (e) {
+        detail = 'no repeat, could not look for the proof: $e\n$detail';
+      }
+      outcome = LifecycleOutcome.failed(name, detail);
     }
     endAttempt(outcome);
     if (reason != null && attempt <= maxSignOutRepeats) {

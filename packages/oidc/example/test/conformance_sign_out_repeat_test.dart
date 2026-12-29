@@ -12,12 +12,12 @@ import '../integration_test/conformance/sign_out_repeat.dart';
 /// Native browser events as a job log records them (`native_browser_event`):
 /// event, flow, owner, time and, for a warning or a failure, its code.
 List<OidcNativeBrowserEvent> _events(
-  List<(String, String, String, int, String?)> rows,
+  List<(String, String?, String, int, String?)> rows,
 ) => [
   for (final (event, flow, owner, atMs, code) in rows)
     OidcNativeBrowserEvent.fromMap({
       'type': code == 'TIMEOUT' ? 'timeout' : event,
-      'flowId': flow,
+      'flowId': ?flow,
       'timestampMs': atMs,
       if (event == 'warning') 'code': code,
       if (code == 'TIMEOUT') 'afterSeconds': 90,
@@ -113,6 +113,36 @@ Never _raise(Object error) =>
 
 const _opened741 = 1798535973418;
 const _opened744 = 1798531454960;
+
+class _User extends Fake implements OidcUser {}
+
+/// Signed in until logout() is through, which first does [onLogout].
+class _Manager implements OidcUserManager {
+  _Manager(
+    this.id, {
+    bool signedIn = true,
+    this.onLogout,
+    this.keepsUser = false,
+  }) : currentUser = signedIn ? _User() : null;
+
+  @override
+  final String id;
+  final void Function()? onLogout;
+  final bool keepsUser;
+  @override
+  OidcUser? currentUser;
+
+  Future<void> _logout() async {
+    onLogout?.call();
+    if (!keepsUser) currentUser = null;
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      invocation.memberName == #logout
+      ? _logout()
+      : super.noSuchMethod(invocation);
+}
 
 /// Job 162363920807: the logout page loaded and its web process was killed
 /// (GPUProcessCrashedTooManyTimes). Safari loaded it again 38 s after the
@@ -301,6 +331,16 @@ void main() {
         expect(plus('redirectReceived').reason(), proof);
       });
 
+      test('needs events that name their flow', () {
+        final r = run();
+        r.events = _events([
+          ('opened', null, r.owner, 0, null),
+          ('warning', null, r.owner, 200, 'sheetSeen'),
+          ('failed', null, r.owner, 94000, 'TIMEOUT'),
+        ]);
+        expect(r.reason(), isNull);
+      });
+
       test('is no proof when the client opened a second sheet', () {
         expect(plus('opened').reason(), isNull);
       });
@@ -313,6 +353,12 @@ void main() {
   }
 
   group('a request that arrived', () {
+    test('at another endpoint is no end-session request', () {
+      final r = _neverArrived();
+      r.log = [...r.log, _arrived('end_session_endpoint_x', _opened744 + 500)];
+      expect(r.reason(), SignOutRepeatReason.noRequest);
+    });
+
     test('once is no proof, in time or late', () {
       for (final after in [500, 95000]) {
         final r = _neverArrived();
@@ -385,6 +431,89 @@ void main() {
       final r = _reloaded();
       r.log = [...r.log, _endSession(_opened741 + 60000)];
       expect(r.reason(), isNull);
+    });
+  });
+
+  group('AttemptSignOuts', () {
+    const timeout = OidcFlowTimeoutException();
+    late AttemptSignOuts signOuts;
+    setUp(() => signOuts = AttemptSignOuts());
+
+    Future<Object?> signOut(
+      _Manager manager, {
+      int firstEvent = 0,
+      List<String> Function()? otherChecks,
+    }) async {
+      try {
+        await signOuts.signOut(
+          manager,
+          'instance-${manager.id}',
+          firstEvent: firstEvent,
+          otherChecks: otherChecks ?? () => const [],
+        );
+        return null;
+      } on Object catch (e) {
+        return e;
+      }
+    }
+
+    _Manager timesOut(String id, {bool signedIn = true}) =>
+        _Manager(id, signedIn: signedIn, onLogout: () => _raise(timeout));
+
+    Future<List<String>> problems({String verdict = 'FINISHED/PASSED'}) =>
+        signOuts.otherProblems(
+          verdictOf: (_) async => verdict,
+          accepted: (v) => v == 'FINISHED/PASSED',
+        );
+
+    test('a timeout on its own is the only thing wrong', () async {
+      expect(await signOut(_Manager('a')), isNull);
+      expect(await signOut(timesOut('b'), firstEvent: 7), same(timeout));
+      final failed = signOuts.endedIn(timeout)!;
+      expect(failed.manager.id, 'b');
+      expect(failed.instanceId, 'instance-b');
+      expect(failed.firstEvent, 7);
+      expect(await problems(), isEmpty);
+    });
+
+    test('knows only the errors of its own sign-outs', () async {
+      await signOut(timesOut('b'));
+      expect(signOuts.endedIn(StateError('sign-in')), isNull);
+    });
+
+    test("asks the failed sign-out's checks, at the time of asking", () async {
+      final found = <String>[];
+      // What held for a when it signed out need not hold once b signed in.
+      await signOut(_Manager('a'), otherChecks: () => ['b saw events']);
+      await signOut(timesOut('b'), otherChecks: () => found);
+      expect(await problems(), isEmpty);
+      found.add('signed in without the redirect');
+      expect(await problems(), ['signed in without the redirect']);
+    });
+
+    test('reports a manager that had no user', () async {
+      await signOut(timesOut('b', signedIn: false));
+      expect(await problems(), ['b had no user to sign out']);
+    });
+
+    test('reports a sign-out that left its user signed in', () async {
+      await signOut(_Manager('a', keepsUser: true));
+      await signOut(timesOut('b'));
+      expect(await problems(), ['a still signed in']);
+    });
+
+    test('reports a sign-out that the suite did not accept', () async {
+      await signOut(_Manager('a'));
+      await signOut(timesOut('b'));
+      expect(await problems(verdict: 'FINISHED/FAILED'), [
+        'instance instance-a verdict FINISHED/FAILED',
+      ]);
+    });
+
+    test('reports a second failed sign-out', () async {
+      await signOut(timesOut('a'));
+      await signOut(timesOut('b'));
+      expect(await problems(), ['2 failed sign-outs']);
     });
   });
 
@@ -470,6 +599,19 @@ void main() {
       );
       expect(attempts, [1, 2]);
       expect(outcome.passed, isFalse);
+    });
+
+    test('no repeat when looking for the proof fails', () async {
+      final outcome = await runLifecycleScenario(
+        'n',
+        body: () async => _raise(const OidcFlowTimeoutException()),
+        startAttempt: (attempt) async => expect(attempt, 1),
+        endAttempt: (_) {},
+        repeatReason: (_, _) async => _raise(StateError('suite unreachable')),
+      );
+      expect(outcome.passed, isFalse);
+      expect(outcome.detail, contains('suite unreachable'));
+      expect(outcome.detail, contains('OidcFlowTimeoutException'));
     });
 
     test('a scenario that ends by itself runs once, as it is', () async {

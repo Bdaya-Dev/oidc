@@ -15,10 +15,10 @@ SCRIPT = os.path.join(HERE, "ios_webkit_log.sh")
 
 # Records its arguments, prints the column header `log show` always prints and
 # FAKE_LINES events, and exits with FAKE_EXIT. The count of the GPU process's
-# ends is the only read as ndjson: it gets FAKE_GPU, and `log show`'s last line.
+# ends is the only read as ndjson: it gets FAKE_GPU, and FAKE_END as last line.
 FAKE_XCRUN = """#!/usr/bin/env bash
 if [[ " $* " == *" ndjson "* ]]; then
-  printf '%s\\n' "$FAKE_GPU" '{"count":1,"finished":1}'
+  printf '%s\\n' "$FAKE_GPU" "$FAKE_END"
   exit "$FAKE_EXIT"
 fi
 printf '%s\\n' "$@" > "$FAKE_ARGS"
@@ -40,7 +40,8 @@ class WebKitLogTest(unittest.TestCase):
         self.args = os.path.join(self.bin, "args")
         self.kept = os.path.join(self.dir, "webkit.log.gz")
 
-    def run_script(self, tests="success", sheets="success", lines=3, code=0, gpu=""):
+    def run_script(self, tests="success", sheets="success", lines=3, code=0, gpu="",
+                   end='{"count":1,"finished":1}'):
         env = dict(
             os.environ,
             PATH=self.bin + os.pathsep + os.environ["PATH"],
@@ -48,6 +49,7 @@ class WebKitLogTest(unittest.TestCase):
             FAKE_LINES=str(lines),
             FAKE_EXIT=str(code),
             FAKE_GPU=gpu,
+            FAKE_END=end,
         )
         r = subprocess.run(
             ["bash", SCRIPT, self.dir, "UDID-1", tests, sheets],
@@ -131,6 +133,11 @@ class WebKitLogTest(unittest.TestCase):
 
     def test_a_failed_count_warns_and_leaves_no_file(self):
         r = self.run_script(code=1)
+        self.assertIn("::warning::could not count", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "webkit-gpu.json")))
+
+    def test_a_count_that_was_cut_off_is_no_count(self):
+        r = self.run_script(end="")
         self.assertIn("::warning::could not count", r.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.dir, "webkit-gpu.json")))
 
