@@ -1669,15 +1669,24 @@ Future<void> runLifecycleConformanceTest(
         if (stored != null) problems.add('the session is still stored');
         if (await isStored()) problems.add('the request is still stored');
 
-        final again = await next.loginAuthorizationCodeFlow().timeout(
+        await disposeManager(next);
+
+        // The suite answers one sign-in per instance.
+        final other = await readyInstance();
+        final later = await newManager(
+          id,
+          other.issuer,
+          frontChannelLogoutUri: address,
+        );
+        final again = await later.loginAuthorizationCodeFlow().timeout(
           _flowBound,
         );
         if (again == null) {
           problems.add('the next sign-in got no user');
         } else if (plan.logsOut) {
-          await next.logout().timeout(_flowBound);
+          await later.logout().timeout(_flowBound);
         }
-        final v = await verdictOf(live.id);
+        final v = await verdictOf(other.id);
         if (!accepted(v)) problems.add('instance verdict $v');
         return problems.isEmpty
             ? LifecycleOutcome.passed(name, v)
