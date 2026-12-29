@@ -3,8 +3,8 @@
 // Multi-manager lifecycle scenarios against the hosted OpenID conformance
 // suite (e2e-gap-audit section (c)): several managers at once, overlapping
 // logins and logouts, flowTimeoutSeconds, signInSilent on native,
-// cancelInteraction()/dispose() while a flow is open, and a start-up whose
-// provider names a key URL that is refused.
+// cancelInteraction()/dispose() while a flow is open, a start-up whose
+// provider names a key URL that is refused, and closing a partial Custom Tab.
 //
 // The conformance plans certify one RP doing one flow at a time. Every
 // scenario here instead runs one or more managers, each against its OWN
@@ -49,7 +49,22 @@ const _promptBound = Duration(seconds: 20);
 /// The short flowTimeoutSeconds the timeout scenario uses.
 const lifecycleTimeoutSeconds = 8;
 
-Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
+/// The top edge of a closed tab's close button in physical pixels, and whether
+/// the device's Chrome opens a partial tab when asked to.
+typedef ClosedCustomTab = ({double top, bool canBePartial});
+
+/// Waits for a Custom Tab, leaves it open for a few seconds, and closes it with
+/// its close button. Calls [beforeTap] right before it taps the button.
+typedef CloseCustomTab =
+    Future<ClosedCustomTab> Function({required void Function() beforeTap});
+
+/// Runs every scenario of this platform.
+///
+/// Android needs [closeCustomTab].
+Future<void> runLifecycleConformanceTest(
+  LaunchApp launchApp, {
+  CloseCustomTab? closeCustomTab,
+}) async {
   await launchApp();
   final dio = createConformanceDio();
   final platform = getPlatformName();
@@ -1081,6 +1096,123 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           ? LifecycleOutcome.passed(name, v)
           : LifecycleOutcome.failed(name, problems.join('; '));
     });
+
+    // L13: a Custom Tab that covers only the lower part of the app. Android
+    // pauses the app behind it and never stops it, so the plugin learns of a
+    // closed tab in another way than with a full one.
+    if (platform == 'android') {
+      await scenario(LifecycleScenario.closePartialTab, () async {
+        const name = LifecycleScenario.closePartialTab;
+        if (closeCustomTab == null) {
+          return const LifecycleOutcome.skipped(
+            name,
+            'only Patrol can close a tab',
+          );
+        }
+        final screen =
+            PlatformDispatcher.instance.views.first.physicalSize.height;
+        final options = OidcPlatformSpecificOptions(
+          android: OidcNativeOptionsAndroid(
+            // An Auth Tab is never partial.
+            useAuthTab: OidcAuthTabMode.never,
+            partialCustomTabs: OidcPartialCustomTabs(
+              initialHeightPx: (screen * 0.6).round(),
+            ),
+            flowTimeoutSeconds: 120,
+          ),
+        );
+        final problems = <String>[];
+        final details = <String>[];
+
+        // Closes the tab of [call], which has to wait until then and end
+        // without a user.
+        Future<void> closeTabOf(String what, Future<OidcUser?> call) async {
+          var ended = false;
+          final sinceTap = Stopwatch();
+          void onEnd() {
+            ended = true;
+            sinceTap.stop();
+          }
+
+          unawaited(call.then<void>((_) => onEnd(), onError: (_) => onEnd()));
+          final (:top, :canBePartial) = await closeCustomTab(
+            beforeTap: () {
+              if (ended) {
+                problems.add('the $what ended while its tab was open');
+              }
+              sinceTap.start();
+            },
+          );
+          final partial = top > screen * 0.2;
+          if (canBePartial && !partial) {
+            problems.add(
+              'the tab of the $what was not partial: its top was at $top of '
+              '$screen',
+            );
+          }
+          try {
+            if (await call.timeout(_promptBound) != null) {
+              problems.add('there is a user after the $what');
+            }
+          } on Object catch (e) {
+            problems.add('the $what threw $e after its tab was closed');
+          }
+          details.add(
+            '$what: ${partial ? 'partial' : 'full'} tab, top at $top of '
+            '$screen, ended ${sinceTap.elapsedMilliseconds}ms after the tap',
+          );
+        }
+
+        // A sign-in and a sign-out that finish. They also connect the plugin to
+        // Chrome, which opens a partial tab only for a connected app.
+        final live = await readyInstance();
+        final a = await newManager(
+          'lifecycle-partial-tab',
+          live.issuer,
+          options: options,
+        );
+        final user = await a.loginAuthorizationCodeFlow().timeout(_flowBound);
+        if (user == null) {
+          problems
+            ..add('the sign-in got no user')
+            ..add(await suiteNote(live.id));
+        } else if (plan.logsOut) {
+          await a.logout().timeout(_flowBound);
+          if (a.currentUser != null) problems.add('still signed in');
+        }
+        final v = await verdictOf(live.id);
+        if (!accepted(v)) problems.add('instance verdict $v');
+
+        final b = await deadManager(
+          'lifecycle-partial-tab-closed',
+          options: options,
+        );
+        await closeTabOf('sign-in', b.loginAuthorizationCodeFlow());
+
+        // The instance is stopped only after the sign-in, so that the sign-out
+        // gets no redirect. Closing its tab signs the user out all the same.
+        if (plan.logsOut) {
+          final stopped = await readyInstance();
+          final c = await newManager(
+            'lifecycle-partial-tab-logout',
+            stopped.issuer,
+            options: options,
+          );
+          if (await c.loginAuthorizationCodeFlow().timeout(_flowBound) ==
+              null) {
+            problems
+              ..add('the sign-in before the closed sign-out got no user')
+              ..add(await suiteNote(stopped.id));
+          } else {
+            await cancelTest(dio: dio, instanceId: stopped.id);
+            await closeTabOf('sign-out', c.logout().then((_) => c.currentUser));
+          }
+        }
+        return problems.isEmpty
+            ? LifecycleOutcome.passed(name, details.join('; '))
+            : LifecycleOutcome.failed(name, problems.join('; '));
+      });
+    }
   } finally {
     for (final sub in eventSubs) {
       await sub.cancel();

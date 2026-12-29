@@ -87,6 +87,9 @@ android {
         unitTests.includeAndroidResources = true
         unitTests.returnDefaultValues = true
         unitTests.all {
+            // The suite needs more than Gradle's default of 512 MB: it runs in
+            // one process, and about 600 MB stay in use at the end.
+            maxHeapSize = "2g"
             testLogging {
                 events "passed", "skipped", "failed", "standardOut", "standardError"
                 outputs.upToDateWhen {false}

@@ -73,6 +73,9 @@ NOT_NATIVE_ONLY = {
         "opts in to loopbackSystemBrowser, never the native sheet",
     EXAMPLE + "integration_test/shared_registration.dart":
         "checks which class is registered, without opening a sheet",
+    EXAMPLE + "lib/screenshot_app.dart":
+        "the screenshot workflow's entry point, which has no macOS job; it "
+        "sets only an iOS option",
 }
 
 

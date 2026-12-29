@@ -353,6 +353,7 @@ void main() {
               jsonEncode({
                 'access_token': 'at',
                 'token_type': 'Bearer',
+                'refresh_token': 'rt',
                 'id_token': _signIdToken(),
               }),
               200,

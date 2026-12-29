@@ -188,11 +188,11 @@ void main() {
       h.refreshResponse = _busy(null);
       await h.manager.refreshToken();
       h.refreshResponse = null;
-      final token = await h.manager.getAccessToken(
-        minValidity: const Duration(minutes: 61),
-      );
-      expect(token, 'at-2');
+      await _wait(seconds: 29);
+      expect(h.sentRefreshTokens, ['rt', 'rt', 'rt-2']);
+      await _wait(seconds: 2);
       expect(h.sentRefreshTokens, ['rt', 'rt', 'rt-2', 'rt-2']);
+      expect(h.manager.isInOfflineMode, isFalse);
     });
   });
 
@@ -272,10 +272,8 @@ void main() {
         await h.manager.refreshToken();
         expect(h.manager.isInOfflineMode, isTrue);
         fails = false;
-        final token = await h.manager.getAccessToken(
-          minValidity: const Duration(hours: 2),
-        );
-        expect(token, 'at-2');
+        await _wait(seconds: 31);
+        expect(h.manager.currentUser?.token.accessToken, 'at-2');
       },
     );
   });
