@@ -104,7 +104,7 @@ jobs:
           ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests
       - name: Activate Patrol CLI (patrol_cli_plus)
         if: steps.lookup.outputs.cache-hit != 'true'
-        run: dart pub global activate patrol_cli_plus 6.0.0
+        run: dart pub global activate patrol_cli_plus 6.1.0
       - name: Run one device test file
         if: steps.lookup.outputs.cache-hit != 'true'
         timeout-minutes: 25

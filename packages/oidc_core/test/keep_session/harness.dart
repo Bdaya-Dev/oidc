@@ -323,6 +323,18 @@ enum Keys {
 
   /// The discovery document has no `jwks_uri`.
   noUrl,
+
+  /// The discovery document has an `http` URL, which answers with the keys.
+  httpUrl,
+
+  /// Redirects to an `http` URL, which answers with the keys.
+  httpRedirect,
+
+  /// Answers with the keys, but after 12 seconds.
+  slow,
+
+  /// Answers with the keys in a body of more than 1 MiB.
+  tooLarge,
 }
 
 /// What the token endpoint does.
@@ -630,6 +642,20 @@ class Harness {
           Keys.notAKeySet => http.Response('<html>portal</html>', 200),
           Keys.empty => http.Response('{"keys":[]}', 200),
           Keys.noUrl => throw StateError('no jwks_uri was published'),
+          Keys.httpUrl => http.Response(jwks(signingKey), 200),
+          Keys.httpRedirect when request.url.scheme == 'https' => http.Response(
+            '',
+            302,
+            headers: {'location': '${request.url.replace(scheme: 'http')}'},
+          ),
+          Keys.httpRedirect => http.Response(jwks(signingKey), 200),
+          Keys.slow => await stall().then(
+            (_) => http.Response(jwks(signingKey), 200),
+          ),
+          Keys.tooLarge => http.Response(
+            jwks(signingKey) + ' ' * (1024 * 1024),
+            200,
+          ),
         };
       case '/revoke':
         revoked.add(request.bodyFields['token']!);
@@ -766,6 +792,10 @@ class Harness {
     }
   }
 
+  String get _jwksUri => scenario.keys == Keys.httpUrl
+      ? '${issuer.replaceFirst('https:', 'http:')}/jwks'
+      : '$issuer/jwks';
+
   Map<String, dynamic> get _discovery => {
     'issuer': issuer,
     'authorization_endpoint': '$issuer/authorize',
@@ -774,7 +804,7 @@ class Harness {
     if (endSessionEndpoint) 'end_session_endpoint': '$issuer/logout',
     if (registersClient) 'introspection_endpoint': '$issuer/introspect',
     if (registersClient) 'registration_endpoint': '$issuer/register',
-    if (scenario.keys != Keys.noUrl) 'jwks_uri': '$issuer/jwks',
+    if (scenario.keys != Keys.noUrl) 'jwks_uri': _jwksUri,
     if (scenario.userInfo != UserInfo.off)
       'userinfo_endpoint': '$issuer/userinfo',
     'id_token_signing_alg_values_supported': ['RS256'],
@@ -797,7 +827,7 @@ class Harness {
     bool withDiscovery = true,
     OidcStore? secureStore,
   }) async {
-    final jwksUri = '$issuer/jwks';
+    final jwksUri = _jwksUri;
     final now = '${clock.now().millisecondsSinceEpoch}';
     final target = sessionStore = secureStore ?? store;
     await target.init();

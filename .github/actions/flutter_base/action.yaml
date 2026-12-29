@@ -243,7 +243,7 @@ runs:
         dart pub global activate coverage
         dart pub global activate combine_coverage
         dart pub global activate remove_from_coverage
-        dart pub global activate patrol_cli_plus 6.0.0
+        dart pub global activate patrol_cli_plus 6.1.0
     - name: Save pub dependencies
       if: ${{ runner.environment != 'self-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pub_cache.outputs.cache-hit != 'true' && steps.bootstrap.outcome == 'success' }}
       uses: actions/cache/save@v6

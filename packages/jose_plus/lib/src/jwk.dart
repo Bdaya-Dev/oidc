@@ -476,6 +476,10 @@ class JsonWebKeyStore {
 
   /// Find [JsonWebKey]s for a [JoseObject] with header [header].
   ///
+  /// A key set URL that cannot be loaded does not stop the URLs added after it
+  /// from being tried. The stream ends with the first such error, after every
+  /// matching key, so a caller that stops at a key it can use never sees it.
+  ///
   /// See also [https://tools.ietf.org/html/rfc7515#appendix-D]
   Stream<JsonWebKey?> findJsonWebKeys(JoseHeader header, String operation) {
     if (header.algorithm == 'none') return Stream.fromIterable([null]);
@@ -494,8 +498,20 @@ class JsonWebKeyStore {
     }
 
     // The keys added with `addKeySetUrl`
+    Object? failure;
+    StackTrace? failureStackTrace;
     for (var url in _keySetUrls) {
-      yield* _keysFromSet(url).where((v) => v != null).cast();
+      try {
+        await for (final key in _keysFromSet(url)) {
+          if (key != null) yield key;
+        }
+      } catch (e, st) {
+        failure ??= e;
+        failureStackTrace ??= st;
+      }
+    }
+    if (failure != null) {
+      Error.throwWithStackTrace(failure, failureStackTrace!);
     }
   }
 
@@ -568,17 +584,154 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
   final Map<Uri, MapEntry<DateTime, String>> _cache = {};
   final Duration _cacheExpiry;
 
+  /// How long fetching a key set over `http(s)` may take, redirects, headers
+  /// and body together, before it fails with a [JoseException]. `null` disables
+  /// the limit, for callers whose [http.Client] already bounds its requests.
+  ///
+  /// The loader stops waiting when the limit is reached; the request itself may
+  /// keep running inside the client.
+  final Duration? timeout;
+
+  /// The largest key set body, in bytes, that is accepted. Reading stops, and
+  /// the fetch fails with a [JoseException], as soon as a body is larger.
+  final int maxBytes;
+
   /// Creates a [DefaultJsonWebKeySetLoader]
   ///
   /// A custom [httpClient] can be used for doing the http requests.
   ///
   /// If the response includes valid "date" and "expires" headers, those are
   /// used instead of [cacheExpiry].
+  ///
+  /// See [timeout] and [maxBytes] for the limits on a fetch. The defaults are
+  /// 10 seconds and 1 MiB.
+  ///
+  /// Up to 5 redirects are followed. Each target must use `https`; an `http`
+  /// loopback URL may also redirect to an `http` loopback URL. Outside a browser
+  /// the loader follows redirects itself and checks each one before sending to
+  /// it. A browser follows them on its own, up to its own limit, so only the URL
+  /// the response came from is checked, after the requests were made.
   DefaultJsonWebKeySetLoader({
     http.Client? httpClient,
     Duration cacheExpiry = const Duration(minutes: 5),
+    this.timeout = const Duration(seconds: 10),
+    this.maxBytes = 1024 * 1024,
   })  : _httpClient = httpClient ?? http.Client(),
         _cacheExpiry = cacheExpiry;
+
+  /// Throws a [JoseException] when [uri] may not be fetched: an `http` URL
+  /// whose host is not the loopback interface (`localhost`, `127.0.0.0/8` or
+  /// `::1`). The keys in a key set decide which signatures are trusted, so they
+  /// must not travel over an unprotected connection (OpenID Connect Discovery
+  /// 1.0 section 3 requires `https` for `jwks_uri`).
+  ///
+  /// [readAsString] calls this before it sends anything. A subclass that can
+  /// answer without calling it, for example from a stored copy, should call it
+  /// first.
+  @protected
+  void checkKeySetUri(Uri uri) {
+    if (uri.scheme == 'http' && !_isLoopback(uri.host)) {
+      throw JoseException('The key set URL ${_endpoint(uri)} must use https. '
+          'http is only accepted for a loopback host.');
+    }
+  }
+
+  static bool _isLoopback(String host) {
+    if (host == 'localhost') return true;
+    try {
+      if (host.contains(':')) {
+        final bytes = Uri.parseIPv6Address(host);
+        return bytes.last == 1 && bytes.take(15).every((b) => b == 0);
+      }
+      return Uri.parseIPv4Address(host).first == 127;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  /// Whether redirects are left to the HTTP client. A browser follows them
+  /// itself and only tells where the response came from: with any other mode,
+  /// `fetch` either fails on a redirect or hides its `Location`.
+  static const _clientFollowsRedirects =
+      bool.fromEnvironment('dart.library.js_interop');
+
+  static const _redirectStatuses = {301, 302, 303, 307, 308};
+
+  static const _maxRedirects = 5;
+
+  /// GETs [uri], following up to [_maxRedirects] redirects and reading no more
+  /// than [maxBytes] of the body.
+  ///
+  /// Outside a browser each `Location` is checked before anything is sent to
+  /// it. The URL a response reports is checked too, which is all there is in a
+  /// browser, and catches a client that follows redirects although asked not
+  /// to.
+  Future<http.Response> _get(Uri uri) async {
+    var current = uri;
+    for (var redirects = 0;; redirects++) {
+      final response = await _httpClient.send(http.Request('GET', current)
+        ..followRedirects = _clientFollowsRedirects);
+      if (response case http.BaseResponseWithUrl(:final url)) {
+        final from = current.resolveUri(url);
+        if (from != current) {
+          try {
+            _checkRedirect(current, from);
+          } on JoseException {
+            await response.stream.listen(null).cancel();
+            rethrow;
+          }
+        }
+      }
+      final location = response.headers['location'];
+      if (location == null ||
+          !_redirectStatuses.contains(response.statusCode)) {
+        return _read(current, response);
+      }
+      await response.stream.listen(null).cancel();
+      if (redirects >= _maxRedirects) {
+        throw JoseException(
+            'The key set URL ${_endpoint(uri)} redirected more than '
+            '$_maxRedirects times.');
+      }
+      final Uri next;
+      try {
+        next = current.resolve(location);
+      } on FormatException {
+        throw JoseException(
+            'The key set URL ${_endpoint(current)} redirected to an invalid '
+            'URL.');
+      }
+      _checkRedirect(current, next);
+      current = next;
+    }
+  }
+
+  /// A redirect has to pass [checkKeySetUri] and must not leave `https`. A
+  /// loopback `http` URL is for a test provider that is addressed that way, not
+  /// somewhere a remote server can send the request.
+  void _checkRedirect(Uri from, Uri to) {
+    checkKeySetUri(to);
+    if (to.scheme != 'https' &&
+        (to.scheme != 'http' || from.scheme != 'http')) {
+      throw JoseException(
+          'The key set URL ${_endpoint(from)} must not redirect from '
+          '${from.scheme} to ${to.scheme}; use https.');
+    }
+  }
+
+  Future<http.Response> _read(Uri uri, http.StreamedResponse response) async {
+    final body = BytesBuilder(copy: false);
+    await for (final chunk in response.stream) {
+      body.add(chunk);
+      if (body.length > maxBytes) {
+        throw JoseException(
+            'The key set from ${_endpoint(uri)} is larger than $maxBytes '
+            'bytes.');
+      }
+    }
+    return http.Response.bytes(body.takeBytes(), response.statusCode,
+        headers: response.headers);
+  }
 
   @override
   Future<String> readAsString(Uri uri) async {
@@ -587,11 +740,18 @@ class DefaultJsonWebKeySetLoader extends JsonWebKeySetLoader {
         return uri.data!.contentAsString();
       case 'https':
       case 'http':
+        checkKeySetUri(uri);
         var v = _cache[uri];
         if (v != null && v.key.isAfter(clock.now())) {
           return v.value;
         }
-        var r = await _httpClient.get(uri);
+        final limit = timeout;
+        final r = limit == null
+            ? await _get(uri)
+            : await _get(uri).timeout(limit,
+                onTimeout: () => throw JoseException(
+                    'Reading the key set from ${_endpoint(uri)} took longer than '
+                    '$limit.'));
         // A non-2xx response is an error, never a key set (RFC 7517 section 5
         // describes a JWK Set as a JSON object with a "keys" array; an HTTP
         // error page is not one). Neither it nor a 2xx body that is not a JWK

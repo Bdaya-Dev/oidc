@@ -712,8 +712,8 @@ void main() {
           '${LifecycleScenario.disposeMidFlow} (popup)',
         ]),
       );
-      expect(lifecycleExpectedFor('ios')!.scenarios, hasLength(10));
-      expect(web.scenarios, hasLength(12));
+      expect(lifecycleExpectedFor('ios')!.scenarios, hasLength(11));
+      expect(web.scenarios, hasLength(13));
     });
 
     test('only Android finishes interrupted sign-ins, and may not skip it', () {
@@ -804,13 +804,13 @@ void main() {
         'ios',
         outcomes.where((o) => o.name != LifecycleScenario.handOver).toList(),
       );
-      expect(records, hasLength(10));
+      expect(records, hasLength(11));
       for (final r in records) {
         expect(r['schema'], 'oidc.e2e_event/1');
         expect(r['platform'], 'ios');
         expect(jsonEncode(r).length, lessThan(1000));
       }
-      final perScenario = records.take(9).toList();
+      final perScenario = records.take(10).toList();
       expect(perScenario.map((r) => r['type']).toSet(), {'lifecycle_outcomes'});
       final timeout = perScenario.firstWhere(
         (r) => r['name'] == LifecycleScenario.flowTimeout,
@@ -829,8 +829,8 @@ void main() {
         'type': 'lifecycle_check',
         'platform': 'ios',
         'browser': 'native',
-        'expected': 10,
-        'ran': 9,
+        'expected': 11,
+        'ran': 10,
         'problems': 1,
         'stale_allowed_skips': <String>[],
       });

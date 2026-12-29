@@ -272,15 +272,16 @@ class OidcUserManagerSettings {
   /// fails with `invalid_grant`, which requires the user to sign in again.
   ///
   /// Defaults to `null`: no timeout, so a request can wait as long as the
-  /// platform's network stack allows.
+  /// platform's network stack allows. JWKS requests are the exception: without
+  /// this setting each one is given 10 seconds.
   final Duration? httpTimeout;
 
-  /// Retries the discovery and JWKS fetches when they fail before any
-  /// response arrives: a timeout or a failed connection.
+  /// Retries the discovery and JWKS fetches when they fail before the whole
+  /// response has arrived: a timeout or a failed connection.
   ///
   /// Only those two `GET` requests are retried. They are safe to send again
   /// (RFC 9110 §9.2.2). Every other request, the token request and the other
-  /// `POST`s included, is sent once. An HTTP response is never retried,
+  /// `POST`s included, is sent once. A complete HTTP response is never retried,
   /// whatever its status. See [OidcHttpRetrySettings] for the errors that
   /// count, the backoff between attempts and the jitter.
   ///
@@ -290,9 +291,9 @@ class OidcUserManagerSettings {
   /// there to fall back to.
   ///
   /// Set [httpTimeout] as well. Each attempt gets its own [httpTimeout], so a
-  /// stalled attempt ends and the next one starts. Without a timeout, a
-  /// stalled request is never retried, because nothing ends it; only
-  /// connection failures are.
+  /// stalled attempt ends and the next one starts. Without it, a stalled JWKS
+  /// request still ends after 10 seconds, but a stalled discovery request is
+  /// never retried, because nothing ends it.
   ///
   /// Retries also delay the fallbacks that only run after a fetch fails: a
   /// cached discovery document, and a stored JWKS within [jwksCacheMaxAge].
