@@ -39,7 +39,7 @@ That has these consequences:
 - Two managers with the same `id`, issuer and client ID also take turns to refresh, as [the tabs of a web app](oidc-usage-accesstoken.md#several-tabs-or-windows) do, even if each has its own store.
 - Don't leave out the `id` on more than one. A manager with no `id` uses the keys without an `id` segment. At most one manager per store can do that safely.
 
-A stable value that describes what the manager is for (`'google'`, `'tenant-acme'`, `'work'`) works well. Don't derive it from something that changes, such as a user's email.
+A stable value that describes what the manager is for (`'google'`, `'tenant-acme'`, `'work'`) works well. Don't derive it from something that changes, such as a user's email. If your app runs on Linux and passes a storage of its own to `OidcDefaultStore`, the `id` must not contain quotes, backslashes or control characters ([why](oidc_default_store.md#platform-notes-for-secure-storage)).
 
 ### Call `init()` and `dispose()` on each manager
 
@@ -140,9 +140,7 @@ Uri get redirectUri {
 }
 
 // One store, shared by both managers. Each manager's `id` keeps its data apart.
-final store = OidcDefaultStore(
-  secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-);
+final store = OidcDefaultStore();
 
 OidcUserManager createManager({
   required String id,

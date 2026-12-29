@@ -45,9 +45,7 @@ final manager = OidcUserManager.lazy(
   clientCredentials: const OidcClientAuthentication.none(
     clientId: 'interactive.public',
   ),
-  store: OidcDefaultStore(
-    secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-  ),
+  store: OidcDefaultStore(),
   settings: OidcUserManagerSettings(
     redirectUri: redirectUri,
     // Setting this makes logout() end the session at the provider too.

@@ -136,8 +136,10 @@ def adversarial_cases(scratch):
         core_lib: None, "packages/oidc_core/test/moved.dart": s.read(head, core_lib)}, ALL)
     case("rename from oidc_android lib into its test", {
         android_lib: None, "packages/oidc_android/test/moved.dart": s.read(head, android_lib)}, ["android"])
+    # oidc_web_core selects every group: oidc_default_store, which every
+    # platform builds, lists it as a dependency.
     case("rename from oidc_web_core test into its lib", {
-        "packages/oidc_web_core/lib/src/moved.dart": "int moved = 1;\n"}, ["web"])
+        "packages/oidc_web_core/lib/src/moved.dart": "int moved = 1;\n"}, ALL)
     # Names git quotes without -z, non-ASCII names, a newline in a name.
     case("quoted and tab names under oidc_android", {
         'packages/oidc_android/lib/src/a "q".dart': "int q = 1;\n",
@@ -170,7 +172,7 @@ def adversarial_cases(scratch):
     case("oidc_linux lib", {linux_lib: edit(s, head, linux_lib)}, ["linux"])
     case("oidc_windows lib", {windows_lib: edit(s, head, windows_lib)}, ["windows"])
     case("oidc_android lib", {android_lib: edit(s, head, android_lib)}, ["android"])
-    case("oidc_web_core lib", {web_core_lib: edit(s, head, web_core_lib)}, ["web"])
+    case("oidc_web_core lib", {web_core_lib: edit(s, head, web_core_lib)}, ALL)
     case("oidc_android and oidc_web lib", {android_lib: edit(s, head, android_lib),
                                            web_lib: edit(s, head, web_lib)}, ["android", "web"])
     case("oidc_core lib", {core_lib: edit(s, head, core_lib)}, ALL)
