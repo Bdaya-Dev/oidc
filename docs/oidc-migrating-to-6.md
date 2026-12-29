@@ -1,5 +1,23 @@
 # Migrating to 6.0
 
+## `OidcDefaultStore()` keeps tokens in secure storage
+
+`oidc` 6.0 goes with `oidc_default_store` 3.0.0. There, `OidcDefaultStore()` keeps tokens in the platform's secure
+storage, and encrypted on web. Before, it wrote them in plaintext unless you passed a `secureStorageInstance`. Your users
+stay signed in: the first read moves their tokens.
+
+Where secure storage isn't available, the store throws an `OidcException` instead of writing plaintext. Check every
+platform you ship, or use `OidcDefaultStore.insecure()` to keep plaintext.
+[Migrating from 2.x](oidc_default_store.md#migrating-from-2x) has the details, also for apps that pass their own storage
+and for widget tests. On Android, exclude the store's
+[new files from backups](oidc-getting-started.md#secure-storage-disable-backup).
+
+On Linux the store writes its values in a new form, also into a storage you pass. If you go back to 2.x of the store,
+your users have to sign in again there, and an app with dynamic client registration registers a new client. Code of your
+own that reads the tokens from that storage gets the new form, so read them through the store instead.
+[Values that your app stores itself](oidc_default_store.md#platform-notes-for-secure-storage) can sign users out on Linux,
+or crash the app, if they contain quotes, backslashes or line breaks.
+
 ## A stored session is no longer deleted because it couldn't be checked
 
 This applies with `supportOfflineAuth` off, the default. When start-up can't use the stored session, the table says
@@ -452,6 +470,16 @@ removed meanwhile is left alone.
 
 A sign-in now throws an `OidcException` instead of returning `null` when the `state` of the answer isn't the one it sent.
 If your authorization hook changes the `state` of the request, put the original one back into the response.
+
+## Closing a Custom Tab on Android ends the call
+
+In version 5, a sign-in or logout in a Custom Tab kept waiting when the user closed the tab. This affected Android apps
+whose activity is a plain `FlutterActivity`, or that set `useAuthTab` to `never`. Now the call ends as it does with an Auth
+Tab: a sign-in returns `null`, and a logout signs the user out. The same goes for a tab that covers only part of your app
+(`partialCustomTabs`).
+
+If you set `flowTimeoutSeconds` only for this, you can usually remove it. Keep it if the call must always end: when the
+user minimizes the tab into Chrome's floating window and closes it there, the call can still wait.
 
 ## A sign-in that Android interrupts is finished
 

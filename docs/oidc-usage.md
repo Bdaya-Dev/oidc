@@ -111,9 +111,7 @@ How you create the JWT is up to you; [![package:jose_plus][jose_plus_image]][jos
         clientId: 'my_client_id',
       ),
       httpClient: mtlsClient,
-      store: OidcDefaultStore(
-        secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-      ),
+      store: OidcDefaultStore(),
       settings: OidcUserManagerSettings(
         redirectUri: redirectUri,
         // Use the provider's `mtls_endpoint_aliases` when it publishes them.
@@ -133,7 +131,7 @@ How you create the JWT is up to you; [![package:jose_plus][jose_plus_image]][jos
 An instance of `OidcStore`. Three stores are available, depending on your use case:
 
 1. `OidcMemoryStore` from [package:oidc_core](oidc_core.md). It keeps the auth state in memory, which suits CLI apps and tests.
-2. `OidcDefaultStore` from [package:oidc_default_store](oidc_default_store.md). It persists the auth state on disk, or in `localStorage` on web, and encrypts tokens only when you pass a `FlutterSecureStorage` instance; otherwise they are stored unencrypted.
+2. `OidcDefaultStore` from [package:oidc_default_store](oidc_default_store.md). It persists the auth state on disk, or in `localStorage` on web, and by default encrypts tokens (platform secure storage on native, AES-GCM on web). `OidcDefaultStore.insecure()` stores them unencrypted.
 3. `OidcWebStore` from [package:oidc_web_core](oidc_web_core.md). It persists the auth state in `localStorage` or `sessionStorage` on web.
 
 #### settings
@@ -259,7 +257,7 @@ Settings that control the behavior of the instance.
         - `useAuthTab`: `OidcAuthTabMode.auto` (default) uses the Auth Tab API when the browser supports it (Chrome 137 or newer) and a Custom Tab otherwise. `force` always uses Auth Tab and fails when it's unavailable. `never` always uses a Custom Tab.
         - `ephemeralBrowsing` (default `false`): ask for a private session that doesn't share cookies. Ignored when the browser doesn't support it.
         - `flowTimeoutSeconds` (default `null`, no timeout): if no redirect arrives in time, the call throws an `OidcFlowTimeoutException` (an `OidcException`, not `null`, which means the user cancelled). Mainly useful for CI and unattended runs. It also bounds the wait for a Custom Tab the user minimized into Chrome's floating window and closed from there, which Chrome reports only to users who allow usage reporting.
-        - Appearance of the Custom Tab: `colorSchemes`, `shareState`, `showTitle`, `urlBarHidingEnabled`, `closeButtonPosition`, `partialCustomTabs` (a bottom-sheet tab), and `rawIntentExtras` for serializable extras the plugin forwards to the intent. With `partialCustomTabs`, a sign-in can keep waiting after the user closed the tab, so set `flowTimeoutSeconds` to limit the wait.
+        - Appearance of the Custom Tab: `colorSchemes`, `shareState`, `showTitle`, `urlBarHidingEnabled`, `closeButtonPosition`, `partialCustomTabs` (a bottom-sheet tab), and `rawIntentExtras` for serializable extras the plugin forwards to the intent. An Auth Tab ignores these settings.
         - `allowInsecureConnections` has no effect on the default Custom Tabs transport, because the browser decides what TLS to accept.
         - `preferredBrowserPackages` and `warmup` are declared but not wired up yet; setting them does nothing today.
     - iOS and macOS, `OidcNativeOptionsApple` (set on `ios` and `macos` separately):

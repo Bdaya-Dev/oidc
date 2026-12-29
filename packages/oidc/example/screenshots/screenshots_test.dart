@@ -5,14 +5,16 @@
 // directory, never bundle it. tool/run_screenshots.sh copies it in for the one
 // run that targets it (the Patrol CLI only bundles files from there).
 //
-// The test signs in through the real example app and, at each step, asks the
-// provider to run the host-side capture command (GET <issuer>/capture/<name>),
-// because only the host can photograph the browser sheet the app opens.
-// The provider also captures its own page ("provider-page") while the browser
-// is on it.
+// The test signs in through the real example app and, at each step, checks that
+// the screen holds what the picture is meant to show and asks the provider to
+// run the host-side capture command (GET <issuer>/capture/<name>), because only
+// the host can photograph the window or device. The provider's page asks for its
+// own picture ("provider-page") once it has rendered.
 import 'dart:io';
 
-import 'package:oidc_example/main.dart' show buildExampleApp;
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:oidc_example/screenshot_app.dart';
 import 'package:patrol_plus/patrol.dart';
 
 const _issuer = String.fromEnvironment('OIDC_ISSUER');
@@ -38,19 +40,26 @@ void main() {
     if (_issuer.isEmpty) {
       throw StateError('pass --dart-define=OIDC_ISSUER=<screenshot provider>');
     }
-    await $.pumpWidgetAndSettle(buildExampleApp());
+    // The host resizes the desktop window, so every frame is drawn, not only
+    // pumped ones.
+    ($.tester.binding as LiveTestWidgetsFlutterBinding).framePolicy =
+        LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
+    await $.pumpWidgetAndSettle(buildScreenshotApp());
+    // Patrol draws the test's name over the app unless run with --no-label.
+    expect(find.textContaining('sign-in screenshots'), findsNothing);
 
-    await $('Go to Auth Page').tap();
-    await $('Start Auth code flow').waitUntilVisible();
+    await $('Sign in').waitUntilVisible();
     await _capture($, 'sign-in');
 
-    // The browser takes over; the provider captures its own page, signs the
-    // demo user in on a timer, and the redirect brings the app back here.
-    await $('Start Auth code flow').tap(settlePolicy: SettlePolicy.noSettle);
+    // The browser takes over; the provider's page has its picture taken, signs
+    // the demo user in, and the redirect brings the app back here.
+    await $('Sign in').tap(settlePolicy: SettlePolicy.noSettle);
     await $(
       'Protected Area',
     ).waitUntilVisible(timeout: const Duration(seconds: 120));
+    await $('Demo User').waitUntilVisible();
     await $.pump(const Duration(seconds: 2));
+    expect(find.byType(SnackBar), findsNothing);
     await _capture($, 'signed-in');
   });
 }

@@ -51,6 +51,7 @@ How a path is classified (`classify_path`):
     selects everything.
   - A path in a workspace member uses the package map derived from the
     pubspecs (`member_groups`) plus the layer rules: test/ selects nothing;
+    testing/windows/, tests that only the windows job runs, selects that job;
     lib/ selects the member's groups; a native directory (android, ios,
     macos, darwin, linux, windows, web) selects its platform's group; in
     packages/oidc/example, everything but test/ and the platform
@@ -615,6 +616,8 @@ def classify_member_path(ctx, path):
             return frozenset({PLATFORM_GROUP[top]}), f"the example's {top} runner"
         return ALL, "the example app or its E2E harness"
     groups = ws.groups[name]
+    if rel.startswith("testing/windows/"):
+        return frozenset({"windows"}), f"{name} tests that only the windows job runs"
     if top == "test":
         return NONE, f"{name} unit tests"
     if not groups:

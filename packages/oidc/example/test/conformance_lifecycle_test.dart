@@ -732,6 +732,19 @@ void main() {
       }
     });
 
+    test('only Android closes a partial Custom Tab, and may not skip it', () {
+      const name = LifecycleScenario.closePartialTab;
+      for (final platform in lifecyclePlatforms) {
+        final expected = lifecycleExpectedFor(platform)!;
+        expect(
+          expected.scenarios.contains(name),
+          platform == 'android',
+          reason: platform,
+        );
+        expect(expected.allowedSkips.keys, isNot(contains(name)));
+      }
+    });
+
     test('passes a run of exactly the expected scenarios', () {
       for (final platform in lifecyclePlatforms) {
         expect(
@@ -803,6 +816,7 @@ void main() {
       final records = lifecycleRecords(
         'ios',
         outcomes.where((o) => o.name != LifecycleScenario.handOver).toList(),
+        signOutRepeats: 1,
       );
       expect(records, hasLength(11));
       for (final r in records) {
@@ -832,6 +846,7 @@ void main() {
         'expected': 11,
         'ran': 10,
         'problems': 1,
+        'sign_out_repeats': 1,
         'stale_allowed_skips': <String>[],
       });
     });

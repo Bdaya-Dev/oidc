@@ -16,7 +16,7 @@ When you're done, continue with the [usage guide](oidc-usage.md).
 flutter pub add oidc oidc_default_store
 ```
 
-`oidc` is the package you code against. `oidc_default_store` persists the session on disk (or in browser storage on web) and encrypts tokens through [![flutter_secure_storage][flutter_secure_storage_image]][flutter_secure_storage_link] when you pass it a `FlutterSecureStorage` instance. Without one, tokens are stored unencrypted. The platform-specific packages (`oidc_android`, `oidc_darwin`, `oidc_desktop`, `oidc_web`) come in automatically; you don't add them yourself.
+`oidc` is the package you code against. `oidc_default_store` persists the session on disk (or in browser storage on web) and, by default, encrypts tokens through [![flutter_secure_storage][flutter_secure_storage_image]][flutter_secure_storage_link] on native, DPAPI on Windows and AES-GCM on web. The platform-specific packages (`oidc_android`, `oidc_darwin`, `oidc_desktop`, `oidc_web`) come in automatically; you don't add them yourself.
 
 Sign-in uses the system browser on every platform:
 
@@ -64,9 +64,7 @@ Future<void> main() async {
     clientCredentials: const OidcClientAuthentication.none(
       clientId: 'my_client_id',
     ),
-    store: OidcDefaultStore(
-      secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-    ),
+    store: OidcDefaultStore(),
     settings: OidcUserManagerSettings(
       redirectUri: redirectUri,
       scope: const ['openid', 'profile', 'email', 'offline_access'],
@@ -129,14 +127,17 @@ If you're upgrading from a `flutter_appauth`-based setup, delete the old `appAut
 
 [Source](https://pub.dev/packages/flutter_secure_storage#configure-android-version)
 
-Android can back up app data, and restoring it on another device leaves you with encrypted tokens that can't be decrypted. Exclude the secure-storage preferences from backup:
+Android can back up app data, and restoring it on another device leaves you with encrypted tokens that can't be decrypted. Exclude the secure-storage preferences from backup. The files with `oidc_default_store` in their name belong to `OidcDefaultStore()`, the other two to any storage that uses the defaults of `flutter_secure_storage`:
 
 1. Create `android/app/src/main/res/xml/backup_rules.xml`:
 
     ```xml
     <?xml version="1.0" encoding="utf-8"?>
     <full-backup-content>
-        <exclude domain="sharedpref" path="FlutterSecureStorage"/>
+        <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml"/>
+        <exclude domain="sharedpref" path="oidc_default_store.xml"/>
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store.xml"/>
     </full-backup-content>
     ```
 
@@ -146,8 +147,17 @@ Android can back up app data, and restoring it on another device leaves you with
     <?xml version="1.0" encoding="utf-8"?>
     <data-extraction-rules>
         <cloud-backup>
-            <exclude domain="sharedpref" path="FlutterSecureStorage"/>
+            <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml"/>
+            <exclude domain="sharedpref" path="oidc_default_store.xml"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store.xml"/>
         </cloud-backup>
+        <device-transfer>
+            <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml"/>
+            <exclude domain="sharedpref" path="oidc_default_store.xml"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store.xml"/>
+        </device-transfer>
     </data-extraction-rules>
     ```
 
@@ -198,11 +208,21 @@ Signed and notarized builds also need the [Hardened Runtime](https://docs.flutte
 
 [Source](https://pub.dev/packages/flutter_secure_storage#configure-macos-version)
 
-Add Keychain Sharing to both entitlements files:
+`OidcDefaultStore` uses the data protection keychain on macOS, which needs Keychain Sharing and a provisioning profile. Add it to both entitlements files:
 
 ```xml
 <key>keychain-access-groups</key>
 <array/>
+```
+
+If you can't sign with that entitlement (an unsigned build, or a free developer account), use the legacy keychain instead. Per the `flutter_secure_storage` README it needs neither the entitlement nor a profile:
+
+```dart
+final store = OidcDefaultStore(
+  secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(
+    mOptions: const MacOsOptions(usesDataProtectionKeychain: false),
+  ),
+);
 ```
 
 ## Web
@@ -309,15 +329,13 @@ parts:
       - libjsoncpp-dev
 ```
 
-You also need a keyring service: `gnome-keyring` on GNOME, `ksecretsservice` on KDE, or a lightweight provider such as [secret-service](https://github.com/yousefvand/secret-service).
+You also need a keyring service: `gnome-keyring` on GNOME, `ksecretsservice` on KDE, or a lightweight provider such as [secret-service](https://github.com/yousefvand/secret-service). On a headless machine the keyring also has to exist before the app starts; the [store page](oidc_default_store.md) has a recipe that seeds one.
 
 Windows needs no extra setup.
 
-## If tokens aren't encrypted
+## If the store throws
 
-The default store only uses `flutter_secure_storage` when you pass `secureStorageInstance`, as the example above does. Without it, tokens go to [shared_preferences](https://pub.dev/packages/shared_preferences), which isn't encrypted, and the store logs a warning once.
-
-If you did pass an instance and `flutter_secure_storage` can't read or write, the store also falls back to `shared_preferences`. Check your platform setup above if you expected encrypted storage.
+`OidcDefaultStore` never falls back to plaintext. If secure storage can't be read or written, it throws an `OidcException` that names the likely platform cause: an unsigned macOS build using the data protection keychain, a Linux machine without an unlocked keyring, or an Android device below `minSdk` 24. Fix the setup above, or use `OidcDefaultStore.insecure()` if you accept plaintext tokens at rest.
 
 [package_link]: https://pub.dev/packages/oidc
 [package_image]: https://img.shields.io/badge/package-oidc-0175C2?logo=dart&logoColor=white

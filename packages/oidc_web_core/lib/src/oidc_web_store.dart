@@ -13,6 +13,20 @@ enum OidcWebStoreSessionManagementLocation {
   localStorage,
 }
 
+/// Whether [raw] (a value read straight from `localStorage`) is an
+/// [OidcWebStore] `secureTokens` ciphertext envelope rather than legacy
+/// plaintext.
+///
+/// Any value starting with `oidcenc.` counts, including envelope versions
+/// this release can't decrypt. [OidcWebStore] reads those as a miss and
+/// leaves them in place, so they survive a rollback to an older release.
+///
+/// Lets wrappers such as `OidcDefaultStore` find plaintext values that
+/// still need to be re-written encrypted. It is a prefix check only: it does
+/// not prove the value decrypts.
+bool isOidcWebEncryptedEnvelope(String raw) =>
+    OidcWebCrypto.isEncryptedEnvelope(raw);
+
 /// controls how [OidcWebStore] handles encrypting the
 /// [OidcStoreNamespace.secureTokens] namespace at rest.
 ///
@@ -33,6 +47,10 @@ enum OidcWebStoreEncryption {
 
   /// Encrypt `secureTokens`, or throw an [OidcException] instead of ever
   /// writing plaintext.
+  ///
+  /// Reading an encrypted value throws too while its key can't be loaded, and
+  /// leaves the value in place. With [preferred] such a value counts as
+  /// missing.
   ///
   /// Opt-in, for deployments that would rather fail loudly than persist an
   /// unencrypted token.
@@ -159,9 +177,60 @@ class OidcWebStore implements OidcStore {
       ? window.sessionStorage
       : window.localStorage;
 
-  Set<String> _readIndex(Storage storage, String indexKey) {
-    final raw = storage.getItem(indexKey) ?? '[]';
-    return (jsonDecode(raw) as List).cast<String>().toSet();
+  /// The keys that the index of [namespace] in [storage] lists. An index that
+  /// cannot be read is rebuilt from the values stored there, so that damaged
+  /// storage neither stops the app from starting nor hides a session from
+  /// sign-out.
+  Set<String> _readIndex(
+    Storage storage,
+    OidcStoreNamespace namespace,
+    String? managerId,
+  ) {
+    final indexKey = _getNamespaceKeys(namespace, managerId);
+    Object? decoded;
+    try {
+      decoded = jsonDecode(storage.getItem(indexKey) ?? '[]');
+    } on FormatException {
+      // Not JSON.
+    }
+    if (decoded is List && decoded.every((key) => key is String)) {
+      return decoded.cast<String>().toSet();
+    }
+    final keys = {
+      if (decoded is List) ...decoded.whereType<String>(),
+      ..._storedKeys(storage, namespace, managerId),
+    };
+    storage.setItem(indexKey, jsonEncode(keys.toList()));
+    return keys;
+  }
+
+  /// The keys of [namespace] that have a value in [storage].
+  Set<String> _storedKeys(
+    Storage storage,
+    OidcStoreNamespace namespace,
+    String? managerId,
+  ) {
+    final valuePrefix = _getKey(namespace, '', managerId);
+    // A manager whose id is a namespace name writes under this prefix too: its
+    // values and index go on with a namespace or `keys`, and are not ours.
+    final foreign = [
+      'keys.',
+      for (final other in OidcStoreNamespace.values) '${other.value}.',
+    ];
+    final keys = <String>{};
+    for (var i = 0; i < storage.length; i++) {
+      final storedKey = storage.key(i);
+      if (storedKey == null ||
+          storedKey.length <= valuePrefix.length ||
+          !storedKey.startsWith(valuePrefix)) {
+        continue;
+      }
+      final key = storedKey.substring(valuePrefix.length);
+      if (!foreign.any(key.startsWith)) {
+        keys.add(key);
+      }
+    }
+    return keys;
   }
 
   /// Moves the session index an earlier version kept in the shared
@@ -185,17 +254,10 @@ class OidcWebStore implements OidcStore {
         window.localStorage.getItem(indexKey) == null) {
       return;
     }
-    final valuePrefix = _getKey(namespace, '', managerId);
-    final owned = <String>{};
-    for (var i = 0; i < session.length; i++) {
-      final storedKey = session.key(i);
-      if (storedKey != null &&
-          storedKey.length > valuePrefix.length &&
-          storedKey.startsWith(valuePrefix)) {
-        owned.add(storedKey.substring(valuePrefix.length));
-      }
-    }
-    final merged = {..._readIndex(session, indexKey), ...owned};
+    final merged = {
+      ..._readIndex(session, namespace, managerId),
+      ..._storedKeys(session, namespace, managerId),
+    };
     session.setItem(indexKey, jsonEncode(merged.toList()));
     window.localStorage.removeItem(indexKey);
   }
@@ -208,10 +270,7 @@ class OidcWebStore implements OidcStore {
     if (_indexInSessionStorage(namespace)) {
       _migrateLegacySessionIndex(namespace, managerId);
     }
-    return _readIndex(
-      _indexStorage(namespace),
-      _getNamespaceKeys(namespace, managerId),
-    );
+    return _readIndex(_indexStorage(namespace), namespace, managerId);
   }
 
   Future<void> _setAllKeys(
@@ -268,8 +327,13 @@ class OidcWebStore implements OidcStore {
   /// or reads it through as-is (legacy plaintext, written before this
   /// feature existed or by the [OidcWebStoreEncryption.preferred] fallback).
   ///
-  /// A value that fails to decrypt (wrong/rotated key, corrupt data) is
-  /// dropped from the result -- a miss, never a throw.
+  /// A value that fails to decrypt (wrong/rotated key, corrupt data, or an
+  /// envelope version this release doesn't know) is dropped from the
+  /// result -- a miss, never a throw -- and stays in `localStorage`.
+  ///
+  /// If the key can't be loaded, [OidcWebStoreEncryption.required] throws an
+  /// [OidcException], so the caller can tell a session it can't read from no
+  /// session at all.
   Future<Map<String, String>> _secureGetMany(
     OidcStoreNamespace namespace,
     Set<String> keys,
@@ -282,6 +346,7 @@ class OidcWebStore implements OidcStore {
         final plain = await OidcWebCrypto.decryptEnvelope(
           entry.value,
           recordKey: _cryptoRecordKey,
+          requireKey: encryption == OidcWebStoreEncryption.required,
         );
         if (plain != null) {
           result[entry.key] = plain;
@@ -300,9 +365,8 @@ class OidcWebStore implements OidcStore {
   /// the batch is written as plaintext instead -- unless [encryption] is
   /// [OidcWebStoreEncryption.required], in which case nothing is written and
   /// an [OidcException] is thrown. Either way this is an all-or-nothing
-  /// decision per call: encryption availability is a single memoized
-  /// per-[storagePrefix] outcome, not something that can differ key-by-key
-  /// within one batch.
+  /// decision per call: the first value that can't be encrypted decides for the
+  /// whole batch, before anything is written.
   Future<void> _secureSetMany(
     OidcStoreNamespace namespace,
     Map<String, String> values,

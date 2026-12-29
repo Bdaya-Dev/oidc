@@ -62,6 +62,8 @@ Two paths run side by side, and whichever fires first wins:
 | Chrome 137+ with a `ComponentActivity` host | Auth Tab's Activity Result API, which survives a configuration change such as a rotation |
 | Any other browser or host | The `OidcRedirectActivity` intent-filter, delivered in memory |
 
+When the user closes the browser without finishing, a sign-in returns `null` and a logout signs the user out. This includes a Custom Tab that covers only part of your app (`partialCustomTabs`). While such a tab is open, the user can resize it, tap your app behind it or switch to another app, and the call keeps waiting. After the tab is closed, the call can take about a second to end.
+
 ### Links that aren't the answer
 
 What happens to such a link depends on the path. On both, the plugin compares the address with your redirect URI, or for a logout with your post-logout redirect URI. It ignores one slash at the end of the path, and upper and lower case in the scheme and host.
