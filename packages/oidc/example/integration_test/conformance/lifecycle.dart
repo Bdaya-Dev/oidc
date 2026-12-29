@@ -254,10 +254,13 @@ List<String> lifecycleOutcomeProblems(
 /// `lifecycle_check` record with the verdict of [lifecycleOutcomeProblems].
 /// The problem texts stay out of the records, so each printed line stays
 /// short: platform logs cut long lines, and a cut marker line fails the job.
-/// The check record names [browser] as `native` or `devtools`.
+/// The check record names [browser] as `native` or `devtools`, and says how
+/// many scenarios ran again after a stalled sign-out ([signOutRepeats]);
+/// tool/conformance_reruns.dart holds that against the records of the repeats.
 List<Map<String, Object?>> lifecycleRecords(
   String platform,
   List<LifecycleOutcome> outcomes, {
+  int signOutRepeats = 0,
   ConformanceBrowser browser = ConformanceBrowser.native,
 }) {
   final expected = lifecycleExpectedFor(platform, browser: browser);
@@ -288,6 +291,7 @@ List<Map<String, Object?>> lifecycleRecords(
         outcomes,
         browser: browser,
       ).length,
+      'sign_out_repeats': signOutRepeats,
       'stale_allowed_skips': [
         for (final o in outcomes)
           if (!o.skipped &&

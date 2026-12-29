@@ -17,6 +17,14 @@
 // many late or missing requests in one job mean the runner is broken, not
 // that one module was unlucky.
 //
+// The lifecycle suite's repeats are read back the same way. On iOS a scenario
+// whose sign-out timed out runs once more when the suite proves that the
+// simulator lost the page (signOutRepeatReason in
+// integration_test/conformance/sign_out_repeat.dart), and prints a
+// sign_out_timeout event with a repeat_reason. These repeats have their own
+// limit, max_sign_out_repeats_per_job, and are checked against the
+// sign_out_repeats of the lifecycle_check event.
+//
 // Finding no rerun events proves nothing by itself: the log may simply not
 // hold the app's output (the wrong file, a dropped logcat stream, a truncated
 // log show). So each plan also prints a conformance_plan_done event with its
@@ -31,14 +39,16 @@
 //     --json-out <file> <log>...
 // A log may be gzipped (*.gz). Writes the JSON report (schema
 // oidc.conformance_reruns/1) on every outcome. Exit status: 0 when the job is
-// within budget, 1 when it is over budget (rerun_budget_exceeded), the logs
-// hold no harness output (no_app_output), the plans' counts disagree with the
-// events (count_mismatch), a log is missing (no_log) or an event line can't
-// be read (parse_error), 64 on a usage error or a policy file that doesn't
-// fit.
+// within budget, 1 when it is over budget (rerun_budget_exceeded,
+// sign_out_repeat_budget_exceeded), the logs hold no harness output
+// (no_app_output), the plans' or the lifecycle suite's counts disagree with the
+// events (count_mismatch, sign_out_count_mismatch), a log is missing (no_log)
+// or an event line can't be read (parse_error), 64 on a usage error or a policy
+// file that doesn't fit.
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show max;
 
 const reportSchema = 'oidc.conformance_reruns/1';
 const policySchema = 'oidc.conformance_rerun_policy/1';
@@ -49,24 +59,32 @@ final _ansi = RegExp(r'\x1B\[[0-9;]*[A-Za-z]');
 
 /// The rerun budget (tool/conformance_rerun_policy.json).
 class RerunPolicy {
-  RerunPolicy({required this.maxRerunsPerJob});
+  RerunPolicy({
+    required this.maxRerunsPerJob,
+    required this.maxSignOutRepeatsPerJob,
+  });
 
   /// Reads [json]. Throws [FormatException] when it doesn't fit.
   factory RerunPolicy.parse(Object? json) {
     if (json is! Map<String, dynamic> || json['schema'] != policySchema) {
       throw const FormatException('not an $policySchema document');
     }
-    final max = json['max_reruns_per_job'];
-    if (max is! int || max < 0) {
-      throw const FormatException(
-        '"max_reruns_per_job" must be a whole number, 0 or more',
-      );
-    }
-    return RerunPolicy(maxRerunsPerJob: max);
+    int limit(String name) => switch (json[name]) {
+      final int max when max >= 0 => max,
+      _ => throw FormatException('"$name" must be a whole number, 0 or more'),
+    };
+    return RerunPolicy(
+      maxRerunsPerJob: limit('max_reruns_per_job'),
+      maxSignOutRepeatsPerJob: limit('max_sign_out_repeats_per_job'),
+    );
   }
 
   /// The most module reruns one job may make and still pass.
   final int maxRerunsPerJob;
+
+  /// The most lifecycle scenarios one job may run again after a stalled
+  /// sign-out and still pass.
+  final int maxSignOutRepeatsPerJob;
 }
 
 /// The harness events in [logs], in order, each distinct event once. A line
@@ -134,11 +152,19 @@ Map<String, dynamic> checkConformanceReruns(
   final reruns = _ofType(events, 'conformance_rerun');
   final plans = _ofType(events, 'conformance_plan_done');
   final smokes = _ofType(events, 'conformance_smoke_done');
-  final planReruns = plans.fold<int>(
-    0,
-    (sum, e) => sum + ((e['reruns'] as num?)?.toInt() ?? 0),
+  int total(List<Map<String, dynamic>> events, String field) =>
+      events.fold(0, (sum, e) => sum + ((e[field] as num?)?.toInt() ?? 0));
+  final planReruns = total(plans, 'reruns');
+  final counted = max(reruns.length, planReruns);
+  final signOutTimeouts = _ofType(events, 'sign_out_timeout');
+  final signOutRepeats = signOutTimeouts
+      .where((e) => e['repeat_reason'] != null)
+      .length;
+  final suiteRepeats = total(
+    _ofType(events, 'lifecycle_check'),
+    'sign_out_repeats',
   );
-  final counted = reruns.length > planReruns ? reruns.length : planReruns;
+  final countedSignOuts = max(signOutRepeats, suiteRepeats);
   final String result;
   if (plans.isEmpty && smokes.isEmpty) {
     result = 'no_app_output';
@@ -146,6 +172,10 @@ Map<String, dynamic> checkConformanceReruns(
     result = 'count_mismatch';
   } else if (counted > policy.maxRerunsPerJob) {
     result = 'rerun_budget_exceeded';
+  } else if (suiteRepeats != signOutRepeats) {
+    result = 'sign_out_count_mismatch';
+  } else if (countedSignOuts > policy.maxSignOutRepeatsPerJob) {
+    result = 'sign_out_repeat_budget_exceeded';
   } else {
     result = 'passed';
   }
@@ -159,6 +189,11 @@ Map<String, dynamic> checkConformanceReruns(
     'smoke_tests': smokes.length,
     'max_reruns_per_job': policy.maxRerunsPerJob,
     'events': reruns,
+    'sign_out_repeats': countedSignOuts,
+    'sign_out_repeat_events': signOutRepeats,
+    'lifecycle_sign_out_repeats': suiteRepeats,
+    'max_sign_out_repeats_per_job': policy.maxSignOutRepeatsPerJob,
+    'sign_out_timeouts': signOutTimeouts,
   };
 }
 
@@ -184,6 +219,31 @@ String _annotation(Map<String, dynamic> e) {
       '${e['module']} rerun (${e['reason']}) in ${e['plan']}: instance '
       '${e['instance']}, $request, client gave up at '
       '${_offset(e['gave_up_at_ms'], start)} (${e['gave_up_source']})';
+}
+
+/// One `::warning` annotation per scenario that ran again after a sign-out
+/// that timed out. A timeout with no repeat fails its test, which says so.
+List<String> signOutRepeatAnnotations(
+  List<Map<String, dynamic>> signOutTimeouts,
+) => signOutTimeouts
+    .where((e) => e['repeat_reason'] != null)
+    .map(_signOutAnnotation)
+    .toList();
+
+String _signOutAnnotation(Map<String, dynamic> e) =>
+    '::warning title=sign-out-repeat (${e['platform']})::"${e['scenario']}" '
+    'ran again (${e['repeat_reason']}): instance '
+    '${e['instance']}, ${_signOutRequests(e)}, client gave up at '
+    '${_offset(e['gave_up_at_ms'], e['opened_at_ms'])}';
+
+String _signOutRequests(Map<String, dynamic> e) {
+  final requests = [
+    for (final at in e['end_session_requests_ms'] as List? ?? const [])
+      _offset(at, e['opened_at_ms']),
+  ];
+  return requests.isEmpty
+      ? 'no end-session request reached the suite'
+      : 'end-session requests reached the suite at ${requests.join(' and ')}';
 }
 
 Never _stop(
@@ -276,7 +336,12 @@ void main(List<String> args) {
 
   final report = checkConformanceReruns(extractE2eEvents(texts), policy);
   final reruns = (report['events'] as List).cast<Map<String, dynamic>>();
-  for (final line in rerunAnnotations(reruns)) {
+  final signOuts = (report['sign_out_timeouts'] as List)
+      .cast<Map<String, dynamic>>();
+  for (final line in [
+    ...rerunAnnotations(reruns),
+    ...signOutRepeatAnnotations(signOuts),
+  ]) {
     stdout.writeln(line);
   }
   stdout.writeln(
@@ -284,6 +349,10 @@ void main(List<String> args) {
     '(budget ${policy.maxRerunsPerJob} per job; ${report['plans']} plans, '
     '${report['smoke_tests']} smoke tests)',
   );
+  final signOutCount =
+      '${report['sign_out_repeats']} '
+      '(budget ${policy.maxSignOutRepeatsPerJob} per job)';
+  stdout.writeln('sign-out repeats: $signOutCount');
   final summary = Platform.environment['GITHUB_STEP_SUMMARY'];
   if (summary != null && summary.isNotEmpty) {
     final rows = [
@@ -307,6 +376,15 @@ void main(List<String> args) {
           '| platform | module | reason | request at | client gave up at |',
           '|---|---|---|---|---|',
           ...rows,
+        ],
+        if (signOuts.isNotEmpty) ...[
+          '',
+          '### Sign-out repeats: $signOutCount',
+          '',
+          '| platform | scenario | repeated because | requests | client gave up at |',
+          '|---|---|---|---|---|',
+          for (final e in signOuts)
+            '| ${[e['platform'], e['scenario'], e['repeat_reason'] ?? 'not repeated', _signOutRequests(e), _offset(e['gave_up_at_ms'], e['opened_at_ms'])].join(' | ')} |',
         ],
         '',
       ].join('\n'),
@@ -342,6 +420,26 @@ void main(List<String> args) {
         '${policy.maxRerunsPerJob} (tool/conformance_rerun_policy.json). That '
         'many requests that never arrived or arrived after the client gave up '
         'points at the runner, not one unlucky module.',
+      );
+    case 'sign_out_count_mismatch':
+      _stop(
+        jsonOut,
+        1,
+        report,
+        'the lifecycle suite counted ${report['lifecycle_sign_out_repeats']} '
+        'sign-out repeats but the logs hold '
+        "${report['sign_out_repeat_events']} records of them, so part of the "
+        "app's output is missing from ${logs.join(', ')}, or the suite ended "
+        'early.',
+      );
+    case 'sign_out_repeat_budget_exceeded':
+      _stop(
+        jsonOut,
+        1,
+        report,
+        'this job repeated ${report['sign_out_repeats']} scenarios after a '
+        'stalled sign-out; the budget is ${policy.maxSignOutRepeatsPerJob} '
+        '(tool/conformance_rerun_policy.json).',
       );
   }
   if (jsonOut != null) {

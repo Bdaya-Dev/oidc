@@ -16,6 +16,9 @@
 // with an error page ("Illegal test state change"), so the browser stays open
 // and no redirect ever arrives.
 //
+// On iOS a scenario whose sign-out timed out runs once more when the suite's
+// log proves that the simulator lost the page (conformance/sign_out_repeat.dart).
+//
 // Shared by both runners, like shared_e2e.dart.
 
 import 'dart:async';
@@ -33,6 +36,7 @@ import 'conformance/browser.dart' show conformanceBrowser;
 import 'conformance/interrupted_platform.dart';
 import 'conformance/lifecycle.dart';
 import 'conformance/manager.dart';
+import 'conformance/sign_out_repeat.dart';
 import 'helpers.dart';
 import 'shared_e2e.dart';
 
@@ -100,6 +104,13 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
   final variant =
       moduleEntry['variant'] as Map<String, dynamic>? ?? <String, dynamic>{};
 
+  // What the current attempt of a scenario made, for its repeat to put away.
+  final attemptInstances = <String>[];
+  var firstManager = 0;
+  // Added to every manager's id while a scenario runs again: a manager with the
+  // first attempt's id would start with the session that attempt left stored.
+  var idSuffix = '';
+
   Future<({String id, String issuer})> readyInstance() async {
     final instance = await createTestModuleInstance(
       dio: dio,
@@ -113,6 +124,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       extraVariant: moduleVariantFor(plan.planName),
     );
     final id = instance['id'] as String;
+    attemptInstances.add(id);
     await for (final logs in monitorTestLogs(
       dio: dio,
       instanceId: id,
@@ -138,7 +150,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
   }) => startManager(
     conformanceManager(
       issuer,
-      id: id,
+      id: '$id$idSuffix',
       clientId: _clientId,
       clientSecret: _clientSecret,
       redirectUri: redirectUri,
@@ -221,6 +233,113 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     return 'authorization request at the suite: ${reached ?? 'unknown'}';
   }
 
+  // Every scenario signs out through signOut, so that a sign-out that timed out
+  // can be looked up in the suite's log of its instance.
+  final signedOutInstances = <String>[];
+  final failedSignOuts =
+      <
+        ({
+          OidcUserManager manager,
+          String instanceId,
+          Object error,
+          int firstEvent,
+        })
+      >[];
+  // What else is wrong in the current attempt.
+  final attemptProblems = <String>[];
+  Future<void> signOut(
+    OidcUserManager manager,
+    String instanceId, {
+    List<String> problems = const [],
+  }) async {
+    attemptProblems.addAll(problems);
+    if (manager.currentUser == null) {
+      attemptProblems.add('${manager.id} had no user to sign out');
+    }
+    final firstEvent = scenarioEvents.length;
+    try {
+      await manager.logout();
+    } on Object catch (error) {
+      failedSignOuts.add((
+        manager: manager,
+        instanceId: instanceId,
+        error: error,
+        firstEvent: firstEvent,
+      ));
+      rethrow;
+    }
+    signedOutInstances.add(instanceId);
+    if (manager.currentUser != null) {
+      attemptProblems.add('${manager.id} still signed in');
+    }
+  }
+
+  // Whether the running scenario, which ended in [error], may run again. Only
+  // iOS asks: everywhere else a sign-out timeout fails the scenario as it is.
+  var signOutRepeats = 0;
+  Future<SignOutRepeatReason?> signOutRepeat(Object error, int attempt) async {
+    final failed = failedSignOuts
+        .where((f) => identical(f.error, error))
+        .firstOrNull;
+    if (platform != 'ios' || failed == null || !isDistinctFlowTimeout(error)) {
+      return null;
+    }
+    final problems = [
+      ...attemptProblems,
+      if (failedSignOuts.length > 1)
+        '${failedSignOuts.length} failed sign-outs',
+      for (final id in signedOutInstances)
+        if (await verdictOf(id) case final v when !accepted(v))
+          'instance $id verdict $v',
+    ];
+    // The status before the log: a request that arrives in between shows up
+    // in the log.
+    String? status;
+    try {
+      final summary = await getTestSummary(
+        dio: dio,
+        instanceId: failed.instanceId,
+      );
+      status = summary['status'] as String?;
+    } on Object catch (e) {
+      print('[lifecycle] could not read ${failed.instanceId}: $e');
+    }
+    final log = await fetchTestLogs(dio: dio, instanceId: failed.instanceId);
+    final flow = timedOutSignOut(
+      scenarioEvents.skip(failed.firstEvent),
+      ownerId: failed.manager.id,
+      flowTimeout: flowTimeoutFor(failed.manager.settings.options, platform),
+    );
+    final reason = signOutRepeatReason(
+      platform: platform,
+      attempt: attempt,
+      error: error,
+      flow: flow,
+      otherProblems: problems,
+      suiteStatus: status,
+      suiteLog: log,
+    );
+    final record = signOutTimeoutRecord(
+      scenario: currentScenario,
+      platform: platform,
+      instanceId: failed.instanceId,
+      attempt: attempt,
+      reason: reason,
+      flow: flow,
+      suiteStatus: status,
+      suiteLog: log,
+    );
+    print('OIDC_E2E_EVENT ${jsonEncode(record)}');
+    for (final p in problems) {
+      print('[lifecycle] $currentScenario: also $p');
+    }
+    if (reason != null) {
+      signOutRepeats++;
+      print('[lifecycle] $currentScenario runs again (${reason.id})');
+    }
+    return reason;
+  }
+
   final outcomes = <LifecycleOutcome>[];
   Future<void> scenario(
     String name,
@@ -228,19 +347,42 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
   ) async {
     print('[lifecycle] $name ...');
     currentScenario = name;
-    scenarioEvents.clear();
-    keepEvents = false;
-    LifecycleOutcome outcome;
-    try {
-      outcome = await body();
-    } on Object catch (e, st) {
-      outcome = LifecycleOutcome.failed(name, 'threw $e\n$st');
-    }
-    if (keepEvents || !outcome.passed) {
-      for (final e in scenarioEvents) {
-        print(lifecycleNativeEventLine(e, scenario: name));
-      }
-    }
+    var outcome = await runLifecycleScenario(
+      name,
+      body: body,
+      startAttempt: (attempt) async {
+        final oldInstances = [...attemptInstances];
+        final oldManagers = managers.sublist(firstManager);
+        attemptInstances.clear();
+        firstManager = managers.length;
+        scenarioEvents.clear();
+        keepEvents = false;
+        signedOutInstances.clear();
+        failedSignOuts.clear();
+        attemptProblems.clear();
+        if (attempt == 1) return;
+        idSuffix = '-repeat';
+        for (final id in oldInstances) {
+          try {
+            await cancelTest(dio: dio, instanceId: id);
+          } on Object catch (e) {
+            print('[lifecycle] could not stop instance $id: $e');
+          }
+        }
+        for (final m in oldManagers) {
+          await disposeManager(m);
+        }
+      },
+      endAttempt: (outcome) {
+        if (keepEvents || !outcome.passed) {
+          for (final e in scenarioEvents) {
+            print(lifecycleNativeEventLine(e, scenario: name));
+          }
+        }
+      },
+      repeatReason: signOutRepeat,
+    );
+    idSuffix = '';
     if (!outcome.passed) {
       outcome = LifecycleOutcome.failed(
         name,
@@ -301,9 +443,9 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       watchNativeEvents(a);
       watchNativeEvents(b);
       final userA = await a.loginAuthorizationCodeFlow().timeout(_flowBound);
-      if (plan.logsOut) await a.logout().timeout(_flowBound);
+      if (plan.logsOut) await signOut(a, ia.id).timeout(_flowBound);
       final userB = await b.loginAuthorizationCodeFlow().timeout(_flowBound);
-      if (plan.logsOut) await b.logout().timeout(_flowBound);
+      if (plan.logsOut) await signOut(b, ib.id).timeout(_flowBound);
       final va = await verdictOf(ia.id);
       final vb = await verdictOf(ib.id);
       final problems = [
@@ -339,7 +481,10 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
         d.loginAuthorizationCodeFlow(),
       ]).timeout(_flowBound * 2);
       if (plan.logsOut) {
-        await Future.wait([c.logout(), d.logout()]).timeout(_flowBound * 2);
+        await Future.wait([
+          signOut(c, ic.id),
+          signOut(d, id.id),
+        ]).timeout(_flowBound * 2);
       }
       final vc = await verdictOf(ic.id);
       final vd = await verdictOf(id.id);
@@ -381,7 +526,9 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       for (final m in ms) {
         await m.loginAuthorizationCodeFlow().timeout(_flowBound);
       }
-      await Future.wait(ms.map((m) => m.logout())).timeout(_flowBound * 3);
+      await Future.wait([
+        for (var i = 0; i < 3; i++) signOut(ms[i], instances[i].id),
+      ]).timeout(_flowBound * 3);
       final verdicts = [for (final i in instances) await verdictOf(i.id)];
       final problems = [
         for (var i = 0; i < 3; i++) ...[
@@ -550,7 +697,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           if (nextUser == null) problems.add(await suiteNote(next.id));
           // The logout module only finishes once it saw the end-session call.
           if (plan.logsOut && nextUser != null) {
-            await n.logout().timeout(_flowBound);
+            await signOut(n, next.id).timeout(_flowBound);
           }
           final v = await verdictOf(next.id);
           if (nextUser == null) problems.add('the next manager got no user');
@@ -614,7 +761,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           ..add(await suiteNote(live.id));
       }
       if (plan.logsOut && bUser != null) {
-        await b.logout().timeout(_flowBound);
+        await signOut(b, live.id, problems: problems).timeout(_flowBound);
       }
       final v = await verdictOf(live.id);
       if (!accepted(v)) problems.add('B instance verdict $v');
@@ -1000,7 +1147,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           if (next.currentUser == null) problems.add('got no user');
           if (interrupted.kept != 0) problems.add('the redirect is still kept');
           if (plan.logsOut && next.currentUser != null) {
-            await next.logout().timeout(_flowBound);
+            await signOut(next, live.id).timeout(_flowBound);
           }
           final v = await verdictOf(live.id);
           if (!accepted(v)) problems.add('instance verdict $v');
@@ -1036,7 +1183,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       await disposeManager(first);
 
       final refused = OidcUserManager(
-        id: id,
+        id: first.id,
         discoveryDocument: OidcProviderMetadata.fromJson({
           ...document,
           'jwks_uri': 'http://keys.invalid/jwks',
@@ -1073,7 +1220,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
         );
       }
       if (plan.logsOut && next.currentUser != null) {
-        await next.logout().timeout(_flowBound);
+        await signOut(next, live.id, problems: problems).timeout(_flowBound);
       }
       final v = await verdictOf(live.id);
       if (!accepted(v)) problems.add('instance verdict $v');
@@ -1098,6 +1245,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
   for (final r in lifecycleRecords(
     platform,
     outcomes,
+    signOutRepeats: signOutRepeats,
     browser: conformanceBrowser,
   )) {
     print('OIDC_E2E_EVENT ${jsonEncode(r)}');

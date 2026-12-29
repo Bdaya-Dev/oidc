@@ -1,0 +1,250 @@
+// When a lifecycle scenario whose sign-out timed out may run once more, kept
+// apart from the suite (../shared_lifecycle_e2e.dart) so it can be unit tested
+// on the VM (test/conformance_sign_out_repeat_test.dart).
+//
+// The iOS simulator can lose the page in a sign-out sheet: the page's request
+// never leaves the device, or its web process is killed before the page's
+// script runs. The client then does all it can, waiting out its flow timeout.
+// A timeout is still never accepted as a pass, because the sign-out it stands
+// for was not shown to work. The scenario runs again from the start instead,
+// and only when the conformance suite's own log proves which of the two
+// happened.
+
+import 'dart:convert';
+
+import 'package:oidc/oidc.dart';
+
+import 'api.dart';
+import 'lifecycle.dart';
+
+/// The most times a scenario runs again after a sign-out that timed out. The
+/// repeats of a whole job are limited too: `max_sign_out_repeats_per_job` in
+/// tool/conformance_rerun_policy.json.
+const maxSignOutRepeats = 1;
+
+/// The proof that lets a scenario run again. See [signOutRepeatReason].
+enum SignOutRepeatReason {
+  /// No end-session request reached the suite, although the sheet was up.
+  noRequest('no-request'),
+
+  /// The browser loaded the suite's logout page a second time by itself.
+  pageReloaded('page-reloaded');
+
+  const SignOutRepeatReason(this.id);
+
+  /// The name used in the record.
+  final String id;
+}
+
+/// The browser flow of a sign-out that timed out, in device-clock epoch ms.
+typedef TimedOutSignOut = ({int openedAtMs, int gaveUpAtMs});
+
+/// The flow of [ownerId]'s sign-out in [events], the native browser events
+/// since that sign-out began. Null unless the client did its whole part:
+///   * it opened one browser, so a request that arrives twice did not come
+///     from a second sheet;
+///   * that browser's sheet was on screen before the timeout, and no late
+///     sheet of an earlier flow could have been taken for it;
+///   * it waited for all of [flowTimeout] (a second of tolerance) and got no
+///     redirect.
+TimedOutSignOut? timedOutSignOut(
+  Iterable<OidcNativeBrowserEvent> events, {
+  required String? ownerId,
+  required Duration? flowTimeout,
+}) {
+  bool isWarning(OidcNativeBrowserEvent e, String code) =>
+      e is OidcBrowserNativeWarningEvent && e.code == code;
+
+  final opened = [
+    for (final e in events)
+      if (e is OidcBrowserOpenedEvent && e.ownerId == ownerId) e,
+  ];
+  if (flowTimeout == null ||
+      opened.length != 1 ||
+      opened.single.flowId == null ||
+      events.any((e) => isWarning(e, 'staleSheetSeen'))) {
+    return null;
+  }
+  final flow = events.where((e) => e.flowId == opened.single.flowId);
+  final (:receivedRedirect, :timeoutAtMs) = summarizeNativeBrowserEvents(flow);
+  final openedAtMs = opened.single.at.millisecondsSinceEpoch;
+  if (receivedRedirect ||
+      timeoutAtMs == null ||
+      timeoutAtMs - openedAtMs < flowTimeout.inMilliseconds - 1000 ||
+      !flow.any(
+        (e) =>
+            isWarning(e, 'sheetSeen') &&
+            e.at.millisecondsSinceEpoch < timeoutAtMs,
+      )) {
+    return null;
+  }
+  return (openedAtMs: openedAtMs, gaveUpAtMs: timeoutAtMs);
+}
+
+/// The entries of [suiteLog] the suite's dispatcher wrote when a request for
+/// [endpoint] arrived, before the module handled it.
+List<Map<String, dynamic>> _arrivals(
+  List<Map<String, dynamic>> suiteLog,
+  String endpoint,
+) {
+  final line = RegExp('^Incoming HTTP request to \\S*/$endpoint(?:[?#\\s]|\$)');
+  return suiteLog.where((e) => line.hasMatch('${e['msg']}')).toList();
+}
+
+/// The end-session requests that reached the suite, in log order.
+List<Map<String, dynamic>> suiteEndSessionRequests(
+  List<Map<String, dynamic>> suiteLog,
+) => _arrivals(suiteLog, 'end_session_endpoint');
+
+/// Why a scenario whose sign-out ended in [error] may run once more, or null
+/// when it must keep its result.
+///
+/// Only iOS qualifies: the other platforms keep every sign-out timeout, as
+/// they did before. It also takes all of:
+///   * this is not already a repeat ([attempt] counts from 1);
+///   * the sign-out ended in the flow timeout, and nothing the client did
+///     explains it ([flow], from [timedOutSignOut]);
+///   * nothing else was wrong in the attempt ([otherProblems]), which the
+///     repeat would hide;
+///   * the suite's log holds this instance's sign-in, so it is the right log
+///     and could be read;
+///   * the suite's logout page never reported back
+///     (`frontchannel_logout_callback`). That page redirects to the client
+///     only after its report was answered (oidccFrontChannelLogout.html), so
+///     without a report there was no redirect that the client could have lost.
+///
+/// Then one of two proofs:
+///   * [SignOutRepeatReason.noRequest]: no end-session request arrived, and
+///     the instance still waits for one ([suiteStatus] WAITING) with no
+///     failure in its log;
+///   * [SignOutRepeatReason.pageReloaded]: the same request arrived twice, and
+///     the first failure in the log is the suite refusing the second one
+///     because the first had already ended the session. The suite can't show
+///     its logout page after that, so the flow could only time out.
+///
+/// A request that arrived once, or late, or twice with different contents, is
+/// the client's to explain and gets no repeat.
+SignOutRepeatReason? signOutRepeatReason({
+  required String platform,
+  required int attempt,
+  required Object error,
+  required TimedOutSignOut? flow,
+  required List<String> otherProblems,
+  required String? suiteStatus,
+  required List<Map<String, dynamic>> suiteLog,
+}) {
+  if (platform != 'ios' ||
+      attempt > maxSignOutRepeats ||
+      !isDistinctFlowTimeout(error) ||
+      flow == null ||
+      otherProblems.isNotEmpty ||
+      !suiteLogShowsAuthorizationRequest(suiteLog) ||
+      _arrivals(suiteLog, 'frontchannel_logout_callback').isNotEmpty) {
+    return null;
+  }
+  final failure = suiteLog.indexWhere((e) => e['result'] == 'FAILURE');
+  switch (suiteEndSessionRequests(suiteLog)) {
+    case []:
+      return suiteStatus == 'WAITING' && failure == -1
+          ? SignOutRepeatReason.noRequest
+          : null;
+    case [final first, final second]:
+      // CreateRPFrontChannelLogoutRequestUrl needs `session_state_data`, which
+      // LogoutByRemovingSessionState removed when it handled the first request.
+      final refused =
+          failure > suiteLog.indexOf(second) &&
+          suiteLog[failure]['expected'] == 'session_state_data';
+      return suiteStatus == 'INTERRUPTED' &&
+              refused &&
+              _isSameRequest(first, second)
+          ? SignOutRepeatReason.pageReloaded
+          : null;
+    default:
+      return null;
+  }
+}
+
+bool _isSameRequest(Map<String, dynamic> a, Map<String, dynamic> b) {
+  String? contents(Map<String, dynamic> request) {
+    final parameters = request['incoming_query_string_params'];
+    return parameters is Map && parameters.isNotEmpty
+        ? jsonEncode(parameters)
+        : null;
+  }
+
+  return contents(a) != null && contents(a) == contents(b);
+}
+
+/// The `OIDC_E2E_EVENT` record of a sign-out that timed out: what the suite
+/// saw of it, and with [reason] set, that the scenario runs again because of
+/// it. tool/conformance_reruns.dart counts those with a reason. The times of
+/// the requests are the suite's clock, the other two the device's.
+Map<String, Object?> signOutTimeoutRecord({
+  required String scenario,
+  required String platform,
+  required String instanceId,
+  required int attempt,
+  required SignOutRepeatReason? reason,
+  required TimedOutSignOut? flow,
+  required String? suiteStatus,
+  required List<Map<String, dynamic>> suiteLog,
+}) => {
+  'schema': 'oidc.e2e_event/1',
+  'type': 'sign_out_timeout',
+  'scenario': scenario,
+  'platform': platform,
+  'instance': instanceId,
+  'attempt': attempt,
+  'repeat_reason': reason?.id,
+  'opened_at_ms': flow?.openedAtMs,
+  'gave_up_at_ms': flow?.gaveUpAtMs,
+  'suite_status': suiteStatus,
+  'suite_log_read': suiteLog.isNotEmpty,
+  // The first few: a platform log cuts a long line.
+  'end_session_requests_ms': [
+    for (final e in suiteEndSessionRequests(suiteLog).take(5)) e['time'],
+  ],
+};
+
+/// Runs the scenario [name] and returns its one outcome.
+///
+/// [body] runs once. When it throws, [repeatReason] says whether it may run
+/// again from the start (see [signOutRepeatReason]); the outcome is then the
+/// repeat's. [startAttempt] prepares each
+/// attempt, and [endAttempt] sees the result of each.
+Future<LifecycleOutcome> runLifecycleScenario(
+  String name, {
+  required Future<LifecycleOutcome> Function() body,
+  required Future<void> Function(int attempt) startAttempt,
+  required void Function(LifecycleOutcome outcome) endAttempt,
+  required Future<SignOutRepeatReason?> Function(Object error, int attempt)
+  repeatReason,
+}) async {
+  SignOutRepeatReason? repeated;
+  for (var attempt = 1; ; attempt++) {
+    LifecycleOutcome outcome;
+    SignOutRepeatReason? reason;
+    try {
+      await startAttempt(attempt);
+      outcome = await body();
+    } on Object catch (e, st) {
+      outcome = LifecycleOutcome.failed(name, 'threw $e\n$st');
+      reason = await repeatReason(e, attempt);
+    }
+    endAttempt(outcome);
+    if (reason != null && attempt <= maxSignOutRepeats) {
+      repeated = reason;
+      continue;
+    }
+    if (repeated == null) return outcome;
+    return outcome.passed && !outcome.skipped
+        ? LifecycleOutcome.passed(
+            name,
+            'passed when repeated (${repeated.id}): ${outcome.detail}',
+          )
+        : LifecycleOutcome.failed(
+            name,
+            'failed when repeated (${repeated.id}): ${outcome.detail}',
+          );
+  }
+}

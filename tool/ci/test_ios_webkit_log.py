@@ -14,8 +14,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "ios_webkit_log.sh")
 
 # Records its arguments, prints the column header `log show` always prints and
-# FAKE_LINES events, and exits with FAKE_EXIT.
+# FAKE_LINES events, and exits with FAKE_EXIT. The count of the GPU process's
+# ends is the only read as ndjson: it gets FAKE_GPU, and `log show`'s last line.
 FAKE_XCRUN = """#!/usr/bin/env bash
+if [[ " $* " == *" ndjson "* ]]; then
+  printf '%s\\n' "$FAKE_GPU" '{"count":1,"finished":1}'
+  exit "$FAKE_EXIT"
+fi
 printf '%s\\n' "$@" > "$FAKE_ARGS"
 echo "Timestamp               Ty Process[PID:TID]"
 for i in $(seq 1 "$FAKE_LINES"); do echo "2026-12-28 03:01:00.000 line $i"; done
@@ -35,13 +40,14 @@ class WebKitLogTest(unittest.TestCase):
         self.args = os.path.join(self.bin, "args")
         self.kept = os.path.join(self.dir, "webkit.log.gz")
 
-    def run_script(self, tests="success", sheets="success", lines=3, code=0):
+    def run_script(self, tests="success", sheets="success", lines=3, code=0, gpu=""):
         env = dict(
             os.environ,
             PATH=self.bin + os.pathsep + os.environ["PATH"],
             FAKE_ARGS=self.args,
             FAKE_LINES=str(lines),
             FAKE_EXIT=str(code),
+            FAKE_GPU=gpu,
         )
         r = subprocess.run(
             ["bash", SCRIPT, self.dir, "UDID-1", tests, sheets],
@@ -50,9 +56,16 @@ class WebKitLogTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r
 
+    def report(self, name, **fields):
+        with open(os.path.join(self.dir, name), "w") as f:
+            json.dump({"result": "passed", **fields}, f)
+
     def verdict(self, stalls):
-        with open(os.path.join(self.dir, "ios-sheet-runs.json"), "w") as f:
-            json.dump({"result": "passed", "simulator_stalls": stalls}, f)
+        self.report("ios-sheet-runs.json", simulator_stalls=stalls)
+
+    def gpu_exits(self):
+        with open(os.path.join(self.dir, "webkit-gpu.json")) as f:
+            return json.load(f)["exits"]
 
     def lines(self):
         with gzip.open(self.kept, "rt") as f:
@@ -60,6 +73,7 @@ class WebKitLogTest(unittest.TestCase):
 
     def test_a_healthy_run_keeps_nothing(self):
         self.verdict([])
+        self.report("conformance-reruns.json", reruns=0, sign_out_repeats=0)
         self.run_script()
         self.assertFalse(os.path.exists(self.kept))
         self.assertFalse(os.path.exists(self.args))
@@ -90,6 +104,36 @@ class WebKitLogTest(unittest.TestCase):
         self.run_script()
         self.assertTrue(os.path.exists(self.kept))
 
+    def test_a_run_that_lost_a_page_keeps_the_lines(self):
+        for field in ("reruns", "sign_out_repeats"):
+            with self.subTest(field):
+                self.report("conformance-reruns.json", **{field: 1})
+                self.run_script()
+                self.assertTrue(os.path.exists(self.kept))
+                os.remove(self.kept)
+
+    def test_every_run_counts_the_gpu_process_ends(self):
+        lines = "\n".join(
+            json.dumps({
+                "eventMessage": f"0x1 - WebProcessPool::gpuProcessDidExit: PID={pid}, reason={reason}",
+            })
+            for pid, reason in ((10, "Crash"), (10, "Crash"), (11, "Crash"), (12, "IdleExit"))
+        )
+        r = self.run_script(gpu=lines)
+        # PID 10 has a line from each of two process pools.
+        self.assertEqual(self.gpu_exits(), {"Crash": 2, "IdleExit": 1})
+        self.assertIn('"Crash": 2', r.stdout)
+        self.assertFalse(os.path.exists(self.kept))
+
+    def test_no_gpu_process_end_counts_as_none(self):
+        self.run_script()
+        self.assertEqual(self.gpu_exits(), {})
+
+    def test_a_failed_count_warns_and_leaves_no_file(self):
+        r = self.run_script(code=1)
+        self.assertIn("::warning::could not count", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "webkit-gpu.json")))
+
     def test_only_named_messages_are_read(self):
         self.run_script(tests="failure")
         with open(self.args) as f:
@@ -116,6 +160,16 @@ class WebKitLogTest(unittest.TestCase):
             "didFailLoading",
         ):
             self.assertIn(f'"NetworkResourceLoader::{name}"', predicate)
+        for name in (
+            "didFinishLaunching",
+            "didBecomeUnresponsive",
+            "childConnectionDidBecomeUnresponsive",
+            "gpuProcessExited",
+        ):
+            self.assertIn(f'"GPUProcessProxy::{name}"', predicate)
+        self.assertIn('"WebProcessPool::gpuProcessDidExit"', predicate)
+        self.assertIn('"com.apple.WebKit.GPU" AND (', predicate)
+        self.assertIn('"termination reported by launchd"', predicate)
         self.assertIn('"isMainResource=1" AND (', predicate)
         self.assertNotIn("subsystem", predicate)
 

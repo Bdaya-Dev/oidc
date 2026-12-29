@@ -803,6 +803,7 @@ void main() {
       final records = lifecycleRecords(
         'ios',
         outcomes.where((o) => o.name != LifecycleScenario.handOver).toList(),
+        signOutRepeats: 1,
       );
       expect(records, hasLength(11));
       for (final r in records) {
@@ -832,6 +833,7 @@ void main() {
         'expected': 11,
         'ran': 10,
         'problems': 1,
+        'sign_out_repeats': 1,
         'stale_allowed_skips': <String>[],
       });
     });
