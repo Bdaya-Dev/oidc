@@ -18,10 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: tests-alone
-            ref: 5444d8ca9e35f99b80ff0ccaf86d1c9286302e41
           - name: head
-            ref: 010bfae144e90ea9417b7dbf047b279ff510ff19
+            ref: 8a81ccc139e31574a651de6a7b4d60255857a2eb
     defaults:
       run:
         shell: bash
@@ -90,7 +88,8 @@ jobs:
               "own relaunch explains every resume": ("if (ownRelaunch && !tabIsPartial) {", "if (ownRelaunch) {"),
               "a tab without a session ends at once": ("if (!tabHasSession && !tabIsPartial) {", "if (!tabHasSession) {"),
               "the flag survives the flow": ("        tabIsPartial = false\n        pendingCallback = null\n", "        pendingCallback = null\n"),
-              "a minimized partial tab counts as closed": ("if (tabMinimized) return\n", "if (tabMinimized && !tabIsPartial) return\n"),
+              "the older height extra is not read": ("            intent.getIntExtra(EXTRA_LEGACY_INITIAL_HEIGHT, 0) > 0 ||\n", ""),
+              "the translucent background is not read": (" ||\n            intent.hasExtra(EXTRA_TRANSLUCENT_BACKGROUND)\n", "\n"),
           }
           for name, (old, new) in cases.items():
               assert good.count(old) == 1, (name, good.count(old))
