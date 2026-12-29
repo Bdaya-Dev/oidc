@@ -144,7 +144,7 @@ class Keyring:
             "org.freedesktop.Secret.Service", "OpenSession", "(sv)",
             ("plain", self.GLib.Variant("s", "")),
         )[1]
-        return (session, b"", self.password)
+        return (session, b"", self.password, "text/plain")
 
     def owned(self):
         return self.call(
