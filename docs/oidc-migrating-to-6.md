@@ -10,6 +10,7 @@ whether it is deleted. If it is kept, nobody is signed in, the session stays in 
 |---|---|---|---|
 | The provider's keys can't be loaded, its discovery document has no `jwks_uri`, or its key set is empty | kept | `keysUnavailable` | yes |
 | The keys at hand may be out of date | kept | `keysNotCurrent` | yes |
+| No key fits the stored ID token, and the provider's `jwks_uri` or a key URL in your own `keyStore` is an `http` URL that [isn't accepted any more](#the-providers-keys-need-https). If the other keys are missing or may be out of date, the reason is one of the two above | kept | `keyUrlRefused` | no |
 | The refresh fails on the network, times out, gets a 5xx, 408 or 429, an OAuth error such as `temporarily_unavailable`, or a 2xx answer that isn't a token response | kept | `refreshUnavailable` | yes |
 | The refresh is refused with an OAuth error other than `invalid_grant`, or gets any other 4xx answer, such as a 403 with an HTML page | kept | `refreshRefused` | no |
 | The refresh brings an ID token that isn't accepted: a wrong signature or claim, or already expired | kept, with the new refresh token | `newIdTokenRejected` | yes |
@@ -182,10 +183,45 @@ has renewed the session in the meantime, this one uses that session and sends no
 - A call that was made for the user before returns `null` in both cases. It never returns the tokens of somebody else.
 - On the web, an empty store means that somebody signed out. If you wrote your own `OidcStore`, it has to return what
   was saved to `OidcStoreNamespace.secureTokens`, at least as long as the page is open.
+- `refreshToken()` with `extraBodyFields` or a `discoveryDocumentOverride` of the same provider still sends its request,
+  with the refresh token of that session.
 - `refreshToken(overrideRefreshToken: ...)` waits for no other tab.
 - A class that `implements OidcPlatform` needs `runExclusively()`, and so does a mock of it in your tests: without one
   every refresh fails. `=> action(() => true)` is enough there. A class that extends `OidcPlatform` inherits a version
   that runs the code at once.
+
+## The provider's keys need `https`
+
+A `jwks_uri` that uses `http` is now refused, unless its host is `localhost`, `::1` or an address that starts with `127.`.
+The manager sends no request to it and doesn't use keys it stored from there earlier. A sign-in throws an
+`OidcKeySetUrlRefusedException`. This mostly affects test setups:
+
+- A provider in a container or on your network, such as `http://keycloak:8080` or `http://192.168.1.10`: serve it over
+  `https`.
+- A provider on your computer that the Android emulator reaches as `http://10.0.2.2:8080`: run
+  `adb reverse tcp:8080 tcp:8080`, use `http://localhost:8080` and set the provider's issuer to match, or serve it over
+  `https`.
+
+Sessions that users already have with such a provider stay in the store, but nobody is signed in with them. After the
+provider names an `https` URL in its discovery document, the first start that fetches the document signs the user in. A
+start does that when the stored document is older than `discoveryDocumentMaxAge`, which is one day by default. If your app
+passes its own `discoveryDocument` to the manager, change the URL there.
+
+The same rule applies to key URLs that you add to your own `keyStore`. Tokens signed with any other key still work.
+
+Fetching the keys now also fails in these cases:
+
+- The `https` URL redirects to `http`. Point the redirect at an `https` URL.
+- The provider takes more than 10 seconds to answer. Set `httpTimeout` if yours needs longer. It then applies to every
+  request.
+- The key set is larger than 1 MiB. You can't change that limit.
+
+As after any failed fetch, the stored keys are used until they are older than `jwksCacheMaxAge`. Without them, a sign-in
+throws an `OidcKeySetUnavailableException`, and a stored session is kept with the reason `keysUnavailable`.
+
+The manager no longer adds the provider's `jwks_uri` to a `keyStore` that you pass to it. If your app checks its own JWTs
+with that object, use `manager.keyStore`, or add the URL to your store yourself. When one key URL can't be loaded, the
+others are now still tried.
 
 ## A failed key fetch has its own exception type
 
@@ -255,6 +291,44 @@ manager.events().listen((event) {
 With the cache-first start, `refreshToken()` now waits for the check of the stored session that is still running, as
 `getAccessToken()` and `signInSilent()` already did. It returns `null` when nobody is signed in once the check is over.
 The wait lasts as long as the check's requests, so set `httpTimeout` to bound it.
+
+## `refreshToken()` joins a refresh that is running
+
+`refreshToken()` used to send a request of its own every time. If a refresh of the same token is already running, whether
+it is the automatic one or comes from `refreshToken()`, `getAccessToken()` or `signInSilent()`, it now waits for that one
+and returns its user or throws its error. The refresh token is sent once, and `userChanges()` reports the new user once.
+A call with `overrideRefreshToken`, `extraBodyFields` or `discoveryDocumentOverride` still sends its own request.
+
+What changes for such a call is when it sends that request:
+
+- With `extraBodyFields`, or a `discoveryDocumentOverride` of the same provider, it does so after the running refresh has
+  ended, with the refresh token the session has by then.
+- An `overrideRefreshToken` is still sent as you pass it, but waits while a refresh with the same token is running.
+
+The other way round, `refreshToken()`, `getAccessToken()`, `signInSilent()` and the automatic refresh wait for a running
+call with `extraBodyFields` and use the token it brings.
+
+A call that waits belongs to the user it was made for. If nobody or somebody else is signed in by the time it goes on, it
+returns `null` and sends nothing. If the provider refuses the refresh token with `invalid_grant` in the meantime, the call
+throws the same error and doesn't send that token again, and there is one `OidcTokenRefreshFailedEvent` for all of them.
+Only an `overrideRefreshToken` is sent even then, because you asked for exactly that token.
+
+Set `httpTimeout`, which has no default. Without it, a call that has joined a refresh waits as long as the provider takes to
+answer. A call that sends its own request goes ahead after 30 seconds. If that request is refused, it may wait for the
+earlier one for another 30 seconds.
+
+With `supportOfflineAuth`, a `refreshToken()` call that fails now schedules the usual retry if an automatic refresh,
+`getAccessToken()` or `signInSilent()` has joined it. `willRetry` of the `OidcTokenRefreshFailedEvent` is `true` then.
+
+## Offline mode ends once the new user is saved
+
+After a refresh that worked, `OidcOfflineModeExitedEvent` now comes once the new user is saved. `currentUser` has the new
+token by then, and `isInOfflineMode` is `false`. If saving the user fails, for example because the store or your own
+`saveUser()` throws, the app stays in offline mode, no event is sent, and the refresh is tried again as usual.
+
+Offline mode also ends when the provider refuses the refresh, or when its answer isn't accepted, because the provider was
+reached. There is no new user then: the event's `newToken` is `null`, and nothing is tried again until your app asks for a
+token.
 
 ## Calls from your hooks and callbacks
 
@@ -381,7 +455,7 @@ The [oidc_android README](https://pub.dev/packages/oidc_android) has the details
 - `OidcInterruptedSignInFailedEvent`.
 - `OidcStoredSessionKeptEvent`, with `OidcStoredSessionKeptReason` and `retryMayHelp`.
 - `OidcTokenRefreshFailedEvent.failedCallback`, the name of your callback that threw during a refresh.
-- `OidcKeySetUnavailableException`.
+- `OidcKeySetUnavailableException` and its subclass `OidcKeySetUrlRefusedException`.
 - `runExclusively()` on `OidcUserManagerBase`, `OidcPlatform` and `OidcWebCore` (experimental): runs code in one tab at a
   time.
 - `OidcPreLogoutEvent.unverifiedSubject` and `unverifiedIssuer`; `currentUser` is nullable.

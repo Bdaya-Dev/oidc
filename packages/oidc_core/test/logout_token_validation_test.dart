@@ -53,6 +53,7 @@ Future<JsonWebToken> _validate(
   Set<String>? seenJtis,
   Uri? issuer,
   String clientId = 'client-1',
+  OidcStore? cacheStore,
 }) => OidcEndpoints.validateLogoutToken(
   logoutToken: token,
   keyStore: keyStore ?? _keystore(),
@@ -61,9 +62,73 @@ Future<JsonWebToken> _validate(
   allowedAlgorithms: allowedAlgorithms,
   maxAge: maxAge,
   seenJtis: seenJtis,
+  cacheStore: cacheStore,
 );
 
 void main() {
+  group('a refused key set URL', () {
+    final refused = Uri.parse('http://app.example.com/jwks');
+    // The loader fails for this scheme without a request.
+    final down = Uri.parse('unsupported://op.example.com/jwks');
+
+    Future<Object?> errorWith(List<Uri> urls, {String? token}) async {
+      final keyStore = JsonWebKeyStore();
+      urls.forEach(keyStore.addKeySetUrl);
+      final store = OidcMemoryStore();
+      await store.init();
+      try {
+        await _validate(
+          token ?? _sign(_base()),
+          keyStore: keyStore,
+          cacheStore: store,
+        );
+      } on Object catch (e) {
+        return e;
+      }
+      return null;
+    }
+
+    test('is reported when it is the only one', () async {
+      expect(await errorWith([refused]), isA<OidcKeySetUrlRefusedException>());
+    });
+
+    test("doesn't hide that another one can't be loaded", () async {
+      expect(
+        await errorWith([refused, down]),
+        allOf(
+          isA<OidcKeySetUnavailableException>().having(
+            (e) => e.uri,
+            'uri',
+            down,
+          ),
+          isNot(isA<OidcKeySetUrlRefusedException>()),
+        ),
+      );
+    });
+
+    test('is not to blame for a signed token without claims', () async {
+      final keys = Uri.dataFromString(
+        jsonEncode({
+          'keys': [_key.toJson()],
+        }),
+      );
+      final token =
+          (JsonWebSignatureBuilder()
+                ..stringContent = 'no claims'
+                ..addRecipient(_key, algorithm: 'RS256'))
+              .build()
+              .toCompactSerialization();
+
+      expect(
+        await errorWith([refused, keys], token: token),
+        allOf(
+          isA<OidcException>(),
+          isNot(isA<OidcKeySetUnavailableException>()),
+        ),
+      );
+    });
+  });
+
   group('valid tokens', () {
     test('sub only, RS256-signed, events {} present => returns JWT', () async {
       final jwt = await _validate(_sign(_base()));

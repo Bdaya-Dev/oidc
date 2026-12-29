@@ -123,6 +123,10 @@ Future<(Harness, Harness)> _twoTabs(
   return (a, b);
 }
 
+/// Refreshes with a field of the app, which never shares a refresh.
+Future<OidcUser?> _refreshAlone(TestManager manager) =>
+    manager.refreshToken(extraBodyFields: {'tenant': 'a'});
+
 void main() {
   for (final refreshOnlyAtExpiry in [true, false]) {
     test('both stay signed in when they refresh at the same moment, only at '
@@ -545,7 +549,7 @@ void main() {
   test('a refresh that fails after another one has renewed the session leaves '
       'the new timers alone', () async {
     await inFakeTime(seconds: 9000, () async {
-      final h = Harness(Scenario(storedKeys: true));
+      final h = Harness(Scenario(storedKeys: true, httpTimeout: null));
       await h.start(OidcInitMode.blockingValidate);
       final gate = Completer<void>();
       h.onRequest = (request) async {
@@ -555,7 +559,8 @@ void main() {
       };
       final failing = h.manager.getAccessToken(forceRefresh: true);
       await Future<void>.delayed(const Duration(seconds: 1));
-      final renewed = await h.manager.refreshToken();
+      // It waits for the first one for a while, and then goes on without it.
+      final renewed = await _refreshAlone(h.manager);
       expect(renewed?.token.accessToken, 'at-2');
       gate.complete();
       await expectLater(failing, throwsA(isA<OidcException>()));
@@ -1084,8 +1089,7 @@ void main() {
         expect(await Future.wait(got), everyElement('at-2'));
         await Future<void>.delayed(const Duration(seconds: 30));
 
-        expect(h.sentRefreshTokens, everyElement('rt-tab'));
-        expect(h.sentRefreshTokens, hasLength(hasLocks ? 1 : greaterThan(1)));
+        expect(h.sentRefreshTokens, ['rt-tab']);
         expect(h.manager.currentUser?.token.accessToken, 'at-2');
         expect(await h.storedRefreshToken(), 'rt-2');
         expect(h.users, isNot(contains(isNull)));
@@ -1120,11 +1124,13 @@ void main() {
   test('a refused call waits until every other one is answered, and no '
       'longer', () async {
     await inFakeTime(() async {
-      final h = Harness(Scenario(storedKeys: true));
+      final h = Harness(Scenario(storedKeys: true, httpTimeout: null));
       await h.start(OidcInitMode.blockingValidate);
       h.users.clear();
+      // The second is sent after 30 seconds without an answer to the first, and
+      // the third one second later.
       final answers = [
-        (const Duration(seconds: 2), Refresh.status503),
+        (const Duration(seconds: 32), Refresh.status503),
         (const Duration(seconds: 4), Refresh.ok),
         (Duration.zero, Refresh.invalidGrant),
       ];
@@ -1134,11 +1140,12 @@ void main() {
         h.scenario.refresh = answer;
       };
       final start = clock.now();
-      final fails = expectLater(h.manager.refreshToken(), throwsA(anything));
-      final brings = h.manager.refreshToken();
-      final refused = await h.manager.refreshToken();
+      final fails = expectLater(_refreshAlone(h.manager), throwsA(anything));
+      final brings = _refreshAlone(h.manager);
+      await Future<void>.delayed(const Duration(seconds: 1));
+      final refused = await _refreshAlone(h.manager);
       expect(refused?.token.accessToken, 'at-2');
-      expect(since(start), const Duration(seconds: 4));
+      expect(since(start), const Duration(seconds: 34));
       await (brings, fails).wait;
       expect(h.users, isNot(contains(isNull)));
       expect(h.sentRefreshTokens, ['rt', 'rt', 'rt']);
@@ -1152,17 +1159,20 @@ void main() {
       final h = Harness(Scenario(storedKeys: true, httpTimeout: null));
       await h.start(OidcInitMode.blockingValidate);
       final never = Completer<void>();
+      late DateTime refused;
       h.onRequest = (request) async {
         h
-          ..onRequest = null
+          ..onRequest = ((_) async => refused = clock.now())
           ..scenario.refresh = Refresh.invalidGrant;
         await never.future;
       };
       h.manager.getAccessToken(forceRefresh: true).ignore();
       await Future<void>.delayed(const Duration(seconds: 1));
       final start = clock.now();
-      await expectLater(h.manager.refreshToken(), throwsA(anything));
-      expect(since(start).inSeconds, inInclusiveRange(30, 31));
+      await expectLater(_refreshAlone(h.manager), throwsA(anything));
+      // It waited as long before it was sent.
+      expect(refused.difference(start).inSeconds, inInclusiveRange(30, 31));
+      expect(since(refused).inSeconds, inInclusiveRange(30, 31));
       expect(h.signedIn, isFalse);
       expect(await h.sessionKept, isFalse);
       await h.manager.dispose();

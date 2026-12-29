@@ -53,9 +53,9 @@ dev_dependencies:
   # APIs, so an older patrol_plus may not compile. The CLI's own
   # patrol_log_plus still floats, because `dart pub global activate` can't pin
   # transitive dependencies.
-  patrol_plus: 6.0.0
-  patrol_finders_plus: 5.2.0
-  patrol_log_plus: 5.1.1
+  patrol_plus: 6.1.0
+  patrol_finders_plus: 5.2.1
+  patrol_log_plus: 5.2.0
   url_launcher_platform_interface: ^2.3.2
   very_good_analysis: ^10.0.0
 
