@@ -390,7 +390,7 @@ index 00000000..8d49a6ba
 +  }
 +}
 diff --git a/packages/oidc_default_store/lib/src/oidc_default_store.dart b/packages/oidc_default_store/lib/src/oidc_default_store.dart
-index 35a29a5b..f80d7fdf 100644
+index 35a29a5b..5f5c91f7 100644
 --- a/packages/oidc_default_store/lib/src/oidc_default_store.dart
 +++ b/packages/oidc_default_store/lib/src/oidc_default_store.dart
 @@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
@@ -530,11 +530,11 @@ index 35a29a5b..f80d7fdf 100644
      await _keepNewerCopy(storage, namespace, managerId);
 -    final res = <String, String>{};
 +    var res = <String, String>{};
-+    var isMoved = false;
++    final moved = <String>{};
      // Sequential on purpose, see flutter_secure_storage issue #381.
      for (final k in keys) {
        String? value;
-@@ -966,16 +1009,60 @@ class OidcDefaultStore implements OidcStore {
+@@ -966,16 +1009,62 @@ class OidcDefaultStore implements OidcStore {
        }
        if (value == null) {
          value = await _moveToSecure(storage, namespace, k, managerId);
@@ -542,19 +542,20 @@ index 35a29a5b..f80d7fdf 100644
 -        await _removeOldSecureBestEffort(storage, namespace, {k}, managerId);
 -        if (await _hasPlaintext(namespace, k, managerId)) {
 -          await _removePlaintextBestEffort(namespace, {k}, managerId);
--        }
-+        isMoved |= value != null;
++        if (value != null) {
++          moved.add(k);
+         }
        }
        if (value != null) {
          res[k] = value;
        }
      }
-+    if (isMoved) {
++    if (moved.isNotEmpty) {
 +      res = await _readBack(storage, namespace, res, managerId);
 +    }
 +    for (final k in res.keys) {
 +      await _removeOldSecureBestEffort(storage, namespace, {k}, managerId);
-+      if (await _hasPlaintext(namespace, k, managerId)) {
++      if (moved.contains(k) || await _hasPlaintext(namespace, k, managerId)) {
 +        await _removePlaintextBestEffort(namespace, {k}, managerId);
 +      }
 +    }
@@ -592,7 +593,7 @@ index 35a29a5b..f80d7fdf 100644
 +      if (stored == null && value.isNotEmpty) {
 +        throw const OidcException(
 +          'OidcDefaultStore: secure storage did not keep a value that was '
-+          'written to it. The older copies are unchanged.',
++          'written to it.',
 +        );
 +      }
 +      res[key] = stored ?? value;
@@ -600,7 +601,7 @@ index 35a29a5b..f80d7fdf 100644
      return res;
    }
  
-@@ -1061,8 +1148,8 @@ class OidcDefaultStore implements OidcStore {
+@@ -1061,8 +1150,8 @@ class OidcDefaultStore implements OidcStore {
    }
  
    /// Moves one key to where 3.0 keeps it: from plaintext prefs, or else from
@@ -611,7 +612,7 @@ index 35a29a5b..f80d7fdf 100644
    ///
    /// Only a listed key counts: every version lists a key before it writes the
    /// value, and a sign-out takes it off the list. An unlisted value was left
-@@ -1104,16 +1191,17 @@ class OidcDefaultStore implements OidcStore {
+@@ -1104,16 +1193,17 @@ class OidcDefaultStore implements OidcStore {
            storage,
            () => storage.write(
              key: _secureName(namespace, key, managerId),
@@ -631,7 +632,7 @@ index 35a29a5b..f80d7fdf 100644
    }
  
    /// The value of [key] under its old name in secure storage.
-@@ -1128,11 +1216,12 @@ class OidcDefaultStore implements OidcStore {
+@@ -1128,11 +1218,12 @@ class OidcDefaultStore implements OidcStore {
        return null;
      }
      try {
@@ -647,7 +648,7 @@ index 35a29a5b..f80d7fdf 100644
      } catch (e, st) {
        throw _secureStorageFailure('read', e, st);
      }
-@@ -1333,22 +1422,90 @@ class OidcDefaultStore implements OidcStore {
+@@ -1333,22 +1424,116 @@ class OidcDefaultStore implements OidcStore {
      Map<String, String> values,
      String? managerId,
    ) async {
@@ -683,7 +684,7 @@ index 35a29a5b..f80d7fdf 100644
 +      }
 +    } catch (_) {
 +      if (replacesOlder) {
-+        await _undoWritesBestEffort(storage, namespace, values, managerId);
++        await _keepOneSession(storage, namespace, values, managerId);
 +      }
 +      rethrow;
      }
@@ -720,20 +721,46 @@ index 35a29a5b..f80d7fdf 100644
 +    }
 +  }
 +
-+  /// Deletes what is left of [values] after saving them has failed. The older
-+  /// copy stays in use, and an earlier user's token must not get the user info
-+  /// of this one.
-+  Future<void> _undoWritesBestEffort(
++  /// After saving [values] over an older copy has failed, the stored token
++  /// decides whose session is left, because a token must not get the user info
++  /// of another user.
++  ///
++  /// If the new token is there, it stays: a refresh can't be repeated with the
++  /// older one. The older copies of its session go. If no token is there, the
++  /// older session stays, and what was written for the new one goes. While that
++  /// can't be read, nothing is deleted.
++  Future<void> _keepOneSession(
 +    FlutterSecureStorage storage,
 +    OidcStoreNamespace namespace,
 +    Map<String, String> values,
 +    String? managerId,
 +  ) async {
++    final token = values[OidcConstants_Store.currentToken];
++    if (token == null) {
++      return;
++    }
++    final session = values.keys.where(_sessionKeys.contains).toSet();
++    Future<String?> stored(String key) =>
++        _readSecure(storage, _secureName(namespace, key, managerId));
 +    try {
-+      for (final MapEntry(:key, :value) in values.entries) {
-+        final name = _secureName(namespace, key, managerId);
-+        if (await _readSecure(storage, name) == value) {
-+          await _callSecure(storage, () => storage.delete(key: name));
++      final current = await stored(OidcConstants_Store.currentToken);
++      if (current == token) {
++        await _removeOldSecureBestEffort(
++          storage,
++          namespace,
++          session,
++          managerId,
++        );
++        await _removePlaintextBestEffort(namespace, session, managerId);
++      } else if (current == null) {
++        for (final key in session) {
++          // Another copy of the app can have saved a newer one.
++          if (await stored(key) == values[key]) {
++            await _callSecure(
++              storage,
++              () => storage.delete(key: _secureName(namespace, key, managerId)),
++            );
++          }
 +        }
 +      }
 +    } catch (e) {
@@ -749,10 +776,10 @@ index 35a29a5b..f80d7fdf 100644
    /// deleted, the current one is still there and the removal can be repeated.
 diff --git a/packages/oidc_default_store/test/linux_keyring_test.dart b/packages/oidc_default_store/test/linux_keyring_test.dart
 new file mode 100644
-index 00000000..f09e94a6
+index 00000000..8918e9d3
 --- /dev/null
 +++ b/packages/oidc_default_store/test/linux_keyring_test.dart
-@@ -0,0 +1,628 @@
+@@ -0,0 +1,708 @@
 +// GNOME Keyring keeps a keyring without a password as a text file and can't read
 +// a value with a quote back from it. `flutter_secure_storage` keeps all values of
 +// an app in one entry, so one such value costs all of them. The E2E job on Linux
@@ -786,10 +813,13 @@ index 00000000..f09e94a6
 +    'access_token': 'token of $time',
 +    'expiresInReferenceDate': time.toIso8601String(),
 +  }),
-+  'userInfo': jsonEncode({'name': 'Zoë "Z" \\ 北\n'}),
++  'userInfo': jsonEncode({'name': 'Zoë "Z" \\ 北\n', 'at': '$time'}),
 +  'userAttributes': jsonEncode({'at': '$time'}),
 +  _registration: jsonEncode({'client_id': 'app'}),
 +};
++
++/// What a manager writes for one session.
++const _session = {_token, 'userInfo', 'userAttributes'};
 +
 +/// The entry of one app in a keyring without a password.
 +class _Keyring extends MapBase<String, String> {
@@ -798,6 +828,7 @@ index 00000000..f09e94a6
 +  /// What goes wrong after a write.
 +  void Function(String key)? afterWrite;
 +  bool failsRead = false;
++  bool failsNextRead = false;
 +
 +  /// Whether it has no password.
 +  bool isText = true;
@@ -814,7 +845,8 @@ index 00000000..f09e94a6
 +
 +  @override
 +  String? operator [](Object? key) {
-+    if (failsRead) {
++    if (failsRead || failsNextRead) {
++      failsNextRead = false;
 +      throw PlatformException(code: 'Libsecret error');
 +    }
 +    final value = _values[key];
@@ -900,6 +932,10 @@ index 00000000..f09e94a6
 +        key.substring('oidc.secureTokens.'.length): value,
 +  };
 +
++  Map<String, String> only(Map<String, String> values) => {
++    for (final key in _session) key: values[key]!,
++  };
++
 +  final session = _savedAt(DateTime.utc(2026));
 +  final newer = _savedAt(DateTime.utc(2026, 2));
 +  const own = FlutterSecureStorage();
@@ -920,41 +956,100 @@ index 00000000..f09e94a6
 +        expect(await readAll(store), session);
 +      });
 +
-+      // The first is lost by the write of a later one, the last by its own.
-+      for (final lost in [_token, _registration]) {
-+        test('a new session of which $lost is lost does not replace the older '
-+            'copy', () async {
-+          await plaintext(session);
-+          final store = await start(own: storage);
-+          keyring.afterWrite = (key) {
-+            if (key.endsWith(_registration)) {
-+              keyring._values.removeWhere((name, _) => name.endsWith(lost));
-+            }
-+          };
-+          await expectLater(
-+            store.setMany(_tokens, values: newer),
-+            throwsA(isA<OidcException>()),
-+          );
-+          expect(await leftInPlaintext(), session);
-+          // Or the older token would get the user info of the new one.
-+          expect(keyring, isEmpty);
-+
-+          keyring.afterWrite = null;
-+          await store.setMany(_tokens, values: newer);
-+          expect(await leftInPlaintext(), isEmpty);
-+          expect(await readAll(await start(own: storage)), newer);
-+        });
-+      }
-+
-+      test('a write that fails halfway leaves nothing next to the older '
-+          'copy', () async {
++      // As when the app saves a value of its own with a quote in between.
++      test('a sign-in whose token is lost leaves nothing next to the earlier '
++          'session', () async {
 +        await plaintext(session);
 +        final store = await start(own: storage);
-+        keyring.afterWrite = (key) => key.endsWith('userInfo')
-+            ? throw PlatformException(code: 'Libsecret error')
-+            : null;
++        keyring.afterWrite = (key) =>
++            key.endsWith(_token) ? keyring.clear() : null;
++        await expectLater(readAll(store), throwsA(isA<OidcException>()));
 +        await expectLater(
 +          store.setMany(_tokens, values: newer),
++          throwsA(isA<OidcException>()),
++        );
++        expect(await leftInPlaintext(), session);
++
++        keyring.afterWrite = null;
++        final next = await start(own: storage);
++        expect(await next.getMany(_tokens, keys: _session), only(session));
++        await next.setMany(_tokens, values: newer);
++        expect(await leftInPlaintext(), isEmpty);
++        expect(await readAll(await start(own: storage)), newer);
++      });
++
++      for (final isThrown in [false, true]) {
++        for (final isTokenMoved in [false, true]) {
++          final fault = isThrown ? 'cannot be written' : 'is lost';
++          final before = isTokenMoved ? ', after a move of the token' : '';
++          test('a sign-in whose user info $fault keeps its token without the '
++              'earlier user info$before', () async {
++            await plaintext(session);
++            final store = await start(own: storage);
++            if (isTokenMoved) {
++              await store.get(_tokens, key: _token);
++            }
++            keyring.afterWrite = (key) {
++              if (key.endsWith('userInfo')) {
++                keyring.remove(key);
++                if (isThrown) {
++                  throw PlatformException(code: 'Libsecret error');
++                }
++              }
++            };
++            await expectLater(
++              store.setMany(_tokens, values: newer),
++              throwsA(isA<OidcException>()),
++            );
++
++            keyring.afterWrite = null;
++            final next = await readAll(await start(own: storage));
++            expect(next[_token], newer[_token]);
++            expect(next['userInfo'], isNull);
++            expect(next['userAttributes'], isNot(session['userAttributes']));
++            expect(next[_registration], isNotNull);
++          });
++        }
++      }
++
++      test(
++        'a sign-in whose token is lost keeps the client registration',
++        () async {
++          await plaintext(session);
++          final store = await start(own: storage);
++          final registration = await store.get(_tokens, key: _registration);
++          keyring.afterWrite = (key) => key.endsWith('userAttributes')
++              ? keyring._values.removeWhere((name, _) => name.endsWith(_token))
++              : null;
++          await expectLater(
++            store.setMany(
++              _tokens,
++              values: {_registration: registration!, ...only(newer)},
++            ),
++            throwsA(isA<OidcException>()),
++          );
++          keyring.afterWrite = null;
++          expect(await readAll(await start(own: storage)), session);
++        },
++      );
++
++      test('a refresh whose token cannot be written leaves the session as it '
++          'was', () async {
++        await plaintext(session);
++        final store = await start(own: storage);
++        await store.getMany(_tokens, keys: {_token, 'userInfo'});
++        final before = {...keyring._values};
++        keyring.afterWrite = (_) {
++          keyring._values
++            ..clear()
++            ..addAll(before);
++          throw PlatformException(code: 'Libsecret error');
++        };
++        await expectLater(
++          store.setMany(
++            _tokens,
++            values: {...only(newer), 'userInfo': session['userInfo']!},
++          ),
 +          throwsA(isA<OidcException>()),
 +        );
 +        keyring.afterWrite = null;
@@ -981,19 +1076,28 @@ index 00000000..f09e94a6
 +        expect(await store.get(_tokens, key: _token), renewed);
 +      });
 +
-+      test(
-+        'a save over plaintext fails while nothing can be read back',
-+        () async {
++      for (final isOnlyOne in [true, false]) {
++        final reads = isOnlyOne ? 'one read' : 'every read';
++        test('a refreshed token stays if $reads after saving fails', () async {
 +          await plaintext(session);
 +          final store = await start(own: storage);
-+          keyring.failsRead = true;
++          keyring.afterWrite = (key) {
++            if (key.endsWith(_registration)) {
++              keyring
++                ..failsNextRead = isOnlyOne
++                ..failsRead = !isOnlyOne;
++            }
++          };
 +          await expectLater(
 +            store.setMany(_tokens, values: newer),
 +            throwsA(isA<OidcException>()),
 +          );
-+          expect(await leftInPlaintext(), session);
-+        },
-+      );
++          keyring
++            ..afterWrite = null
++            ..failsRead = false;
++          expect(await readAll(await start(own: storage)), newer);
++        });
++      }
 +
 +      test(
 +        'a lost write brings no plaintext back that was already replaced',
@@ -1305,7 +1409,10 @@ index 00000000..f09e94a6
 +      ('is lost', (key) => keyring.remove(key)),
 +      (
 +        'cannot be written',
-+        (_) => throw PlatformException(code: 'Libsecret error'),
++        (key) {
++          keyring.remove(key);
++          throw PlatformException(code: 'Libsecret error');
++        },
 +      ),
 +    ]) {
 +      test('a sign-in whose token $fault fails, and the next start has the '
@@ -1837,7 +1944,7 @@ index 00000000..3b3dcba5
 +  const _Interrupted();
 +}
 diff --git a/packages/oidc_default_store/test/tokens_from_earlier_versions_test.dart b/packages/oidc_default_store/test/tokens_from_earlier_versions_test.dart
-index 8c93d924..8ebeeba4 100644
+index 8c93d924..f6dfdfc4 100644
 --- a/packages/oidc_default_store/test/tokens_from_earlier_versions_test.dart
 +++ b/packages/oidc_default_store/test/tokens_from_earlier_versions_test.dart
 @@ -18,6 +18,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -1857,7 +1964,30 @@ index 8c93d924..8ebeeba4 100644
          expect(await SharedPreferencesAsync().getString(_name), isNull);
  
          await signOut(await start());
-@@ -264,7 +265,10 @@ void main() {
+@@ -236,6 +237,22 @@ void main() {
+         }
+       });
+ 
++      test('a move also deletes a plaintext token that only the older API of '
++          'shared_preferences has', () async {
++        secure[_name] = 'in own storage';
++        await from2x(listed: true);
++        await SharedPreferencesAsync().setBool(
++          'oidc.__oidc_async_migration_done',
++          true,
++        );
++        SharedPreferences.setMockInitialValues({_name: 'older'});
++
++        expect(await token(await start()), 'in own storage');
++        SharedPreferences.resetStatic();
++        final legacy = await SharedPreferences.getInstance();
++        expect(legacy.getString(_name), isNull);
++      });
++
+       test('own storage in 2.x, none in 3.0: the user stays signed in, until '
+           'they sign out', () async {
+         secure[_name] = 'in own storage';
+@@ -264,7 +281,10 @@ void main() {
                  await store.getMany(_tokens, keys: _all, managerId: manager),
                  newer,
                );
