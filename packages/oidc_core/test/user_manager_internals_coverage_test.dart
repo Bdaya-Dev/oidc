@@ -912,22 +912,24 @@ void main() {
         );
         expect(await store.getStateCodeVerifier(capturedState!), isNotNull);
 
-        // The redirect page loads: init() surfaces the error once...
+        // The redirect page loads: init() reports the error once...
         final second = _make(
           client: client,
           store: store,
           settings: settings(),
         );
-        await expectLater(second.init(), throwsA(isA<OidcException>()));
+        await second.init();
+        expect(second.failedRedirectSignIn?.error, isA<OidcException>());
         await second.dispose();
 
-        // ...and removed it with its state, so nothing is left to throw again.
+        // ...and removed it with its state, so nothing is left to report again.
         expect(await store.getStateResponseData(capturedState!), isNull);
         expect(await store.getStateData(capturedState!), isNull);
         expect(await store.getStateCodeVerifier(capturedState!), isNull);
         final third = _make(client: client, store: store, settings: settings());
         await third.init();
         expect(third.currentUser, isNull);
+        expect(third.failedRedirectSignIn, isNull);
         await third.dispose();
       },
     );
@@ -935,8 +937,8 @@ void main() {
 
   group('loadStateResult (stale redirect, sweep loses the race)', () {
     test(
-      'a 2-day-old error redirect is dropped, not thrown by init(), even when '
-      'the background sweep is slower than the read',
+      'a 2-day-old error redirect is dropped, not reported by init(), even '
+      'when the background sweep is slower than the read',
       () async {
         final store = _SlowRemoveStore();
         String? capturedState;
@@ -986,8 +988,8 @@ void main() {
           store: store,
           settings: settings(),
         );
-        // No old error: init() completes.
         await second.init();
+        expect(second.failedRedirectSignIn, isNull);
         expect(second.currentUser, isNull);
         // The read dropped the old flow without throwing; its removal runs
         // detached next to the sweep, so wait for the sweep to settle before
@@ -1081,15 +1083,10 @@ void main() {
         );
         // The corrupt state is skipped; the valid error redirect behind it
         // is still reported.
-        await expectLater(
-          second.init(),
-          throwsA(
-            isA<OidcException>().having(
-              (e) => e.errorResponse?.error,
-              'error',
-              'temporarily_unavailable',
-            ),
-          ),
+        await second.init();
+        expect(
+          second.failedRedirectSignIn?.oauthErrorCode,
+          'temporarily_unavailable',
         );
         await second.dispose();
         await second.staleStateSweep;
@@ -1233,7 +1230,7 @@ void main() {
     });
 
     test('a consumed error redirect on a store whose delete never completes '
-        'still throws the original error once the bound passes', () async {
+        'is reported with its own error once the bound passes', () async {
       final store = _HangingSecureRemoveStore();
       final key = await seedFlow(store);
       fakeAsync((async) {
@@ -1242,28 +1239,15 @@ void main() {
           store: store,
           settings: settings(),
         );
-        Object? error;
         var done = false;
-        unawaited(
-          manager.init().then<void>(
-            (_) => done = true,
-            onError: (Object e) {
-              error = e;
-              done = true;
-            },
-          ),
-        );
+        unawaited(manager.init().then<void>((_) => done = true));
         async.flushMicrotasks();
         expect(done, isFalse, reason: 'waits for the cleanup up to the bound');
         async.elapse(const Duration(minutes: 1));
         expect(done, isTrue, reason: 'the bound passed; init() must settle');
         expect(
-          error,
-          isA<OidcException>().having(
-            (e) => e.errorResponse?.error,
-            'error',
-            'temporarily_unavailable',
-          ),
+          manager.failedRedirectSignIn?.oauthErrorCode,
+          'temporarily_unavailable',
         );
       });
       // The response was removed before the verifier delete hung; the state
@@ -1322,15 +1306,10 @@ void main() {
           store: store,
           settings: settings(),
         );
-        await expectLater(
-          second.init(),
-          throwsA(
-            isA<OidcException>().having(
-              (e) => e.errorResponse?.error,
-              'error',
-              'temporarily_unavailable',
-            ),
-          ),
+        await second.init();
+        expect(
+          second.failedRedirectSignIn?.oauthErrorCode,
+          'temporarily_unavailable',
         );
         await second.dispose();
 

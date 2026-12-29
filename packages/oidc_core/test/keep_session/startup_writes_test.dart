@@ -1491,10 +1491,8 @@ void main() {
     await h.manager.dispose();
   });
 
-  // The registration can still be read, so the result isn't left for the next
-  // start.
   _test('with a registered client a pending sign-in result whose verifier '
-      'cannot be read makes init() throw', (mode) async {
+      'cannot be read waits for the next start', (mode) async {
     final h = Harness(
       Scenario(storedKeys: true),
       store: _Store(),
@@ -1521,43 +1519,17 @@ void main() {
         throw StateError('stored-text');
       }
     };
-    await expectLater(h.restart(mode), throwsA(anything));
-    expect(await h.store.getStatesWithResponses(), isEmpty);
+    await h.restart(mode);
+    h.expectSignedIn();
+    expect(h.manager.currentUser?.token.refreshToken, 'rt');
+    expect(await h.store.getStatesWithResponses(), isNotEmpty);
     expect(h.kept, isEmpty);
 
     h.s.beforeReadOf = null;
     expect(await h.storedIdToken(), before);
     await h.restart(mode);
     h.expectSignedIn();
-    await h.manager.dispose();
-  });
-
-  _test('a pending sign-in result whose verifier cannot be read leaves the '
-      'stored session', (mode) async {
-    final h = _harness(Scenario(storedKeys: true));
-    await h.start(mode);
-    late OidcAuthorizeRequest sent;
-    h.manager.onAuthorize = (request) {
-      sent = request;
-      h.codeNonce = request.nonce;
-      throw StateError('the app ended');
-    };
-    await expectLater(
-      h.manager.loginAuthorizationCodeFlow(),
-      throwsA(isA<StateError>()),
-    );
-    await h.store.setStateResponseData(
-      state: sent.state!,
-      stateData: 'app://cb?code=code&state=${sent.state}',
-    );
-    final before = await h.storedIdToken();
-    h.s.beforeRead = () => throw StateError('stored-text');
-    await expectLater(h.restart(mode), throwsA(anything));
-
-    h.s.beforeRead = null;
-    expect(await h.storedIdToken(), before);
-    await h.restart(mode);
-    h.expectSignedIn();
+    expect(h.manager.currentUser?.token.refreshToken, 'rt-code');
     await h.manager.dispose();
   });
 }

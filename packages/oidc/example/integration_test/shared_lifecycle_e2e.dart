@@ -128,6 +128,8 @@ Future<void> runLifecycleConformanceTest(
   // first attempt's id would start with the session that attempt left stored.
   var idSuffix = '';
 
+  // An instance takes one token request with client_secret_basic, so one
+  // finished sign-in; at the second request the suite ends the instance.
   Future<SuiteInstance> readyInstance() async {
     final instance = await createTestModuleInstance(
       dio: dio,
@@ -1368,6 +1370,74 @@ Future<void> runLifecycleConformanceTest(
         return problems.isEmpty
             ? LifecycleOutcome.passed(name, details.join('; '))
             : LifecycleOutcome.failed(name, problems.join('; '));
+      });
+    }
+
+    // L14: a user who is signed in starts another sign-in, the app is ended,
+    // and the user cancels that sign-in. The app starts, with the earlier
+    // session and with the failure to show.
+    //
+    // The suite can't refuse a sign-in, so the redirect it sent is changed into
+    // the one of a cancelled sign-in. Letting the exchange of the code fail
+    // instead doesn't work: the suite takes one token request per instance, and
+    // ends the instance at the second one.
+    if (platform == 'android') {
+      await scenario(LifecycleScenario.interruptedFailed, () async {
+        const name = LifecycleScenario.interruptedFailed;
+        const id = 'lifecycle-interrupted-failed';
+        final real = OidcPlatform.instance;
+        final interrupted = InterruptedPlatform(real);
+        try {
+          final live = await readyInstance();
+          final first = await newManager(id, live.issuer);
+          final earlier = await first.loginAuthorizationCodeFlow().timeout(
+            _flowBound,
+          );
+          if (earlier == null) {
+            return LifecycleOutcome.failed(
+              name,
+              'the first sign-in got no user; ${await suiteNote(live.id)}',
+            );
+          }
+          OidcPlatform.instance = interrupted;
+          unawaited(
+            first.loginAuthorizationCodeFlow().then<void>(
+              (_) {},
+              onError: (_) {},
+            ),
+          );
+          await interrupted.captured.timeout(_flowBound);
+          await disposeManager(first);
+
+          await interrupted.release(cancelled: true);
+          final next = await newManager(id, live.issuer);
+          final failure = next.failedRedirectSignIn;
+          final problems = [
+            if (failure == null) 'the failure is not shown',
+            if (failure != null && failure.oauthErrorCode != 'access_denied')
+              'failed for another reason: ${failure.error}',
+            if (failure?.isTemporary ?? false)
+              'the failure is called temporary',
+            if (next.currentUser?.token.idToken != earlier.token.idToken)
+              'the earlier session is not back',
+            if (interrupted.kept != 0) 'the redirect is still kept',
+          ];
+          if (plan.logsOut && next.currentUser != null) {
+            await signOut(
+              next,
+              live,
+              otherChecks: () => problems,
+            ).timeout(_flowBound);
+          }
+          final v = await verdictOf(live.id);
+          if (!accepted(v)) problems.add('instance verdict $v');
+          return problems.isEmpty
+              ? LifecycleOutcome.passed(name, v)
+              : LifecycleOutcome.failed(name, problems.join('; '));
+        } finally {
+          OidcPlatform.instance = real;
+          await interrupted.close();
+        }
       });
     }
   } finally {

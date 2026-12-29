@@ -210,9 +210,14 @@ class TestManager extends OidcUserManagerBase {
   @override
   Future<void> saveUser(OidcUser user) async {
     if (!overrideRunsLast) await _runInOverride();
-    await super.saveUser(user);
+    for (var i = 0; i < overrideSaves; i++) {
+      await super.saveUser(user);
+    }
     if (overrideRunsLast) await _runInOverride();
   }
+
+  /// How often an app's own [saveUser] calls the manager's.
+  int overrideSaves = 1;
 
   @override
   Future<void> cleanUpStore({
@@ -299,7 +304,10 @@ class TestManager extends OidcUserManagerBase {
   Stream<OidcMonitorSessionResult> monitorSessionStatus({
     required Uri checkSessionIframe,
     required OidcMonitorSessionStatusRequest request,
-  }) => const Stream.empty();
+  }) => sessionMonitor?.stream ?? const Stream.empty();
+
+  /// What the provider's session page reports, if there is one.
+  StreamController<OidcMonitorSessionResult>? sessionMonitor;
 }
 
 /// What the `jwks_uri` does.
@@ -504,8 +512,17 @@ class Harness {
   /// The clients that called the token endpoint.
   final List<String?> tokenClients = [];
 
+  /// See [TestManager.sessionMonitor]. To be set before the manager is built.
+  StreamController<OidcMonitorSessionResult>? sessionMonitor;
+
   /// The nonce for the ID token of an authorization code.
   String? codeNonce;
+
+  /// Claims that replace the valid ones in that ID token.
+  Map<String, dynamic> codeClaims = const {};
+
+  /// While set, the whole answer to an authorization code.
+  http.Response Function()? codeResponse;
 
   final Scenario scenario;
 
@@ -626,6 +643,14 @@ class Harness {
     }
 
     switch (request.url.path) {
+      case '/device':
+        return json({
+          'device_code': 'device',
+          'user_code': 'user',
+          'verification_uri': '$issuer/verify',
+          'expires_in': 600,
+          'interval': 5,
+        });
       case '/jwks':
         await keysGate?.future;
         return switch (scenario.keys) {
@@ -681,6 +706,7 @@ class Harness {
         tokenClients.add(client);
         if (request.bodyFields['grant_type'] == 'authorization_code' &&
             manager.nonce == null) {
+          if (codeResponse case final answer?) return answer();
           return json({
             'access_token': 'at-code',
             'token_type': 'Bearer',
@@ -688,7 +714,7 @@ class Harness {
             'refresh_token': 'rt-code',
             'id_token': idToken(
               signingKey,
-              claims: {'aud': client, 'nonce': codeNonce},
+              claims: {'aud': client, 'nonce': codeNonce, ...codeClaims},
             ),
           });
         }
@@ -779,9 +805,18 @@ class Harness {
         final signedIn = (request.headers['authorization'] ?? '').endsWith(
           ' at-pw',
         );
+        final byCode = (request.headers['authorization'] ?? '').endsWith(
+          ' at-code',
+        );
         return rejects
             ? http.Response('', 401)
-            : json({'sub': signedIn ? signInSubject : 'user-1'});
+            : json({
+                'sub': signedIn
+                    ? signInSubject
+                    : byCode
+                    ? codeClaims['sub'] ?? 'user-1'
+                    : 'user-1',
+              });
       case '/.well-known/openid-configuration':
         if (discoveryStatus case final status?) {
           return http.Response('', status);
@@ -799,6 +834,8 @@ class Harness {
   Map<String, dynamic> get _discovery => {
     'issuer': issuer,
     'authorization_endpoint': '$issuer/authorize',
+    'device_authorization_endpoint': '$issuer/device',
+    if (sessionMonitor != null) 'check_session_iframe': '$issuer/session',
     'token_endpoint': '$issuer/token',
     'revocation_endpoint': '$issuer/revoke',
     if (endSessionEndpoint) 'end_session_endpoint': '$issuer/logout',
@@ -906,9 +943,14 @@ class Harness {
   );
 
   /// Starts a new manager over the store as the last one left it.
-  Future<void> restart(OidcInitMode mode, {bool settle = true}) async {
+  Future<void> restart(
+    OidcInitMode mode, {
+    bool settle = true,
+    void Function()? beforeInit,
+  }) async {
     await manager.dispose();
     _build(mode, sessionStore);
+    beforeInit?.call();
     await manager.init();
     if (settle) await this.settle();
   }
@@ -924,6 +966,9 @@ class Harness {
       httpClient: MockClient(_answer),
       settings: OidcUserManagerSettings(
         redirectUri: Uri.parse('app://cb'),
+        sessionManagementSettings: OidcSessionManagementSettings(
+          enabled: sessionMonitor != null,
+        ),
         initMode: mode,
         prompt: scenario.prompt,
         supportOfflineAuth: scenario.offlineAuth,
@@ -947,6 +992,7 @@ class Harness {
             : defaultRefreshBefore,
       ),
     );
+    manager.sessionMonitor = sessionMonitor;
     manager.events().listen(events.add);
     manager.userChanges().listen(users.add);
   }
