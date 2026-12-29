@@ -131,10 +131,10 @@ Future<void> runOfflineRetriesByItself(LaunchApp launch, PumpFrame pump) async {
       .timeout(const Duration(seconds: 30));
 
   final user = await manager.refreshToken();
-  await pump();
   expect(user?.token.accessToken, 'access-initial');
   expect(user?.token.isAccessTokenExpired(), isFalse);
   expect(manager.isInOfflineMode, isTrue);
+  await pump();
 
   final event = await exited as OidcOfflineModeExitedEvent;
   expect(event.networkRestored, isTrue);
