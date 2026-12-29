@@ -36,7 +36,7 @@ internal class PluginValues(private val context: Context) {
      * throws if a key is missing or doesn't work.
      */
     fun read(prefix: String): Map<String, String> {
-        val stored = stored(prefix).filterValues { it is String }.mapValues { "${it.value}" }
+        val stored = stored(prefix).mapValues { "${it.value}" }
         if (stored.isEmpty()) {
             return emptyMap()
         }

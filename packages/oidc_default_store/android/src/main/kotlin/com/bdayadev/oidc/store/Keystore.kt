@@ -2,7 +2,6 @@ package com.bdayadev.oidc.store
 
 import android.content.Context
 import android.os.Build
-import android.security.KeyStoreException
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -114,17 +113,21 @@ private fun <T> reporting(action: () -> T): T = try {
     )
 }
 
-private fun isPermanent(error: Throwable): Boolean = when {
-    error is AEADBadTagException || error is KeyPermanentlyInvalidatedException -> true
-    !isFromKeystore(error) -> false
-    // Android also calls a locked Keystore and any "system error" not transient,
-    // but both can pass.
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> with(error as KeyStoreException) {
-        !isTransientFailure && !isSystemError && !requiresUserAuthentication()
-    }
-    // The text of KM_ERROR_INVALID_KEY_BLOB. Before Android 13 apps get no code.
-    else -> error.message.orEmpty().startsWith("Invalid key blob")
-}
+/**
+ * Whether the data or its key is damaged or gone. The texts are the same from
+ * Android 7 to 16. The codes and flags that apps get since Android 13 don't
+ * help: they also call a locked or busy Keystore "not transient".
+ */
+private fun isPermanent(error: Throwable) = error is AEADBadTagException ||
+    error is KeyPermanentlyInvalidatedException ||
+    isFromKeystore(error) && permanentTexts.any { error.message.orEmpty().startsWith(it) }
+
+private val permanentTexts = listOf(
+    "Invalid key blob",
+    "Key blob corrupted",
+    "Key permanently invalidated",
+    "Key not found",
+)
 
 /** By name, because apps can't use the class before Android 13. */
 private fun isFromKeystore(error: Throwable) =

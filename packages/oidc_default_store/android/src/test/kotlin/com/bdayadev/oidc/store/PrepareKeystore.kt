@@ -24,9 +24,11 @@ import javax.crypto.spec.SecretKeySpec
 internal fun prepareKeystore() {
     MemoryKeystore.keys.clear()
     MemoryKeystore.failure = null
-    if (Security.getProvider("AndroidKeyStore") == null) {
-        Security.addProvider(MemoryKeystoreProvider())
-        Security.addProvider(BcWorkaroundProvider())
+    // Every time, because Robolectric loads all classes again for another Android
+    // version, but the list of providers belongs to the JVM.
+    for (provider in listOf(MemoryKeystoreProvider(), BcWorkaroundProvider())) {
+        Security.removeProvider(provider.name)
+        Security.addProvider(provider)
     }
 }
 

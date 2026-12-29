@@ -3,6 +3,7 @@ package com.bdayadev.oidc.store
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Before
 import org.junit.Test
@@ -11,16 +12,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.security.ProviderException
 import java.security.UnrecoverableKeyException
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-
-private const val INVALID_KEY_BLOB = -33
-private const val UNKNOWN_ERROR = -1000
-private const val TOO_MANY_OPERATIONS = -31
-private const val LOCKED = 2
-private const val SYSTEM_ERROR = 4
-private const val VALUE_CORRUPTED = 8
 
 /** Failures of the Keystore that nobody can cause on an emulator. */
 @RunWith(RobolectricTestRunner::class)
@@ -49,25 +44,41 @@ class KeystoreFailureTest {
             .apply { initCause(cause) }
     }
 
+    /** The codes and texts are from `KeyStore2.getKeyStoreException` in Android 13. */
     @Test
+    @Config(sdk = [30, 33])
     fun `tells a damaged key from a failure that can pass`() {
-        for (code in listOf(INVALID_KEY_BLOB, VALUE_CORRUPTED)) {
-            assertEquals("unreadable", errorFor(keystoreFailure(code, "")).code, "$code")
+        val permanent = mapOf(
+            -33 to "Invalid key blob",
+            7 to "Key not found",
+            8 to "Key blob corrupted",
+            17 to "Key permanently invalidated",
+        )
+        for ((code, text) in permanent) {
+            for (message in listOf(text, "$text (internal Keystore code: $code message: x)")) {
+                assertEquals("unreadable", errorFor(keystoreFailure(code, message)).code, text)
+            }
         }
-        for (code in listOf(LOCKED, SYSTEM_ERROR, UNKNOWN_ERROR, TOO_MANY_OPERATIONS)) {
-            assertEquals("failed", errorFor(keystoreFailure(code, "")).code, "$code")
+        assertEquals("unreadable", errorFor(KeyPermanentlyInvalidatedException()).code)
+
+        val passing = mapOf(
+            2 to "User authentication required",
+            4 to "System error",
+            -31 to "Too many operations",
+            -1000 to "Unknown error",
+        )
+        for ((code, text) in passing) {
+            assertEquals("failed", errorFor(keystoreFailure(code, text)).code, text)
         }
-        assertEquals("failed", errorFor(ProviderException("busy")).code)
+        assertEquals("failed", errorFor(ProviderException("Key not found")).code)
     }
 
     @Test
-    @Config(sdk = [30])
-    fun `knows a damaged key by its text before Android 13`() {
-        val damaged = errorFor(keystoreFailure(INVALID_KEY_BLOB, "Invalid key blob"))
-        assertEquals("unreadable", damaged.code)
+    fun `says what the Keystore reported`() {
+        val message = errorFor(keystoreFailure(-31, "Too many operations")).message.orEmpty()
 
-        val busy = errorFor(keystoreFailure(SYSTEM_ERROR, "System error"))
-        assertEquals("failed", busy.code)
+        assertContains(message, "UnrecoverableKeyException < ")
+        assertContains(message, "Too many operations")
     }
 
     @Test

@@ -9,16 +9,20 @@ APP = "packages/oidc/example/android"
 KEYSTORE, PLUGIN = "Keystore.kt", "PluginValues.kt"
 
 BREAKS = [
-    (KEYSTORE, " && !isSystemError", ""),
-    (KEYSTORE, " && !requiresUserAuthentication()", ""),
-    (KEYSTORE, 'startsWith("Invalid key blob")', 'startsWith("no such text")'),
+    (KEYSTORE, '    "Invalid key blob",\n', ""),
+    (KEYSTORE, '    "Key blob corrupted",\n', ""),
+    (KEYSTORE, '    "Key permanently invalidated",\n', ""),
+    (KEYSTORE, '    "Key not found",\n', ""),
+    (KEYSTORE, "isFromKeystore(error) && ", ""),
+    (KEYSTORE, "startsWith(it)", "contains(\"\")"),
     (KEYSTORE, 'VERSION_CODES.S) "unreadable"', 'VERSION_CODES.S) "failed"'),
     (KEYSTORE, 'else "keyMissing"', 'else "unreadable"'),
     (KEYSTORE, "if (createKey) newKey(alias(number)) else existingKey(number)",
      "newKey(alias(number))"),
     (KEYSTORE, "encrypted.size < IV_SIZE + TAG_SIZE", "encrypted.size < 0"),
     (KEYSTORE, '"v1.$number"', '"v2.$number"'),
-    (KEYSTORE, "error is AEADBadTagException || ", ""),
+    (KEYSTORE, "error is AEADBadTagException ||\n    ", ""),
+    (KEYSTORE, "    error is KeyPermanentlyInvalidatedException ||\n", ""),
     (KEYSTORE, 'if (isFromKeystore(it)) "$it" else it.javaClass.simpleName', '"$it"'),
     (KEYSTORE, "context.noBackupFilesDir", "context.filesDir"),
     (PLUGIN, "                .ifEmpty { null }\n", ""),
@@ -30,7 +34,6 @@ BREAKS = [
      "String(text)"),
     (PLUGIN, "data.size <= ivSize", "data.size < ivSize"),
     (PLUGIN, "startsWith(NAME_PREFIX + prefix)", "startsWith(NAME_PREFIX)"),
-    (PLUGIN, ".filterValues { it is String }", ""),
 ]
 
 
