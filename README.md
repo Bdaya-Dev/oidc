@@ -78,7 +78,7 @@ Maintained forks of four upstream packages. `oidc_core` uses `jose_plus` to vali
 ## Not supported
 
 - Acting as an identity provider. This is a client (relying party) only.
-- Sign-in inside an embedded WebView. Sign-in always opens in the browser.
+- Showing the provider's sign-in page in an embedded WebView. Redirect-based sign-in uses the system browser.
 - Client-initiated backchannel authentication (CIBA).
 - Receiving back-channel logout calls in the app, since a provider can't reach a phone or a browser tab. If you run a backend, [`oidc_core`](https://pub.dev/packages/oidc_core) can validate the logout token there.
 - Front-channel logout and session management outside the web.
