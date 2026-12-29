@@ -6667,8 +6667,10 @@ abstract class OidcUserManagerBase {
   ///   of racing a second one (see [_cacheFirstRevalidationInFlight]).
   /// * A shared refresh of the session that replaces another token. It has
   ///   brought [token] then.
-  /// * A refresh that isn't shared. It can't be joined. If it brings no new token,
-  ///   the provider may ask to wait, or a retry follows.
+  /// * With offline auth, a refresh that isn't shared. It can't be joined. If it
+  ///   brings no new token, a retry may follow. Without offline auth none does,
+  ///   and waiting here too would use up the time before [token] expires: the
+  ///   refresh already waits for its turn in [_afterOthers].
   ///
   /// The token that such work has published can expire before the work has ended,
   /// in an app's override for example, or have expired already. Nothing raises
@@ -6683,9 +6685,12 @@ abstract class OidcUserManagerBase {
       work = _cacheFirstRevalidationFuture;
     } else if (_refreshUnderWay(token) case final refresh?) {
       work = identical(refresh.replaces, token) ? null : refresh.work.future;
-    } else {
+    } else if (settings.supportOfflineAuth &&
+        _endOfUnsharedRefreshes(token) != null) {
       // [_actAfter] waits for it.
-      work = _endOfUnsharedRefreshes(token) == null ? null : Future.value();
+      work = Future.value();
+    } else {
+      work = null;
     }
     if (work == null) {
       return false;

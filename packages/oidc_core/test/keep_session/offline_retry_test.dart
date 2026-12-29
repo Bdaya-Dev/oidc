@@ -605,6 +605,34 @@ void main() {
     });
   });
 
+  test(
+    'without offline auth the automatic refresh waits 30 seconds at most for '
+    'a refresh with fields',
+    () async {
+      await _run(
+        scenario: Scenario(storedKeys: true, httpTimeout: null),
+        refresh: Refresh.ok,
+        (h, sends) async {
+          await h.manager.refreshToken();
+          // The next one is due a minute before the end of the hour.
+          await _wait(_second * 3537);
+          h.refreshGate = Completer<void>();
+          unawaited(_withFields(h.manager));
+          await _wait(_second * 10);
+          expect(sends, hasLength(2));
+          h.refreshGate = null;
+          await _wait(_second * 25);
+          expect(_pausesOf(sends), [_second * 3537, _second * 33]);
+          expect(h.manager.currentUser?.token.accessToken, 'at-2');
+          await _wait(const Duration(minutes: 5));
+          expect(sends, hasLength(3));
+          expect(h.events.whereType<OidcTokenExpiringEvent>(), hasLength(1));
+          expect(h.events.whereType<OidcTokenExpiredEvent>(), isEmpty);
+        },
+      );
+    },
+  );
+
   group('when offlineRefreshRetryDelay throws, the default is used:', () {
     Scenario scenario({bool accessTokenExpired = false}) => Scenario(
       storedKeys: true,
