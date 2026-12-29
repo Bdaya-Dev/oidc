@@ -428,6 +428,29 @@ void main() {
       });
     }
 
+    test("at start-up, and the retry is due before the app's own part of it "
+        'has ended', () async {
+      await inFakeTime(seconds: 4000, () async {
+        final h = Harness(
+          Scenario(
+            storedKeys: true,
+            offlineAuth: true,
+            userInfo: UserInfo.connectionError,
+          ),
+        );
+        await h.prepare(OidcInitMode.blockingValidate);
+        h.manager.afterLoad = () => _wait(_second * 40);
+        await h.manager.init();
+        expect(h.manager.isInOfflineMode, isTrue);
+        expect(h.sentRefreshTokens, isEmpty);
+        h.scenario.userInfo = UserInfo.ok;
+        await _wait(_second);
+        expect(h.sentRefreshTokens, ['rt']);
+        expect(h.manager.isInOfflineMode, isFalse);
+        await h.manager.dispose();
+      });
+    });
+
     group(
       'and offlineRefreshRetryDelay throws: the default delay is used,',
       () {
@@ -504,6 +527,37 @@ void main() {
       expect(_exited(h).single.networkRestored, isTrue);
     });
   });
+
+  for (final hasRefreshToken in [true, false]) {
+    test('an app that loads the stored session itself, which cannot be saved: '
+        'the user stays, with a refresh token $hasRefreshToken', () async {
+      await inFakeTime(seconds: 4000, () async {
+        final h = Harness(
+          Scenario(
+            storedKeys: true,
+            offlineAuth: true,
+            refreshToken: hasRefreshToken ? 'rt' : null,
+          ),
+        );
+        await h.start(OidcInitMode.blockingValidate);
+        final user = h.manager.currentUser;
+        await h.saveInAnotherTab(accessTokenExpired: true);
+        h.scenario.refresh = Refresh.status503;
+        h.manager.inOverride = () => throw StateError('no space left');
+        await h.manager.loadCachedTokens(forceRebuild: true);
+        await _wait(_second);
+        expect(h.manager.currentUser, same(user));
+        expect(_entered(h), hasLength(1));
+        // Only a retry ends it later.
+        expect(h.manager.isInOfflineMode, hasRefreshToken);
+        h.scenario.refresh = Refresh.ok;
+        await _wait(_second * 31);
+        expect(h.manager.isInOfflineMode, isFalse);
+        expect(_exited(h).single.networkRestored, hasRefreshToken);
+        await h.manager.dispose();
+      });
+    });
+  }
 
   group('a session that another tab has renewed', () {
     /// This tab is offline when another one renews the session.

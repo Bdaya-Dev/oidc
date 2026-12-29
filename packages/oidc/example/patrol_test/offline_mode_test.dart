@@ -38,6 +38,10 @@ void main() {
     await runOfflineExitsAfterSuccess(() => _launch($), $.pump);
   });
 
+  patrolTest('retries by itself and exits offline mode', ($) async {
+    await runOfflineRetriesByItself(() => _launch($), $.pump);
+  });
+
   patrolTest('emits warning after repeated refresh failures', ($) async {
     await runOfflineEmitsWarning(() => _launch($), $.pump);
   });

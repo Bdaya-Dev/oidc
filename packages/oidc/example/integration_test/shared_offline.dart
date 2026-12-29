@@ -110,6 +110,41 @@ Future<void> runOfflineExitsAfterSuccess(
   await manager.dispose();
 }
 
+/// Asserts the manager retries by itself while the token is still valid, and
+/// exits offline mode once that works.
+Future<void> runOfflineRetriesByItself(LaunchApp launch, PumpFrame pump) async {
+  await launch();
+
+  final tokenQueue = Queue<dynamic>()
+    ..add(const SocketException('Temporary failure'))
+    ..add(_buildTokenResponse('retried'));
+  final manager = createManager(
+    tokenQueue: tokenQueue,
+    retryDelay: (_) => const Duration(seconds: 1),
+  );
+  await manager.init();
+  await manager.seedUserWithToken(_buildToken('initial'));
+
+  final exited = manager
+      .events()
+      .firstWhere((event) => event is OidcOfflineModeExitedEvent)
+      .timeout(const Duration(seconds: 30));
+
+  final user = await manager.refreshToken();
+  await pump();
+  expect(user?.token.accessToken, 'access-initial');
+  expect(user?.token.isAccessTokenExpired(), isFalse);
+  expect(manager.isInOfflineMode, isTrue);
+
+  final event = await exited as OidcOfflineModeExitedEvent;
+  expect(event.networkRestored, isTrue);
+  expect(tokenQueue, isEmpty);
+  expect(manager.currentUser?.token.accessToken, 'access-retried');
+  expect(manager.isInOfflineMode, isFalse);
+
+  await manager.dispose();
+}
+
 /// Asserts a repeat-refresh-failure warning is emitted once the configured
 /// threshold is crossed.
 Future<void> runOfflineEmitsWarning(LaunchApp launch, PumpFrame pump) async {
@@ -151,6 +186,8 @@ Future<void> runOfflineEmitsWarning(LaunchApp launch, PumpFrame pump) async {
 OfflineTestUserManager createManager({
   required Queue<dynamic> tokenQueue,
   int warningThreshold = 3,
+  OidcOfflineRefreshRetryDelayCallback retryDelay =
+      defaultOfflineRefreshRetryDelay,
 }) {
   final metadata = OidcProviderMetadata.fromJson({
     'issuer': _issuer,
@@ -169,6 +206,7 @@ OfflineTestUserManager createManager({
     scope: const ['openid', 'offline_access'],
     supportOfflineAuth: true,
     offlineRepeatFailureWarningThreshold: warningThreshold,
+    offlineRefreshRetryDelay: retryDelay,
     userInfoSettings: const OidcUserInfoSettings(sendUserInfoRequest: false),
     refreshBefore: (_) => null,
     hooks: OidcUserManagerHooks(

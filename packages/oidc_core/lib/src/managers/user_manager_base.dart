@@ -565,7 +565,10 @@ abstract class OidcUserManagerBase {
   /// The token of each retry that is due. The timer runs in the zone of the
   /// refresh that failed. Its retry must not, or every one of them would keep
   /// the zones of all earlier ones alive.
-  final _dueRetries = StreamController<OidcToken>.broadcast();
+  ///
+  /// It keeps a retry that is due before start-up has ended, until
+  /// [attachLifecycleListeners] listens to it.
+  final _dueRetries = StreamController<OidcToken>();
 
   /// The retry after a refresh at start-up that offline mode absorbed. It is
   /// scheduled once the user of the stored session is signed in, which may take
@@ -9951,6 +9954,15 @@ abstract class OidcUserManagerBase {
     } finally {
       // A refresh may have begun it before its user turned out unusable.
       _endOfflineModeOfNobody();
+      if (_retryAfterStart case final retry?) {
+        // The user of before stays then, and gets the retry instead.
+        final token = currentUser?.token;
+        if (token != null && token.refreshToken != null) {
+          _scheduleOfflineRetry(token, retry.delay);
+        } else {
+          exitOfflineMode(networkRestored: false, newToken: null);
+        }
+      }
     }
   }
 
@@ -11476,7 +11488,8 @@ abstract class OidcUserManagerBase {
     await sessionSub?.cancel();
     await _cancelEndSessionConfirmation();
     await tokenEvents.dispose();
-    await _dueRetries.close();
+    // It never ends without a listener, which start-up may not have reached.
+    unawaited(_dueRetries.close());
     await userSubject.close();
     await eventsController.close();
     await Future.wait(toDispose.map((e) => e.cancel()));
