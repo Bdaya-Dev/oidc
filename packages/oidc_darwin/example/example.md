@@ -19,9 +19,7 @@ final manager = OidcUserManager.lazy(
   clientCredentials: const OidcClientAuthentication.none(
     clientId: 'interactive.public',
   ),
-  store: OidcDefaultStore(
-    secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-  ),
+  store: OidcDefaultStore(),
   settings: OidcUserManagerSettings(
     // Any custom scheme you own. ASWebAuthenticationSession registers it at
     // runtime, so Info.plist needs no CFBundleURLTypes entry.

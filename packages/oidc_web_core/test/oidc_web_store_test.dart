@@ -78,6 +78,7 @@ const _prefixes = [
   'fallback-required',
   'tabs',
   'mig',
+  'index',
 ];
 
 /// Removes what these tests write. Other test files share this origin's
@@ -101,6 +102,23 @@ void main() {
     _forgetStored();
     OidcWebCrypto.debugReset();
   });
+
+  test(
+    'isOidcWebEncryptedEnvelope tells ciphertext from legacy plaintext',
+    () async {
+      const store = OidcWebStore(storagePrefix: 'envelope-helper');
+      await store.init();
+      await store.setMany(
+        OidcStoreNamespace.secureTokens,
+        values: {'access_token': 'v'},
+      );
+      final raw = web.window.localStorage.getItem(
+        'envelope-helper.secureTokens.access_token',
+      );
+      expect(isOidcWebEncryptedEnvelope(raw!), isTrue);
+      expect(isOidcWebEncryptedEnvelope('plain-token'), isFalse);
+    },
+  );
 
   group('OidcWebStore secureTokens encryption at rest', () {
     test('round-trips a value through setMany/getMany', () async {
@@ -225,6 +243,24 @@ void main() {
         keys: {'refresh_token'},
       );
       expect(readAfter['refresh_token'], 'legacy-plaintext-value');
+    });
+
+    test('an envelope of an unknown version is a miss and stays on disk, not '
+        'plaintext', () async {
+      // A later release's format, read after a rollback to this one.
+      const store = OidcWebStore(storagePrefix: 'newer');
+      await store.init();
+      const rawKey = 'newer.secureTokens.refresh_token';
+      const newer = 'oidcenc.v2.AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB';
+      web.window.localStorage.setItem(rawKey, newer);
+
+      final result = await store.getMany(
+        OidcStoreNamespace.secureTokens,
+        keys: {'refresh_token'},
+      );
+
+      expect(result, isEmpty);
+      expect(web.window.localStorage.getItem(rawKey), newer);
     });
 
     test('a tampered envelope (bad GCM auth tag) is treated as a miss, not a '
@@ -463,6 +499,55 @@ void main() {
         );
       },
     );
+
+    test('OidcWebStoreEncryption.required throws for a value it cannot decrypt '
+        'without the key, keeps it, and reads it once the key is there '
+        'again', () async {
+      const store = OidcWebStore(
+        storagePrefix: 'fallback-required',
+        encryption: OidcWebStoreEncryption.required,
+      );
+      const rawKey = 'fallback-required.secureTokens.k';
+      await store.init();
+      await store.setMany(
+        OidcStoreNamespace.secureTokens,
+        values: {'k': 'value'},
+      );
+      final envelope = web.window.localStorage.getItem(rawKey);
+
+      // The next page load.
+      OidcWebCrypto.debugReset();
+      OidcWebCrypto.debugForceUnavailable = true;
+      await store.init();
+      Future<Map<String, String>> read(String key) =>
+          store.getMany(OidcStoreNamespace.secureTokens, keys: {key});
+      await expectLater(read('k'), throwsA(isA<OidcException>()));
+      expect(await read('never-stored'), isEmpty);
+      expect(web.window.localStorage.getItem(rawKey), envelope);
+
+      OidcWebCrypto.debugForceUnavailable = false;
+      expect(await read('k'), {'k': 'value'});
+    });
+
+    test('OidcWebStoreEncryption.preferred encrypts again once the key can be '
+        'loaded', () async {
+      const store = OidcWebStore(storagePrefix: 'fallback-preferred');
+      Future<String> write(String value) async {
+        await store.setMany(
+          OidcStoreNamespace.secureTokens,
+          values: {'k': value},
+        );
+        return web.window.localStorage.getItem(
+          'fallback-preferred.secureTokens.k',
+        )!;
+      }
+
+      OidcWebCrypto.debugForceUnavailable = true;
+      expect(await write('first'), 'first');
+
+      OidcWebCrypto.debugForceUnavailable = false;
+      expect(isOidcWebEncryptedEnvelope(await write('second')), isTrue);
+    });
   });
 
   group('session namespace index is scoped to the tab', () {
@@ -607,5 +692,129 @@ void main() {
       expect(await store.getAllKeys(session), {'k'});
       expect(web.window.localStorage.getItem('mig.keys.session'), isNotNull);
     });
+  });
+
+  group('an index of stored keys that cannot be read', () {
+    const store = OidcWebStore(storagePrefix: 'index');
+    const unreadable = {
+      'cut off': '["a","',
+      'not a list': '{"a":1}',
+      'a string': '"a"',
+      'a number': '7',
+      'null': 'null',
+      'empty text': '',
+    };
+    const namespaces = [
+      OidcStoreNamespace.state,
+      OidcStoreNamespace.stateResponse,
+      OidcStoreNamespace.secureTokens,
+      OidcStoreNamespace.session,
+    ];
+
+    for (final entry in unreadable.entries) {
+      for (final namespace in namespaces) {
+        test('${entry.key} in ${namespace.value} reads as empty, on two '
+            'starts, and the next write repairs it', () async {
+          final indexKey = 'index.keys.${namespace.value}';
+          (namespace == OidcStoreNamespace.session
+                  ? web.window.sessionStorage
+                  : web.window.localStorage)
+              .setItem(indexKey, entry.value);
+
+          for (var start = 0; start < 2; start++) {
+            await store.init();
+            expect(await store.getAllKeys(namespace), isEmpty);
+            expect(await store.getStatesWithResponses(), isEmpty);
+          }
+
+          await store.setMany(namespace, values: {'k': 'v'});
+          expect(await store.getAllKeys(namespace), {'k'});
+          await store.removeMany(namespace, keys: {'k'});
+          expect(await store.getAllKeys(namespace), isEmpty);
+        });
+      }
+    }
+
+    test('keeps the keys that are text in a partly readable list', () async {
+      web.window.localStorage.setItem('index.keys.state', '["a",1,null,"b"]');
+
+      expect(await store.getAllKeys(OidcStoreNamespace.state), {'a', 'b'});
+    });
+
+    test('in the shared session index of an earlier version does not stop '
+        'the tab from starting', () async {
+      web.window.localStorage.setItem('index.keys.session', '["a","');
+      web.window.sessionStorage.setItem('index.keys.session', '{');
+      web.window.sessionStorage.setItem('index.session.a', 'v');
+
+      for (var start = 0; start < 2; start++) {
+        expect(await store.getAllKeys(OidcStoreNamespace.session), {'a'});
+      }
+    });
+  });
+
+  group('signing out when the index of keys cannot be read', () {
+    const tokens = OidcStoreNamespace.secureTokens;
+    const session = {
+      'currentToken': 'token',
+      'currentUserInfo': 'info',
+      'code_verifier.abc': 'verifier',
+    };
+    const damaged = {
+      'cut off': '["curr',
+      'not a list': '{}',
+      'partly readable': '["currentUserInfo",1]',
+    };
+    Future<OidcWebStore> start() async {
+      const store = OidcWebStore(storagePrefix: 'index');
+      await store.init();
+      return store;
+    }
+
+    for (final MapEntry(key: damage, value: index) in damaged.entries) {
+      for (final managerId in [null, 'm']) {
+        test('removes every key of ${managerId ?? 'the default manager'} and '
+            'of no other ($damage)', () async {
+          // Ids that equal a namespace name write under the default prefix.
+          final others = [null, 'm', 'other', 'secureTokens', 'state']
+            ..remove(managerId);
+          final first = await start();
+          await first.setMany(tokens, values: session, managerId: managerId);
+          for (final other in others) {
+            await first.setMany(
+              tokens,
+              values: {'currentToken': 'of $other'},
+              managerId: other,
+            );
+          }
+          web.window.localStorage.setItem(
+            ['index', ?managerId, 'keys', 'secureTokens'].join('.'),
+            index,
+          );
+
+          final store = await start();
+          final keys = await store.getAllKeys(tokens, managerId: managerId);
+          expect(keys, session.keys.toSet());
+          await store.removeMany(tokens, keys: keys, managerId: managerId);
+
+          final next = await start();
+          expect(
+            await next.getMany(
+              tokens,
+              keys: session.keys.toSet(),
+              managerId: managerId,
+            ),
+            isEmpty,
+          );
+          expect(await next.getAllKeys(tokens, managerId: managerId), isEmpty);
+          for (final other in others) {
+            expect(
+              await next.get(tokens, key: 'currentToken', managerId: other),
+              'of $other',
+            );
+          }
+        });
+      }
+    }
   });
 }
