@@ -237,6 +237,22 @@ void main() {
         }
       });
 
+      test('a move also deletes a plaintext token that only the older API of '
+          'shared_preferences has', () async {
+        secure[_name] = 'in own storage';
+        await from2x(listed: true);
+        await SharedPreferencesAsync().setBool(
+          'oidc.__oidc_async_migration_done',
+          true,
+        );
+        SharedPreferences.setMockInitialValues({_name: 'older'});
+
+        expect(await token(await start()), 'in own storage');
+        SharedPreferences.resetStatic();
+        final legacy = await SharedPreferences.getInstance();
+        expect(legacy.getString(_name), isNull);
+      });
+
       test('own storage in 2.x, none in 3.0: the user stays signed in, until '
           'they sign out', () async {
         secure[_name] = 'in own storage';

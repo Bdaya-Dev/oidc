@@ -31,10 +31,13 @@ Map<String, String> _savedAt(DateTime time) => {
     'access_token': 'token of $time',
     'expiresInReferenceDate': time.toIso8601String(),
   }),
-  'userInfo': jsonEncode({'name': 'Zoë "Z" \\ 北\n'}),
+  'userInfo': jsonEncode({'name': 'Zoë "Z" \\ 北\n', 'at': '$time'}),
   'userAttributes': jsonEncode({'at': '$time'}),
   _registration: jsonEncode({'client_id': 'app'}),
 };
+
+/// What a manager writes for one session.
+const _session = {_token, 'userInfo', 'userAttributes'};
 
 /// The entry of one app in a keyring without a password.
 class _Keyring extends MapBase<String, String> {
@@ -43,20 +46,25 @@ class _Keyring extends MapBase<String, String> {
   /// What goes wrong after a write.
   void Function(String key)? afterWrite;
   bool failsRead = false;
+  bool failsNextRead = false;
+
+  /// Whether it has no password.
+  bool isText = true;
 
   /// Whether the plugin returns no empty value, as the one for Linux does.
   bool dropsEmpty = false;
 
   /// The daemon reads its file again: after a restart, or after a write.
   void restart() {
-    if (jsonEncode(_values).contains(r'\')) {
+    if (isText && jsonEncode(_values).contains(r'\')) {
       _values.clear();
     }
   }
 
   @override
   String? operator [](Object? key) {
-    if (failsRead) {
+    if (failsRead || failsNextRead) {
+      failsNextRead = false;
       throw PlatformException(code: 'Libsecret error');
     }
     final value = _values[key];
@@ -142,6 +150,10 @@ void main() {
         key.substring('oidc.secureTokens.'.length): value,
   };
 
+  Map<String, String> only(Map<String, String> values) => {
+    for (final key in _session) key: values[key]!,
+  };
+
   final session = _savedAt(DateTime.utc(2026));
   final newer = _savedAt(DateTime.utc(2026, 2));
   const own = FlutterSecureStorage();
@@ -162,29 +174,160 @@ void main() {
         expect(await readAll(store), session);
       });
 
-      // The first is lost by the write of a later one, the last by its own.
-      for (final lost in [_token, _registration]) {
-        test('a new session of which $lost is lost does not replace the older '
-            'copy', () async {
+      // As when the app saves a value of its own with a quote in between.
+      test('a sign-in whose token is lost leaves nothing next to the earlier '
+          'session', () async {
+        await plaintext(session);
+        final store = await start(own: storage);
+        keyring.afterWrite = (key) =>
+            key.endsWith(_token) ? keyring.clear() : null;
+        await expectLater(readAll(store), throwsA(isA<OidcException>()));
+        await expectLater(
+          store.setMany(_tokens, values: newer),
+          throwsA(isA<OidcException>()),
+        );
+        expect(await leftInPlaintext(), session);
+
+        keyring.afterWrite = null;
+        final next = await start(own: storage);
+        expect(await next.getMany(_tokens, keys: _session), only(session));
+        await next.setMany(_tokens, values: newer);
+        expect(await leftInPlaintext(), isEmpty);
+        expect(await readAll(await start(own: storage)), newer);
+      });
+
+      for (final isThrown in [false, true]) {
+        for (final isTokenMoved in [false, true]) {
+          final fault = isThrown ? 'cannot be written' : 'is lost';
+          final before = isTokenMoved ? ', after a move of the token' : '';
+          test('a sign-in whose user info $fault keeps its token without the '
+              'earlier user info$before', () async {
+            await plaintext(session);
+            final store = await start(own: storage);
+            if (isTokenMoved) {
+              await store.get(_tokens, key: _token);
+            }
+            keyring.afterWrite = (key) {
+              if (key.endsWith('userInfo')) {
+                keyring.remove(key);
+                if (isThrown) {
+                  throw PlatformException(code: 'Libsecret error');
+                }
+              }
+            };
+            await expectLater(
+              store.setMany(_tokens, values: newer),
+              throwsA(isA<OidcException>()),
+            );
+
+            keyring.afterWrite = null;
+            final next = await readAll(await start(own: storage));
+            expect(next[_token], newer[_token]);
+            expect(next['userInfo'], isNull);
+            expect(next['userAttributes'], isNot(session['userAttributes']));
+            expect(next[_registration], isNotNull);
+          });
+        }
+      }
+
+      test(
+        'a sign-in whose token is lost keeps the client registration',
+        () async {
+          await plaintext(session);
+          final store = await start(own: storage);
+          final registration = await store.get(_tokens, key: _registration);
+          keyring.afterWrite = (key) => key.endsWith('userAttributes')
+              ? keyring._values.removeWhere((name, _) => name.endsWith(_token))
+              : null;
+          await expectLater(
+            store.setMany(
+              _tokens,
+              values: {_registration: registration!, ...only(newer)},
+            ),
+            throwsA(isA<OidcException>()),
+          );
+          keyring.afterWrite = null;
+          expect(await readAll(await start(own: storage)), session);
+        },
+      );
+
+      test('a refresh whose token cannot be written leaves the session as it '
+          'was', () async {
+        await plaintext(session);
+        final store = await start(own: storage);
+        await store.getMany(_tokens, keys: {_token, 'userInfo'});
+        final before = {...keyring._values};
+        keyring.afterWrite = (_) {
+          keyring._values
+            ..clear()
+            ..addAll(before);
+          throw PlatformException(code: 'Libsecret error');
+        };
+        await expectLater(
+          store.setMany(
+            _tokens,
+            values: {...only(newer), 'userInfo': session['userInfo']!},
+          ),
+          throwsA(isA<OidcException>()),
+        );
+        keyring.afterWrite = null;
+        expect(await readAll(await start(own: storage)), session);
+      });
+
+      test('a failed save keeps a token that another copy of the app has '
+          'renewed', () async {
+        await plaintext(session);
+        final store = await start(own: storage);
+        final renewed = _savedAt(DateTime.utc(2026, 3))[_token]!;
+        keyring.afterWrite = (key) {
+          if (key.endsWith(_registration)) {
+            keyring._values.remove(key);
+            final name = keyring.keys.singleWhere((k) => k.endsWith(_token));
+            keyring._values[name] = toKeyringValue(renewed);
+          }
+        };
+        await expectLater(
+          store.setMany(_tokens, values: newer),
+          throwsA(isA<OidcException>()),
+        );
+        keyring.afterWrite = null;
+        expect(await store.get(_tokens, key: _token), renewed);
+      });
+
+      for (final isOnlyOne in [true, false]) {
+        final reads = isOnlyOne ? 'one read' : 'every read';
+        test('a refreshed token stays if $reads after saving fails', () async {
           await plaintext(session);
           final store = await start(own: storage);
           keyring.afterWrite = (key) {
             if (key.endsWith(_registration)) {
-              keyring._values.removeWhere((name, _) => name.endsWith(lost));
+              keyring
+                ..failsNextRead = isOnlyOne
+                ..failsRead = !isOnlyOne;
             }
           };
           await expectLater(
             store.setMany(_tokens, values: newer),
             throwsA(isA<OidcException>()),
           );
-          expect(await leftInPlaintext(), session);
-
-          keyring.afterWrite = null;
-          await store.setMany(_tokens, values: newer);
-          expect(await leftInPlaintext(), isEmpty);
+          keyring
+            ..afterWrite = null
+            ..failsRead = false;
           expect(await readAll(await start(own: storage)), newer);
         });
       }
+
+      test(
+        'a lost write brings no plaintext back that was already replaced',
+        () async {
+          final store = await start(own: storage);
+          await store.setMany(_tokens, values: newer);
+          await plaintext(session);
+          keyring.afterWrite = (_) => keyring.clear();
+          await store.setMany(_tokens, values: newer);
+          expect(await leftInPlaintext(), isEmpty);
+        },
+      );
 
       test('without an older copy, saving reads nothing back', () async {
         final store = await start(own: storage);
@@ -209,12 +352,6 @@ void main() {
         for (final (fault, happens) in <(String, void Function(String))>[
           ('cannot be read back', (_) => keyring.failsRead = true),
           ('is lost with all others', (_) => keyring.clear()),
-          (
-            'comes back as another one',
-            (key) {
-              keyring._values[key] = toKeyringValue('another');
-            },
-          ),
           (
             'comes back damaged',
             (key) {
@@ -247,47 +384,38 @@ void main() {
         }
       }
 
-      test('of several wrong values, none is used at the next start', () async {
-        await plaintext(session);
-        var writes = 0;
-        keyring.afterWrite = (key) => ++writes == 1
-            ? keyring.remove(key)
-            : keyring._values[key] = toKeyringValue('another');
-        await expectLater(
-          readAll(await start(own: storage)),
-          throwsA(isA<OidcException>()),
+      for (final isMoved in [true, false]) {
+        test(
+          'a ${isMoved ? 'moved' : 'present'} token that another copy of the '
+          'app renews during a move wins',
+          () async {
+            final store = await start(own: storage);
+            if (!isMoved) {
+              await store.set(_tokens, key: _token, value: session[_token]!);
+            }
+            await plaintext(isMoved ? session : ({...session}..remove(_token)));
+            if (!isMoved) {
+              await SharedPreferencesAsync().setStringList(
+                'oidc.keys.secureTokens',
+                [...session.keys],
+              );
+            }
+            keyring.afterWrite = (key) {
+              if (key.endsWith(_registration)) {
+                final name = keyring.keys.singleWhere(
+                  (k) => k.endsWith(_token),
+                );
+                keyring._values[name] = toKeyringValue(newer[_token]!);
+              }
+            };
+            final renewed = {...session, _token: newer[_token]!};
+            expect(await readAll(await start(own: storage)), renewed);
+            expect(await leftInPlaintext(), isEmpty);
+            keyring.afterWrite = null;
+            expect(await readAll(await start(own: storage)), renewed);
+          },
         );
-        expect(await leftInPlaintext(), session);
-
-        keyring.afterWrite = null;
-        expect(await readAll(await start(own: storage)), session);
-      });
-
-      test('a value that another copy of the app renews during a move '
-          'stays', () async {
-        await (await start(
-          own: storage,
-        )).set(_tokens, key: _token, value: 'older');
-        final name = keyring.keys.single;
-        final prefs = SharedPreferencesAsync();
-        await prefs.setString('oidc.secureTokens.userInfo', 'info');
-        await prefs.setStringList('oidc.keys.secureTokens', [
-          _token,
-          'userInfo',
-        ]);
-
-        keyring.afterWrite = (_) =>
-            keyring._values[name] = toKeyringValue('newer');
-        expect(await readAll(await start(own: storage)), {
-          _token: 'older',
-          'userInfo': 'info',
-        });
-        keyring.afterWrite = null;
-        expect(await readAll(await start(own: storage)), {
-          _token: 'newer',
-          'userInfo': 'info',
-        });
-      });
+      }
 
       test('a write that loses the other values is noticed, even if an earlier '
           'start moved those', () async {
@@ -493,6 +621,63 @@ void main() {
       expect(app.registrations, 1);
       // Nobody reads the nonce of a finished sign-in again.
       expect((await leftInPlaintext()).keys, ['nonce']);
+    });
+
+    for (final (fault, happens) in <(String, void Function(String))>[
+      ('is lost', (key) => keyring.remove(key)),
+      (
+        'cannot be written',
+        (key) {
+          keyring.remove(key);
+          throw PlatformException(code: 'Libsecret error');
+        },
+      ),
+    ]) {
+      test('a sign-in whose token $fault fails, and the next start has the '
+          'earlier session (${mode.name})', () async {
+        final app = _App(mode);
+        await app.start();
+        await app.manager.loginAuthorizationCodeFlow();
+        app.isUpdated = true;
+        keyring.afterWrite = (_) => keyring.clear();
+        await app.restart();
+
+        keyring.afterWrite = (key) =>
+            key.endsWith(_token) ? happens(key) : null;
+        await expectLater(
+          app.manager.loginAuthorizationCodeFlow(),
+          throwsA(isA<OidcException>()),
+        );
+        expect(app.manager.currentUser, isNull);
+
+        keyring.afterWrite = null;
+        await app.restart();
+        expect(await app.signedInWith(), 'rt-1');
+      });
+    }
+  }
+
+  for (final platform in const [
+    TargetPlatform.android,
+    TargetPlatform.iOS,
+    TargetPlatform.linux,
+    TargetPlatform.macOS,
+    TargetPlatform.windows,
+  ]) {
+    test('${platform.name}: moved values that are lost stay in plaintext until '
+        'they can be read back', () async {
+      debugDefaultTargetPlatformOverride = platform;
+      keyring.isText = false;
+      await plaintext(session);
+      keyring.afterWrite = (key) =>
+          key.endsWith(_registration) ? keyring.clear() : null;
+      await expectLater(readAll(await start()), throwsA(isA<OidcException>()));
+      expect(await leftInPlaintext(), session);
+
+      keyring.afterWrite = null;
+      expect(await readAll(await start()), session);
+      expect(await leftInPlaintext(), isEmpty);
+      expect(await readAll(await start()), session);
     });
   }
 

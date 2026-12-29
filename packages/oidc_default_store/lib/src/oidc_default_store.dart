@@ -81,8 +81,8 @@ class OidcDefaultStore implements OidcStore {
   /// - On Linux the store writes values in a form of its own, also into a
   ///   [secureStorageInstance]. Values that 2.x wrote there are read as before.
   ///   The reason is that GNOME Keyring can't read a quote, a backslash or a
-  ///   control character back from a keyring without a password, and then loses
-  ///   all values of the app or fails every call. So if your app keeps values of
+  ///   control character back from a keyring without a password. All values of
+  ///   the app are lost then, or the app crashes. So if your app keeps values of
   ///   its own in `FlutterSecureStorage`, encode them and their names too. If
   ///   you pass a [secureStorageInstance], use none of these characters in
   ///   [storagePrefix] or in the `id` of a manager.
@@ -994,7 +994,7 @@ class OidcDefaultStore implements OidcStore {
     String? managerId,
   ) async {
     await _keepNewerCopy(storage, namespace, managerId);
-    final res = <String, String>{};
+    var res = <String, String>{};
     final moved = <String>{};
     // Sequential on purpose, see flutter_secure_storage issue #381.
     for (final k in keys) {
@@ -1018,7 +1018,7 @@ class OidcDefaultStore implements OidcStore {
       }
     }
     if (moved.isNotEmpty) {
-      await _readBack(storage, namespace, res, moved, managerId);
+      res = await _readBack(storage, namespace, res, managerId);
     }
     for (final k in res.keys) {
       await _removeOldSecureBestEffort(storage, namespace, {k}, managerId);
@@ -1029,48 +1029,43 @@ class OidcDefaultStore implements OidcStore {
     return res;
   }
 
-  /// Reads [values] back after the last write, and throws if one is missing or
-  /// one in [moved] is different, before any older copy is deleted.
+  /// [values] as they are in secure storage after the last write, before any
+  /// older copy is deleted. Throws if one is missing.
   ///
   /// All of them, because a Linux keyring keeps the values of an app in one
-  /// entry: writing one can lose the others.
+  /// entry: writing one can lose the others. A different one is newer: another
+  /// copy of the app has saved it meanwhile.
   ///
   /// Within the second of the write, a keyring can answer from memory. What the
   /// store writes is safe then too, see [toKeyringValue], but a value of the
   /// app's own can still cost the entry later.
-  Future<void> _readBack(
+  Future<Map<String, String>> _readBack(
     FlutterSecureStorage storage,
     OidcStoreNamespace namespace,
     Map<String, String> values,
-    Set<String> moved,
     String? managerId,
   ) async {
-    var isComplete = true;
+    final res = <String, String>{};
     for (final MapEntry(:key, :value) in values.entries) {
-      final name = _secureName(namespace, key, managerId);
+      final String? stored;
       try {
-        final stored = await _readSecure(storage, name);
-        // Some plugins return null for an empty value. One that wasn't moved can
-        // be newer by now, from another copy of the app.
-        if ((stored ?? '') == value ||
-            (stored != null && !moved.contains(key))) {
-          continue;
-        }
-        isComplete = false;
-        if (stored != null) {
-          // Or the next start would use it and delete the older copy.
-          await _callSecure(storage, () => storage.delete(key: name));
-        }
+        stored = await _readSecure(
+          storage,
+          _secureName(namespace, key, managerId),
+        );
       } catch (e, st) {
         throw _secureStorageFailure('read a value back from', e, st);
       }
+      // Some plugins return null for an empty value.
+      if (stored == null && value.isNotEmpty) {
+        throw const OidcException(
+          'OidcDefaultStore: secure storage did not keep a value that was '
+          'written to it.',
+        );
+      }
+      res[key] = stored ?? value;
     }
-    if (!isComplete) {
-      throw const OidcException(
-        'OidcDefaultStore: secure storage did not keep a value that was written '
-        'to it. The older copies are unchanged.',
-      );
-    }
+    return res;
   }
 
   /// The keys that a manager writes together for one session. The others, such
@@ -1429,26 +1424,40 @@ class OidcDefaultStore implements OidcStore {
     Map<String, String> values,
     String? managerId,
   ) async {
-    try {
-      for (final entry in values.entries) {
-        await _writeSecure(
-          storage,
-          _secureName(namespace, entry.key, managerId),
-          entry.value,
-        );
-      }
-    } catch (e, st) {
-      throw _secureStorageFailure('write', e, st);
-    }
     final keys = values.keys.toSet();
-    if (await _hasOlderCopy(storage, namespace, keys, managerId)) {
-      await _readBack(storage, namespace, values, const {}, managerId);
+    final replacesOlder = await _hasOlderCopy(
+      storage,
+      namespace,
+      keys,
+      managerId,
+    );
+    try {
+      try {
+        for (final entry in values.entries) {
+          await _writeSecure(
+            storage,
+            _secureName(namespace, entry.key, managerId),
+            entry.value,
+          );
+        }
+      } catch (e, st) {
+        throw _secureStorageFailure('write', e, st);
+      }
+      if (replacesOlder) {
+        await _readBack(storage, namespace, values, managerId);
+      }
+    } catch (_) {
+      if (replacesOlder) {
+        await _keepOneSession(storage, namespace, values, managerId);
+      }
+      rethrow;
     }
     await _removeOldSecureBestEffort(storage, namespace, keys, managerId);
     await _removePlaintextBestEffort(namespace, keys, managerId);
   }
 
-  /// Whether there is, or may be, an older copy of one of [keys].
+  /// Whether one of [keys] has, or may have, an older copy that is still in
+  /// use. Next to a current value it is only a leftover.
   Future<bool> _hasOlderCopy(
     FlutterSecureStorage storage,
     OidcStoreNamespace namespace,
@@ -1457,14 +1466,71 @@ class OidcDefaultStore implements OidcStore {
   ) async {
     try {
       for (final key in keys) {
-        if (await _oldSecureValue(storage, namespace, key, managerId) != null ||
-            await _hasPlaintext(namespace, key, managerId)) {
+        final hasOlder =
+            await _oldSecureValue(storage, namespace, key, managerId) != null ||
+            await _hasPlaintext(namespace, key, managerId);
+        if (hasOlder &&
+            await _readSecure(
+                  storage,
+                  _secureName(namespace, key, managerId),
+                ) ==
+                null) {
           return true;
         }
       }
       return false;
-    } on OidcException {
+    } catch (_) {
       return true;
+    }
+  }
+
+  /// After saving [values] over an older copy has failed, the stored token
+  /// decides whose session is left, because a token must not get the user info
+  /// of another user.
+  ///
+  /// If the new token is there, it stays: a refresh can't be repeated with the
+  /// older one. The older copies of its session go. If no token is there, the
+  /// older session stays, and what was written for the new one goes. While that
+  /// can't be read, nothing is deleted.
+  Future<void> _keepOneSession(
+    FlutterSecureStorage storage,
+    OidcStoreNamespace namespace,
+    Map<String, String> values,
+    String? managerId,
+  ) async {
+    final token = values[OidcConstants_Store.currentToken];
+    if (token == null) {
+      return;
+    }
+    final session = values.keys.where(_sessionKeys.contains).toSet();
+    Future<String?> stored(String key) =>
+        _readSecure(storage, _secureName(namespace, key, managerId));
+    try {
+      final current = await stored(OidcConstants_Store.currentToken);
+      if (current == token) {
+        await _removeOldSecureBestEffort(
+          storage,
+          namespace,
+          session,
+          managerId,
+        );
+        await _removePlaintextBestEffort(namespace, session, managerId);
+      } else if (current == null) {
+        for (final key in session) {
+          // Another copy of the app can have saved a newer one.
+          if (await stored(key) == values[key]) {
+            await _callSecure(
+              storage,
+              () => storage.delete(key: _secureName(namespace, key, managerId)),
+            );
+          }
+        }
+      }
+    } catch (e) {
+      _logger.warning(
+        'OidcDefaultStore: could not delete a value after saving failed '
+        '(${e.runtimeType}).',
+      );
     }
   }
 
