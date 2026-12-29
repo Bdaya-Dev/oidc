@@ -218,6 +218,11 @@ interface OidcAppleHostApi {
   fun authorizeApple(url: String, redirectUri: String?, callbackScheme: String?, preferEphemeral: Boolean, options: Map<String, Any?>, callback: (Result<String?>) -> Unit)
   fun endSessionApple(url: String, redirectUri: String?, callbackScheme: String?, preferEphemeral: Boolean, options: Map<String, Any?>, callback: (Result<String?>) -> Unit)
   fun cancelApple()
+  /**
+   * Asks macOS to make the app the active one, after a sign-in in the user's
+   * browser. macOS can say no without telling. Does nothing on iOS.
+   */
+  fun bringAppToFrontApple()
 
   companion object {
     /** The codec used by OidcAppleHostApi. */
@@ -282,6 +287,22 @@ interface OidcAppleHostApi {
           channel.setMessageHandler { _, reply ->
             val wrapped: List<Any?> = try {
               api.cancelApple()
+              listOf(null)
+            } catch (exception: Throwable) {
+              OidcNativePigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.oidc_platform_interface.OidcAppleHostApi.bringAppToFrontApple$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              api.bringAppToFrontApple()
               listOf(null)
             } catch (exception: Throwable) {
               OidcNativePigeonUtils.wrapError(exception)

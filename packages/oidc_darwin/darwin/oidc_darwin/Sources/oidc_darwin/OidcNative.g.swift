@@ -247,6 +247,9 @@ protocol OidcAppleHostApi {
   func authorizeApple(url: String, redirectUri: String?, callbackScheme: String?, preferEphemeral: Bool, options: [String: Any?], completion: @escaping (Result<String?, Error>) -> Void)
   func endSessionApple(url: String, redirectUri: String?, callbackScheme: String?, preferEphemeral: Bool, options: [String: Any?], completion: @escaping (Result<String?, Error>) -> Void)
   func cancelApple() throws
+  /// Asks macOS to make the app the active one, after a sign-in in the user's
+  /// browser. macOS can say no without telling. Does nothing on iOS.
+  func bringAppToFrontApple() throws
 }
 
 /// Generated setup class from Pigeon to handle messages through the `binaryMessenger`.
@@ -309,6 +312,21 @@ class OidcAppleHostApiSetup {
       }
     } else {
       cancelAppleChannel.setMessageHandler(nil)
+    }
+    /// Asks macOS to make the app the active one, after a sign-in in the user's
+    /// browser. macOS can say no without telling. Does nothing on iOS.
+    let bringAppToFrontAppleChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.oidc_platform_interface.OidcAppleHostApi.bringAppToFrontApple\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      bringAppToFrontAppleChannel.setMessageHandler { _, reply in
+        do {
+          try api.bringAppToFrontApple()
+          reply(wrapResult(nil))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      bringAppToFrontAppleChannel.setMessageHandler(nil)
     }
   }
 }

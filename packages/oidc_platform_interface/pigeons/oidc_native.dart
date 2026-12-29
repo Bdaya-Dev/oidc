@@ -96,6 +96,10 @@ abstract class OidcAppleHostApi {
   );
 
   void cancelApple();
+
+  /// Asks macOS to make the app the active one, after a sign-in in the user's
+  /// browser. macOS can say no without telling. Does nothing on iOS.
+  void bringAppToFrontApple();
 }
 
 /// Native browser observability event stream. The native side streams event
