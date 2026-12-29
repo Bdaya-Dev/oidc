@@ -1,6 +1,6 @@
 name: oidc_default_store
 description: Default persistent OidcStore for the oidc packages. Keeps tokens in flutter_secure_storage (AES-GCM encrypted on web); other state goes to shared_preferences.
-version: 2.0.0
+version: 3.0.0
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_default_store
 issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
 documentation: https://bdaya-dev.github.io/oidc/oidc_default_store/
@@ -20,8 +20,8 @@ dependencies:
     sdk: flutter
   flutter_secure_storage: ^11.0.0
   logging: ^1.2.0
-  oidc_core: ^4.0.0
-  oidc_web_core: ^1.2.2
+  oidc_core: ^5.0.0
+  oidc_web_core: ^2.0.0
   # >=2.3.0 is the first release that ships SharedPreferencesAsync /
   # SharedPreferencesWithCache (the non-legacy APIs, see #301).
   shared_preferences: ^2.3.0
@@ -33,7 +33,7 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   http: ^1.1.0
-  jose_plus: ^1.0.1
+  jose_plus: ^2.0.0
   # Test-only: the REAL Windows/Linux shared_preferences implementations, which
   # share one shared_preferences.json between the legacy and async APIs.
   path_provider_linux: ^2.2.0
