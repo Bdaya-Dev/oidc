@@ -214,36 +214,26 @@ void main() {
       await check(h, call);
     });
 
-    test('its failure schedules the retry of offline mode', () async {
-      await run(refresh: Refresh.status503, (h, call) async {
-        expect(await call, 'at');
-        expect(_failures(h).single.willRetry, isTrue);
-        expect(_failures(h).single.source, OidcTokenRefreshSource.manual);
-        expect(h.manager.isInOfflineMode, isTrue);
-        // The last attempt is only seconds ago.
-        expect(await h.manager.getAccessToken(), 'at');
-        expect(h.sentRefreshTokens, ['rt']);
+    for (final joined in [true, false]) {
+      test('its failure schedules the retry of offline mode, joined '
+          '$joined', () async {
+        await run(refresh: Refresh.status503, joined: joined, (h, call) async {
+          expect(await call, 'at');
+          expect(_failures(h).single.willRetry, isTrue);
+          expect(_failures(h).single.source, OidcTokenRefreshSource.manual);
+          expect(h.manager.isInOfflineMode, isTrue);
+          // The last attempt is only seconds ago.
+          expect(await h.manager.getAccessToken(), 'at');
+          expect(h.sentRefreshTokens, ['rt']);
 
-        h.scenario.refresh = Refresh.ok;
-        await wait(const Duration(minutes: 1));
-        expect(h.sentRefreshTokens, ['rt', 'rt']);
-        expect(h.manager.currentUser?.token.accessToken, 'at-2');
-        expect(h.manager.isInOfflineMode, isFalse);
+          h.scenario.refresh = Refresh.ok;
+          await wait(const Duration(minutes: 1));
+          expect(h.sentRefreshTokens, ['rt', 'rt']);
+          expect(h.manager.currentUser?.token.accessToken, 'at-2');
+          expect(h.manager.isInOfflineMode, isFalse);
+        });
       });
-    });
-
-    test('without the automatic one it schedules none, and the automatic one '
-        'comes at the expiry', () async {
-      await run(refresh: Refresh.status503, joined: false, (h, call) async {
-        expect(await call, 'at');
-        expect(_failures(h).single.willRetry, isFalse);
-
-        h.scenario.refresh = Refresh.ok;
-        await wait(const Duration(seconds: 20));
-        expect(h.sentRefreshTokens, ['rt', 'rt']);
-        expect(h.manager.currentUser?.token.accessToken, 'at-2');
-      });
-    });
+    }
 
     test('without offline auth its failure is thrown, and the user '
         'stays', () async {

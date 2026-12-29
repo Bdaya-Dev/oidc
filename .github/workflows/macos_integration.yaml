@@ -317,7 +317,7 @@ jobs:
             -d macos --coverage-path coverage/macos-app-coverage.info \
             "${DEFINES[@]}" -r expanded
 
-          bash tool/run_tallied.sh json 3 "$REPORTS/macos-offline.json" -- \
+          bash tool/run_tallied.sh json 4 "$REPORTS/macos-offline.json" -- \
             flutter test integration_test/offline_mode_test.dart "${COVERAGE[@]}" \
             -d macos --coverage-path coverage/macos-offline-coverage.info \
             "${DEFINES[@]}" -r expanded

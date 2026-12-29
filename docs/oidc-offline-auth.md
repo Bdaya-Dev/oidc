@@ -57,11 +57,11 @@ settings: OidcUserManagerSettings(
 ),
 ```
 
-A retry only sends a request once the token is due for a refresh, `refreshBefore` its expiry. Until then the app has a valid token, and offline mode goes on although the connection may be back. If the provider didn't say when the access token expires, no retry sends a request. To leave offline mode sooner, call `getAccessToken(forceRefresh: true)`, for example when the device is online again.
+Every refresh that fails for a temporary reason schedules a retry: the automatic one, the one at start-up, and one that your app asked for with `getAccessToken()`, `signInSilent()` or `refreshToken()`. The retry sends a refresh request even if the access token is still valid, or if the provider didn't say when it expires. The first retry that works ends offline mode.
 
-Once the token is due, shorter retry delays make the app recover sooner when the connection returns. Longer ones save battery and server load.
+Shorter retry delays make the app recover sooner when the connection returns. Longer ones save battery and server load. The manager doesn't watch the network itself. To leave offline mode before the next retry, call `getAccessToken(forceRefresh: true)`, for example when the device is online again.
 
-The manager keeps one retry scheduled at a time, and never waits less than 1 second between retries. A successful refresh, a refusal by the provider, a sign-out or `dispose()` cancels the scheduled retry.
+The manager keeps one retry scheduled at a time, and never waits less than 1 second between retries. A successful refresh, a refusal by the provider, a sign-in, a sign-out or `dispose()` cancels the scheduled retry.
 
 While a retry is scheduled, `getAccessToken()` returns the cached token. If that token hasn't expired yet, it returns it without calling the token endpoint. Once it has expired, `getAccessToken()` tries the token endpoint again if the last attempt was at least 30 seconds ago, so your app gets a fresh token within about 30 seconds of the server becoming reachable, and sends at most about 120 refresh requests an hour however often it asks for a token. `getAccessToken(forceRefresh: true)` and `signInSilent()` always contact the server. A failed attempt replaces the scheduled retry instead of adding another one.
 
@@ -83,9 +83,15 @@ While the network is available, the user signs in with the provider. The manager
 
 If a refresh fails because of a network or server error, offline mode starts: the manager keeps using the cached tokens, even expired ones, and the user stays authenticated with cached data. It emits an `OidcOfflineModeEnteredEvent`. Offline mode also starts when the refresh works but the new user can't be saved, for example because the store or your own `saveUser()` throws.
 
+Offline mode also starts when the UserInfo request at a sign-in or at start-up fails because of a network or server error. The retry is a refresh then too, and it asks the UserInfo endpoint again.
+
+A failure doesn't start offline mode when there is nothing to retry. That is the case when nobody is signed in, when the session has no refresh token, or when `refreshToken()` was called with the discovery document of another provider.
+
 ### Network recovery
 
-When connectivity returns and the access token is due for a refresh, the next retry refreshes the tokens, validates them with the server and updates the user data. Once the new user is saved and `currentUser` has the new token, offline mode ends and the manager emits an `OidcOfflineModeExitedEvent`. If saving the user fails, offline mode goes on and the refresh is tried again as usual. Offline mode also ends when the provider refuses the refresh, or when its answer isn't accepted, because the provider can be reached again. `newToken` of the event is `null` then, and the refresh isn't tried again until your app asks for a token.
+When connectivity returns, the next retry refreshes the tokens, validates them with the server and updates the user data. Once the new user is saved and `currentUser` has the new token, offline mode ends and the manager emits an `OidcOfflineModeExitedEvent`. If saving the user fails, offline mode goes on and the refresh is tried again as usual. Offline mode also ends when the provider refuses the refresh, or when its answer isn't accepted, because the provider can be reached again. `newToken` of the event is `null` then, and the refresh isn't tried again until your app asks for a token.
+
+Offline mode ends as well when nobody is signed in any more, for example after `logout()` or `forgetUser()`. Nothing is known about the connection then, so `networkRestored` of the event is `false`. If somebody else signs in, it is `true`, because that sign-in reached the provider.
 
 ## Monitor offline mode
 
@@ -107,6 +113,7 @@ manager.events().listen((event) {
     }
   } else if (event is OidcOfflineModeExitedEvent) {
     // Hide offline indicator
+    // networkRestored is false if it ended because the user signed out.
     print('Exited offline mode, network restored: ${event.networkRestored}');
     print('Synced at: ${event.lastSuccessfulServerContact}');
   } else if (event is OidcOfflineAuthWarningEvent) {
@@ -139,7 +146,7 @@ The `OfflineAuthWarningType` enum names the security warnings:
 - `usingExpiredToken`: the app is using an expired token.
 - `extendedOfflineDuration`: the user has been offline for a long time.
 - `tokenValidationSkipped`: the token can't be validated with the server.
-- `staleUserInfo`: the user information may be out of date.
+- `staleUserInfo`: the user information may be out of date, because the UserInfo endpoint can't be reached or answers with a server error.
 - `repeatRefreshFailure`: several refresh attempts have failed.
 
 ## Error handling
@@ -150,7 +157,7 @@ What happens when a refresh fails depends on whether the provider refused it, an
 
 | The refresh | In a running app | At start-up |
 | --- | --- | --- |
-| fails without an answer (no network, a timeout, an SSL/TLS error), or with a status of 408, 429 or 5xx | the user stays signed in, offline mode starts, and the manager retries | the user is signed in offline |
+| fails without an answer (no network, a timeout, an SSL/TLS error), or with a status of 408, 429 or 5xx | the user stays signed in, offline mode starts, and the manager retries | the user is signed in offline, and the manager retries |
 | is refused with `invalid_grant` | the user is signed out and the session is deleted | the session is deleted |
 | is refused with another error, such as `invalid_client` | the user stays signed in, offline mode ends, and nothing is retried until your app asks for a token | the session is kept, but nobody is signed in |
 | brings an ID token with a wrong signature or claim | the same, and the new refresh token is saved | the session is kept with the new refresh token, but nobody is signed in |
@@ -248,18 +255,21 @@ Future<void> performSensitiveOperation() async {
 
   // Check if token is expired
   if (user.token.isAccessTokenExpired()) {
-    // Try to refresh
-    try {
-      await manager.refreshToken();
-    } catch (e) {
-      // If refresh fails and we're using cached data, deny operation
-      throw Exception('Cannot perform this operation while offline');
-    }
+    // Try to refresh. This throws if the provider refuses it
+    await manager.refreshToken();
+  }
+
+  // Deny the operation if we're still using cached data
+  final token = manager.currentUser?.token;
+  if (token == null || token.isAccessTokenExpired() || manager.isInOfflineMode) {
+    throw Exception('Cannot perform this operation while offline');
   }
 
   // Proceed with operation
 }
 ```
+
+With `supportOfflineAuth`, `refreshToken()` doesn't throw when the provider can't be reached. It returns the current user with the old token, so check the token after the call.
 
 #### Let the manager check the session when the network returns
 
@@ -337,7 +347,7 @@ Either `supportOfflineAuth` is `false`, the provider answered and refused the re
 
 ### Token refresh loops
 
-The refresh token may have expired, the server may keep returning errors, or the network may be unstable. Check when the refresh token expires and how stable the connection is. If you override `offlineRefreshRetryDelay`, use a delay that grows with each failure, and cap it without letting it overflow: the callback can be called with large failure counts during a long outage. The manager raises any delay shorter than 1 second to 1 second.
+The refresh token may have expired, the server may keep returning errors, or the network may be unstable. Check when the refresh token expires and how stable the connection is. If you override `offlineRefreshRetryDelay`, use a delay that grows with each failure, and cap it without letting it overflow: the callback can be called with large failure counts during a long outage. The manager raises any delay shorter than 1 second to 1 second, and uses the default delay if the callback throws.
 
 ### Stale user data
 
