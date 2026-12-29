@@ -415,11 +415,15 @@ runs again. You don't have to turn anything on, but check these places in your a
 
 The [oidc_android README](https://pub.dev/packages/oidc_android) has the details.
 
-## Closing a partial Custom Tab ends the call
+## Closing a Custom Tab on Android ends the call
 
-This applies to Android apps that set `partialCustomTabs`. When the user closed such a tab, the call kept waiting. Now it
-ends as with a full tab: a sign-in returns `null`, and a logout signs the user out. If you set `flowTimeoutSeconds` only
-for this, you can remove it.
+In version 5, a sign-in or logout in a Custom Tab kept waiting when the user closed the tab. This affected Android apps
+whose activity is a plain `FlutterActivity`, or that set `useAuthTab` to `never`. Now the call ends as it does with an Auth
+Tab: a sign-in returns `null`, and a logout signs the user out. The same goes for a tab that covers only part of your app
+(`partialCustomTabs`).
+
+If you set `flowTimeoutSeconds` only for this, you can usually remove it. Keep it if the call must always end: when the
+user minimizes the tab into Chrome's floating window and closes it there, the call can still wait.
 
 ## New API
 

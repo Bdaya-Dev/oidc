@@ -86,7 +86,8 @@ Future<ClosedCustomTab> _closeCustomTab(PatrolIntegrationTester $) async {
   return (
     top: top,
     // The API 35 image has Chrome 124. The API 33 image has Chrome 109, which
-    // opens full tabs until it has been restarted once.
+    // opens the tab at full height until it has been restarted once. Its window
+    // is translucent all the same, so the app is only paused there too.
     canBePartial: await $.platform.mobile.getOsVersion() >= 35,
   );
 }
