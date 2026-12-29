@@ -393,6 +393,21 @@ Map<String, Object?> lifecycleSuiteRequestRecord({
   'reached_suite': reached,
 };
 
+/// The structured line for one search for the close button of a Custom Tab:
+/// whether it was found, and how often Android first had to be made to update
+/// the window list that Patrol searches.
+Map<String, Object?> customTabSearchRecord({
+  required bool found,
+  required int windowListUpdates,
+  required Duration searchTime,
+}) => {
+  'schema': 'oidc.e2e_event/1',
+  'type': 'custom_tab_search',
+  'found': found,
+  'window_list_updates': windowListUpdates,
+  'search_ms': searchTime.inMilliseconds,
+};
+
 /// The native events of one scenario in order, for its failure message:
 /// `+<ms since the scenario's first event> <event>[:<code>]#<flow>`. Only the
 /// last [keep] events are listed, after a note of how many earlier ones were
