@@ -82,7 +82,9 @@ class TallyTest(unittest.TestCase):
             "a.xml",
             suite(case("x", "<skipped />") + case("y"), tests="2", skipped="1"),
         )
-        t = junit_tally.tally([self.dir.name], min_tests=2)
+        t = junit_tally.tally(
+            [self.dir.name], min_tests=2, allowed_skips={"x": "cannot run here"}
+        )
         self.assertIn("1 test(s) ran, expected at least 2", t.errors[0])
 
     def test_failure_is_named(self) -> None:
@@ -196,17 +198,22 @@ class TallyTest(unittest.TestCase):
                 skipped="1",
             ),
         )
+        allowed = {"app_test OIDC conformance config": "cannot run here"}
         self.assertEqual(
             junit_tally.tally(
                 [self.dir.name],
                 min_tests=4,
                 min_per_file={"app_test": 1, "offline_mode_test": 3},
+                allowed_skips=allowed,
             ).errors,
             [],
         )
         self.assertEqual(
             junit_tally.tally(
-                [self.dir.name], min_tests=1, min_per_file={"app_test": 2}
+                [self.dir.name],
+                min_tests=1,
+                min_per_file={"app_test": 2},
+                allowed_skips=allowed,
             ).errors,
             ["1 test(s) from app_test ran, expected at least 2"],
         )
@@ -291,6 +298,79 @@ class CommandLineTest(unittest.TestCase):
         for spec in ("app_test", "app_test=", "=1", "app_test=one"):
             r = self.run_tool("--min-file", spec, "x")
             self.assertEqual(r.returncode, 64, spec)
+
+
+
+SKIPPED = "app_test OIDC Conformance: Dynamic RP"
+
+
+class ExpectationsTest(unittest.TestCase):
+    """A test that skips itself is a <skipped> case with patrol_plus 6.1.0."""
+
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.report = os.path.join(self.dir.name, "report.xml")
+        with open(self.report, "w", encoding="utf-8") as f:
+            f.write(
+                suite(
+                    case("app_test OIDC Conformance: Config RP")
+                    + case(SKIPPED, "<skipped />"),
+                    tests="2",
+                    skipped="1",
+                )
+            )
+
+    def run_script(self, tests: int, allowed: dict, leg: str = "android-rest"):
+        path = os.path.join(self.dir.name, "expected.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "schema": "oidc.patrol_expected_tests/1",
+                    "legs": {
+                        "android-rest": {"tests": tests, "allowed_skips": allowed}
+                    },
+                },
+                f,
+            )
+        return subprocess.run(
+            [sys.executable, SCRIPT, "--expectations", path, "--leg", leg, self.report],
+            capture_output=True,
+            text=True,
+            env={k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"},
+        )
+
+    def test_a_skip_fails_without_an_allowlist(self) -> None:
+        result = junit_tally.tally([self.report], 1)
+        self.assertEqual(
+            result.errors, [f"skipped, which is not allowed: {SKIPPED}"]
+        )
+
+    def test_passes_an_allowed_skip_and_the_exact_count(self) -> None:
+        run = self.run_script(2, {SKIPPED: "no hosted request object"})
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_fails_a_skip_the_leg_does_not_allow(self) -> None:
+        run = self.run_script(2, {"app_test another": "reason"})
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn(f"not allowed: {SKIPPED}", run.stdout)
+
+    def test_fails_another_count(self) -> None:
+        run = self.run_script(3, {SKIPPED: "reason"})
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn("expects exactly 3", run.stdout)
+
+    def test_warns_about_an_allowed_skip_that_ran(self) -> None:
+        run = self.run_script(
+            2,
+            {SKIPPED: "reason", "app_test OIDC Conformance: Config RP": "reason"},
+        )
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("::warning::app_test OIDC Conformance: Config RP", run.stdout)
+
+    def test_an_unknown_leg_is_a_usage_error(self) -> None:
+        run = self.run_script(2, {}, leg="android-none")
+        self.assertEqual(run.returncode, 64, run.stdout + run.stderr)
 
 
 if __name__ == "__main__":

@@ -19,13 +19,11 @@ import 'dart:io' show Platform;
 import 'package:flutter_test/flutter_test.dart' show Timeout;
 import 'package:patrol_plus/patrol.dart';
 
-import '../integration_test/platform_semantics.dart';
 import '../integration_test/shared_chain_503.dart';
 
 const _enabled = bool.fromEnvironment('CHAIN_503');
 
 void main() {
-  guardPlatformSemantics();
   if (!(_enabled && Platform.isIOS)) {
     patrolTest('#503 chain tests: not run on this platform or shard', (
       $,

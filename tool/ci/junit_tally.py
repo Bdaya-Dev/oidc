@@ -7,7 +7,8 @@ Dart test is one <testcase>. This reads those files instead of the "Total: N"
 line patrol prints.
 
 Usage:
-  junit_tally.py [--min-tests N] [--min-file FILE=N]... [--json PATH] PATH...
+  junit_tally.py [--min-tests N] [--min-file FILE=N]... [--json PATH]
+                 [--expectations JSON --leg LEG] PATH...
 
 PATH is a JUnit XML file or a directory searched recursively for *.xml.
 
@@ -17,6 +18,10 @@ The run passes when:
   * each <testsuite>'s tests/failures/errors/skipped attributes, where
     present, agree with the <testcase> elements it contains;
   * no <testcase> has a <failure> or <error>;
+  * no <testcase> is skipped, unless leg LEG of JSON
+    (packages/oidc/example/tool/patrol_expected_tests.json) names it in
+    "allowed_skips" (`<file> <test name>`); with a leg, its "tests" is also the
+    exact number of test cases;
   * at least N test cases ran (passed or failed; skipped ones don't count),
     because a run that executes nothing reports success too;
   * for each --min-file FILE=N, at least N of the cases that ran came from
@@ -40,6 +45,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
 SCHEMA = "oidc.junit_tally/1"
+EXPECTATIONS_SCHEMA = "oidc.patrol_expected_tests/1"
 
 _PATROL_CASE = re.compile(r"^runDartTest\[(\S+)\s")
 
@@ -139,8 +145,41 @@ def _case(suite: str, elem: ET.Element) -> Case:
     return Case(suite, classname, name, "passed", "", seconds)
 
 
+_PATROL_NAME = re.compile(r"^runDartTest\[(.*)\]$", re.DOTALL)
+
+
+def dart_test_name(case_name: str) -> str:
+    """`<file> <test name>` of a PatrolJUnitRunner case, else the case name."""
+    m = _PATROL_NAME.match(case_name)
+    return m.group(1) if m else case_name
+
+
+def read_leg(path: str, leg: str) -> tuple[int, dict[str, str]]:
+    """(tests, allowed_skips) of one leg. Raises ValueError if it doesn't fit."""
+    with open(path, encoding="utf-8") as f:
+        document = json.load(f)
+    if document.get("schema") != EXPECTATIONS_SCHEMA:
+        raise ValueError(f"not an {EXPECTATIONS_SCHEMA} document")
+    entry = document.get("legs", {}).get(leg)
+    if not isinstance(entry, dict):
+        raise ValueError(f'no leg "{leg}"')
+    tests = entry.get("tests")
+    skips = entry.get("allowed_skips", {})
+    if not isinstance(tests, int) or tests < 1:
+        raise ValueError(f'leg "{leg}" needs a positive integer "tests"')
+    if not isinstance(skips, dict) or not all(
+        isinstance(r, str) and r.strip() for r in skips.values()
+    ):
+        raise ValueError(f'leg "{leg}": "allowed_skips" must map names to reasons')
+    return tests, skips
+
+
 def tally(
-    paths: list[str], min_tests: int, min_per_file: dict[str, int] | None = None
+    paths: list[str],
+    min_tests: int,
+    min_per_file: dict[str, int] | None = None,
+    expected_tests: int | None = None,
+    allowed_skips: dict[str, str] | None = None,
 ) -> Tally:
     result = Tally()
     files, errors = find_reports(paths)
@@ -189,6 +228,16 @@ def tally(
             detail = f": {c.message.splitlines()[0]}" if c.message else ""
             result.errors.append(f"{c.outcome}: {c.classname}.{c.name}{detail}")
 
+    for c in result.cases:
+        name = dart_test_name(c.name)
+        if c.outcome == "skipped" and name not in (allowed_skips or {}):
+            result.errors.append(f"skipped, which is not allowed: {name}")
+    if files and expected_tests is not None and len(result.cases) != expected_tests:
+        result.errors.append(
+            f"{len(result.cases)} test case(s), and this leg expects exactly "
+            f"{expected_tests}"
+        )
+
     if files:
         for test_file, floor in (min_per_file or {}).items():
             ran = sum(
@@ -235,6 +284,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--min-tests", type=int, default=1)
     parser.add_argument("--min-file", action="append", default=[], metavar="FILE=N")
     parser.add_argument("--json", dest="json_path")
+    parser.add_argument("--expectations")
+    parser.add_argument("--leg")
     parser.add_argument("paths", nargs="*")
     try:
         args = parser.parse_args(argv)
@@ -249,7 +300,30 @@ def main(argv: list[str]) -> int:
             return 64
         min_per_file[name] = int(count)
 
-    t = tally(args.paths, args.min_tests, min_per_file)
+    expected_tests, allowed_skips = None, None
+    if (args.expectations is None) != (args.leg is None):
+        print("junit_tally: --expectations and --leg go together", file=sys.stderr)
+        return 64
+    if args.expectations is not None:
+        try:
+            expected_tests, allowed_skips = read_leg(args.expectations, args.leg)
+        except (OSError, ValueError) as e:
+            print(
+                f'junit_tally: cannot read leg "{args.leg}" of '
+                f"{args.expectations}: {e}",
+                file=sys.stderr,
+            )
+            return 64
+
+    t = tally(args.paths, args.min_tests, min_per_file, expected_tests, allowed_skips)
+    for name in allowed_skips or {}:
+        if any(
+            dart_test_name(c.name) == name and c.outcome == "passed" for c in t.cases
+        ):
+            print(
+                f"::warning::{name} is allowlisted as a skip for this leg but ran; "
+                "remove it from patrol_expected_tests.json."
+            )
     print(
         f"JUnit tally: {len(t.cases)} test(s), {t.count('passed')} passed, "
         f"{t.count('failed')} failed, {t.count('error')} error, "

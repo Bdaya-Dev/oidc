@@ -49,31 +49,25 @@ echo $$ > "$PID_FILE"
 wait
 ''';
 
-/// Mimics `patrol_plus test`: `complete` prints a reconciling summary;
-/// `skipped` one whose only test skipped; `hang` announces a test, records its
-/// pid, and exits 0 on SIGTERM.
+/// Mimics `patrol_plus test --results-json <path>`: `complete` writes a file
+/// whose one test passed; `skipped` one whose only test skipped; `nofile` none;
+/// `hang` records its pid and exits 0 on SIGTERM, with no file.
 const _fakePatrol = r'''
 #!/usr/bin/env bash
-mode="$1"
-echo "🧪 app_test OIDC Conformance: Basic RP"
-if [ "$mode" = complete ]; then
-  echo "✅ app_test OIDC Conformance: Basic RP (1s)"
-  echo "Test summary:"
-  echo "📝 Total: 1"
-  echo "✅ Successful: 1"
-  echo "❌ Failed: 0"
-  echo "⏩ Skipped: 0"
-  exit 0
-fi
-if [ "$mode" = skipped ]; then
-  echo "⏩ app_test OIDC Conformance: Basic RP"
-  echo "Test summary:"
-  echo "📝 Total: 1"
-  echo "✅ Successful: 0"
-  echo "❌ Failed: 0"
-  echo "⏩ Skipped: 1"
-  exit 0
-fi
+mode="$1"; shift
+results=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --results-json ]; then results="$2"; shift; fi
+  shift
+done
+write() {
+  printf '{"schema":"patrol.test_results/1","total":1,"passed":%s,"failed":0,"skipped":%s,"unfinished":0,"tests":[{"name":"app_test OIDC Conformance: Basic RP","status":"%s"}],"source":"app-service"}' "$1" "$2" "$3" > "$results"
+}
+case "$mode" in
+  complete) write 1 0 passed; exit 0 ;;
+  skipped) write 0 1 skipped; exit 0 ;;
+  nofile) exit 0 ;;
+esac
 sleep 120 >/dev/null 2>&1 &
 trap 'kill $! 2>/dev/null; exit 0' TERM
 echo $$ > "$PID_FILE"
@@ -268,6 +262,18 @@ void main() {
       },
     );
 
+    test('fails a run that wrote no results file', () async {
+      // Also when an earlier run left one that would pass.
+      File('${_tmp.path}/report-patrol-nofile.results.json').writeAsStringSync(
+        '{"schema":"patrol.test_results/1","total":1,"passed":1,"failed":0,'
+        '"skipped":0,"unfinished":0,"tests":[{"name":"a","status":"passed"}],'
+        '"source":"app-service"}',
+      );
+      final (code, out) = await _finish(await _start('patrol', fake, 'nofile'));
+      expect(code, 1, reason: out);
+      expect(out, contains('wrote no results file'));
+    });
+
     test('needs --expectations', () async {
       final missing = await Process.run('bash', [
         _wrapper,
@@ -314,26 +320,14 @@ void main() {
       kind,
       'two',
       '${_tmp.path}/patrol-ios.log',
-      if (kind == 'xcresult') ...[
-        '--xcresult-dir',
-        bundles,
-        '--expectations',
-        expectations,
-      ] else ...[
-        '--expectations',
-        _patrolExpectations(),
-      ],
+      '--xcresult-dir',
+      bundles,
+      '--expectations',
+      expectations,
       '--',
       fake,
       mode,
     ], environment: env);
-
-    test('patrol fails the run whose device log lost a line', () async {
-      // The old gate on the same run: the summary doesn't add up.
-      final (code, out) = await _finish(await start('patrol', 'lossy'));
-      expect(code, 1, reason: out);
-      expect(out, contains('started and never reported'));
-    });
 
     test('passes the same run from its result bundle', () async {
       final (code, out) = await _finish(await start('xcresult', 'lossy'));
