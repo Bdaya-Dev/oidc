@@ -310,7 +310,8 @@ abstract class OidcUserManagerBase {
   ///    flow queued behind it starts without the user closing a stale tab.
   ///  * Linux and Windows (and macOS in loopback mode): the flow's loopback
   ///    listener. The browser tab the app opened stays open.
-  ///  * Web: the flow's popup, tab or hidden iframe.
+  ///  * Web: the flow's popup, tab or hidden iframe. A popup or tab stays open
+  ///    if a `Cross-Origin-Opener-Policy` header has cut it off from the app.
   ///
   /// Does nothing when no flow of this manager is open.
   Future<void> cancelInteraction() =>
@@ -802,6 +803,10 @@ abstract class OidcUserManagerBase {
   /// The sign-ins that this manager has open in the browser, by their `state`.
   final Map<String, _SessionAttempt> _openSignIns = {};
 
+  /// The numbers of this manager's [logout]s, by their `state`. Also of those
+  /// that have ended: one that failed can still be finished in the browser.
+  final Map<String, int> _ownLogouts = {};
+
   /// Numbers a sign-out that begins now. It ends nothing before
   /// [_countSignOut].
   _OpenLogout _newSignOut({OidcUser? user}) =>
@@ -963,7 +968,12 @@ abstract class OidcUserManagerBase {
     if (attempt == null) {
       return false;
     }
-    return attempt.isSignIn ? _signOutBegan : attempt.cleared != _clearedCount;
+    // Nobody has asked for a silent sign-in, so a sign-out that began before it
+    // and signs out meanwhile ends it too.
+    final isCleared = attempt.cleared != _clearedCount;
+    return attempt.isSignIn
+        ? _signOutBegan || (attempt.isSilent && isCleared)
+        : isCleared;
   }
 
   /// Whether a sign-out began since the current attempt did. A [logout] may
@@ -974,19 +984,21 @@ abstract class OidcUserManagerBase {
   }
 
   /// Runs [body] as a new attempt, which a sign-out overtakes. A sign-in that
-  /// began earlier has the [number] of that moment. A background pass that
-  /// starts while a sign-out is still deleting is overtaken by it as well.
+  /// began earlier has the [number] and the [cleared] of that moment. A
+  /// background pass that starts while a sign-out is still deleting is overtaken
+  /// by it as well.
   Future<T> _runAttempt<T>(
     Future<T> Function() body, {
     required bool isSignIn,
     int? number,
+    int? cleared,
     DateTime? began,
     bool isSilent = false,
     bool cameBack = false,
   }) {
     final overtaken = !isSignIn && _signOutsRunning > 0;
     final attempt = _SessionAttempt(
-      cleared: overtaken ? -1 : _clearedCount,
+      cleared: overtaken ? -1 : cleared ?? _clearedCount,
       number: number ?? (overtaken ? -1 : ++_lastNumber),
       signedIn: _signedInCount,
       isSignIn: isSignIn,
@@ -1063,6 +1075,7 @@ abstract class OidcUserManagerBase {
       body,
       isSignIn: true,
       number: call?.number,
+      cleared: call?.cleared,
       isSilent: call != null,
     );
   }
@@ -2442,6 +2455,8 @@ abstract class OidcUserManagerBase {
     // so the mix-up check in the `catch` must never see an error from the
     // token endpoint, whose responses carry no `iss`.
     final OidcAuthorizeResponse? response;
+    // The browser is done, so whatever happens next ends this sign-in.
+    var isAnswered = false;
     final expectedStates = {ownState};
     if ((ownState, _attempt) case (final state?, final attempt?)) {
       _openSignIns[state] = attempt;
@@ -2461,6 +2476,7 @@ abstract class OidcUserManagerBase {
             request.options,
             request.preparationResult,
           );
+          isAnswered = redirect != null;
           return _resolveAuthorizeRedirect(
             redirect,
             request.metadata,
@@ -2476,8 +2492,18 @@ abstract class OidcUserManagerBase {
       );
     } on OidcException catch (e) {
       //failed to authorize.
+      if (_overtaken || _isReplaced) {
+        // Signed out, or in by another call, while the browser was open. How the
+        // wait for it ended doesn't matter any more.
+        await _dropOwnState(ownState, reason: 'ended');
+        return null;
+      }
       final response = e.errorResponse;
       if (response == null) {
+        if (isAnswered) {
+          // On the web the redirect page has stored the answer as well.
+          await _dropOwnState(ownState, reason: 'failed');
+        }
         rethrow;
       }
       // An empty state is a missing one (RFC 6749 appendix A.5).
@@ -2486,8 +2512,12 @@ abstract class OidcUserManagerBase {
         final state => state,
       };
       await _checkStateOfAnswer(state, expectedStates, ownState: ownState);
-      //if we have a response, remove it from the store.
-      if (state != null) {
+      // The app gets the error from this call. On the web the redirect page also
+      // stores the answer for the next start, and may do so only after the app,
+      // in another tab, has got here. Without the state an answer isn't used, so
+      // the state goes too.
+      await _dropOwnState(ownState, reason: 'failed');
+      if (state != null && state != ownState) {
         await store.setStateResponseData(state: state, stateData: null);
       }
       // RFC 9207 mix-up attack defense, mirroring handleSuccessfulAuthResponse:
@@ -2564,13 +2594,20 @@ abstract class OidcUserManagerBase {
     logAndThrow("Didn't receive correct state value.");
   }
 
-  /// Removes what a sign-in that has ended has stored under [ownState].
+  /// Removes what a sign-in or [logout] that has ended has stored under
+  /// [ownState]. It never throws, and doesn't wait for ever for the store.
   Future<void> _dropOwnState(
     String? ownState, {
     String reason = 'signed-out',
   }) async {
     if (ownState case final state?) {
-      await _removeStoredState(state, reason: reason);
+      await _removeStoredState(state, reason: reason).timeout(
+        _storedStateCleanupBound,
+        onTimeout: () => logger.warning(
+          'Removing the $reason stored state is taking too long; continuing in '
+          'the background.',
+        ),
+      );
     }
   }
 
@@ -2956,26 +2993,44 @@ abstract class OidcUserManagerBase {
       : state.createdAt;
 
   /// Whether a sign-out that [began] then ends the sign-in of [state], or the
-  /// sign-in [signIn] does.
+  /// sign-in [signIn] ends that sign-in or sign-out.
   ///
-  /// The attempt tells for a sign-in that this manager has open. Its state only
-  /// has the time when it was stored, and the sign-in began before that.
-  bool _isEndedBy(DateTime began, OidcState state, {_SessionAttempt? signIn}) =>
-      switch (_openSignIns[state.id]) {
-        final open? =>
-          signIn == null
-              ? open.number <= _newestSignOut
-              : open.beganBefore(signIn),
-        null => _beganBefore(began, state),
-      };
+  /// The number tells for one that this manager has begun. Its state only has the
+  /// time when it was stored, and it began before that.
+  bool _isEndedBy(DateTime began, OidcState state, {_SessionAttempt? signIn}) {
+    if (state.managerId != id) {
+      return false;
+    }
+    switch (state) {
+      case OidcAuthorizeState():
+        return switch (_openSignIns[state.id]) {
+          final open? =>
+            signIn == null
+                ? open.number <= _newestSignOut
+                : open.beganBefore(signIn),
+          null => _beganBefore(began, state),
+        };
+      case OidcEndSessionState():
+        if (signIn == null) {
+          return false;
+        }
+        return switch (_ownLogouts[state.id]) {
+          final number? when !signIn.cameBack => number < signIn.number,
+          _ => _beganBefore(began, state),
+        };
+      default:
+        return false;
+    }
+  }
 
   /// Ends the sign-ins in the browser that a sign-out which [began] then ends, or
-  /// those that began before the sign-in [signIn]. Also those of
-  /// an earlier run of the app: deletes what they have stored and makes the
-  /// platform forget them. Later ones go on, and so do those of other managers.
+  /// the sign-ins and sign-outs that began before the sign-in [signIn]. Also
+  /// those of an earlier run of the app: deletes what they have stored and makes
+  /// the platform forget them. Later ones go on, and so do those of other
+  /// managers.
   ///
-  /// So a person who goes back to a sign-in page they have left, and finishes
-  /// there, doesn't undo what they did since.
+  /// So a person who goes back to a page they have left, and finishes there,
+  /// doesn't undo what they did since.
   ///
   /// Never throws.
   Future<void> _endSignInsBefore(
@@ -3004,9 +3059,7 @@ abstract class OidcUserManagerBase {
       );
       for (final MapEntry(:key, value: raw) in states.entries) {
         final state = _tryReadState(raw);
-        if (state is OidcAuthorizeState &&
-            state.managerId == id &&
-            _isEndedBy(began, state, signIn: signIn)) {
+        if (state != null && _isEndedBy(began, state, signIn: signIn)) {
           ended.add(key);
         } else if (state != null) {
           ended.remove(key);
@@ -3015,7 +3068,7 @@ abstract class OidcUserManagerBase {
     } on Object catch (e) {
       if (signIn != null) {
         // They may be newer.
-        logger.warning('Ending older sign-ins failed (${e.runtimeType}).');
+        logger.warning('Ending what is older failed (${e.runtimeType}).');
         return;
       }
       logger.warning(
@@ -3030,7 +3083,11 @@ abstract class OidcUserManagerBase {
       try {
         await store.removeMany(namespace, keys: keys);
       } on Object catch (e, st) {
-        _logStoreFailure('Deleting an ended sign-in failed.', e, st);
+        _logStoreFailure(
+          'Deleting an ended sign-in or sign-out failed.',
+          e,
+          st,
+        );
       }
     }
 
@@ -3228,7 +3285,8 @@ abstract class OidcUserManagerBase {
   /// - Returns early if the authorization server doesn't provide a revocation endpoint
   /// - Calls [forgetUser] automatically after successful revocation when [forgetUser] is `true`.
   ///   This also ends every sign-in that began before the call. Whoever signs in
-  ///   after the call stays signed in
+  ///   after the call stays signed in, but a [signInSilent] doesn't count: its
+  ///   user is signed out too
   /// - Signs nobody out when the revocation fails: a sign-in or a refresh under
   ///   way goes on
   /// - When it signs the user out, also revokes the token that a refresh has
@@ -3390,7 +3448,8 @@ abstract class OidcUserManagerBase {
   /// - Returns early if the authorization server doesn't provide a revocation endpoint
   /// - Calls [forgetUser] automatically after successful revocation when [forgetUser] is `true`.
   ///   This also ends every sign-in that began before the call. Whoever signs in
-  ///   after the call stays signed in
+  ///   after the call stays signed in, but a [signInSilent] doesn't count: its
+  ///   user is signed out too
   /// - Signs nobody out when the revocation fails: a sign-in or a refresh under
   ///   way goes on
   /// - When it signs the user out, also revokes the token that a refresh has
@@ -3463,7 +3522,8 @@ abstract class OidcUserManagerBase {
   ///
   /// It ends a sign-in under way at once. Whoever signs in after that stays
   /// signed in, also while the browser of the logout is still open: the logout
-  /// then ends without forgetting anybody.
+  /// then ends without forgetting anybody. A [signInSilent] doesn't count,
+  /// because the user did nothing: the logout forgets its user too.
   ///
   /// A refresh goes on until the user is forgotten, because the user stays
   /// signed in when the logout fails, for example because no browser can be
@@ -3606,10 +3666,15 @@ abstract class OidcUserManagerBase {
                 : null,
           );
     if (stateData != null) {
+      _ownLogouts[stateData.id] = logout.number;
       await store.setStateData(
         state: stateData.id,
         stateData: stateData.toStorageString(),
       );
+      if (_isReplacedBySignIn(logout)) {
+        // That sign-in may not have found it, see [_endSignInsBefore].
+        await _dropOwnState(stateData.id, reason: 'replaced');
+      }
     }
 
     /// Ends the logout with [forget], then revokes the tokens that a refresh
@@ -3668,12 +3733,15 @@ abstract class OidcUserManagerBase {
         //wait for a result after redirect.
         return;
       }
+      // The user is signed out here either way. Finishing it later in the browser
+      // must not sign out whoever has signed in since.
+      await _dropOwnState(stateData.id, reason: 'canceled');
       await finish(_forgetAfterLogout);
       return;
     }
     await finish(() async {
       final state = result.state;
-      if (state != null && state != stateData.id) {
+      if (state != null && !_ownLogouts.containsKey(state)) {
         // The answer to an earlier logout of this manager will do as well.
         final stored = await store.getStateData(state);
         final other = stored == null
@@ -3719,6 +3787,11 @@ abstract class OidcUserManagerBase {
     }
   }
 
+  /// Whether somebody has signed in here since [signOut] began. A sign-in that
+  /// nobody has asked for doesn't count, see [_SilentCall].
+  bool _isReplacedBySignIn(_OpenLogout signOut) =>
+      (_olderSignInsEndedBy?.number ?? 0) > signOut.number;
+
   /// Whether somebody has signed in since the [logout] began that the current
   /// code brings to its end. Their sign-in is the newer action, so it stays.
   Future<bool> _signedInSinceLogout() async {
@@ -3729,7 +3802,7 @@ abstract class OidcUserManagerBase {
     while (_otherSessionChange != null) {
       await _otherSessionChange;
     }
-    return _newestSignIn > logout.number ||
+    return _isReplacedBySignIn(logout) ||
         switch (currentUser?.token) {
           // This tab goes on with a session that another one has saved.
           final token? => !_isToEnd(token, logout),
@@ -3766,6 +3839,12 @@ abstract class OidcUserManagerBase {
     }
     final resStateData = await store.getStateData(resState);
     if (resStateData == null) {
+      if (_endingLogout != null && _ownLogouts.containsKey(resState)) {
+        // A newer sign-in has ended the request, here or in another tab. The
+        // provider has signed the user out all the same.
+        await _forgetAfterLogout();
+        return;
+      }
       logAndThrow("Didn't receive correct state value.");
     }
     final parsedState = OidcState.fromStorageString(resStateData);
@@ -8479,11 +8558,13 @@ abstract class OidcUserManagerBase {
             // They don't get to see this session any more.
             _noteEnded(token, signOuts);
           }
-          _openRevocations.removeWhere((it) => it.number < _newestSignIn);
+          if (!attempt.isSilent) {
+            _openRevocations.removeWhere((it) => it.number < attempt.number);
+            _openLogout = null;
+          }
           for (final signOut in _openRevocations) {
             signOut.user = savedUser;
           }
-          _openLogout = null;
           _failedRedirectSignIn = null;
           // Another one may have worked while the app's [saveUser] ran.
           if (!attempt.isSilent && !_isReplaced) {
@@ -10952,6 +11033,7 @@ abstract class OidcUserManagerBase {
       response,
       state: state.id,
       responseMode: state.responseMode,
+      mayBeAnsweredAgain: true,
     );
     if (_overtaken || _isReplaced) {
       // Signed out, or in by another call. The code stays unused.
@@ -11228,10 +11310,16 @@ abstract class OidcUserManagerBase {
   ///
   /// Throws when it is an error response or can't be used. The stored state is
   /// removed then.
+  ///
+  /// With [mayBeAnsweredAgain] an error from the provider removes only the
+  /// answer. After a Cancel the browser can go back to the sign-in page, and the
+  /// person can still finish there. That second answer is checked like a first
+  /// one: it needs this state, the code verifier and the nonce.
   Future<OidcAuthorizeResponse> _parseEarlierResponse(
     Uri responseUri, {
     required String state,
     required String? responseMode,
+    bool mayBeAnsweredAgain = false,
   }) async {
     try {
       return await OidcEndpoints.parseAuthorizeResponse(
@@ -11259,7 +11347,7 @@ abstract class OidcUserManagerBase {
         // The verified `state` must agree, also for an error response.
         expectedState: state,
       );
-    } on Object {
+    } on Object catch (e) {
       // #507: an error (or otherwise unusable) redirect is consumed by
       // this one read. It is reported once and removed with its state, so it
       // cannot make every later init() throw until clearUnusedStates() ages
@@ -11276,6 +11364,8 @@ abstract class OidcUserManagerBase {
       await _removeStoredState(
         state,
         reason: 'consumed error response',
+        onlyResponse:
+            mayBeAnsweredAgain && e is OidcException && e.errorResponse != null,
       ).timeout(
         _storedStateCleanupBound,
         onTimeout: () => logger.warning(
@@ -11489,12 +11579,14 @@ abstract class OidcUserManagerBase {
   /// Never throws: a storage failure is logged and must not replace the error
   /// (or result) the caller is about to report. When a dependent delete fails
   /// the state key is kept for the stale-state sweep. Without [keepForRetry]
-  /// everything is removed at the same time instead. [reason] says why the state
-  /// is removed and is used in the warning.
+  /// everything is removed at the same time instead. With [onlyResponse] the
+  /// state and the code verifier stay. [reason] says why the state is removed and
+  /// is used in the warning.
   Future<void> _removeStoredState(
     String stateKey, {
     required String reason,
     bool keepForRetry = true,
+    bool onlyResponse = false,
   }) async {
     var dependentsRemoved = true;
     Future<void> cleanUp(Future<void> Function() step) async {
@@ -11530,6 +11622,9 @@ abstract class OidcUserManagerBase {
       return;
     }
     await removeResponse();
+    if (onlyResponse) {
+      return;
+    }
     await removeVerifier();
     if (dependentsRemoved) {
       await removeState();
@@ -12358,7 +12453,7 @@ abstract class OidcUserManagerBase {
       throw const OidcSilentSignInUnavailableException();
     }
     final baseOptions = getPlatformOptions();
-    final call = _SilentCall(number);
+    final call = _SilentCall(number: number, cleared: cleared);
     try {
       return await runZoned(
         () => loginAuthorizationCodeFlow(
@@ -12425,7 +12520,7 @@ abstract class OidcUserManagerBase {
         startedFor != null &&
         u.uid == startedFor.uid &&
         u.parsedIdToken.claims['sid'] == startedFor.parsedIdToken.claims['sid'];
-    final call = _SilentCall(++_lastNumber);
+    final call = _SilentCall(number: ++_lastNumber, cleared: _clearedCount);
     try {
       return await runZoned(
         () => loginAuthorizationCodeFlow(
@@ -12751,10 +12846,13 @@ class _SessionAttempt {
 /// Something that an app's override of that sign-in leaves running, such as a
 /// listener, may sign in later, and that is a new one.
 class _SilentCall {
-  _SilentCall(this.number);
+  _SilentCall({required this.number, required this.cleared});
 
   /// See [OidcUserManagerBase._lastNumber].
   final int number;
+
+  /// See [OidcUserManagerBase._clearedCount].
+  final int cleared;
 
   bool active = true;
 }
@@ -12783,8 +12881,8 @@ class _OpenLogout {
   final int number;
 
   /// Whom a revocation signs out: the user of its call, or of a sign-in that
-  /// began before it and has ended since. Null for a logout, which signs out
-  /// whoever is there.
+  /// has worked since, if that began before it or nobody has asked for it. Null
+  /// for a logout, which signs out whoever is there.
   OidcUser? user;
 
   /// The tokens of the sessions that have ended since it began.

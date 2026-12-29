@@ -111,6 +111,19 @@ class OidcState {
     required OidcStore store,
     required Duration age,
   }) async {
+    Future<void> attempt(Future<void> Function() remove) async {
+      try {
+        await remove();
+      } on Object catch (e, st) {
+        _staleStateLogger.warning(
+          'Failed to remove a stale state; it is retried by the next sweep.',
+          // A store error can quote the key, so only its type is logged.
+          e.runtimeType,
+          st,
+        );
+      }
+    }
+
     final cutoff = clock.now().toUtc().subtract(age);
     final keys = await store.getAllKeys(OidcStoreNamespace.state);
     final pending = <Future<void>>[];
@@ -134,25 +147,34 @@ class OidcState {
         // Dependents first, the state key (the one this sweep enumerates)
         // last: if a delete fails the chain stops there, the state key
         // survives, and the next sweep retries the whole chain.
-        pending.add(() async {
-          try {
+        pending.add(
+          attempt(() async {
             await store.remove(OidcStoreNamespace.stateResponse, key: key);
             // #324 item 20: also drop the secureTokens `code_verifier` keyed
             // by this stale state, so an abandoned flow doesn't leave the
             // secret behind.
             await store.setStateCodeVerifier(state: key, codeVerifier: null);
             await store.remove(OidcStoreNamespace.state, key: key);
-          } on Object catch (e, st) {
-            _staleStateLogger.warning(
-              'Failed to remove a stale state; it is retried by the next sweep.',
-              // A store error can quote the key, so only its type is logged.
-              e.runtimeType,
-              st,
-            );
-          }
-        }());
+          }),
+        );
       }
     }
     await Future.wait(pending);
+    await attempt(() async {
+      // The redirect page may store an answer just after its state was removed.
+      // Nothing uses it then. An answer is never stored before its state.
+      final answers = await store.getAllKeys(OidcStoreNamespace.stateResponse);
+      if (answers.isEmpty) {
+        return;
+      }
+      final states = await store.getMany(
+        OidcStoreNamespace.state,
+        keys: answers,
+      );
+      final unused = answers.difference(states.keys.toSet());
+      if (unused.isNotEmpty) {
+        await store.removeMany(OidcStoreNamespace.stateResponse, keys: unused);
+      }
+    });
   }
 }

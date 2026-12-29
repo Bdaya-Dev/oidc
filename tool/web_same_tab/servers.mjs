@@ -26,7 +26,8 @@ async function listen(handler) {
   };
 }
 
-export async function startApp({ redirectPage, issuer }) {
+/** Every file of the app is sent with `headers` as well. */
+export async function startApp({ redirectPage, issuer, headers = {} }) {
   const files = {
     '/': [new URL('app/index.html', import.meta.url), 'text/html'],
     '/redirect.html': [redirectPage, 'text/html'],
@@ -47,7 +48,7 @@ export async function startApp({ redirectPage, issuer }) {
       return;
     }
     const content = await readFile(file[0]);
-    res.writeHead(200, { 'content-type': file[1] }).end(content);
+    res.writeHead(200, { ...headers, 'content-type': file[1] }).end(content);
   });
 }
 
@@ -56,11 +57,25 @@ const base64url = (value) => Buffer.from(value).toString('base64url');
 /**
  * Every refresh token works once. One that comes back ends the session it
  * belongs to (RFC 9700, section 4.14.2), unless `toleratesReuse` is set.
+ *
+ * `openerPolicy` is the Cross-Origin-Opener-Policy of the sign-in page. With
+ * `same-origin` the browser separates a tab from the app that has opened it, for
+ * good: they run side by side, and the app sees the tab as closed.
+ *
+ * With `greetsFirst` a page without that header comes before the sign-in page.
+ * With `confirmsSignOut` a sign-out has a page too, with a link to go on.
+ *
+ * A request with `prompt=none` gets its answer without a page.
+ *
+ * `beforeSignInPage` in the hooks holds the first page back.
  */
 export async function startProvider({
   accessTokenSeconds = 3600,
   toleratesReuse = false,
   revocation = false,
+  openerPolicy = null,
+  greetsFirst = false,
+  confirmsSignOut = false,
 } = {}) {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -86,9 +101,13 @@ export async function startProvider({
     reused: 0,
     revoked: [],
   };
-  // What a test does before the provider looks at a refresh, and before the app
-  // gets the answer.
-  const hooks = { beforeRefresh: null, beforeRefreshAnswer: null };
+  // What a test does before the provider shows its sign-in page, before it looks
+  // at a refresh, and before the app gets the answer to that.
+  const hooks = {
+    beforeSignInPage: null,
+    beforeRefresh: null,
+    beforeRefreshAnswer: null,
+  };
   let origin;
 
   const idToken = (nonce) => {
@@ -160,6 +179,43 @@ export async function startProvider({
     }
     res.writeHead(302, { location: url.href }).end();
   };
+  /** A page with a link for each of [links], which keep the query of [url]. */
+  const page = (res, url, links, headers = {}) => {
+    res.writeHead(200, {
+      'content-type': 'text/html',
+      'cache-control': 'no-store',
+      ...headers,
+    });
+    const query = url.search.replaceAll('"', '&quot;');
+    res.end(
+      `<!DOCTYPE html><title>Provider</title>` +
+        links
+          .map((name) => `<a id="${name}" href="/${name}${query}">${name}</a>`)
+          .join(' '),
+    );
+  };
+  /** The sign-in page. It waits for the person, who can also go back. */
+  const signInPage = (res, url) =>
+    page(
+      res,
+      url,
+      ['approve', 'deny'],
+      openerPolicy ? { 'cross-origin-opener-policy': openerPolicy } : {},
+    );
+
+  /** Sends the browser back to the app with a code. */
+  const approve = (res, query) => {
+    const code = randomUUID();
+    codes.set(code, {
+      redirectUri: query.get('redirect_uri'),
+      challenge: query.get('code_challenge'),
+      nonce: query.get('nonce'),
+    });
+    return redirect(res, query.get('redirect_uri'), {
+      code,
+      state: query.get('state'),
+    });
+  };
 
   const server = await listen(async (req, res, url) => {
     const query = url.searchParams;
@@ -180,31 +236,17 @@ export async function startProvider({
         });
       case '/jwks':
         return json(res, 200, { keys: [jwk] });
-      // The sign-in page. It waits for the person, who can also go back.
       case '/authorize':
         seen.authorize += 1;
-        res.writeHead(200, {
-          'content-type': 'text/html',
-          'cache-control': 'no-store',
-        });
-        res.end(
-          `<!DOCTYPE html><title>Provider</title>` +
-            `<a id="approve" href="/approve${url.search.replaceAll('"', '&quot;')}">Approve</a> ` +
-            `<a id="deny" href="/deny${url.search.replaceAll('"', '&quot;')}">Deny</a>`,
-        );
-        return;
-      case '/approve': {
-        const code = randomUUID();
-        codes.set(code, {
-          redirectUri: query.get('redirect_uri'),
-          challenge: query.get('code_challenge'),
-          nonce: query.get('nonce'),
-        });
-        return redirect(res, query.get('redirect_uri'), {
-          code,
-          state: query.get('state'),
-        });
-      }
+        if (query.get('prompt') === 'none') return approve(res, query);
+        await hooks.beforeSignInPage?.();
+        return greetsFirst
+          ? page(res, url, ['continue'])
+          : signInPage(res, url);
+      case '/continue':
+        return signInPage(res, url);
+      case '/approve':
+        return approve(res, query);
       case '/deny':
         return redirect(res, query.get('redirect_uri'), {
           error: 'access_denied',
@@ -241,6 +283,9 @@ export async function startProvider({
       }
       case '/end-session':
         seen.endSession += 1;
+        if (confirmsSignOut) return page(res, url, ['leave']);
+      // falls through
+      case '/leave':
         return redirect(res, query.get('post_logout_redirect_uri'), {
           state: query.get('state'),
         });

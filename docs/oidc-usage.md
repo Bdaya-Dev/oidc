@@ -279,7 +279,8 @@ Settings that control the behavior of the instance.
             - `samePage`: navigates the current tab. Not recommended: your app reloads and loses its UI state.
             - `hiddenIFrame`: loads the request in a hidden iframe. For silent `prompt=none` renewal only; `hiddenIframeTimeout` (default 10 seconds) bounds the wait.
         - `String broadcastChannel`: the channel the app listens on for the redirect page's message; defaults to `oidc_flutter_web/redirect`. It must match the channel in your [redirect.html](oidc-getting-started.md#web).
-        - `int? flowTimeoutSeconds`: for `popup` and `newPage`, fail with an `OidcFlowTimeoutException` (an `OidcException`) after this many seconds if no redirect comes back.
+        - `int? flowTimeoutSeconds`: for `popup` and `newPage`, fail with an `OidcFlowTimeoutException` (an `OidcException`) after this many seconds if no redirect comes back. Without it, the call waits until the user finishes or cancels at the provider, or `cancelInteraction()` or `dispose()` ends it. After the tab or popup was closed, it also ends once the user has been back in your app for 60 seconds.
+        - `bool closedWindowEndsFlow` (default `false`): for `popup` and `newPage`, don't wait for those 60 seconds. The call fails with an `OidcException` whose `extra['reason']` is `window_closed` as soon as the browser reports the tab or popup as closed. Set it only if neither your app nor any sign-in page sends a `Cross-Origin-Opener-Policy` header. See [when the user cancels, goes back or closes the tab](oidc-getting-started.md#when-the-user-cancels-goes-back-or-closes-the-tab).
 
 ##### Hooks
 

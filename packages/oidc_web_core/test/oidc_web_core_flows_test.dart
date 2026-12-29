@@ -15,12 +15,9 @@ import 'package:web/web.dart' as web;
 // intentionally does NOT cover because they can't be exercised
 // deterministically in a headless, same-origin package:test harness:
 //
-//  * The COOP fall-through in the newPage/popup window-closed detector (the
-//    `!canDetectPreparedWindowClosure` branch that cancels the poll instead of
-//    erroring) only fires when a WindowProxy reports `closed == true` before it
-//    was ever observed open -- a Cross-Origin-Opener-Policy severance a
-//    same-origin test window never reproduces. Its counterpart (observe open,
-//    then close -> window_closed OidcException) IS covered below.
+//  * A window that reads as closed while it is open, because a page in it sent a
+//    Cross-Origin-Opener-Policy header. The test server sends none.
+//    tool/web_same_tab/flows.spec.mjs has such pages.
 //  * `sendCheckSession`'s `catch` (postMessage to the OP iframe throwing) and
 //    its `contentWindow == null` early return: a same-origin, successfully
 //    loaded iframe never throws there and always exposes a contentWindow.
@@ -429,13 +426,14 @@ void main() {
       expect(win.closed, isTrue);
     });
 
-    test('closing the prepared window before the flow completes surfaces an '
-        'OidcException with reason window_closed (skips when window.open is '
-        'blocked)', () async {
+    test('with closedWindowEndsFlow, closing the prepared window before the '
+        'flow completes surfaces an OidcException with reason window_closed '
+        '(skips when window.open is blocked)', () async {
       const channelName = 'flows-window-closed';
       // Default navigation mode is newPage.
       final options = OidcPlatformSpecificOptions_Web(
         broadcastChannel: channelName,
+        closedWindowEndsFlow: true,
       );
       final preparation = core.prepareForRedirectFlow(options);
       final win = preparation['web_window'] as web.Window?;
@@ -444,18 +442,20 @@ void main() {
         return;
       }
 
+      final signInPage = Uri.base.resolve('fixtures/session_iframe_echo.html');
       final future = core.getAuthorizationResponse(
-        _authMetadata(),
+        OidcProviderMetadata.fromJson({
+          ..._authMetadata().src,
+          'authorization_endpoint': '$signInPage',
+        }),
         _authRequest(state: 'closed-state'),
         options,
         preparation,
       );
-      // The detector polls every 250ms; it only treats `closed == true` as a
-      // real closure after it has first observed the window OPEN (to survive a
-      // COOP-severed WindowProxy). Wait past one poll so that observation is
-      // made, then close the window ourselves.
-      await Future<void>.delayed(const Duration(milliseconds: 450));
-      if (!win.closed) win.close();
+      while (!win.location.href.startsWith('$signInPage')) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      win.close();
 
       await expectLater(
         future,
@@ -471,11 +471,11 @@ void main() {
 
     test('flowTimeoutSeconds bounds a login nobody ever completes '
         '(skips when window.open is blocked)', () async {
-      // The window-closed detector above is the ONLY other way out of this
-      // await, and it disarms itself when COOP severs the WindowProxy. So a
-      // user who opens the login and walks away leaves a future pending for
-      // the lifetime of the tab. hiddenIframeTimeout does not apply here --
-      // it bounds the iframe mode only.
+      // By default a closed window doesn't end this await, because one that a
+      // page has cut off from the app reads as closed too. So a user who opens
+      // the login and walks away leaves a future pending until the flow is
+      // cancelled. hiddenIframeTimeout does not apply here -- it bounds the
+      // iframe mode only.
       //
       // Note what failure looks like without the fix: this test does not
       // fail, it HANGS, until the runner gives up. That is precisely the

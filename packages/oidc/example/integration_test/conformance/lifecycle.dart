@@ -117,7 +117,14 @@ abstract final class LifecycleScenario {
   /// Only Android has a tab that covers part of the app.
   static const closePartialTab = 'closing a partial Custom Tab ends the call';
 
-  /// The web runs [cancelMidFlow] and [disposeMidFlow] again in a popup.
+  /// Only the web runs these two: the app itself serves their sign-in page.
+  static const cancelledAtProvider =
+      'a Cancel at the provider leaves nothing for the next start';
+  static const newerSignIn =
+      'a sign-in that works ends an older one that is open in a popup';
+
+  /// The web runs [cancelMidFlow], [disposeMidFlow] and [cancelledAtProvider]
+  /// again in a popup.
   static String popup(String name) => '$name (popup)';
 }
 
@@ -201,6 +208,9 @@ lifecycleExpectedFor(
           LifecycleScenario.popup(LifecycleScenario.cancelMidFlow),
           LifecycleScenario.popup(LifecycleScenario.disposeMidFlow),
           ...tail,
+          LifecycleScenario.cancelledAtProvider,
+          LifecycleScenario.popup(LifecycleScenario.cancelledAtProvider),
+          LifecycleScenario.newerSignIn,
         ],
         allowedSkips: const {
           LifecycleScenario.silentNoRefresh:

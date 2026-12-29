@@ -405,6 +405,14 @@ Future<void> runLifecycleConformanceTest(
     return manager;
   }
 
+  // The manager's own discovery document, except that its sign-in page is
+  // [page], which this app serves (web only).
+  OidcProviderMetadata withSignInPage(OidcUserManager manager, Uri page) =>
+      OidcProviderMetadata.fromJson({
+        ...manager.discoveryDocument.src,
+        'authorization_endpoint': Uri.base.resolveUri(page).toString(),
+      });
+
   // A manager whose login never redirects, plus the discovery document its
   // login must be given (null when the manager's own already holds it open).
   //
@@ -421,13 +429,7 @@ Future<void> runLifecycleConformanceTest(
     }
     final live = await readyInstance();
     final m = await newManager(id, live.issuer, options: options);
-    final override = OidcProviderMetadata.fromJson({
-      ...m.discoveryDocument.src,
-      'authorization_endpoint': Uri.base
-          .resolve('never_redirects.html')
-          .toString(),
-    });
-    return (m, override);
+    return (m, withSignInPage(m, Uri(path: 'never_redirects.html')));
   }
 
   try {
@@ -1443,6 +1445,138 @@ Future<void> runLifecycleConformanceTest(
           OidcPlatform.instance = real;
           await interrupted.close();
         }
+      });
+    }
+
+    // L15: the user presses Cancel at the provider, in a new tab and in a
+    // popup. The app gets that error once: nothing of the sign-in stays in the
+    // store, and the next manager with the same id starts with nobody signed in
+    // and signs in as usual. The conformance suite never answers with an error,
+    // so a page of this app does (web/cancels_sign_in.html); the second sign-in
+    // is the suite's.
+    for (final popup in kIsWeb ? [false, true] : <bool>[]) {
+      final name = popup
+          ? LifecycleScenario.popup(LifecycleScenario.cancelledAtProvider)
+          : LifecycleScenario.cancelledAtProvider;
+      await scenario(name, () async {
+        final id = 'lifecycle-cancelled-at-provider${popup ? '-popup' : ''}';
+        final options = conformanceOptionsWithFlowTimeout(120, webPopup: popup);
+        final live = await readyInstance();
+        final first = await newManager(id, live.issuer, options: options);
+        // Other scenarios leave requests that were never answered.
+        Future<Set<String>> storedSignIns() async => {
+          ...await first.store.getAllKeys(OidcStoreNamespace.state),
+          ...await first.store.getAllKeys(OidcStoreNamespace.stateResponse),
+        };
+        final before = await storedSignIns();
+        final page = Uri(
+          path: 'cancels_sign_in.html',
+          queryParameters: {'iss': '${first.discoveryDocument.issuer}'},
+        );
+        Object? error;
+        try {
+          await first
+              .loginAuthorizationCodeFlow(
+                discoveryDocumentOverride: withSignInPage(first, page),
+              )
+              .timeout(_flowBound);
+        } on Object catch (e) {
+          error = e;
+        }
+        await disposeManager(first);
+        final left = (await storedSignIns()).difference(before);
+
+        final next = await newManager(id, live.issuer, options: options);
+        final problems = [
+          if (error is! OidcException ||
+              error.errorResponse?.error != 'access_denied')
+            'expected access_denied, got $error',
+          if (left.isNotEmpty) 'the store still has ${left.length} sign-in(s)',
+          if (next.currentUser != null) 'the next start signed in',
+        ];
+        final user = await next.loginAuthorizationCodeFlow().timeout(
+          _flowBound,
+        );
+        if (user == null) {
+          problems.add('the next sign-in got no user');
+        } else if (plan.logsOut) {
+          await next.logout().timeout(_flowBound);
+        }
+        final v = await verdictOf(live.id);
+        if (!accepted(v)) problems.add('instance verdict $v');
+        return problems.isEmpty
+            ? LifecycleOutcome.passed(name, v)
+            : LifecycleOutcome.failed(name, problems.join('; '));
+      });
+    }
+
+    // L15 too: a sign-in that works ends an older one whose popup is still open.
+    // The page of that popup (web/cancels_sign_in.html) waits until the request
+    // is gone from the store, and only then comes back.
+    if (kIsWeb) {
+      const name = LifecycleScenario.newerSignIn;
+      await scenario(name, () async {
+        final live = await readyInstance();
+        final manager = await newManager(
+          'lifecycle-newer-sign-in',
+          live.issuer,
+        );
+        Future<Set<String>> requests() =>
+            manager.store.getAllKeys(OidcStoreNamespace.state);
+        final before = await requests();
+        final page = Uri(
+          path: 'cancels_sign_in.html',
+          queryParameters: {
+            'iss': '${manager.discoveryDocument.issuer}',
+            'when': 'ended',
+          },
+        );
+        Object? olderEnd;
+        final older = manager
+            .loginAuthorizationCodeFlow(
+              discoveryDocumentOverride: withSignInPage(manager, page),
+              options: conformanceOptionsWithFlowTimeout(120, webPopup: true),
+            )
+            .then<void>(
+              (user) => olderEnd = user == null ? 'nobody' : 'somebody',
+              onError: (Object e) => olderEnd = e,
+            );
+        final storedBy = DateTime.now().add(_promptBound);
+        while ((await requests()).difference(before).isEmpty &&
+            DateTime.now().isBefore(storedBy)) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        final open = (await requests()).difference(before);
+        final endedBefore = olderEnd;
+
+        final user = await manager.loginAuthorizationCodeFlow().timeout(
+          _flowBound,
+        );
+        try {
+          await older.timeout(_promptBound);
+        } on TimeoutException {
+          olderEnd = 'it did not end';
+        }
+        final problems = [
+          if (open.length != 1)
+            'the older sign-in stored ${open.length} requests, not one',
+          if (endedBefore != null) 'the older sign-in ended early',
+          if (user == null) 'the newer sign-in got no user',
+          if (olderEnd != 'nobody')
+            'expected nobody from the older sign-in, got $olderEnd',
+          if (manager.currentUser?.token.idToken != user?.token.idToken)
+            'the older sign-in changed the user',
+          if ((await requests()).intersection(open).isNotEmpty)
+            'the request of the older sign-in is still stored',
+        ];
+        if (plan.logsOut && user != null) {
+          await manager.logout().timeout(_flowBound);
+        }
+        final v = await verdictOf(live.id);
+        if (!accepted(v)) problems.add('instance verdict $v');
+        return problems.isEmpty
+            ? LifecycleOutcome.passed(name, v)
+            : LifecycleOutcome.failed(name, problems.join('; '));
       });
     }
   } finally {

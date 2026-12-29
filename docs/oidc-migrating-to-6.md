@@ -455,7 +455,8 @@ Whoever signs in next doesn't wait for a refresh or a start-up check of the sess
 A sign-in that begins after the sign-out wins, also when the store is still deleting the old session, or when the browser
 of the `logout()` is still open. That `logout()` then ends without signing anybody out. If the deletion removes the new
 session too, the manager saves it again. If your store never finishes a deletion, the new session is used but not
-refreshed until the app restarts.
+refreshed until the app restarts. A `signInSilent()` and the check of the session at the provider don't win, because the
+user did nothing. When the `logout()` or the revocation goes through, it also signs out whom they have signed in.
 
 A sign-in counts once it is saved. If saving it fails, the sign-in throws, and the earlier session, a refresh or a check
 that is still running goes on as if nobody had tried. This now also holds when your own `saveUser()` throws after it has
@@ -468,8 +469,16 @@ attributes you had set.
 
 A user can leave the provider's page and come back to it later. A sign-out, or a newer sign-in that works, now ends every
 sign-in the same manager started before it. Finishing the old one afterwards changes nothing. Its call returns `null`
-once its page is finished or closed. If the user cancels there, the call can still throw the provider's error. A
-`signInSilent()` that works ends no other sign-in, and neither does the check of the session at the provider.
+once its page is finished, canceled or closed. If the newer sign-in or the sign-out was in another tab of your app, the
+call still throws when the page is canceled or closed.
+
+A sign-in that works also ends every sign-out that the same manager started before it in the same tab of your app and
+that never got an answer, for example because the user closed its page. Finishing that page afterwards signs nobody out of
+the app. This doesn't hold for a `logout()` that is still waiting in another tab. When the user finishes that one, it
+signs them out there and deletes the stored session, also when a sign-in in this tab has saved a newer one.
+
+A `signInSilent()` that works ends no other sign-in and no sign-out. Neither does the check of the session at the
+provider.
 
 ## `dispose()` keeps the stored session
 
@@ -527,6 +536,32 @@ it.
   reached.
 - The store can't be opened, or it can't read something other than the session or a sign-in, for example its list of the
   answers that came back.
+
+## Canceling and going back on the web
+
+- With the `samePage` navigation mode, a user who cancels can go back to the sign-in page and finish there. Your app finds
+  the error in `failedRedirectSignIn` at one start, and the user is signed in at the next. Before, the second answer was
+  ignored.
+- When a sign-in in a new tab or popup fails, only the call reports it. Before, the next start could report it again.
+- When the tab closes before its answer arrives, the app uses the answer that `redirect.html` has stored. The call threw
+  `window_closed` in that case.
+- When the user closes the tab or popup of a sign-in or `logout()`, the call throws an `OidcException` whose
+  `extra['reason']` is `window_closed` only after your app has been visible and focused for 60 seconds. Before, it threw
+  at once. It also did so while the user was still signing in, when your app or a page of the provider sent a
+  `Cross-Origin-Opener-Policy` header. A tab that is closed before it could go to the provider still ends the call at
+  once.
+
+  **What you have to do:** if your app shows a progress indicator until the call ends, offer a button that calls
+  `manager.cancelInteraction()`. If neither your app nor any of the sign-in pages sends that header,
+  `closedWindowEndsFlow: true` in `OidcPlatformSpecificOptions_Web` brings the old behavior back.
+- After a `logout()` that your app has canceled, finishing the sign-out in the browser no longer signs anybody out of the
+  app.
+- An answer that can't be read ends the sign-in with an `OidcException` whose `extra['reason']` is `unreadable_response`.
+
+Copy `redirect.html` again from the example. The new page also returns to your app when a user finishes the same sign-in a
+second time. An older copy keeps working without that.
+
+[Getting started](oidc-getting-started.md#when-the-user-cancels-goes-back-or-closes-the-tab) has the details.
 
 ## Closing a Custom Tab on Android ends the call
 

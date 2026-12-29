@@ -866,73 +866,166 @@ void main() {
   });
 
   group('loadStateResult (stored error response, #507)', () {
-    test(
-      'an error redirect is consumed once; the next init succeeds',
-      () async {
-        final store = OidcMemoryStore();
-        String? capturedState;
-        final client = MockClient((req) async => http.Response('{}', 404));
-        OidcUserManagerSettings settings() => OidcUserManagerSettings(
-          redirectUri: Uri.parse('com.example.app://cb'),
-          userInfoSettings: const OidcUserInfoSettings(
-            sendUserInfoRequest: false,
-          ),
-        );
-        final first = _make(
-          client: client,
-          store: store,
-          settings: settings(),
-          onAuthorize: (request) async {
-            capturedState = request.state;
-            await store.setStateResponseData(
-              state: request.state!,
-              stateData: Uri.parse('com.example.app://cb')
-                  .replace(
-                    queryParameters: {
-                      'error': 'temporarily_unavailable',
-                      'state': request.state,
-                      'iss': _issuer,
-                    },
-                  )
-                  .toString(),
-            );
-            return null;
-          },
-        );
-        await first.init();
-        await first.loginAuthorizationCodeFlow();
-        await first.dispose();
-        expect(capturedState, isNotNull);
-
-        // The flow's PKCE verifier is stored apart from the state; it must not
-        // outlive the flow either.
-        await store.setStateCodeVerifier(
-          state: capturedState!,
-          codeVerifier: 'verifier-507',
-        );
-        expect(await store.getStateCodeVerifier(capturedState!), isNotNull);
-
-        // The redirect page loads: init() reports the error once...
-        final second = _make(
-          client: client,
-          store: store,
-          settings: settings(),
-        );
-        await second.init();
-        expect(second.failedRedirectSignIn?.error, isA<OidcException>());
-        await second.dispose();
-
-        // ...and removed it with its state, so nothing is left to report again.
-        expect(await store.getStateResponseData(capturedState!), isNull);
-        expect(await store.getStateData(capturedState!), isNull);
-        expect(await store.getStateCodeVerifier(capturedState!), isNull);
-        final third = _make(client: client, store: store, settings: settings());
-        await third.init();
-        expect(third.currentUser, isNull);
-        expect(third.failedRedirectSignIn, isNull);
-        await third.dispose();
-      },
+    // The nonce of the sign-in that [seed] has started.
+    String? nonce;
+    final client = MockClient(
+      (req) async => req.url.path.endsWith('/token')
+          ? http.Response(
+              jsonEncode({
+                'access_token': 'at-507',
+                'token_type': 'Bearer',
+                'expires_in': 3600,
+                'id_token': _signIdToken(nonce: nonce),
+              }),
+              200,
+              headers: const {'content-type': 'application/json'},
+            )
+          : http.Response('{}', 404),
     );
+    OidcUserManagerSettings settings() => OidcUserManagerSettings(
+      redirectUri: Uri.parse('com.example.app://cb'),
+      userInfoSettings: const OidcUserInfoSettings(sendUserInfoRequest: false),
+    );
+
+    Future<void> answer(
+      OidcStore store,
+      String state,
+      Map<String, String> parameters,
+    ) => store.setStateResponseData(
+      state: state,
+      stateData: Uri.parse('com.example.app://cb')
+          .replace(
+            queryParameters: {'state': state, 'iss': _issuer, ...parameters},
+          )
+          .toString(),
+    );
+
+    /// Starts a sign-in that leaves the page, and returns its state.
+    Future<String> seed(OidcStore store) async {
+      String? state;
+      final first = _make(
+        client: client,
+        store: store,
+        settings: settings(),
+        onAuthorize: (request) async {
+          state = request.state;
+          nonce = request.nonce;
+          return null;
+        },
+      );
+      await first.init();
+      await first.loginAuthorizationCodeFlow();
+      await first.dispose();
+      expect(await store.getStateCodeVerifier(state!), isNotNull);
+      return state!;
+    }
+
+    /// Who is signed in after a start, and the sign-in that failed in it.
+    Future<({OidcUser? user, OidcRedirectSignInFailedEvent? failure})> start(
+      OidcStore store,
+    ) async {
+      final manager = _make(client: client, store: store, settings: settings());
+      try {
+        await manager.init();
+        return (
+          user: manager.currentUser,
+          failure: manager.failedRedirectSignIn,
+        );
+      } finally {
+        await manager.dispose();
+      }
+    }
+
+    Future<void> expectCancelled(OidcStore store) async {
+      final (:user, :failure) = await start(store);
+      expect(user, isNull);
+      expect(failure?.oauthErrorCode, 'access_denied');
+    }
+
+    Future<void> expectNothing(OidcStore store) async {
+      final (:user, :failure) = await start(store);
+      expect(user, isNull);
+      expect(failure, isNull);
+    }
+
+    test('an error from the provider is reported by one start', () async {
+      final store = OidcMemoryStore();
+      final state = await seed(store);
+      await answer(store, state, {'error': 'access_denied'});
+
+      await expectCancelled(store);
+
+      expect(await store.getStateResponseData(state), isNull);
+      await expectNothing(store);
+      await expectNothing(store);
+    });
+
+    test('a sign-in finished after an earlier Cancel signs in', () async {
+      final store = OidcMemoryStore();
+      final state = await seed(store);
+      await answer(store, state, {'error': 'access_denied'});
+      await expectCancelled(store);
+
+      // The person goes back to the sign-in page and finishes there.
+      await answer(store, state, {'code': 'code-507'});
+      final (:user, :failure) = await start(store);
+
+      expect(user?.token.accessToken, 'at-507');
+      expect(failure, isNull);
+      expect(await store.getStateData(state), isNull);
+      expect(await store.getStateCodeVerifier(state), isNull);
+      expect(await store.getStateResponseData(state), isNull);
+    });
+
+    test('a second Cancel is reported once as well', () async {
+      final store = OidcMemoryStore();
+      final state = await seed(store);
+      await answer(store, state, {'error': 'access_denied'});
+      await expectCancelled(store);
+      await answer(store, state, {'error': 'access_denied'});
+
+      await expectCancelled(store);
+      await expectNothing(store);
+    });
+
+    test('an answer that is refused uses up the request', () async {
+      final store = OidcMemoryStore();
+      final state = await seed(store);
+      await answer(store, state, {
+        'error': 'access_denied',
+        'iss': 'https://other.example.com',
+      });
+
+      final (:user, :failure) = await start(store);
+
+      expect(user, isNull);
+      expect(
+        failure?.error,
+        isA<OidcException>()
+            .having((e) => e.errorResponse, 'errorResponse', isNull)
+            .having((e) => e.message, 'message', contains('RFC 9207')),
+      );
+
+      expect(await store.getStateResponseData(state), isNull);
+      expect(await store.getStateData(state), isNull);
+      expect(await store.getStateCodeVerifier(state), isNull);
+      await expectNothing(store);
+    });
+
+    test('a sign-out ends the cancelled sign-in too', () async {
+      final store = OidcMemoryStore();
+      final state = await seed(store);
+      await answer(store, state, {'error': 'access_denied'});
+      await expectCancelled(store);
+
+      final manager = _make(client: client, store: store, settings: settings());
+      await manager.init();
+      await manager.forgetUser();
+      await manager.dispose();
+
+      expect(await store.getStateData(state), isNull);
+      expect(await store.getStateCodeVerifier(state), isNull);
+    });
   });
 
   group('loadStateResult (stale redirect, sweep loses the race)', () {
@@ -1094,7 +1187,7 @@ void main() {
         expect(await store.getStateData('corrupt'), isNull);
         expect(await store.getStateResponseData('corrupt'), isNull);
         expect(await store.getStateCodeVerifier('corrupt'), isNull);
-        expect(await store.getStateData(validState!), isNull);
+        expect(await store.getStateResponseData(validState!), isNull);
         expect(
           records.any((r) => r.level >= Level.WARNING),
           isTrue,
@@ -1143,18 +1236,20 @@ void main() {
       redirectUri: Uri.parse('com.example.app://cb'),
       userInfoSettings: const OidcUserInfoSettings(sendUserInfoRequest: false),
     );
-    final errorRedirect = Uri.parse('com.example.app://cb')
-        .replace(
-          queryParameters: {
-            'error': 'temporarily_unavailable',
-            'iss': _issuer,
-          },
-        )
-        .toString();
+    String errorRedirect({String iss = _issuer}) =>
+        Uri.parse('com.example.app://cb')
+            .replace(
+              queryParameters: {'error': 'temporarily_unavailable', 'iss': iss},
+            )
+            .toString();
 
     // Seeds one flow (state + error redirect + verifier) through a real
     // login, optionally started in the past, and returns its state key.
-    Future<String> seedFlow(OidcStore store, {Duration? age}) async {
+    Future<String> seedFlow(
+      OidcStore store, {
+      Duration? age,
+      String iss = _issuer,
+    }) async {
       String? key;
       final first = _make(
         client: MockClient((req) async => http.Response('{}', 404)),
@@ -1164,7 +1259,7 @@ void main() {
           key = request.state;
           await store.setStateResponseData(
             state: request.state!,
-            stateData: errorRedirect.replaceFirst(
+            stateData: errorRedirect(iss: iss).replaceFirst(
               '?',
               '?state=${request.state}&',
             ),
@@ -1229,10 +1324,10 @@ void main() {
       await manager.dispose();
     });
 
-    test('a consumed error redirect on a store whose delete never completes '
+    test('a refused redirect on a store whose delete never completes '
         'is reported with its own error once the bound passes', () async {
       final store = _HangingSecureRemoveStore();
-      final key = await seedFlow(store);
+      final key = await seedFlow(store, iss: 'https://other.example.com');
       fakeAsync((async) {
         final manager = _make(
           client: MockClient((req) async => http.Response('{}', 404)),
@@ -1246,8 +1341,12 @@ void main() {
         async.elapse(const Duration(minutes: 1));
         expect(done, isTrue, reason: 'the bound passed; init() must settle');
         expect(
-          manager.failedRedirectSignIn?.oauthErrorCode,
-          'temporarily_unavailable',
+          manager.failedRedirectSignIn?.error,
+          isA<OidcException>().having(
+            (e) => e.message,
+            'message',
+            contains('RFC 9207'),
+          ),
         );
       });
       // The response was removed before the verifier delete hung; the state
@@ -1284,7 +1383,7 @@ void main() {
                     queryParameters: {
                       'error': 'temporarily_unavailable',
                       'state': request.state,
-                      'iss': _issuer,
+                      'iss': 'https://other.example.com',
                     },
                   )
                   .toString(),
@@ -1308,8 +1407,12 @@ void main() {
         );
         await second.init();
         expect(
-          second.failedRedirectSignIn?.oauthErrorCode,
-          'temporarily_unavailable',
+          second.failedRedirectSignIn?.error,
+          isA<OidcException>().having(
+            (e) => e.message,
+            'message',
+            contains('RFC 9207'),
+          ),
         );
         await second.dispose();
 
@@ -2034,8 +2137,8 @@ void main() {
             sendUserInfoRequest: false,
           ),
         ),
-        // Custom end-session handler that abandons the flow after persisting a
-        // redirect response, mirroring a web same-page logout redirect.
+        // The redirect page stores the answer, and the page of the app that asked
+        // for it is gone, as after a logout in the same tab.
         onEndSession: (request) async {
           capturedState = request.state;
           await store.setStateResponseData(
@@ -2046,12 +2149,12 @@ void main() {
                 )
                 .toString(),
           );
-          return null;
+          throw const OidcException('the page is gone');
         },
       );
       await first.init();
       first.seed(await _seedUser());
-      await first.logout();
+      await expectLater(first.logout(), throwsA(isA<OidcException>()));
       expect(capturedState, isNotNull);
       await first.dispose();
 

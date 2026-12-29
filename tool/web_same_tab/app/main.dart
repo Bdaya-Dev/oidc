@@ -1,6 +1,8 @@
 // The app under test for flows.spec.mjs: a web app that signs in and out in
-// its own tab, and writes what it knows onto `<body>` for the test to read.
-// tabs.spec.mjs opens it in several tabs.
+// its own tab, or in a new one with `?mode=newPage`, and writes what it knows
+// onto `<body>` for the test to read. It can always sign in in a popup as well.
+// With `?store=memory` it leaves nothing in the browser. tabs.spec.mjs opens it
+// in several tabs.
 // The root workspace resolves these imports; the packages are not dependencies
 // of the workspace itself.
 // ignore_for_file: depend_on_referenced_packages
@@ -18,6 +20,9 @@ Future<void> main() async {
   final config =
       jsonDecode((await response.text().toDart).toDart) as Map<String, dynamic>;
   final redirectUri = Uri.parse('${web.window.location.origin}/redirect.html');
+  final parameters = Uri.base.queryParameters;
+  final navigationMode = OidcPlatformSpecificOptions_Web_NavigationMode.values
+      .byName(parameters['mode'] ?? 'samePage');
   final manager = OidcUserManagerWeb.lazy(
     discoveryDocumentUri: OidcUtils.getOpenIdConfigWellKnownUri(
       Uri.parse(config['issuer'] as String),
@@ -25,16 +30,15 @@ Future<void> main() async {
     clientCredentials: const OidcClientAuthentication.none(
       clientId: 'same-tab-app',
     ),
-    store: const OidcWebStore(),
+    store: parameters['store'] == 'memory'
+        ? OidcMemoryStore()
+        : const OidcWebStore(),
     settings: OidcUserManagerSettings(
       redirectUri: redirectUri,
       postLogoutRedirectUri: redirectUri,
       scope: ['openid', 'offline_access'],
-      options: const OidcPlatformSpecificOptions(
-        web: OidcPlatformSpecificOptions_Web(
-          navigationMode:
-              OidcPlatformSpecificOptions_Web_NavigationMode.samePage,
-        ),
+      options: OidcPlatformSpecificOptions(
+        web: OidcPlatformSpecificOptions_Web(navigationMode: navigationMode),
       ),
     ),
   );
@@ -83,6 +87,22 @@ Future<void> main() async {
   onClick('login', () async {
     await manager.loginAuthorizationCodeFlow(originalUri: here());
   });
+  onClick('login-popup', () async {
+    await manager.loginAuthorizationCodeFlow(
+      options: const OidcPlatformSpecificOptions(
+        web: OidcPlatformSpecificOptions_Web(
+          navigationMode: OidcPlatformSpecificOptions_Web_NavigationMode.popup,
+        ),
+      ),
+    );
+  });
+  onClick('login-silent', () async {
+    await manager.signInSilent();
+  });
   onClick('logout', () => manager.logout(originalUri: here()));
+  onClick('forget', () async {
+    await manager.forgetUser();
+    body.setAttribute('data-forgotten', 'true');
+  });
   body.setAttribute('data-ready', 'true');
 }

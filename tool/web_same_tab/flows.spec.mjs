@@ -1,9 +1,11 @@
 // Sign-in and sign-out in one browser tab: the page is left for the provider
-// and the app starts again on the way back, which no in-app test survives.
+// and the app starts again on the way back, which no in-app test survives. A
+// sign-in in a new tab must leave nothing for such a start.
 import {
   body,
   expect,
   expectApp,
+  newTabStartPage,
   openSignIn,
   signIn,
   startPage,
@@ -165,4 +167,423 @@ test('coming back without finishing leaves nobody signed in', async ({
   expect(provider.seen.token).toBe(0);
   // The unfinished request doesn't stand in the way of the next one.
   await signIn(page, app);
+});
+
+/** Goes back until the sign-in page is there. */
+async function backToSignIn(page) {
+  await page.goBack({ waitUntil: 'commit' });
+  await expect(page.locator('#approve')).toBeVisible();
+}
+
+test('going back after a Cancel and finishing signs in', async ({
+  page,
+  app,
+  provider,
+}) => {
+  await openSignIn(page, app);
+  await page.click('#deny');
+  await expect(page).toHaveURL(startPage(app));
+  await expectApp(page, '');
+  await expect(body(page)).toHaveAttribute('data-error', 'access_denied');
+
+  await backToSignIn(page);
+  await page.click('#approve');
+  await expect(page).toHaveURL(startPage(app));
+  await expectApp(page, subject);
+  await expect(body(page)).not.toHaveAttribute('data-error');
+  expect(provider.seen.token).toBe(1);
+});
+
+test('finishing after a Cancel and a sign-out signs nobody in', async ({
+  page,
+  app,
+  provider,
+}) => {
+  await openSignIn(page, app);
+  await page.click('#deny');
+  await expect(page).toHaveURL(startPage(app));
+  await expectApp(page, '');
+  await page.click('#forget');
+  await expect(body(page)).toHaveAttribute('data-forgotten', 'true');
+
+  await backToSignIn(page);
+  await page.click('#approve');
+  await expect(page).toHaveURL(`${app.origin}/`);
+  await expectApp(page, '');
+  await expect(body(page)).not.toHaveAttribute('data-error');
+  expect(provider.seen.token).toBe(0);
+});
+
+test('finishing a second time returns to the app', async ({
+  page,
+  app,
+  provider,
+}) => {
+  await signIn(page, app);
+
+  await backToSignIn(page);
+  await page.click('#approve');
+  await expect(page).toHaveURL(`${app.origin}/`);
+  await expectApp(page, subject);
+  await expect(body(page)).not.toHaveAttribute('data-error');
+  expect(provider.seen.token).toBe(1);
+});
+
+/** Clicks on "sign in", and returns the new tab or popup that this opens. */
+async function clickSignIn(page, button = '#login') {
+  const opened = page.waitForEvent('popup');
+  await page.click(button);
+  return opened;
+}
+
+/** Starts a sign-in in a popup, and returns that popup with its sign-in page. */
+async function openPopup(page) {
+  const popup = await clickSignIn(page, '#login-popup');
+  await expect(popup.locator('#approve')).toBeVisible();
+  return popup;
+}
+
+/** The requests that the app keeps for sign-ins and sign-outs under way. */
+const requests = async (page) =>
+  (await sessionEntries(page))
+    .map(([, key]) => key)
+    .filter((key) => key.startsWith('oidc.state.'));
+
+const accessToken = (page) => body(page).getAttribute('data-access-token');
+
+/** Checks that finishing an ended request in [page] has changed nothing. */
+async function expectUnchanged(page, app, token) {
+  await expect(page).toHaveURL(`${app.origin}/`);
+  await expectApp(page, subject);
+  await expect(body(page)).not.toHaveAttribute('data-error');
+  expect(await accessToken(page)).toBe(token);
+}
+
+test('finishing after a Cancel and another sign-in changes nothing', async ({
+  page,
+  app,
+  provider,
+}) => {
+  await openSignIn(page, app);
+  await page.click('#deny');
+  await expect(page).toHaveURL(startPage(app));
+  await expectApp(page, '');
+  const popup = await openPopup(page);
+  await popup.click('#approve');
+  await expectApp(page, subject);
+  const token = await accessToken(page);
+  await expect.poll(() => requests(page)).toEqual([]);
+
+  await backToSignIn(page);
+  await page.click('#approve');
+  await expectUnchanged(page, app, token);
+  expect(provider.seen.token).toBe(1);
+});
+
+test('a sign-in that works ends one that is open in a popup', async ({
+  page,
+  app,
+  provider,
+}) => {
+  await page.goto(startPage(app));
+  await expectApp(page, '');
+  const older = await openPopup(page);
+  const newer = await openPopup(page);
+  await newer.click('#approve');
+  await expectApp(page, subject);
+  const token = await accessToken(page);
+  await expect.poll(() => requests(page)).toEqual([]);
+
+  const closed = older.waitForEvent('close');
+  await older.click('#approve');
+  await closed;
+  await page.reload();
+  await expectApp(page, subject);
+  await expect(body(page)).not.toHaveAttribute('data-error');
+  expect(await accessToken(page)).toBe(token);
+  expect(provider.seen).toMatchObject({ authorize: 2, token: 1 });
+});
+
+test('an older sign-in that finishes late leaves a newer popup open', async ({
+  page,
+  app,
+  provider,
+  context,
+}) => {
+  await openSignIn(page, app);
+  const other = await context.newPage();
+  await other.goto(startPage(app));
+  await expectApp(other, '');
+  const popup = await openPopup(other);
+  await page.click('#approve');
+  await expectApp(page, subject);
+
+  await popup.click('#approve');
+  await expectApp(other, subject);
+  await expect(body(other)).not.toHaveAttribute('data-error');
+  expect(await accessToken(other)).not.toBe(await accessToken(page));
+  expect(provider.seen).toMatchObject({ authorize: 2, token: 2 });
+});
+
+test('a sign-in without a page leaves a popup open', async ({
+  page,
+  app,
+  provider,
+}) => {
+  await page.goto(startPage(app));
+  await expectApp(page, '');
+  const popup = await openPopup(page);
+  await page.click('#login-silent');
+  await expectApp(page, subject);
+  const token = await accessToken(page);
+
+  await popup.click('#approve');
+  await expect(body(page)).not.toHaveAttribute('data-access-token', token);
+  await expectApp(page, subject);
+  await expect(body(page)).not.toHaveAttribute('data-error');
+  expect(provider.seen).toMatchObject({ authorize: 2, token: 2 });
+});
+
+test.describe('with a provider that asks before it signs out', () => {
+  test.use({ providerOptions: { confirmsSignOut: true } });
+
+  test('finishing a sign-out after a newer sign-in signs nobody out', async ({
+    page,
+    app,
+  }) => {
+    await signIn(page, app);
+    await page.click('#logout');
+    await expect(page.locator('#leave')).toBeVisible();
+    await page.goBack();
+    await expectApp(page, subject);
+    const older = await accessToken(page);
+    const popup = await openPopup(page);
+    await popup.click('#approve');
+    await expect(body(page)).not.toHaveAttribute('data-access-token', older);
+    const token = await accessToken(page);
+    await expect.poll(() => requests(page)).toEqual([]);
+
+    await page.goForward({ waitUntil: 'commit' });
+    await page.click('#leave');
+    await expectUnchanged(page, app, token);
+  });
+});
+
+/** Starts a sign-in in a new tab, and returns that tab. */
+async function openSignInTab(page, address) {
+  // The app's own view of the tab it opens, for [showsTabAsClosed].
+  await page.addInitScript(() => {
+    const { open } = window;
+    window.open = (...parameters) => (window.openedTab = open(...parameters));
+  });
+  await page.goto(address);
+  await expectApp(page, '');
+  return clickSignIn(page);
+}
+
+/** Waits until the browser tells the app that the tab it has opened is closed. */
+const showsTabAsClosed = (page) =>
+  expect.poll(() => page.evaluate(() => window.openedTab.closed)).toBe(true);
+
+/**
+ * Waits until the app has looked at the tab of its sign-in again. It does so
+ * every 250 ms, and this counts along in the same page.
+ */
+const appHasLooked = (page) =>
+  page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        let left = 3;
+        const timer = setInterval(() => {
+          left -= 1;
+          if (left > 0) return;
+          clearInterval(timer);
+          resolve();
+        }, 250);
+      }),
+  );
+
+/**
+ * Starts a sign-in in a new tab, whose redirect page runs [script] first,
+ * cancels it there, and waits until the tab has closed itself.
+ */
+async function cancelInNewTab(page, app, script) {
+  const tab = await openSignInTab(page, newTabStartPage(app));
+  await tab.addInitScript(
+    `if (location.pathname === '/redirect.html') (${script})();`,
+  );
+  await tab.click('#deny');
+  await expect(body(page)).toHaveAttribute('data-error', 'access_denied');
+  await expect.poll(() => tab.isClosed()).toBe(true);
+}
+
+test('a Cancel in a new tab is reported once when its message is lost', async ({
+  page,
+  app,
+  provider,
+}) => {
+  await cancelInNewTab(page, app, () => {
+    BroadcastChannel.prototype.postMessage = () => {};
+  });
+  await page.reload();
+  await expectApp(page, '');
+  await expect(body(page)).not.toHaveAttribute('data-error');
+  expect(provider.seen.token).toBe(0);
+});
+
+test('a sign-in works after the tab of the one before was closed', async ({
+  page,
+  app,
+  provider,
+}) => {
+  const first = await openSignInTab(page, newTabStartPage(app));
+  await expect(first.locator('#approve')).toBeVisible();
+  await appHasLooked(page);
+  await first.close();
+  await showsTabAsClosed(page);
+  await appHasLooked(page);
+  await expect(body(page)).not.toHaveAttribute('data-error');
+
+  const second = await clickSignIn(page);
+  await second.click('#approve');
+  await expectApp(page, subject);
+  await expect(body(page)).not.toHaveAttribute('data-error');
+  expect(provider.seen).toMatchObject({ authorize: 2, token: 1 });
+});
+
+test.describe('with a provider that separates its tab later', () => {
+  test.use({
+    providerOptions: { openerPolicy: 'same-origin', greetsFirst: true },
+  });
+
+  test('a new tab that only a later page separates signs in', async ({
+    page,
+    app,
+  }) => {
+    const tab = await openSignInTab(page, newTabStartPage(app));
+    await expect(tab.locator('#continue')).toBeVisible();
+    // The app sees the tab with a page in it at first, and then as closed.
+    await appHasLooked(page);
+    await tab.click('#continue');
+    await expect(tab.locator('#approve')).toBeVisible();
+    await showsTabAsClosed(page);
+    await appHasLooked(page);
+    await expect(body(page)).not.toHaveAttribute('data-error');
+
+    await tab.click('#approve');
+    await expectApp(page, subject);
+    await expect(body(page)).not.toHaveAttribute('data-error');
+    await expect.poll(() => tab.isClosed()).toBe(true);
+  });
+});
+
+test.describe('with the headers of a multi-threaded Flutter app', () => {
+  test.use({
+    appHeaders: {
+      'cross-origin-opener-policy': 'same-origin',
+      'cross-origin-embedder-policy': 'credentialless',
+    },
+  });
+
+  test('an app that separates itself from its tabs signs in', async ({
+    page,
+    app,
+  }) => {
+    const tab = await openSignInTab(page, newTabStartPage(app));
+    await expect(tab.locator('#approve')).toBeVisible();
+    await showsTabAsClosed(page);
+    await appHasLooked(page);
+    await expect(body(page)).not.toHaveAttribute('data-error');
+
+    await tab.click('#approve');
+    await expectApp(page, subject);
+    await expect(body(page)).not.toHaveAttribute('data-error');
+    await expect.poll(() => tab.isClosed()).toBe(true);
+  });
+});
+
+test.describe('with a provider that separates its tab from the app', () => {
+  test.use({ providerOptions: { openerPolicy: 'same-origin' } });
+
+  test('a Cancel in a new tab is reported once when that tab is slow', async ({
+    page,
+    app,
+    provider,
+  }) => {
+    // The app has long handled the answer when the page goes on.
+    await cancelInNewTab(page, app, () => {
+      const { postMessage } = BroadcastChannel.prototype;
+      BroadcastChannel.prototype.postMessage = function (message) {
+        postMessage.call(this, message);
+        const end = Date.now() + 2000;
+        while (Date.now() < end);
+      };
+    });
+    await page.reload();
+    await expectApp(page, '');
+    await expect(body(page)).not.toHaveAttribute('data-error');
+    expect(provider.seen.token).toBe(0);
+  });
+
+  test('a new tab whose sign-in page takes its time signs in', async ({
+    page,
+    app,
+    provider,
+  }) => {
+    // The app sees the tab open and empty at first, and then as closed.
+    provider.hooks.beforeSignInPage = () => appHasLooked(page);
+    const tab = await openSignInTab(page, newTabStartPage(app));
+    await expect(tab.locator('#approve')).toBeVisible();
+    await showsTabAsClosed(page);
+    await appHasLooked(page);
+    await tab.click('#approve');
+    await expectApp(page, subject);
+    await expect(body(page)).not.toHaveAttribute('data-error');
+  });
+
+  test('finishing after a minute back in the app signs in at the next start', async ({
+    page,
+    app,
+    provider,
+  }) => {
+    // Playwright tells every page that it is visible and has the focus.
+    await page.clock.install();
+    const tab = await openSignInTab(page, newTabStartPage(app));
+    await expect(tab.locator('#approve')).toBeVisible();
+    await showsTabAsClosed(page);
+    await page.clock.runFor(45_000);
+    await expect(body(page)).not.toHaveAttribute('data-error');
+    await page.clock.runFor(16_000);
+    await expect(body(page)).toHaveAttribute('data-error', /window was closed/);
+
+    await tab.click('#approve');
+    await expect
+      .poll(async () => (await sessionEntries(page)).map(([, key]) => key))
+      .toContainEqual(expect.stringContaining('oidc.response.state.'));
+    await page.reload();
+    await expectApp(page, subject);
+    await expect(body(page)).not.toHaveAttribute('data-error');
+    expect(provider.seen.token).toBe(1);
+  });
+
+  test('a new tab closes itself when the app stores its requests elsewhere', async ({
+    page,
+    app,
+  }) => {
+    // An app that takes longer to answer than the tab needs to go elsewhere.
+    await page.addInitScript(() => {
+      const { postMessage, close } = BroadcastChannel.prototype;
+      BroadcastChannel.prototype.postMessage = function (message) {
+        setTimeout(() => postMessage.call(this, message), 1000);
+      };
+      BroadcastChannel.prototype.close = function () {
+        setTimeout(() => close.call(this), 2000);
+      };
+    });
+    const address = `${newTabStartPage(app)}&store=memory`;
+    const tab = await openSignInTab(page, address);
+    await tab.click('#approve');
+    await expectApp(page, subject);
+    await expect.poll(() => tab.isClosed()).toBe(true);
+  });
 });

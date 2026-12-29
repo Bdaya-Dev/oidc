@@ -680,9 +680,11 @@ void main() {
     });
 
     test('matches what each CI platform ran (main run 52018479338)', () {
-      // The summaries printed on main, plus L10, which skips off iOS. The
-      // three-manager logout skipped on the native platforms in that run; their
-      // redirect URI has a host now, so it must run.
+      // The summaries printed on main, plus L10, which skips off iOS, and what
+      // the web got later: a Cancel at the provider, in a new tab and in a
+      // popup, and a sign-in while an older popup is open. The three-manager
+      // logout skipped on the native platforms in that run; their redirect URI
+      // has a host now, so it must run.
       expect(lifecycleExpectedFor('android')!.allowedSkips.keys.toSet(), {
         LifecycleScenario.cancelBeforeSheet,
         LifecycleScenario.unseenSheet,
@@ -713,7 +715,25 @@ void main() {
         ]),
       );
       expect(lifecycleExpectedFor('ios')!.scenarios, hasLength(11));
-      expect(web.scenarios, hasLength(13));
+      expect(web.scenarios, hasLength(16));
+    });
+
+    test("only the web runs those with the app's own sign-in page, and may not "
+        'skip them', () {
+      final own = [
+        LifecycleScenario.cancelledAtProvider,
+        LifecycleScenario.popup(LifecycleScenario.cancelledAtProvider),
+        LifecycleScenario.newerSignIn,
+      ];
+      for (final platform in lifecyclePlatforms) {
+        final expected = lifecycleExpectedFor(platform)!;
+        expect(
+          expected.scenarios.where(own.contains),
+          platform == 'Web' ? own : isEmpty,
+          reason: platform,
+        );
+        expect(expected.allowedSkips.keys.where(own.contains), isEmpty);
+      }
     });
 
     test('only Android finishes interrupted sign-ins, and may not skip it', () {
