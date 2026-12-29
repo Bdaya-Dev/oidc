@@ -182,6 +182,8 @@ has renewed the session in the meantime, this one uses that session and sends no
 - A call that was made for the user before returns `null` in both cases. It never returns the tokens of somebody else.
 - On the web, an empty store means that somebody signed out. If you wrote your own `OidcStore`, it has to return what
   was saved to `OidcStoreNamespace.secureTokens`, at least as long as the page is open.
+- `refreshToken()` with `extraBodyFields` or a `discoveryDocumentOverride` of the same provider still sends its request,
+  with the refresh token of that session.
 - `refreshToken(overrideRefreshToken: ...)` waits for no other tab.
 - A class that `implements OidcPlatform` needs `runExclusively()`, and so does a mock of it in your tests: without one
   every refresh fails. `=> action(() => true)` is enough there. A class that extends `OidcPlatform` inherits a version
@@ -255,6 +257,44 @@ manager.events().listen((event) {
 With the cache-first start, `refreshToken()` now waits for the check of the stored session that is still running, as
 `getAccessToken()` and `signInSilent()` already did. It returns `null` when nobody is signed in once the check is over.
 The wait lasts as long as the check's requests, so set `httpTimeout` to bound it.
+
+## `refreshToken()` joins a refresh that is running
+
+`refreshToken()` used to send a request of its own every time. If a refresh of the same token is already running, whether
+it is the automatic one or comes from `refreshToken()`, `getAccessToken()` or `signInSilent()`, it now waits for that one
+and returns its user or throws its error. The refresh token is sent once, and `userChanges()` reports the new user once.
+A call with `overrideRefreshToken`, `extraBodyFields` or `discoveryDocumentOverride` still sends its own request.
+
+What changes for such a call is when it sends that request:
+
+- With `extraBodyFields`, or a `discoveryDocumentOverride` of the same provider, it does so after the running refresh has
+  ended, with the refresh token the session has by then.
+- An `overrideRefreshToken` is still sent as you pass it, but waits while a refresh with the same token is running.
+
+The other way round, `refreshToken()`, `getAccessToken()`, `signInSilent()` and the automatic refresh wait for a running
+call with `extraBodyFields` and use the token it brings.
+
+A call that waits belongs to the user it was made for. If nobody or somebody else is signed in by the time it goes on, it
+returns `null` and sends nothing. If the provider refuses the refresh token with `invalid_grant` in the meantime, the call
+throws the same error and doesn't send that token again, and there is one `OidcTokenRefreshFailedEvent` for all of them.
+Only an `overrideRefreshToken` is sent even then, because you asked for exactly that token.
+
+Set `httpTimeout`, which has no default. Without it, a call that has joined a refresh waits as long as the provider takes to
+answer. A call that sends its own request goes ahead after 30 seconds. If that request is refused, it may wait for the
+earlier one for another 30 seconds.
+
+With `supportOfflineAuth`, a `refreshToken()` call that fails now schedules the usual retry if an automatic refresh,
+`getAccessToken()` or `signInSilent()` has joined it. `willRetry` of the `OidcTokenRefreshFailedEvent` is `true` then.
+
+## Offline mode ends once the new user is saved
+
+After a refresh that worked, `OidcOfflineModeExitedEvent` now comes once the new user is saved. `currentUser` has the new
+token by then, and `isInOfflineMode` is `false`. If saving the user fails, for example because the store or your own
+`saveUser()` throws, the app stays in offline mode, no event is sent, and the refresh is tried again as usual.
+
+Offline mode also ends when the provider refuses the refresh, or when its answer isn't accepted, because the provider was
+reached. There is no new user then: the event's `newToken` is `null`, and nothing is tried again until your app asks for a
+token.
 
 ## Calls from your hooks and callbacks
 

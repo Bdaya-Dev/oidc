@@ -557,21 +557,27 @@ void main() {
       }
     }
 
-    test('getAccessToken(): it is tried once when that fails', () async {
-      await run(
-        (m) => m.getAccessToken(forceRefresh: true),
-        answered: 12,
-        refresh: Refresh.status503,
-        expectations: (h) {
-          expect(h.sentRefreshTokens, ['rt', 'rt-2']);
-          expect(h.signedIn, isTrue);
-        },
-      );
-    });
+    for (final (what, ask) in <(String, Future<Object?> Function(TestManager))>[
+      ('refreshToken()', (m) => m.refreshToken()),
+      ('getAccessToken()', (m) => m.getAccessToken(forceRefresh: true)),
+    ]) {
+      test('$what: it is tried once when that fails', () async {
+        await run(
+          ask,
+          answered: 12,
+          refresh: Refresh.status503,
+          expectations: (h) {
+            expect(h.sentRefreshTokens, ['rt', 'rt-2']);
+            expect(h.signedIn, isTrue);
+          },
+        );
+      });
+    }
 
-    test('refreshToken(): it is tried again when that fails', () async {
+    test('refreshToken() with fields of the app: it is tried again when that '
+        'fails', () async {
       await run(
-        (m) => m.refreshToken(),
+        (m) => m.refreshToken(extraBodyFields: {'tenant': 'a'}),
         answered: 12,
         refresh: Refresh.status503,
         expectations: (h) {

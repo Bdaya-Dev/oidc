@@ -645,8 +645,9 @@ void main() {
       expect(h.sentRefreshTokens, ['rt', 'rt-2']);
       h.refreshGate = null;
       final loaded = h.manager.loadCachedTokens(forceRebuild: true);
-      // The provider takes its time for the first answer.
-      await wait(const Duration(seconds: 15));
+      // The provider takes its time for the first answer. After 30 seconds the
+      // session is loaded without waiting for it any longer.
+      await wait(const Duration(seconds: 32));
       expect(h.sentRefreshTokens, ['rt', 'rt-2', 'rt-2']);
       expect(await h.storedRefreshToken(), 'rt-2');
       gate.complete();

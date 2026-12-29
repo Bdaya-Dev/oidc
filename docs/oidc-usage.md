@@ -607,6 +607,17 @@ It will either return `OidcUser` with the new token, `null` or throw an [OidcExc
 - The current user is null.
 - The current user's refresh token is null.
 
+If a refresh of the same token is already running, for example the automatic one, `refreshToken()` waits for it and returns its user or throws its error. The refresh token is sent once.
+
+Calls with `overrideRefreshToken`, `extraBodyFields` or `discoveryDocumentOverride` send their own request:
+
+- With `extraBodyFields`, or a `discoveryDocumentOverride` of the same provider, the request goes out when the running refresh has ended and has the refresh token the session has by then.
+- An `overrideRefreshToken` is sent as you pass it, also right after the provider has refused it. It only waits when a refresh with the same token is running.
+
+A call that waits returns `null` without a request if nobody or somebody else is signed in by the time it goes on. If the provider refuses the refresh token with `invalid_grant` in the meantime, the call throws the same error and doesn't send that token again.
+
+Set `httpTimeout` in the settings to end requests without an answer. Without it, a call that has joined a refresh waits as long as the provider takes. A call that sends its own request goes ahead after 30 seconds. If that request is refused, it may wait for the earlier one for another 30 seconds.
+
 ### Overriding the discovery document
 
 There are cases where you want to change some properties in the retrieved discovery document, either permanently, or for a specific method.

@@ -460,7 +460,8 @@ abstract class OidcUserManagerBase {
   int consecutiveRefreshFailures = 0;
 
   /// #154: the in-flight refresh, shared between [handleTokenExpiring],
-  /// [handleTokenExpired] and (#421) [getAccessToken] / [signInSilent]. On
+  /// [handleTokenExpired], (#421) [getAccessToken] / [signInSilent] and
+  /// [refreshToken], unless that one is called with parameters of its own. On
   /// resume both the `expiring` and `expired` timers can be overdue and fire
   /// together; latching every handler onto this single future guarantees the
   /// refresh token is exchanged exactly once (no double refresh) and lets the
@@ -481,16 +482,9 @@ abstract class OidcUserManagerBase {
   /// in next has a refresh token of their own, and would wait for a request that
   /// may never be answered.
   ///
-  /// `null` when no refresh is currently running.
-  _SessionWork<_OidcRefreshOutcome>? _autoRefreshInFlight;
-
-  /// The refresh token that [_autoRefreshInFlight] sends. While that refresh
-  /// takes over a newer session from the store, the newer token may need a
-  /// refresh of its own.
-  String? _autoRefreshSends;
-
-  /// The token that [_autoRefreshInFlight] replaces.
-  OidcToken? _autoRefreshReplaces;
+  /// `null` when no refresh is currently running, or when the running one can't
+  /// be joined any more ([_endSharing]).
+  _SharedRefresh? _sharedRefresh;
 
   /// The refreshes that still may bring a new token.
   final List<_OpenRefresh> _openRefreshes = [];
@@ -674,12 +668,12 @@ abstract class OidcUserManagerBase {
   ///
   /// #421/#422/#423: [handleTokenExpiring] / [handleTokenExpired] are gated on
   /// the bool above, but [getAccessToken] and [signInSilent] are NOT — they
-  /// join the SAME shared [_autoRefreshInFlight] latch used by the expiry
+  /// join the SAME shared [_sharedRefresh] latch used by the expiry
   /// timers and the plain manual refresh, which the background revalidation's
   /// refresh (driven through [loadCachedTokens] -> the raw, un-coalesced
   /// [_refreshToken]) never populates. So while a background revalidation is
   /// running, [getAccessToken] / [signInSilent] would see no in-flight
-  /// [_autoRefreshInFlight] and start a SECOND, competing `/token` exchange
+  /// [_sharedRefresh] and start a SECOND, competing `/token` exchange
   /// that presents the SAME refresh token the revalidation is already
   /// exchanging — exactly the RFC 9700 §4.14.2 rotation-reuse hazard
   /// [_cacheFirstRevalidationInFlight] exists to prevent for the timer paths.
@@ -4268,6 +4262,9 @@ abstract class OidcUserManagerBase {
   /// rejected user in.
   final Object _rejectionKey = Object();
 
+  /// The errors of [_failOnRejection], which [refreshToken] answers with null.
+  final Expando<bool> _rejectedUsers = Expando<bool>();
+
   /// Runs [create], which builds the user of a refresh answer, and throws when
   /// the answer was rejected. Without an error the caller would send the same
   /// refresh token again.
@@ -4286,6 +4283,7 @@ abstract class OidcUserManagerBase {
         internalException: error,
       );
       oidcTokenRejected[rejected] = true;
+      _rejectedUsers[rejected] = true;
       Error.throwWithStackTrace(_asRejection(rejected), StackTrace.current);
     }
     return user;
@@ -4590,14 +4588,23 @@ abstract class OidcUserManagerBase {
       refresh.line = line;
     }
     refresh.stored = _readToken(raw);
-    return refresh.found = isRead
+    var found = isRead
         ? _compareStored(
             raw,
             line: {...refresh.line, ...line},
             user: refresh.user,
-            held: refresh.held ?? refresh.user?.token,
+            held: refresh.held,
           )
         : _StoredSession.own;
+    if (found == _StoredSession.unknown &&
+        _refreshTokensOf(
+          refresh.user?.token,
+        ).contains(refresh.stored?.refreshToken)) {
+      // Without ID tokens to compare. The refresh that this one waited for has
+      // saved it.
+      found = _StoredSession.renewed;
+    }
+    return refresh.found = found;
   }
 
   /// Runs [body] when it is this tab's turn to refresh the session. Nothing in
@@ -4648,6 +4655,10 @@ abstract class OidcUserManagerBase {
       turn.complete();
     }
     _openTurns.clear();
+    _ownRefreshes.keys
+        .where((refresh) => refresh.isOfSession)
+        .toList()
+        .forEach((refresh) => _ownRefreshes.remove(refresh)!.complete());
   }
 
   /// The same in every tab of the app, and nothing that tells others about it.
@@ -4842,27 +4853,68 @@ abstract class OidcUserManagerBase {
     Duration? freshFor,
   }) async {
     var fresh = freshFor;
-    while (true) {
-      final result = await _sendRefresh(
-        refresh,
-        build: build,
-        extraBodyFields: extraBodyFields,
-        freshFor: fresh,
-      );
-      switch (result.end) {
-        case _RefreshEnd.answered:
-          return (isAnswer: true, user: result.user);
-        case _RefreshEnd.turnLost:
-          break;
-        case _RefreshEnd.changedElsewhere
-            when refresh.atStart && _watch != null:
-          // Whoever loads the stored session starts over.
-          _watch!.lost = refresh.found;
-          throw const OidcException('Another tab changed the stored session.');
-        case _RefreshEnd.changedElsewhere when !await _followOtherTab(refresh):
-          fresh = null;
-        case _RefreshEnd.changedElsewhere || _RefreshEnd.over:
-          return (isAnswer: false, user: _currentUserFor(refresh.user));
+    refresh.refusals.addAll(_refusals);
+    _refreshesUnderWay.add(refresh);
+    try {
+      while (true) {
+        final result = await _sendRefresh(
+          refresh,
+          build: build,
+          extraBodyFields: extraBodyFields,
+          freshFor: fresh,
+        );
+        switch (result.end) {
+          case _RefreshEnd.answered:
+            return (isAnswer: true, user: result.user);
+          case _RefreshEnd.turnLost:
+            break;
+          case _RefreshEnd.refused:
+            final (:error, :stackTrace) = refresh.refusals[refresh.sent]!;
+            if (refresh.atStart || refresh.decided.contains(refresh.sent)) {
+              Error.throwWithStackTrace(error, stackTrace);
+            }
+            // Outside of the turn, because this may load a stored session. A
+            // user who stays with a newer refresh token is refreshed then.
+            await _settleRefusedUser(refresh.sent, error);
+          case _RefreshEnd.changedElsewhere
+              when refresh.atStart && _watch != null:
+            // Whoever loads the stored session starts over.
+            _watch!.lost = refresh.found;
+            throw const OidcException(
+              'Another tab changed the stored session.',
+            );
+          case _RefreshEnd.changedElsewhere
+              when !await _followOtherTab(refresh):
+            fresh = null;
+          case _RefreshEnd.changedElsewhere || _RefreshEnd.over:
+            // After a sign-out has begun, the user is still the current one until
+            // the store is empty.
+            final isOver = _isDisposed || (_signedOut && _signOutsRunning > 0);
+            return (
+              isAnswer: false,
+              user: isOver ? null : _currentUserFor(refresh.user),
+            );
+        }
+      }
+    } finally {
+      _refreshesUnderWay.remove(refresh);
+    }
+  }
+
+  /// The refreshes that this manager is making, and those that wait for their
+  /// turn.
+  final Set<_Refresh> _refreshesUnderWay = {};
+
+  /// Notes [refusal], the answer to [refused], for the other refreshes of the
+  /// session: none of them sends that refresh token any more.
+  void _noteRefusal(_Refresh refused, _Refusal refusal) {
+    for (final other in _refreshesUnderWay) {
+      if (!identical(other, refused) &&
+          other.isOfSession &&
+          other.metadata.issuer == refused.metadata.issuer &&
+          (refused.isOfSession ||
+              _refreshTokenLine(other.sent).contains(refused.sent))) {
+        other.refusals[refused.sent] = refusal;
       }
     }
   }
@@ -4939,6 +4991,10 @@ abstract class OidcUserManagerBase {
       } finally {
         unawaited(_refusedUsers.remove(sent));
         _refusals.remove(sent);
+        _forgotten.remove(sent);
+        for (final waiting in _refreshesUnderWay) {
+          waiting.decided.add(sent);
+        }
       }
     }
 
@@ -4949,8 +5005,13 @@ abstract class OidcUserManagerBase {
   final Map<String, Future<void>> _refusedUsers = {};
 
   /// The refresh tokens that were just refused, until it is decided what
-  /// happens to the user. Sending one again would only be refused again.
-  final Map<String, ({Object error, StackTrace stackTrace})> _refusals = {};
+  /// happens to the user. A refresh asked for in the meantime doesn't send one
+  /// again, see [_Refresh.refusals].
+  final Map<String, _Refusal> _refusals = {};
+
+  /// Those of [_refusals] whose user is being signed out, because the store had
+  /// no newer session. One that is saved from then on can be used at once.
+  final Set<String> _forgotten = {};
 
   /// Marks the refusal of a refresh token that no other tab can have used at the
   /// same time.
@@ -4964,6 +5025,9 @@ abstract class OidcUserManagerBase {
       accessToken: currentUser?.token.accessToken,
       isOver: () => !_currentUserHolds(sent),
     );
+    if (!newer) {
+      _forgotten.add(sent);
+    }
     while (_otherSessionChange != null) {
       await _otherSessionChange;
     }
@@ -4971,6 +5035,10 @@ abstract class OidcUserManagerBase {
       return;
     }
     if (!newer) {
+      if (settings.supportOfflineAuth) {
+        // Not done yet when the app gave the refused token itself.
+        _endOfflineMode();
+      }
       return _forgetUserAndLog(cleanUp: true);
     }
     final unused = await _takeOverStoredSession();
@@ -5274,6 +5342,20 @@ abstract class OidcUserManagerBase {
     }
   }
 
+  /// The errors that [saveUser] threw, an app's override of it included.
+  final Expando<bool> _saveErrors = Expando<bool>();
+
+  /// Runs [save], a [saveUser] for new tokens, and marks its error.
+  Future<void> _markSaveErrors(Future<void> Function() save) async {
+    try {
+      await save();
+    } on Object catch (e, st) {
+      final error = oidcMarkable(e, st);
+      _saveErrors[error] = true;
+      Error.throwWithStackTrace(error, st);
+    }
+  }
+
   /// Removes [keys] again after a write, if a sign-out ran while they were being
   /// written: it has to stay in effect. Part of the same [_changeSession] as the
   /// write, so no later sign-in was saved since.
@@ -5435,10 +5517,12 @@ abstract class OidcUserManagerBase {
     }
   }
 
-  /// Whether offline mode absorbs a refresh that failed with [error].
+  /// Whether offline mode absorbs a refresh that failed with [error]. It does
+  /// when the new user couldn't be saved, whatever an app's [saveUser] threw.
   bool _mayContinueOffline(Object error) =>
       settings.supportOfflineAuth &&
       (_failedCallback(error) != null ||
+          oidcIsMarked(_saveErrors, error) ||
           OidcOfflineAuthErrorHandler.shouldContinueInOfflineMode(
             error: error,
             supportOfflineAuth: settings.supportOfflineAuth,
@@ -5520,6 +5604,29 @@ abstract class OidcUserManagerBase {
   /// is saved then, and the new refresh token isn't available to the app, while
   /// the one it passed may be used up.
   ///
+  /// While a refresh of the current token is running, the automatic one or one
+  /// that another call started, this joins it instead of sending the refresh
+  /// token again, and returns its user or throws its error. A call with an
+  /// [overrideRefreshToken], with [extraBodyFields] or with a
+  /// [discoveryDocumentOverride] sends a request of its own. With
+  /// [extraBodyFields], or a [discoveryDocumentOverride] of the same provider,
+  /// that happens once the running refresh has ended, and with the refresh token
+  /// the session has by then. An [overrideRefreshToken] is sent as it is given,
+  /// and only waits when a refresh with the same token is running. It is sent
+  /// even right after the provider has refused it, because the app asked for
+  /// exactly that token.
+  ///
+  /// A call that waits belongs to the user it was made for. It returns `null`
+  /// and sends nothing if nobody or somebody else is signed in by the time it
+  /// goes on. If the provider refuses the refresh token with `invalid_grant` in
+  /// the meantime, it throws the same error and doesn't send that token again.
+  ///
+  /// Set [OidcUserManagerSettings.httpTimeout] to end requests without an
+  /// answer. Without it, a call that has joined a refresh waits as long as the
+  /// provider takes. A call that sends its own request goes ahead after 30
+  /// seconds. If that request is refused, it may wait for the earlier one for
+  /// another 30 seconds.
+  ///
   /// While the [OidcInitMode.cacheFirst] check of the stored session is running,
   /// the call waits for it, with an [overrideRefreshToken] too, and then
   /// refreshes what the check left: it returns null when nobody is signed in by
@@ -5528,10 +5635,10 @@ abstract class OidcUserManagerBase {
   /// [OidcUserManagerSettings.httpTimeout] to bound it.
   ///
   /// The tabs of a web app take turns. If another tab has renewed the session,
-  /// the call returns that one and sends nothing, unless [extraBodyFields] are
-  /// given. If somebody signed out there, or signed in as somebody else, it
-  /// returns `null`, and [userChanges] reports who is signed in now. An
-  /// [overrideRefreshToken] waits for no other tab.
+  /// the call returns that one and sends nothing, unless [extraBodyFields] or a
+  /// [discoveryDocumentOverride] are given. If somebody signed out there, or
+  /// signed in as somebody else, it returns `null`, and [userChanges] reports
+  /// who is signed in now. An [overrideRefreshToken] waits for no other tab.
   ///
   /// Called from a hook or callback that [init], the start-up check,
   /// [restoreSession] or a refresh runs, from [saveUser], or from a timer or
@@ -5562,6 +5669,21 @@ abstract class OidcUserManagerBase {
     if (currentUser == null && overrideRefreshToken != null) {
       await _requireSecureStore();
     }
+    if (currentUser?.token case final token?
+        when token.refreshToken != null &&
+            overrideRefreshToken == null &&
+            extraBodyFields == null &&
+            discoveryDocumentOverride == null) {
+      final outcome = await _shareRefresh(
+        token,
+        perform: _performManualRefresh,
+      );
+      final error = outcome.error;
+      if (error == null || (_rejectedUsers[error] ?? false)) {
+        return outcome.user;
+      }
+      Error.throwWithStackTrace(error, outcome.stackTrace!);
+    }
     return _asRun(
       () => _asBackgroundPass(
         () => _refreshToken(
@@ -5591,10 +5713,11 @@ abstract class OidcUserManagerBase {
   /// calls that all find a stale token do not each exchange the refresh token.
   /// This matters against an OP with refresh-token rotation, where N concurrent
   /// exchanges of the same refresh token look like token reuse and can revoke
-  /// the entire grant family. Note that the older [refreshToken] deliberately
-  /// does not share its request with other callers, for those that need a raw
-  /// exchange (e.g. with an `overrideRefreshToken`). It only waits for the
-  /// start-up check described below.
+  /// the entire grant family. [refreshToken] shares it too, unless it is called
+  /// with an `overrideRefreshToken`, with `extraBodyFields` or with a
+  /// `discoveryDocumentOverride`. While a refresh with `extraBodyFields` is
+  /// running, this waits for it and returns the access token it brought, if that
+  /// is valid for [minValidity].
   ///
   /// This call also joins (rather than races) an in-flight
   /// [OidcInitMode.cacheFirst] background revalidation — see
@@ -5846,14 +5969,53 @@ abstract class OidcUserManagerBase {
     Map<String, dynamic>? extraBodyFields,
     Duration? freshFor,
   }) {
-    Future<_RefreshResult> send(_Turn? turn) => _sendInTurn(
+    final asked = clock.stopwatch()..start();
+    Future<_RefreshResult> send(_Turn? turn) => _afterOthers(
       refresh,
-      turn: turn,
-      build: build,
-      extraBodyFields: extraBodyFields,
-      freshFor: freshFor,
+      asked: asked,
+      () => _sendInTurn(
+        refresh,
+        turn: turn,
+        build: build,
+        extraBodyFields: extraBodyFields,
+        freshFor: freshFor,
+      ),
     );
     return refresh.isOfSession ? _takeTurn(send) : send(null);
+  }
+
+  /// The refreshes that this manager is making, or that wait in [_afterOthers].
+  final Map<_Refresh, Completer<void>> _ownRefreshes = {};
+
+  /// Runs [send] for [refresh] once this manager's earlier refreshes of the
+  /// session, or with the same refresh token, have ended. Many refresh tokens
+  /// work once, and not every platform makes [_takeTurn] wait for them.
+  ///
+  /// One of them may never be answered. So this goes on without it when
+  /// [_takeOverAfter] has passed since it was [asked] for, or at once when the
+  /// session ends.
+  Future<T> _afterOthers<T>(
+    _Refresh refresh,
+    Future<T> Function() send, {
+    required Stopwatch asked,
+  }) async {
+    final others = [
+      for (final MapEntry(key: other, value: ended) in _ownRefreshes.entries)
+        if (other.metadata.issuer == refresh.metadata.issuer &&
+            (other.sent == refresh.sent ||
+                (other.isOfSession && refresh.isOfSession)))
+          ended.future,
+    ];
+    _ownRefreshes[refresh] = Completer();
+    try {
+      final left = _takeOverAfter - asked.elapsed;
+      if (others.isNotEmpty && left > Duration.zero) {
+        await _pause(left, orUntil: Future.wait(others));
+      }
+      return await send();
+    } finally {
+      _ownRefreshes.remove(refresh)?.complete();
+    }
   }
 
   /// The work of [_sendRefresh]. Without a [turn], for a refresh token that
@@ -5866,8 +6028,18 @@ abstract class OidcUserManagerBase {
     required Duration? freshFor,
   }) async {
     const elsewhere = (end: _RefreshEnd.changedElsewhere, user: null);
+    const over = (end: _RefreshEnd.over, user: null);
+    if (!refresh.atStart && !_overtaken) {
+      // The refresh this one waited for may have renewed the user, or somebody
+      // else is signed in since.
+      final current = _currentUserFor(refresh.user);
+      if (current == null && currentUser != null) {
+        return over;
+      }
+      refresh.user = current ?? refresh.user;
+    }
     final user = refresh.user;
-    final held = refresh.held ?? user?.token;
+    final held = refresh.held;
     final metadata = refresh.metadata;
     var wasSent = false;
     // A refresh token the provider issued in place of the one sent.
@@ -5912,7 +6084,7 @@ abstract class OidcUserManagerBase {
           ..stored = _watch?.stored;
         return elsewhere;
       }
-      return (end: _RefreshEnd.over, user: null);
+      return over;
     }
 
     var open = _openRefresh(refresh.sent);
@@ -5935,6 +6107,29 @@ abstract class OidcUserManagerBase {
         }
         if (turn != null) {
           final found = await _lookAtStore(refresh);
+          if (!refresh.atStart &&
+              found != _StoredSession.own &&
+              _refusals.containsKey(refresh.sent) &&
+              !_forgotten.contains(refresh.sent) &&
+              refresh.refusals.containsKey(refresh.sent)) {
+            // The decision about the user will find that session too, and the
+            // refused calls end with it. Used here, they would fail instead.
+            return (end: _RefreshEnd.refused, user: null);
+          }
+          if (found == _StoredSession.other ||
+              found == _StoredSession.unknown) {
+            return elsewhere;
+          }
+          if (!refresh.atStart &&
+              refresh.user != null &&
+              _currentUserFor(refresh.user) == null) {
+            // The user is gone. After a refusal the call fails as that did.
+            if (refresh.refusals.values.lastOrNull case final refusal?
+                when currentUser == null) {
+              Error.throwWithStackTrace(refusal.error, refusal.stackTrace);
+            }
+            return over;
+          }
           if (found == _StoredSession.renewed) {
             final stored = refresh.stored!;
             if (refresh.atStart ||
@@ -5961,8 +6156,20 @@ abstract class OidcUserManagerBase {
             _closeRefresh(open);
             open = _openRefresh(refresh.sent);
           }
-          if (_refusals[refresh.sent] case final refusal?) {
-            Error.throwWithStackTrace(refusal.error, refusal.stackTrace);
+          if (refresh.refusals[refresh.sent] case final refusal?) {
+            if (!refresh.atStart &&
+                !refresh.decided.contains(refresh.sent) &&
+                !_refusals.containsKey(refresh.sent)) {
+              // The app gave that token itself, and this is the first refresh of
+              // the session to find it refused. The refusal of another one says
+              // itself whether it was alone: this turn may have come after one
+              // that was taken over from a tab still at work.
+              if (turn.isExclusive()) {
+                _refusedAlone[refusal.error] = true;
+              }
+              _refusals[refresh.sent] = refusal;
+            }
+            return (end: _RefreshEnd.refused, user: null);
           }
         }
         _noteRefreshToken(refresh.sent);
@@ -6037,12 +6244,14 @@ abstract class OidcUserManagerBase {
           }
           final error = oidcMarkable(e, st);
           _refreshRequestErrors[error] = true;
-          if (turn != null && _isInvalidGrant(error)) {
-            if (turn.isExclusive()) {
+          if (_isInvalidGrant(error)) {
+            final refusal = (error: error, stackTrace: st);
+            _noteRefusal(refresh, refusal);
+            if (turn != null && turn.isExclusive()) {
               _refusedAlone[error] = true;
             }
-            if (!refresh.atStart) {
-              _refusals[refresh.sent] = (error: error, stackTrace: st);
+            if (turn != null && !refresh.atStart) {
+              _refusals[refresh.sent] = refusal;
             }
           }
           Error.throwWithStackTrace(error, st);
@@ -6074,7 +6283,7 @@ abstract class OidcUserManagerBase {
       if (!wasSent && !refresh.atStart && _signOutBegan) {
         // The user is being signed out, or still signed in after a logout that
         // failed. The refresh token is not used up either way.
-        return (end: _RefreshEnd.over, user: null);
+        return over;
       }
       rethrow;
     } finally {
@@ -6107,6 +6316,8 @@ abstract class OidcUserManagerBase {
   /// [isWanted] is asked about the user of an answer that passes every check,
   /// before that user is saved and signed in. If it returns false, this returns
   /// null.
+  ///
+  /// [shared] is given when others may join this refresh.
   Future<OidcUser?> _refreshToken({
     String? overrideRefreshToken,
     OidcProviderMetadata? discoveryDocumentOverride,
@@ -6114,6 +6325,7 @@ abstract class OidcUserManagerBase {
     OidcUser? currentUserOverride,
     OidcTokenRefreshSource source = OidcTokenRefreshSource.manual,
     bool Function(OidcUser user, List<Exception> errors)? isWanted,
+    _SharedRefresh? shared,
   }) async {
     ensureInit();
     final discoveryDocument =
@@ -6135,8 +6347,7 @@ abstract class OidcUserManagerBase {
     // A token of the app's own, or another provider, has nothing to do with the
     // session.
     final isOfSession =
-        overrideRefreshToken == null &&
-        discoveryDocument.issuer == this.discoveryDocument.issuer;
+        overrideRefreshToken == null && _isOwnProvider(discoveryDocument);
     final refresh = _Refresh(
       // Taken now: [dispose] drops what is remembered.
       line: overrideRefreshToken != null
@@ -6154,7 +6365,7 @@ abstract class OidcUserManagerBase {
           'getExpiresIn',
           () => settings.getExpiresIn?.call(answer),
         ),
-        sessionState: existingUser?.token.sessionState,
+        sessionState: refresh.user?.token.sessionState,
       );
       Future<OidcUser?> create() async {
         final context = OidcIdTokenValidationContext(
@@ -6167,7 +6378,7 @@ abstract class OidcUserManagerBase {
           userInfo: null,
           attributes: null,
           metadata: discoveryDocument,
-          currentUserOverride: existingUser,
+          currentUserOverride: refresh.user,
           validateAndSave: isWanted == null,
           context: context,
         );
@@ -6191,7 +6402,10 @@ abstract class OidcUserManagerBase {
 
       // A refreshToken() call answers null for a rejected answer. Start-up
       // goes on with the stored session unless it is told the refresh failed.
-      return atStart ? _failOnRejection(create) : create();
+      if (atStart) {
+        return _failOnRejection(create);
+      }
+      return shared == null ? create() : _noteRejection(shared, create);
     }
 
     try {
@@ -6199,8 +6413,11 @@ abstract class OidcUserManagerBase {
         refresh,
         build: build,
         extraBodyFields: extraBodyFields,
-        // An answer to the app's own fields can't come from the store.
-        freshFor: extraBodyFields != null ? null : Duration.zero,
+        // An answer to the app's own fields, or from the endpoint it gave, can't
+        // come from the store.
+        freshFor: extraBodyFields != null || discoveryDocumentOverride != null
+            ? null
+            : Duration.zero,
       );
       if (result.isAnswer) {
         // Not as soon as the provider has answered: when its keys can't be
@@ -6213,42 +6430,65 @@ abstract class OidcUserManagerBase {
         // Nothing failed: the stored session is loaded once more.
         rethrow;
       }
+      if (refresh.isRefusalOfAnother(e)) {
+        _endSharing(shared, after: e);
+        // Start-up decides about the stored session itself.
+        final left = atStart ? null : _leftAfterRefusal(refresh);
+        if (left == null) {
+          rethrow;
+        }
+        return left.user;
+      }
       // #120: signal the failure to background observers of events() before any
       // offline handling or rethrow. Neither caller-initiated path that reaches
       // here schedules a retry — a manual refreshToken() call nor the startup
-      // cached-load refresh — so willRetry is always false. [source] identifies
+      // cached-load refresh — so willRetry is false, unless an automatic refresh
+      // has joined and leaves its retry to this one. [source] identifies
       // which one it was (manual by default, startupLoad when loadCachedTokens
       // drives it). For the manual path this is the intentional double-signal:
       // observers get the event while the awaiting caller still gets the throw
       // below (MSAL pattern).
+      final isAutomatic = shared?.isAutomatic ?? false;
+      _endSharing(shared, after: e);
       emitEvent(
         OidcTokenRefreshFailedEvent.fromError(
           error: e,
           stackTrace: st,
           source: source,
-          willRetry: false,
+          willRetry:
+              isAutomatic &&
+              !_hasLostKey(refresh.user) &&
+              _mayRetry(e, refresh.user?.token),
           failedCallback: _failedCallback(e),
         ),
       );
 
-      if (discoveryDocument.issuer == this.discoveryDocument.issuer) {
+      if (_isOwnProvider(discoveryDocument)) {
         _noteRetryAfter(e);
       }
 
       // Handle errors based on offline auth settings. A user whose id_token
       // can't be checked any more isn't signed in offline either.
       final handledOffline =
-          !_hasLostKey(existingUser) &&
+          !_hasLostKey(refresh.user) &&
           handleOfflineEligibleFailure(
             error: e,
-            fallbackToken: existingUser?.token,
+            fallbackToken: refresh.user?.token,
+            scheduleRetry: isAutomatic,
+            // Not for the token that it began with: another refresh may have
+            // renewed that while this one waited.
+            onRetryScheduled: (retryDelay) =>
+                _scheduleOfflineRetry(refresh.user!.token, retryDelay),
             emitRepeatFailureWarning: true,
           );
 
       if (handledOffline) {
         _refusals.remove(refresh.sent);
-        // Return the same user - callers will continue with cached state
-        return existingUser;
+        // Return the same user - callers will continue with cached state. At
+        // start-up nobody is published yet. A call made for nobody gets nobody.
+        return atStart || refresh.user == null
+            ? refresh.user
+            : _currentUserFor(refresh.user);
       }
 
       // Start-up decides about the stored session itself.
@@ -6258,10 +6498,8 @@ abstract class OidcUserManagerBase {
         }
         if (_isInvalidGrant(e)) {
           await _settleRefusedUser(refresh.sent, e);
-          if (currentUser case final user?
-              when isInOfflineMode ||
-                  !identical(user.token, existingUser?.token)) {
-            return _currentUserFor(existingUser);
+          if (_leftAfterRefusal(refresh) case final left?) {
+            return left.user;
           }
         }
       }
@@ -6342,8 +6580,8 @@ abstract class OidcUserManagerBase {
   ///   expired token (source `startupLoad`), and decides whether its user stays.
   ///   Leaving both to it keeps that refresh a SINGLE `/token` exchange instead
   ///   of racing a second one (see [_cacheFirstRevalidationInFlight]).
-  /// * The automatic refresh that [_autoRefresh] would join, when it replaces
-  ///   another token. It has brought [token] then, so nobody would refresh that.
+  /// * A shared refresh of the session that replaces another token. It has
+  ///   brought [token] then.
   ///
   /// The token that such work has published can expire before the work has ended,
   /// in an app's override for example, or have expired already. Nothing raises
@@ -6356,10 +6594,9 @@ abstract class OidcUserManagerBase {
     final Future<Object?>? work;
     if (_cacheFirstRevalidationInFlight) {
       work = _cacheFirstRevalidationFuture;
-    } else if (identical(_autoRefreshReplaces, token)) {
-      work = null;
     } else {
-      work = _refreshToJoin(token)?.future;
+      final refresh = _refreshUnderWay(token);
+      work = identical(refresh?.replaces, token) ? null : refresh?.work.future;
     }
     if (work == null) {
       return false;
@@ -6376,11 +6613,12 @@ abstract class OidcUserManagerBase {
   /// Acts on the expiry of [token] after the end of [work].
   Future<void> _actAfter(Future<Object?> work, OidcToken token) async {
     await work;
-    // A call of [refreshToken] that waited for [work] too sends a request of its
-    // own, and many refresh tokens work once. So it goes first.
+    // Calls that waited for [work] too go first, whatever the order in which it
+    // tells them of its end. This joins their refresh then, or waits for one
+    // that isn't shared, because many refresh tokens work once.
     await _pause(Duration.zero);
     if (token.refreshToken case final held?
-        when !identical(_autoRefreshReplaces, token)) {
+        when !identical(_sharedRefresh?.replaces, token)) {
       await _waitForOpenRefreshes(_latestRefreshToken(held));
     }
     if (identical(_leftToRunningWork, token)) {
@@ -6391,24 +6629,150 @@ abstract class OidcUserManagerBase {
     }
   }
 
-  /// The automatic refresh under way that has sent, or will send, a refresh
-  /// token of the session of [token].
-  _SessionWork<_OidcRefreshOutcome>? _refreshToJoin(OidcToken token) =>
-      switch ((_autoRefreshInFlight, token.refreshToken)) {
-        (final work?, final held?)
-            when _isOfThisSession(work) &&
-                _refreshTokenLine(held).contains(_autoRefreshSends) =>
-          work,
+  /// The shared refresh under way that has sent, or will send, a refresh token
+  /// of the session of [token]. It either replaces [token], or has brought it
+  /// and hasn't ended yet.
+  _SharedRefresh? _refreshUnderWay(OidcToken token) =>
+      switch ((_sharedRefresh, token.refreshToken)) {
+        (final refresh?, final held?)
+            when _isOfThisSession(refresh.work) &&
+                _refreshTokenLine(held).contains(refresh.sends) =>
+          refresh,
         _ => null,
       };
 
+  /// Joins the refresh under way that replaces [token], or starts one with
+  /// [perform], which must not throw.
+  ///
+  /// A refresh that has brought [token] but hasn't ended yet, in an app's
+  /// override for example, says nothing about the one that is needed now. So
+  /// that one starts when the other has ended, if [token] is still the current
+  /// one then.
+  ///
+  /// [isAutomatic] says that the caller leaves it to the refresh to report a
+  /// failure and to schedule a retry.
+  Future<_OidcRefreshOutcome> _shareRefresh(
+    OidcToken token, {
+    required Future<_OidcRefreshOutcome> Function(_SharedRefresh refresh)
+    perform,
+    bool isAutomatic = false,
+  }) {
+    var underWay = _refreshUnderWay(token);
+    if (underWay != null && identical(underWay.replaces, token)) {
+      if (isAutomatic || !underWay.isRefused) {
+        if (isAutomatic && !underWay.isAutomatic) {
+          underWay.isAutomatic = true;
+          _lastAutoRefreshAttemptAt = clock.now();
+        }
+        return underWay.work.future;
+      }
+      // The user is being signed out. This looks for a session that another tab
+      // has saved meanwhile, and doesn't send the refused token again.
+      underWay = null;
+    }
+    final before = underWay;
+    final caller = currentUser;
+    final refresh = _SharedRefresh(
+      replaces: token,
+      sends: _latestRefreshToken(token.refreshToken!),
+      isAutomatic: isAutomatic,
+    );
+    final cleared = _clearedCount;
+    final signedIn = _signedInCount;
+    // As a run: the app's code in it would otherwise join the refresh that is
+    // waiting for that code.
+    final outcome = _asRun(
+      () => _asBackgroundPass(() async {
+        if (before != null) {
+          await before.work.future;
+          if (_isDisposed || !identical(currentUser?.token, token)) {
+            return _signedInAs(_isDisposed ? null : _currentUserFor(caller));
+          }
+        }
+        return perform(refresh);
+      }),
+    ).whenComplete(() => _endSharing(refresh));
+    refresh.work = _SessionWork(outcome, cleared: cleared, signedIn: signedIn);
+    _sharedRefresh = refresh;
+    return outcome;
+  }
+
+  static _OidcRefreshOutcome _signedInAs(OidcUser? user) =>
+      (user: user, failureKind: null, error: null, stackTrace: null);
+
+  /// From now on nobody joins [refresh]. Not only at its end, but as soon as it
+  /// has failed: whoever comes [after] that would have missed what it does about
+  /// the failure. After an `invalid_grant` it goes on to decide about the user,
+  /// and [getAccessToken] and the automatic refreshes still wait for that.
+  void _endSharing(_SharedRefresh? refresh, {Object? after}) {
+    if (after != null && _isInvalidGrant(after)) {
+      refresh?.isRefused = true;
+      return;
+    }
+    // A later session may have started one of its own.
+    if (identical(_sharedRefresh, refresh)) {
+      _sharedRefresh = null;
+    }
+  }
+
+  /// Whether [document] is of the provider of the session, as it is when null.
+  bool _isOwnProvider(OidcProviderMetadata? document) =>
+      document == null || document.issuer == discoveryDocument.issuer;
+
+  /// The refresh of a [refreshToken] call, with the outcome for everybody who
+  /// joins it.
+  Future<_OidcRefreshOutcome> _performManualRefresh(
+    _SharedRefresh refresh,
+  ) async {
+    try {
+      final user = await _refreshToken(shared: refresh);
+      return refresh.rejection ?? _signedInAs(user);
+    } on Object catch (e, st) {
+      return _failedWith(e, st);
+    }
+  }
+
+  /// The outcome of a refresh that failed with [error].
+  _OidcRefreshOutcome _failedWith(Object error, StackTrace stackTrace) => (
+    user: null,
+    // There is a new refresh token, but no user for it yet.
+    failureKind: _isInvalidGrant(error) && currentUser != null
+        ? OidcTokenRefreshFailureKind.transient
+        : OidcTokenRefreshFailedEvent.fromError(
+            error: error,
+            source: OidcTokenRefreshSource.manual,
+            willRetry: false,
+            failedCallback: _failedCallback(error),
+          ).kind,
+    error: error,
+    stackTrace: stackTrace,
+  );
+
+  /// Runs [create] for a [refreshToken] call. That answers a rejection with null
+  /// and has not failed, unless an automatic refresh has joined it.
+  Future<OidcUser?> _noteRejection(
+    _SharedRefresh refresh,
+    Future<OidcUser?> Function() create,
+  ) async {
+    try {
+      return await _failOnRejection(create);
+    } on Object catch (e, st) {
+      if (refresh.isAutomatic || !(_rejectedUsers[e] ?? false)) {
+        rethrow;
+      }
+      _endSharing(refresh);
+      refresh.rejection = _failedWith(e, st);
+      return null;
+    }
+  }
+
   /// Returns the in-flight refresh for [event], starting one if none is
   /// running. Concurrent callers ([handleTokenExpiring] and
-  /// [handleTokenExpired] on resume, plus every [getAccessToken] /
-  /// [signInSilent] caller) share the SAME future, so the refresh token is
-  /// exchanged only once. The latch clears itself on completion so a later
-  /// expiry can refresh again, and nobody joins the refresh of a session that
-  /// has ended.
+  /// [handleTokenExpired] on resume, plus every [getAccessToken],
+  /// [signInSilent] and plain [refreshToken] caller) share the SAME future, so
+  /// the refresh token is exchanged only once. The latch clears itself on
+  /// completion so a later expiry can refresh again, and nobody joins the
+  /// refresh of a session that has ended.
   ///
   /// [source] labels the emitted [OidcTokenRefreshFailedEvent], and [freshFor]
   /// is how long the token should stay valid. Both only apply to the caller that
@@ -6419,38 +6783,16 @@ abstract class OidcUserManagerBase {
     OidcToken event, {
     OidcTokenRefreshSource source = OidcTokenRefreshSource.autoExpiry,
     Duration freshFor = Duration.zero,
-  }) {
-    if (_refreshToJoin(event) case final work?) {
-      return work.future;
-    }
-    _autoRefreshSends = _latestRefreshToken(event.refreshToken!);
-    _autoRefreshReplaces = event;
-    final cleared = _clearedCount;
-    final signedIn = _signedInCount;
-    late final _SessionWork<_OidcRefreshOutcome> work;
-    // As a run: the app's code in it would otherwise join the refresh that is
-    // waiting for that code.
-    final refresh =
-        _asRun(
-          () => _asBackgroundPass(
-            () =>
-                _performAutoRefresh(event, source: source, freshFor: freshFor),
-          ),
-        ).whenComplete(() {
-          // A later session may have started one of its own.
-          if (identical(_autoRefreshInFlight, work)) {
-            _autoRefreshInFlight = null;
-            _autoRefreshSends = null;
-            _autoRefreshReplaces = null;
-          }
-        });
-    _autoRefreshInFlight = work = _SessionWork(
-      refresh,
-      cleared: cleared,
-      signedIn: signedIn,
-    );
-    return refresh;
-  }
+  }) => _shareRefresh(
+    event,
+    isAutomatic: true,
+    perform: (refresh) => _performAutoRefresh(
+      event,
+      shared: refresh,
+      source: source,
+      freshFor: freshFor,
+    ),
+  );
 
   /// Performs one refresh of [event]'s refresh token and classifies the
   /// outcome. A newer session that another tab has saved is used without one,
@@ -6481,6 +6823,7 @@ abstract class OidcUserManagerBase {
   /// error. Callers that need a throw re-raise from the returned `error`.
   Future<_OidcRefreshOutcome> _performAutoRefresh(
     OidcToken event, {
+    required _SharedRefresh shared,
     OidcTokenRefreshSource source = OidcTokenRefreshSource.autoExpiry,
     Duration freshFor = Duration.zero,
   }) async {
@@ -6500,7 +6843,7 @@ abstract class OidcUserManagerBase {
             'getExpiresIn',
             () => settings.getExpiresIn?.call(answer),
           ),
-          sessionState: event.sessionState,
+          sessionState: (refresh.user?.token ?? event).sessionState,
         ),
         nonce: null,
         attributes: null,
@@ -6511,8 +6854,6 @@ abstract class OidcUserManagerBase {
         ),
       ),
     );
-    _OidcRefreshOutcome signedIn(OidcUser? user) =>
-        (user: user, failureKind: null, error: null, stackTrace: null);
     try {
       final result = await _refreshSession(
         refresh,
@@ -6521,21 +6862,28 @@ abstract class OidcUserManagerBase {
       );
       if (!result.isAnswer) {
         // After [dispose] too, which raises no event and changes no user.
-        return signedIn(_isDisposed ? null : result.user);
+        return _signedInAs(_isDisposed ? null : result.user);
       }
       final newUser = result.user;
 
       // Successful refresh - update last server contact and exit offline mode
       recordSuccessfulServerContact(newToken: newUser?.token);
       logger.fine('Refreshed a token and got a new user.');
-      return signedIn(newUser);
+      return _signedInAs(newUser);
     } on Object catch (e, st) {
+      _endSharing(shared, after: e);
+      if (refresh.isRefusalOfAnother(e)) {
+        final left = _leftAfterRefusal(refresh);
+        return left == null ? _failedWith(e, st) : _signedInAs(left.user);
+      }
+      // Another refresh may have renewed it while this one waited.
+      final token = refresh.user?.token ?? event;
       // #120: a transient failure that offline handling will absorb schedules a
       // retry; a terminal failure (e.g. invalid_grant) or a disabled offline
       // path does not. Compute this up front so the failure event carries an
       // accurate `willRetry`, and emit it BEFORE entering offline mode or
       // tearing down the timers (#154 ordering).
-      final willRetry = _mayContinueOffline(e);
+      final willRetry = _mayRetry(e, token);
       final failedEvent = OidcTokenRefreshFailedEvent.fromError(
         error: e,
         stackTrace: st,
@@ -6548,10 +6896,10 @@ abstract class OidcUserManagerBase {
       _noteRetryAfter(e);
       final handledOffline = handleOfflineEligibleFailure(
         error: e,
-        fallbackToken: event,
+        fallbackToken: token,
         scheduleRetry: true,
         onRetryScheduled: (retryDelay) =>
-            _scheduleOfflineRetry(event, retryDelay),
+            _scheduleOfflineRetry(token, retryDelay),
       );
 
       if (!handledOffline) {
@@ -6563,36 +6911,40 @@ abstract class OidcUserManagerBase {
           _failedCallback(e) ?? OidcInternalUtilities.errorForLog(e),
         );
         _endOfflineMode();
-        var kind = failedEvent.kind;
         if (_isInvalidGrant(e)) {
           await _settleRefusedUser(refresh.sent, e);
-          final left = currentUser;
-          if (left != null &&
-              (isInOfflineMode || !identical(left.token, event))) {
-            return signedIn(_currentUserFor(refresh.user));
+          if (_leftAfterRefusal(refresh) case final left?) {
+            return _signedInAs(left.user);
           }
-          if (left != null) {
-            // There is a new refresh token, but no user for it yet.
-            kind = OidcTokenRefreshFailureKind.transient;
-          }
-        } else if (currentUser?.token.accessToken == event.accessToken) {
+        } else if (currentUser?.token.accessToken == token.accessToken) {
           // Not the timers of a session that is newer than this refresh.
           tokenEvents.unload();
         }
-        return (
-          user: null,
-          failureKind: kind,
-          error: e,
-          stackTrace: st,
-        );
+        return _failedWith(e, st);
       }
       _refusals.remove(refresh.sent);
       // Offline mode absorbed the failure: report a SUCCESS-shaped outcome
       // (the retained user, `failureKind: null`) rather than the raw failure.
       // It is what makes [getAccessToken] / [signInSilent] hand back the cached
       // access token instead of throwing while offline (see the dartdoc above).
-      return signedIn(currentUser);
+      return _signedInAs(_currentUserFor(refresh.user));
     }
+  }
+
+  /// Whether offline mode tries again after a refresh of [token] failed with
+  /// [error]. A user with another token by now needs no retry of this one.
+  bool _mayRetry(Object error, OidcToken? token) =>
+      _mayContinueOffline(error) && identical(currentUser?.token, token);
+
+  /// Who is signed in once [_settleRefusedUser] has decided about the user of
+  /// [refresh], who is null when that is somebody else. Returns null when the
+  /// refresh has failed.
+  ({OidcUser? user})? _leftAfterRefusal(_Refresh refresh) {
+    final left = currentUser;
+    return left != null &&
+            (isInOfflineMode || !identical(left.token, refresh.user?.token))
+        ? (user: _currentUserFor(refresh.user))
+        : null;
   }
 
   /// Ends offline mode after the provider refused a refresh: it can be reached.
@@ -7550,18 +7902,13 @@ abstract class OidcUserManagerBase {
         );
       }
 
-      // New tokens that pass every check end offline mode. The stored session
-      // says nothing about the token endpoint: the refresh before this may just
-      // have failed.
-      if (errors.isEmpty &&
-          offlineModeStartedAt != null &&
+      // New tokens that pass every check end offline mode, once their user is
+      // signed in. The stored session says nothing about the token endpoint: the
+      // refresh before this may just have failed.
+      final endsOfflineMode =
+          errors.isEmpty &&
           !userInfoFailed &&
-          context.source != OidcIdTokenSource.storedSession) {
-        exitOfflineMode(
-          networkRestored: true,
-          newToken: actualUser.token,
-        );
-      }
+          context.source != OidcIdTokenSource.storedSession;
 
       // Emit warning if token validation was skipped
       if (hasExpiredTokenError &&
@@ -7581,7 +7928,7 @@ abstract class OidcUserManagerBase {
       final savedUser = actualUser;
       Future<bool> save() async {
         final isLeftOver = _isLeftOver(savedUser);
-        await saveUser(savedUser);
+        await _markSaveErrors(() => saveUser(savedUser));
         // Also when it is overtaken: the app's [saveUser] may have kept it.
         _wasSignedIn[savedUser.token] = true;
         if (_overtaken || isLeftOver) {
@@ -7605,6 +7952,9 @@ abstract class OidcUserManagerBase {
           _openLogout = null;
         }
         userSubject.add(savedUser);
+        if (endsOfflineMode) {
+          exitOfflineMode(networkRestored: true, newToken: savedUser.token);
+        }
         return true;
       }
 
@@ -10933,7 +11283,7 @@ abstract class OidcUserManagerBase {
     // disposed, but latch onto it here too so its settling can never surface an
     // unhandled error into the zone after teardown. Mirrors how the other
     // in-flight subscriptions below are cancelled rather than left dangling.
-    final inFlightRefresh = _autoRefreshInFlight?.future;
+    final inFlightRefresh = _sharedRefresh?.work.future;
     if (inFlightRefresh != null) {
       unawaited(
         inFlightRefresh.then(
@@ -11300,6 +11650,37 @@ class _SessionWork<T> {
   final int signedIn;
 }
 
+/// A refresh of the session that everybody who needs one joins.
+class _SharedRefresh {
+  _SharedRefresh({
+    required this.replaces,
+    required this.sends,
+    required this.isAutomatic,
+  });
+
+  /// The token it replaces. The current user has another one as soon as it has
+  /// worked, which may be a while before it ends.
+  final OidcToken replaces;
+
+  /// The refresh token it sends. While it takes over a newer session from the
+  /// store, the newer token may need a refresh of its own.
+  final String sends;
+
+  /// Whether an automatic refresh, [OidcUserManagerBase.getAccessToken] or
+  /// [OidcUserManagerBase.signInSilent] takes part. These leave the retry in
+  /// offline mode to it.
+  bool isAutomatic;
+
+  /// Whether the provider refused [sends]. What is left is to decide about the
+  /// user.
+  bool isRefused = false;
+
+  late final _SessionWork<_OidcRefreshOutcome> work;
+
+  /// Set when the answer was rejected and that isn't treated as a failure.
+  _OidcRefreshOutcome? rejection;
+}
+
 /// What the store holds, compared with the session somebody works on.
 enum _StoredSession {
   /// That session, or nothing to conclude from.
@@ -11362,18 +11743,20 @@ class _Refresh {
     required this.line,
     required this.user,
     required this.metadata,
-    this.held,
+    OidcToken? held,
     this.isOfSession = true,
     this.atStart = false,
-  });
+  }) : held = held ?? user?.token;
 
   /// The refresh tokens of the session, the one to send last.
   List<String> line;
 
-  /// Whose session it is, null for a token of the app.
-  final OidcUser? user;
+  /// Whose session it is, null for a token of the app when nobody is signed in.
+  /// Another refresh may renew the user while this one waits for its turn.
+  OidcUser? user;
 
-  /// The token to replace, if not the one of [user].
+  /// The token to replace. When [user] has another one by now, that is the
+  /// result of another refresh.
   final OidcToken? held;
 
   final OidcProviderMetadata metadata;
@@ -11389,8 +11772,24 @@ class _Refresh {
   OidcToken? stored;
   Stopwatch? sinceRead;
 
+  /// The refresh tokens of the session that the provider has refused since this
+  /// one was asked for, or just before. It sends none of them.
+  final Map<String, _Refusal> refusals = {};
+
+  /// Those of [refusals] for which it is decided what happens to the user. This
+  /// one ends like the refused one if it would still send such a token.
+  final Set<String> decided = {};
+
   String get sent => line.last;
+
+  /// Whether [error] is a refusal that another refresh got. That one has
+  /// reported it and has decided about the user.
+  bool isRefusalOfAnother(Object error) =>
+      refusals.values.any((refusal) => identical(refusal.error, error));
 }
+
+/// The `invalid_grant` for a refresh token.
+typedef _Refusal = ({Object error, StackTrace stackTrace});
 
 /// How a [_Refresh] ended that didn't fail.
 enum _RefreshEnd {
@@ -11399,6 +11798,10 @@ enum _RefreshEnd {
 
   /// The session ended meanwhile, or a sign-out has begun.
   over,
+
+  /// Another refresh was refused the refresh token that this one would have
+  /// sent. Nothing was sent.
+  refused,
 
   /// Another tab renewed the session, signed out or signed in, see
   /// [_Refresh.found]. Nothing was sent, or the answer wasn't saved.
