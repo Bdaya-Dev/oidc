@@ -230,6 +230,23 @@ void main() {
     expect(r.out, contains('could not be read back'));
   });
 
+  test('a full channel quota fails with one clear error', () {
+    stub(
+      'deploy',
+      json:
+          '{"status": "error", "error": "Request to https://x had HTTP Error: '
+          "429, Couldn't create channel on `projects/1/sites/s`: channel quota "
+          'reached."}',
+      exit: 1,
+    );
+    final r = run();
+    expect(r.code, 1, reason: r.out);
+    expect('::error'.allMatches(r.out), hasLength(1), reason: r.out);
+    expect(r.out, contains('channel quota reached::oidc-flutter-example'));
+    expect(r.out, contains('closed PRs frees up space'));
+    expect(r.output, isEmpty);
+  });
+
   test('a failed deploy with no JSON at all still checks the channel', () {
     stub('deploy', exit: 2);
     stub('list', json: _channelList(createTime: _isoNow()));

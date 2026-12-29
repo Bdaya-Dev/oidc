@@ -154,7 +154,7 @@ jobs:
           | Example | ${EXAMPLE_URL} |"; fi
           body="${body}
 
-          _Channels expire 7 days after their last deploy._"
+          _Channels are deleted when the PR closes, and expire 7 days after their last deploy._"
           cids="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --paginate \
             --jq ".[] | select(.body | startswith(\"${marker}\")) | .id")"
           cid="$(head -1 <<<"${cids}")"
