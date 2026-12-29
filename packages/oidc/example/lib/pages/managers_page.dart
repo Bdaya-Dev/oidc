@@ -100,7 +100,7 @@ class _ManagersPageState extends State<ManagersPage> {
       app_state.currentManagerRx.value = app_state.duendeManager;
     }
     app_state.managersRx.value = [
-      ...app_state.managersRx.value.where((m) => m != m),
+      ...app_state.managersRx.value.where((other) => other != m),
     ];
     setState(() {
       _selected.remove(m);

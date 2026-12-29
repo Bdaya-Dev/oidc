@@ -216,7 +216,8 @@ The proxy uses the stored session's token, the same one `oidc token get` prints,
 remove it, run `oidc uninstall-completion-files` while you still have the old version, then update with
 `dart pub global activate oidc_cli` (`oidc update` runs the old version, which may set completion up again).
 
-If you have updated already:
+If you have updated already, the old script still calls `oidc completion`, which is now an unknown command. In zsh, each
+Tab after `oidc` then prints an error and the usage text; bash only completes file names. To clean up:
 
 1. Delete `oidc.bash` or `oidc.zsh` in `~/.dart-cli-completion` (in `$XDG_CONFIG_HOME/.dart-cli-completion` if you set
    that variable, in `%LOCALAPPDATA%\DartCLICompletion` on Windows).

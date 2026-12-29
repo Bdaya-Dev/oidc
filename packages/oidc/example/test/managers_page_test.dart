@@ -100,5 +100,6 @@ void main() {
       app_state.managersRx.value.map((m) => m.id),
       isNot(contains('duende-1')),
     );
+    expect(app_state.managersRx.value, [app_state.duendeManager]);
   });
 }

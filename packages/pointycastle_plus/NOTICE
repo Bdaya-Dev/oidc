@@ -29,7 +29,8 @@ Changes made in this fork:
 3. pubspec.yaml: name, version (4.0.1), description, repository and
    homepage point at the Bdaya-Dev/oidc monorepo; the SDK lower bound is
    3.5.0 and the lints dev dependency is widened so the package can be a
-   member of that pub workspace.
+   member of that pub workspace. convert is a dev dependency, as only a
+   test uses it.
 4. NOTICE (this file), a fork section at the top of README.md and a
    4.0.1 entry in CHANGELOG.md.
 5. `dart format` (whitespace only) on three test files the current

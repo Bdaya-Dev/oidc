@@ -182,6 +182,37 @@ void main() {
         await expectLater(jwe.getPayload(JsonWebKeyStore()), refused);
       }
     });
+
+    test('is refused when only the second recipient has it', () async {
+      final other = JsonWebKey.fromJson({
+        'kty': 'oct',
+        'alg': 'A128KW',
+        'k': 'AAECAwQFBgcICQoLDA0ODw',
+      })!;
+      final json = (JsonWebEncryptionBuilder()
+            ..content = 'x'
+            ..addRecipient(octKw, algorithm: 'A128KW')
+            ..addRecipient(other, algorithm: 'A128KW'))
+          .build()
+          .toJson();
+      final recipients = json['recipients'] as List;
+      final second = recipients[1] as Map<String, dynamic>;
+      second['header'] = <String, dynamic>{
+        ...second['header'] as Map<String, dynamic>,
+        'zip': 'DEF',
+      };
+
+      final jwe = JsonWebEncryption.fromJson(json);
+      await expectLater(jwe.getPayload(JsonWebKeyStore()), refused);
+    });
+
+    test('is refused whatever its value', () async {
+      for (final value in [null, 1, '']) {
+        final jwe = JsonWebEncryption.fromCompactSerialization(
+            _withMutatedHeader(compact(), (h) => h['zip'] = value));
+        await expectLater(jwe.getPayload(JsonWebKeyStore()), refused);
+      }
+    });
   });
 
   group('ECDH-ES decryption error paths', () {
@@ -226,24 +257,15 @@ void main() {
   });
 
   group('getPayloadFor decrypt-time header guards', () {
-    // These two guards inside `getPayloadFor` are unreachable through the
-    // normal `getPayload` -> `findJsonWebKeys` -> `getPayloadFor` pipeline:
-    //  - `enc: "none"`: `JsonWebKeyStore._isValidKeyFor` calls
-    //    `key.usableForAlgorithm(header.encryptionAlgorithm)` before any key
-    //    reaches `getPayloadFor`; since no real key's own `alg` is ever
-    //    "none", that call returns false and no key is ever yielded.
-    //  - an unsupported `zip`: the JWE protected header is integrity-bound
-    //    into the AEAD `aad`, so tampering the parsed compact serialization's
-    //    header (as done for the ECDH-ES cases above) also changes the `aad`
-    //    used to re-derive it, which fails authentication before the
-    //    compression switch is ever reached — and the builder already
-    //    rejects an unsupported `zip` at build() time, so a genuinely valid
-    //    JWE with a bad `zip` can never be constructed either.
+    // This guard is unreachable through the normal `getPayload` ->
+    // `findJsonWebKeys` -> `getPayloadFor` pipeline:
+    // `JsonWebKeyStore._isValidKeyFor` calls
+    // `key.usableForAlgorithm(header.encryptionAlgorithm)` before any key
+    // reaches `getPayloadFor`, and no real key's own `alg` is "none".
     //
     // `getPayloadFor` is `@protected` only as an analyzer hint (for
-    // subclassers), not a language-enforced restriction, so both guards are
-    // exercised directly with a hand-built [JoseHeader] — the only way to
-    // reach them without also breaking the AEAD tag.
+    // subclassers), so the guard is exercised directly with a hand-built
+    // [JoseHeader].
     test('fails when the protected header declares enc="none"', () {
       final dirKey = JsonWebKey.generate('A128CBC-HS256');
       final jwe = (JsonWebEncryptionBuilder()

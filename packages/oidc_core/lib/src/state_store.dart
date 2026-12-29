@@ -337,7 +337,7 @@ extension OidcStoreExt on OidcStore {
 /// The [OidcStoreNamespace.secureTokens] key under which the PKCE
 /// `code_verifier` for an in-flight authorization [state] is persisted.
 ///
-/// The state id (a UUID) namespaces the entry so concurrent authorization
+/// The state id (random) namespaces the entry so concurrent authorization
 /// flows never collide, and the `code_verifier.` prefix keeps it distinct from
 /// the token/nonce entries that share the namespace.
 String _stateCodeVerifierKey(String state) =>
