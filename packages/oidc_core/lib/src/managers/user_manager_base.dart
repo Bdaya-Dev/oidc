@@ -6485,8 +6485,10 @@ abstract class OidcUserManagerBase {
       if (handledOffline) {
         _refusals.remove(refresh.sent);
         // Return the same user - callers will continue with cached state. At
-        // start-up nobody is published yet.
-        return atStart ? refresh.user : _currentUserFor(refresh.user);
+        // start-up nobody is published yet. A call made for nobody gets nobody.
+        return atStart || refresh.user == null
+            ? refresh.user
+            : _currentUserFor(refresh.user);
       }
 
       // Start-up decides about the stored session itself.

@@ -1089,6 +1089,21 @@ void main() {
     });
   });
 
+  test('a call made while nobody is signed in returns null when it fails in '
+      'offline mode, also when somebody is signed in by then', () async {
+    await _run(offlineAuth: true, refresh: Refresh.status503, (h) async {
+      await h.manager.forgetUser();
+      final call = _resultOf(_withToken('own')(h.manager));
+      await wait(_second);
+      await h.saveInAnotherTab(subject: 'user-9');
+      expect((await h.manager.restoreSession())?.uid, 'user-9');
+      _answer(h);
+      expect(await call, isNull);
+      expect(h.sentRefreshTokens, ['own']);
+      expect(h.manager.currentUser?.uid, 'user-9');
+    });
+  });
+
   for (final MapEntry(key: name, value: call) in {
     ..._calls,
     'a call with fields': _withFields,
