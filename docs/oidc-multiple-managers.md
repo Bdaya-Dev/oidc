@@ -114,7 +114,7 @@ frontChannelLogoutUri: htmlPageLink.replace(
 ),
 ```
 
-Each manager handles only the requests that have the path and the query parameters of its own logout URI. Add the `managerId` to all of them, also when only some of your managers use front-channel logout. Managers with the same URI all act on a request while the app is running, but one that arrives while it's closed reaches only the manager that starts first.
+Each manager handles only the requests that have the path and the query parameters of its own logout URI. A logout URI without a path matches any path. Add the `managerId` to all of them, also when only some of your managers use front-channel logout. Managers with the same URI all act on a request while the app is running, but one that arrives while it's closed reaches only the manager that starts first.
 
 ### Mobile: one redirect scheme is fine
 
