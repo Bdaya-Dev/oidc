@@ -2,6 +2,7 @@ package com.bdayadev.oidc
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -11,6 +12,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.ActivityResultRegistry
 import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsCallback
@@ -19,6 +21,8 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.browser.customtabs.CustomTabsServiceConnection
 import androidx.browser.customtabs.CustomTabsSession
 import androidx.browser.customtabs.EngagementSignalsCallback
+import androidx.core.util.Consumer
+import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -26,6 +30,8 @@ import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.PluginRegistry
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 
 /**
  * First-party Android implementation of the oidc browser primitive.
@@ -51,10 +57,20 @@ import java.util.concurrent.ConcurrentHashMap
  * Whichever path fires first wins; [finishPending] resolves the Dart callback
  * exactly once.
  *
- * Until the plugin can resume a sign-in after process death, neither path
- * does: if Android kills the process while the browser is open, the new
- * process has none of the old flows, so an Auth Tab result the restored
- * Activity still holds is never delivered, and Dart starts a new sign-in.
+ * If Android kills the process while the browser is open, the flow and the
+ * Dart call that waits for it are gone, but the redirect still arrives in the
+ * next process, on either path. The [InterruptedSignInStore] lists every
+ * sign-in from before its browser opens until it ends, so the next process
+ * knows which ones were still open. It keeps their redirects, and only theirs,
+ * for Dart to finish the sign-in ([listPendingRedirects]):
+ *
+ *  1. The restored Activity still knows the request code of the open Auth Tab,
+ *     and [adoptInterruptedAuthTabs] registers its key again.
+ *  2. [OidcRedirectActivity] is started as always, finds no flow, and hands the
+ *     redirect to [keepRedirect], which looks for the sign-in it answers.
+ *
+ * The same happens when only the engine went away, with the Activity that owns
+ * it, and the process lived on.
  *
  * Path 2 requires the consuming app to declare its redirect scheme via the
  * `oidcRedirectScheme` manifest placeholder. Path 1 additionally requires a
@@ -75,7 +91,7 @@ class OidcPlugin :
     private var activity: Activity? = null
 
     private var pendingCallback: ((Result<String?>) -> Unit)? = null
-    private var expectedRedirect: Uri? = null
+    private var expectedRedirect: ExpectedRedirect? = null
     private var redirectHandled = false
     // Set when the host stops (the browser covers it, or the app went to
     // the background); read and cleared by [hostWatch] at its next resume.
@@ -93,12 +109,20 @@ class OidcPlugin :
     // resume is no longer the one our relaunch causes.
     private var hostStopGeneration = 0
 
-    // The relaunch window: a heuristic for hosts that do not forward
-    // onNewIntent to the engine (an add-to-app FlutterFragment), so
-    // [relaunchSeen] is never set. [dismissBrowser] opens it; the first resume
-    // within [RELAUNCH_WINDOW_MS] and before the host stops again counts as
-    // our own relaunch. A relaunch the system blocks never resumes the host,
-    // and the window expires, so a later real close still ends its flow.
+    // Whether the host's new intents reach this plugin, so [relaunchSeen] alone
+    // tells our relaunch from a closed tab. Every ComponentActivity reports them
+    // itself, and FlutterActivity forwards them to the engine. Any other
+    // Activity may or may not forward them; the first one that arrives proves
+    // that it does.
+    private var hostReportsNewIntents = false
+
+    // The relaunch window: a heuristic for hosts whose new intents this plugin
+    // can't see (a plain Activity around a FlutterView or FlutterFragment that
+    // does not forward them), where [relaunchSeen] is never set.
+    // [dismissBrowser] opens it on such a host only; the first resume within
+    // [RELAUNCH_WINDOW_MS] and before the host stops again counts as our own
+    // relaunch. On those hosts a relaunch the system blocks therefore hides a
+    // tab that the user closes within that time.
     // [relaunchWindowStop] is null while no window is open.
     private var relaunchWindowStop: Int? = null
     private var relaunchWindowDeadline = 0L
@@ -169,17 +193,28 @@ class OidcPlugin :
         }
 
     private val newIntentListener = PluginRegistry.NewIntentListener { intent ->
-        if (intent.getBooleanExtra(EXTRA_DISMISS, false)) relaunchSeen = true
+        onHostNewIntent(intent)
         // Only observed, never consumed: other plugins and the app still see it.
         false
     }
 
+    // The same intents, straight from a ComponentActivity: an add-to-app host
+    // need not forward them to the engine.
+    private val componentIntentListener = Consumer<Intent>(::onHostNewIntent)
+
+    private fun onHostNewIntent(intent: Intent) {
+        hostReportsNewIntents = true
+        if (intent.getBooleanExtra(EXTRA_DISMISS, false)) relaunchSeen = true
+    }
+
     /**
-     * One Auth Tab launched whose Activity Result has not arrived yet.
+     * One Auth Tab launched under [key] whose Activity Result has not arrived
+     * yet. [flowId] is the flow that launched it, or null for a tab that an
+     * earlier process or engine left open ([adoptInterruptedAuthTabs]).
      * [launcher] is its registration on the current host's registry; null
      * while no ComponentActivity host is attached.
      */
-    private class OpenAuthTab(val flowId: String) {
+    private class OpenAuthTab(val key: String, val flowId: String?) {
         var launcher: ActivityResultLauncher<Intent>? = null
     }
 
@@ -193,8 +228,8 @@ class OidcPlugin :
     // and must find its entry. Bounded by [MAX_TRACKED_AUTH_TABS].
     private val openAuthTabs = LinkedHashMap<String, OpenAuthTab>()
 
-    // Tabs whose result arrived, waiting for their key to be unregistered on
-    // the next main-loop turn (see [handleAuthResult]).
+    // Tabs whose result arrived, waiting for the registry to forget their key
+    // on the next main-loop turn (see [handleAuthResult]).
     private val settledAuthTabs = mutableListOf<OpenAuthTab>()
 
     // Part of every key, so a key saved by a dead process or registered by
@@ -223,8 +258,17 @@ class OidcPlugin :
     private var flowId: String? = null
     private var flowCounter = 0
 
-    override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) =
+    // The key the flow in flight is listed under in the store; null for a flow
+    // that is not listed ([openWhenListed]), and while there is none.
+    private var listedKey: String? = null
+
+    // For the files of [onStore]; outlives both the engine and the Activity.
+    private var appContext: Context? = null
+
+    override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        appContext = binding.applicationContext
         attachToEngine(binding.binaryMessenger)
+    }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) =
         detachFromEngine(binding.binaryMessenger)
@@ -235,6 +279,7 @@ class OidcPlugin :
         OidcAndroidHostApi.setUp(messenger, this)
         // Observability event channel.
         StreamNativeEventsStreamHandler.register(messenger, eventHandler)
+        liveInstances.add(this)
     }
 
     internal fun detachFromEngine(messenger: BinaryMessenger) {
@@ -243,7 +288,17 @@ class OidcPlugin :
         // result") rather than leaving it pending, so a redirect that arrives
         // later cannot be consumed by this detached instance. The flow id check
         // in every timer then also stops them from touching a later flow.
-        finishWithCancel()
+        //
+        // Nobody asked for this end, though: the browser may still be open, and
+        // Dart can finish the sign-in from its redirect in the next engine. So
+        // the sign-in stays listed as open, as after the death of the process.
+        finishWithError(
+            "USER_CANCELLED",
+            "The Flutter engine was detached",
+            "cancelled",
+            resumable = true,
+        )
+        liveInstances.remove(this)
         OidcAndroidHostApi.setUp(messenger, null)
         eventSink = null
         // Usually the host is already detached; this makes it certain, and
@@ -262,6 +317,12 @@ class OidcPlugin :
         // are not, so none is lost.
         withdrawOwnedCallbacks()
         if (activeInstance === this) activeInstance = null
+        // An Auth Tab of this instance can still report to the host it was
+        // opened on, where another engine may be running.
+        for (other in liveInstances) {
+            val host = other.activity
+            if (host is ComponentActivity) other.adoptInterruptedAuthTabs(host)
+        }
     }
 
     /**
@@ -306,18 +367,29 @@ class OidcPlugin :
         // [onReattachedToActivityForConfigChanges].
         hostLeft = false
         relaunchSeen = false
+        hostReportsNewIntents = false
         closeRelaunchWindow()
         bindHost(binding)
     }
 
     private fun bindHost(binding: ActivityPluginBinding) {
+        val host = binding.activity
         this.binding = binding
-        this.activity = binding.activity
+        this.activity = host
+        appContext = host.applicationContext
+        liveInstances.add(this)
         binding.activity.application.unregisterActivityLifecycleCallbacks(hostWatch)
         binding.activity.application.registerActivityLifecycleCallbacks(hostWatch)
         binding.removeOnNewIntentListener(newIntentListener)
         binding.addOnNewIntentListener(newIntentListener)
-        registerOpenAuthTabs(binding.activity)
+        if (host is FlutterActivity) hostReportsNewIntents = true
+        if (host is ComponentActivity) {
+            hostReportsNewIntents = true
+            host.removeOnNewIntentListener(componentIntentListener)
+            host.addOnNewIntentListener(componentIntentListener)
+            registerOpenAuthTabs(host)
+            adoptInterruptedAuthTabs(host)
+        }
     }
 
     /** Starts binding the Custom Tabs service. False when nothing was started. */
@@ -469,16 +541,94 @@ class OidcPlugin :
      * a tab opened on the old Activity reports here. Nothing is registered on
      * a plain `FlutterActivity`, where flows take the Custom Tabs path.
      */
-    private fun registerOpenAuthTabs(host: Activity) {
-        val component = host as? ComponentActivity ?: return
+    private fun registerOpenAuthTabs(host: ComponentActivity) {
         // A snapshot: registering may deliver a parked result, and
         // [handleAuthResult] then removes that entry from the map.
         for ((key, entry) in openAuthTabs.entries.toList()) {
             entry.launcher?.unregister()
             // Assigned even when the entry settled during the call, so its
             // deferred unregister releases this registration.
-            entry.launcher = registerAuthTabKey(component, key)
+            entry.launcher = registerAuthTabKey(host, key)
         }
+    }
+
+    /**
+     * Takes over the Auth Tabs that an earlier process or engine left behind on
+     * [host]. The registry saves the keys and request codes with the Activity,
+     * and parks a result that arrives while its key has no callback.
+     *
+     * A tab whose sign-in the store lists as open was still wanted when its
+     * owner went away: it joins [openAuthTabs] without a flow, and its result
+     * is kept for Dart. The result may be parked already, or arrive later
+     * (Android delivers it just before the Activity resumes, which is after
+     * this call, and the user may still be in the tab). Any other key of this
+     * plugin belongs to nobody. It is dropped, because a parked result holds
+     * the redirect, and the registry would write it into the Activity's saved
+     * state again and again.
+     */
+    private fun adoptInterruptedAuthTabs(host: ComponentActivity) = onStore { store ->
+        val wanted = store.openSignIns()
+        postOwned {
+            if (activity === host) {
+                val registry = host.activityResultRegistry
+                val live = liveInstances.flatMapTo(mutableSetOf()) { it.openAuthTabs.keys + it.settledKeys() }
+                // Without a readable registry, whatever the store lists may be there.
+                val left = (savedAuthTabKeys(registry)?.codes?.keys ?: wanted) - live
+                for (key in left) {
+                    if (key in wanted) {
+                        val entry = OpenAuthTab(key, flowId = null)
+                        openAuthTabs[key] = entry
+                        entry.launcher = registerAuthTabKey(host, key)
+                    } else {
+                        forgetAuthTabKey(host, key)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun settledKeys() = settledAuthTabs.map { it.key }
+
+    private class SavedKeys(val codes: Map<String, Int>, val launched: Set<String>)
+
+    /**
+     * The keys of this plugin in [registry], or null when they can't be read.
+     *
+     * The registry has no API that lists its keys or their request codes, but
+     * it writes them into the state it saves with the Activity. The names are
+     * private to androidx.activity (the same in 1.9 and 1.13), so a version
+     * that changes them only costs the cleanup, not the sign-in.
+     */
+    private fun savedAuthTabKeys(registry: ActivityResultRegistry): SavedKeys? {
+        val state = Bundle().also(registry::onSaveInstanceState)
+        val keys = state.getStringArrayList("KEY_COMPONENT_ACTIVITY_REGISTERED_KEYS") ?: return null
+        val codes = state.getIntegerArrayList("KEY_COMPONENT_ACTIVITY_REGISTERED_RCS") ?: return null
+        val launched = state.getStringArrayList("KEY_COMPONENT_ACTIVITY_LAUNCHED_KEYS") ?: return null
+        return SavedKeys(
+            keys.zip(codes).toMap().filterKeys { it.startsWith(FLOW_KEY_PREFIX) },
+            launched.toSet(),
+        )
+    }
+
+    /**
+     * Makes [host]'s registry forget [key]: its callback, its request code and a
+     * parked result.
+     *
+     * `unregister` alone keeps the request code of a key whose launch has not
+     * reported to a callback, and with it a place for the result, for as long as
+     * the Activity's state lives. So a cancelled result ends the launch first,
+     * with a callback that ignores it (and ignores a parked result, which
+     * `register` delivers).
+     */
+    private fun forgetAuthTabKey(host: ComponentActivity, key: String) {
+        val registry = host.activityResultRegistry
+        val launcher = registry.register(key, AuthTabIntent.AuthenticateUserResultContract()) {}
+        val saved = savedAuthTabKeys(registry)
+        val code = saved?.codes?.get(key)
+        if (code != null && key in saved.launched) {
+            registry.dispatchResult(code, Activity.RESULT_CANCELED, null)
+        }
+        launcher.unregister()
     }
 
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) =
@@ -497,8 +647,8 @@ class OidcPlugin :
             entry.launcher?.unregister()
             entry.launcher = null
         }
-        for (entry in settledAuthTabs) entry.launcher?.unregister()
-        settledAuthTabs.clear()
+        for (entry in settledAuthTabs.toList()) releaseSettledAuthTab(entry)
+        (activity as? ComponentActivity)?.removeOnNewIntentListener(componentIntentListener)
         activity?.application?.unregisterActivityLifecycleCallbacks(hostWatch)
         binding?.removeOnNewIntentListener(newIntentListener)
         binding = null
@@ -514,7 +664,7 @@ class OidcPlugin :
         callbackScheme: String?,
         options: Map<String, Any?>,
         callback: (Result<String?>) -> Unit,
-    ) = startFlow(url, redirectUri, options, callback)
+    ) = startFlow(url, redirectUri, options, isSignIn = true, callback)
 
     override fun endSession(
         url: String,
@@ -522,7 +672,7 @@ class OidcPlugin :
         callbackScheme: String?,
         options: Map<String, Any?>,
         callback: (Result<String?>) -> Unit,
-    ) = startFlow(url, redirectUri, options, callback)
+    ) = startFlow(url, redirectUri, options, isSignIn = false, callback)
 
     override fun cancel() {
         val hadFlow = pendingCallback != null
@@ -538,12 +688,54 @@ class OidcPlugin :
             dismissBrowser()
         }
     }
+
+    override fun listPendingRedirects(callback: (Result<Map<String, String>>) -> Unit) {
+        // Without a context there is no file, and so nothing to list.
+        if (appContext == null) return callback(Result.success(emptyMap()))
+        // One trip through both queues before the read. An attach just before
+        // this call has queued [adoptInterruptedAuthTabs] on them, which may
+        // take a parked redirect out of the registry; it must be in the answer.
+        onStore {
+            postOwned {
+                onStore { store ->
+                    val redirects = store.redirects()
+                    postOwned { callback(Result.success(redirects)) }
+                }
+            }
+        }
+    }
+
+    // A flow that still waits for one of them ends as always: its redirect goes
+    // to its caller, and only one that has no flow any more is not kept.
+    //
+    // Every engine asks on the same [io] thread, so each redirect is in the
+    // answer to one of them only. That one uses its code.
+    override fun forgetSignIns(states: List<String>, callback: (Result<List<String>>) -> Unit) {
+        if (appContext == null) return callback(Result.success(emptyList()))
+        onStore { store ->
+            val had = store.forget(states.toSet())
+            val result: Result<List<String>> = if (had != null) {
+                Result.success(had.toList())
+            } else {
+                Result.failure(FlutterError("STORE_FAILED", "The interrupted sign-ins could not be written", null))
+            }
+            postOwned { callback(result) }
+        }
+    }
     // endregion
+
+    /** Runs [block] on [io] with the store of the interrupted sign-ins. */
+    private fun onStore(block: (InterruptedSignInStore) -> Unit) {
+        val context = appContext ?: return
+        // Created over there as well: finding the directory reads the disk.
+        io.execute { block(InterruptedSignInStore(context)) }
+    }
 
     private fun startFlow(
         url: String,
         redirectUri: String?,
         options: Map<String, Any?>,
+        isSignIn: Boolean,
         callback: (Result<String?>) -> Unit,
     ) {
         val host = activity
@@ -567,7 +759,9 @@ class OidcPlugin :
         )
 
         pendingCallback = callback
-        expectedRedirect = redirectUri?.let(Uri::parse)
+        expectedRedirect = redirectUri?.let {
+            ExpectedRedirect(Uri.parse(it), options[STATE_OPTION] as? String, isSignIn)
+        }
         redirectHandled = false
         tabHasSession = false
         flowId = (++flowCounter).toString()
@@ -575,9 +769,83 @@ class OidcPlugin :
         // reach this instance.
         activeInstance = this
 
-        val ephemeral = options["ephemeralBrowsing"] as? Boolean == true
         emit("opening")
+        openWhenListed(options) { host -> openBrowser(host, url, options) }
+        scheduleFlowTimeout(options)
+    }
 
+    /**
+     * Lists the sign-in that just started in the store, and then calls [open]
+     * with the host.
+     *
+     * Once the browser covers the host, Android can kill the process at any
+     * moment, and a sign-in that is not on the disk by then can't be resumed.
+     * The main thread must not wait for the disk (StrictMode's disk-write rule),
+     * so the browser does: [open] is posted when the write is done. A disk
+     * that takes longer than [STORE_WAIT_MS] does not hold it back any more:
+     * signing in matters more than being able to resume it.
+     *
+     * An Auth Tab also needs the host's saved state, which Android takes when
+     * the host stops. It drops a host that dies before that, and the result of
+     * the tab then has no receiver, whatever the store lists.
+     *
+     * Only a sign-in is listed, and only by its `state`. A logout is not
+     * resumed, so it opens at once.
+     */
+    private fun openWhenListed(options: Map<String, Any?>, open: (Activity) -> Unit) {
+        val launch = onceForThisFlow(open)
+        val expected = expectedRedirect
+        val state = expected?.state
+        if (state == null || !expected.isSignIn) {
+            launch()
+            return
+        }
+        val key = flowKey()
+        listedKey = key
+        val timeoutMs = flowTimeoutSeconds(options)?.let { it * 1000 }
+        onStore {
+            it.open(key, expected.redirectUri.toString(), state, timeoutMs)
+            postOwned(block = launch)
+        }
+        postOwned(STORE_WAIT_MS, launch)
+    }
+
+    /**
+     * Wraps [block] so that it runs once, with the host of that moment (it may
+     * have changed meanwhile), and only if the current flow is still pending.
+     * Without a host it ends the flow.
+     */
+    private fun onceForThisFlow(block: (Activity) -> Unit): () -> Unit {
+        val expected = flowId
+        var done = false
+        return {
+            if (!done) {
+                done = true
+                if (pendingCallback != null && flowId == expected) {
+                    val host = activity
+                    if (host != null) {
+                        block(host)
+                    } else {
+                        finishPending(
+                            Result.failure(
+                                FlutterError("NO_ACTIVITY", "Plugin is not attached to an Activity", null),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** The key of the flow in flight, unique across plugin instances and processes. */
+    private fun flowKey(): String {
+        val id = checkNotNull(flowId) { "startFlow sets the flow id before launching" }
+        return "$FLOW_KEY_PREFIX.$keyNonce.$id"
+    }
+
+    /** Opens the browser for the flow in flight on the path that [host] and [options] allow. */
+    private fun openBrowser(host: Activity, url: String, options: Map<String, Any?>) {
+        val ephemeral = options["ephemeralBrowsing"] as? Boolean == true
         // Auth Tab where the host supports it; the same intent degrades to a
         // plain Custom Tab elsewhere, where OidcRedirectActivity completes the
         // flow instead. A plain FlutterActivity has no ActivityResultLauncher,
@@ -613,7 +881,6 @@ class OidcPlugin :
                 launchCustomTabWhenReady(host, url, ephemeral, options)
             }
         }
-        scheduleFlowTimeout(options)
     }
 
     /**
@@ -642,13 +909,12 @@ class OidcPlugin :
         val authTab = AuthTabIntent.Builder()
             .setEphemeralBrowsingEnabled(ephemeral)
             .build()
-        val redirect = expectedRedirect
+        val redirect = expectedRedirect?.redirectUri
         val host = redirect?.host
         // This flow's own key, registered just before the launch. Listed first,
         // so a result can never find the key without its entry.
-        val owner = checkNotNull(flowId) { "startFlow sets the flow id before launching" }
-        val key = "$AUTH_TAB_KEY_PREFIX.$keyNonce.$owner"
-        val entry = OpenAuthTab(owner)
+        val key = flowKey()
+        val entry = OpenAuthTab(key, flowId)
         openAuthTabs[key] = entry
         try {
             val launcher = registerAuthTabKey(component, key)
@@ -680,14 +946,15 @@ class OidcPlugin :
             return
         }
         // Bounds the memory of tabs that never report. The oldest is an
-        // earlier flow's (the newest is this one); its result, if it ever
-        // comes, finds no callback and stays parked in the registry.
+        // earlier flow's (the newest is this one). The registry forgets its
+        // key, so a result that comes after all is dropped, not parked. An
+        // interrupted sign-in stays listed: its redirect can still arrive
+        // through [OidcRedirectActivity].
         val oldest = openAuthTabs.entries.iterator()
         while (openAuthTabs.size > MAX_TRACKED_AUTH_TABS) {
-            val evicted = oldest.next().value
+            val evicted = oldest.next().key
             oldest.remove()
-            evicted.launcher?.unregister()
-            evicted.launcher = null
+            forgetAuthTabKey(component, evicted)
         }
         emit(
             "opened",
@@ -743,27 +1010,12 @@ class OidcPlugin :
             launchCustomTab(host, url, ephemeral, options)
             return
         }
-        val expected = flowId
-        var launched = false
+        val open = onceForThisFlow { launchCustomTab(it, url, ephemeral, options) }
         val launch = object : () -> Unit {
             override fun invoke() {
-                if (launched) return
-                launched = true
                 // Another flow may have registered its own hook by now.
                 if (launchWhenBound === this) launchWhenBound = null
-                if (pendingCallback != null && flowId == expected) {
-                    // The host may have changed while the bind was pending.
-                    val current = activity
-                    if (current == null) {
-                        finishPending(
-                            Result.failure(
-                                FlutterError("NO_ACTIVITY", "Plugin is not attached to an Activity", null),
-                            ),
-                        )
-                    } else {
-                        launchCustomTab(current, url, ephemeral, options)
-                    }
-                }
+                open()
             }
         }
         launchWhenBound = launch
@@ -821,25 +1073,15 @@ class OidcPlugin :
     private fun onRedirect(data: Uri): Boolean {
         if (pendingCallback == null || redirectHandled) return false
         val expected = expectedRedirect ?: return false
-        if (!data.scheme.equals(expected.scheme, ignoreCase = true)) return false
-        // Custom-scheme redirects may omit a host; match host only when present.
-        if (!expected.host.isNullOrEmpty() &&
-            !data.host.equals(expected.host, ignoreCase = true)
-        ) {
+        val link = RedirectLink(data)
+        val mismatch = link.mismatchWith(expected)
+        if (mismatch != null) {
+            // Not ours: the browser is still open, and so is the flow.
+            reportIgnored(mismatch)
             return false
         }
         redirectHandled = true
-        emit(
-            "redirectReceived",
-            mapOf(
-                "scheme" to data.scheme,
-                "host" to data.host,
-                "hasCode" to (data.getQueryParameter("code") != null),
-                "hasState" to (data.getQueryParameter("state") != null),
-                "hasError" to (data.getQueryParameter("error") != null),
-                "captureMode" to "customTabsRedirectActivity",
-            ),
-        )
+        reportReceived(data, link, mapOf("captureMode" to "customTabsRedirectActivity"))
         finishPending(Result.success(data.toString()))
         // The CLEAR_TOP relaunch below resumes the host; that resume is ours,
         // not a closed tab, so it must not cancel a flow started before it lands.
@@ -1013,17 +1255,17 @@ class OidcPlugin :
      * ([handleAuthResult]). Auth Tab closes its own tab when it returns an
      * Activity Result.
      *
-     * A host that does not forward onNewIntent (an add-to-app
-     * `FlutterFragment`) hides the relaunch from [newIntentListener], so this
-     * also opens the relaunch window: a heuristic that takes the host's first
-     * resume within [RELAUNCH_WINDOW_MS], before it stops again, as ours.
+     * On a host whose new intents this plugin can't see
+     * ([hostReportsNewIntents]) this also opens the relaunch window: a heuristic
+     * that takes the host's first resume within [RELAUNCH_WINDOW_MS], before it
+     * stops again, as ours.
      */
     private fun dismissBrowser() {
         val host = activity ?: return
         try {
             host.startActivity(
                 Intent(host, host.javaClass)
-                    // Tells [newIntentListener] this is our own relaunch.
+                    // Tells [onHostNewIntent] this is our own relaunch.
                     .putExtra(EXTRA_DISMISS, true)
                     .addFlags(
                         Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
@@ -1034,6 +1276,7 @@ class OidcPlugin :
             // flow is already resolved; the tab stays until the user leaves it.
             return
         }
+        if (hostReportsNewIntents) return
         relaunchWindowStop = hostStopGeneration
         relaunchWindowDeadline = SystemClock.uptimeMillis() + RELAUNCH_WINDOW_MS
     }
@@ -1055,12 +1298,12 @@ class OidcPlugin :
      * flight only when that flow is the key's own; any other result (a tab
      * that was dismissed, superseded, or already resolved by its redirect, or
      * a second report for the same key) is dropped and logged at debug level,
-     * without the redirect, which carries the authorization code.
+     * without the redirect, which carries the authorization code. The redirect
+     * of a tab without a flow is kept for Dart to finish that sign-in.
      *
-     * Each result settles its key whatever it carries. The registry forgets a
-     * launch only after this callback returns, and unregistering before that
-     * would keep the key's request code mapped for the Activity's lifetime, so
-     * the key is unregistered on the next main-loop turn.
+     * Each result settles its key whatever it carries. The registry is still
+     * working with the key when it calls this, so [forgetAuthTabKey] runs on
+     * the next main-loop turn.
      */
     private fun handleAuthResult(key: String, authResult: AuthTabIntent.AuthResult) {
         val entry = openAuthTabs.remove(key)
@@ -1070,6 +1313,18 @@ class OidcPlugin :
         }
         settledAuthTabs.add(entry)
         postOwned { releaseSettledAuthTab(entry) }
+        val redirect = authResult.resultUri
+        if (entry.flowId == null && authResult.resultCode == AuthTabIntent.RESULT_OK && redirect != null) {
+            onStore { store ->
+                if (store.answer(key, redirect)) mainHandler.post(::announcePendingRedirect)
+            }
+            return
+        }
+        onStore { it.close(key) }
+        if (entry.flowId == null) {
+            dropAuthResult(authResult, "its sign-in was interrupted and brought no redirect")
+            return
+        }
         if (entry.flowId != flowId) {
             dropAuthResult(authResult, "it belongs to an earlier sign-in")
             return
@@ -1083,19 +1338,22 @@ class OidcPlugin :
         when (authResult.resultCode) {
             AuthTabIntent.RESULT_OK -> {
                 val uri = authResult.resultUri
-                redirectHandled = true
+                val expected = expectedRedirect
                 if (uri != null) {
-                    emit(
-                        "redirectReceived",
-                        mapOf(
-                            "scheme" to uri.scheme,
-                            "host" to uri.host,
-                            "hasCode" to (uri.getQueryParameter("code") != null),
-                            "hasState" to (uri.getQueryParameter("state") != null),
-                            "hasError" to (uri.getQueryParameter("error") != null),
-                        ),
-                    )
+                    // The tab closed with this link, so no other one follows:
+                    // whatever it carries, Dart decides what it means. One that
+                    // goes elsewhere is no answer, but the user didn't close
+                    // the tab either, which would complete a sign-out.
+                    val link = RedirectLink(uri)
+                    if (expected != null && !link.goesTo(expected.redirectUri)) {
+                        val message = "The Auth Tab returned to an address other than the redirect URI"
+                        emit("failed", mapOf("error" to mapOf("kind" to "platformError", "message" to message)))
+                        finishPending(Result.failure(FlutterError("OTHER_ADDRESS", message, null)))
+                        return
+                    }
+                    reportReceived(uri, link)
                 }
+                redirectHandled = true
                 finishPending(Result.success(uri?.toString()))
             }
             AuthTabIntent.RESULT_VERIFICATION_FAILED -> {
@@ -1126,12 +1384,32 @@ class OidcPlugin :
         }
     }
 
-    /** Unregisters a settled key, once; a detach may have released it first. */
+    /** Forgets a settled key, once; a detach may have released it first. */
     private fun releaseSettledAuthTab(entry: OpenAuthTab) {
         if (!settledAuthTabs.remove(entry)) return
-        entry.launcher?.unregister()
+        (activity as? ComponentActivity)?.let { forgetAuthTabKey(it, entry.key) }
         entry.launcher = null
     }
+
+    private fun reportReceived(redirect: Uri, link: RedirectLink, extra: Map<String, Any?> = emptyMap()) = emit(
+        "redirectReceived",
+        mapOf(
+            "scheme" to redirect.scheme,
+            "host" to redirect.host,
+            "hasCode" to link.hasParameter("code"),
+            "hasState" to link.hasParameter("state"),
+            "hasError" to link.hasParameter("error"),
+        ) + extra,
+    )
+
+    /**
+     * Tells the app that a link was not the answer to the flow in progress,
+     * which goes on. So a provider that leaves the `state` out is not mistaken
+     * for a user who gave up. Only the reason: a link can carry an
+     * authorization code.
+     */
+    private fun reportIgnored(mismatch: Mismatch) =
+        emit("warning", mapOf("code" to "redirectIgnored", "reason" to mismatch.reason))
 
     // Never logs the result URI: it carries the authorization code.
     private fun dropAuthResult(authResult: AuthTabIntent.AuthResult, reason: String) {
@@ -1141,13 +1419,16 @@ class OidcPlugin :
     private fun cleanup() {
         tabMinimized = false
         pendingCallback = null
+        listedKey = null
         expectedRedirect = null
         if (activeInstance === this) activeInstance = null
     }
 
+    private fun flowTimeoutSeconds(options: Map<String, Any?>): Long? =
+        (options["flowTimeoutSeconds"] as? Number)?.toLong()?.takeIf { it > 0 }
+
     private fun scheduleFlowTimeout(options: Map<String, Any?>) {
-        val seconds = (options["flowTimeoutSeconds"] as? Number)?.toLong() ?: return
-        if (seconds <= 0) return
+        val seconds = flowTimeoutSeconds(options) ?: return
         val expectedFlowId = flowId
         postOwned(seconds * 1000) {
             if (pendingCallback != null && flowId == expectedFlowId) {
@@ -1163,9 +1444,16 @@ class OidcPlugin :
         }
     }
 
-    /** Resolves and clears the in-flight callback exactly once. */
-    private fun finishPending(result: Result<String?>) {
+    /**
+     * Resolves and clears the in-flight callback exactly once. Unless the end
+     * is [resumable], the app knows about it, so the sign-in is not listed as
+     * open any more: a tab it left open must not sign the user in later, in
+     * this process or the next.
+     */
+    private fun finishPending(result: Result<String?>, resumable: Boolean = false) {
         val cb = pendingCallback ?: return
+        val key = listedKey
+        if (key != null && !resumable) onStore { it.close(key) }
         cleanup()
         cb(result)
     }
@@ -1174,10 +1462,10 @@ class OidcPlugin :
         finishWithError("USER_CANCELLED", "The flow was cancelled by the user", "cancelled")
 
     /** Fails the pending flow with [code], emitting [event] first when set. */
-    private fun finishWithError(code: String, message: String, event: String?) {
+    private fun finishWithError(code: String, message: String, event: String?, resumable: Boolean = false) {
         if (pendingCallback == null) return
         if (event != null) emit(event)
-        finishPending(Result.failure(FlutterError(code, message, null)))
+        finishPending(Result.failure(FlutterError(code, message, null)), resumable)
     }
 
     companion object {
@@ -1186,13 +1474,21 @@ class OidcPlugin :
         private const val MAX_TRACKED_AUTH_TABS = 8
         private const val TAG = "OidcPlugin"
 
-        // Every Auth Tab key is this prefix, a per-instance nonce and the flow
-        // id. Keep the format stable: the registry saves keys with the
-        // Activity's state.
-        private const val AUTH_TAB_KEY_PREFIX = "com.bdayadev.oidc.authtab"
+        // Every flow's key is this prefix, a per-instance nonce and the flow
+        // id. An Auth Tab is registered under it. Keep the format stable: the
+        // registry saves keys with the Activity's state.
+        private const val FLOW_KEY_PREFIX = "com.bdayadev.oidc.authtab"
+
+        // Where Dart puts the `state` of the request in the options of
+        // [authorize] and [endSession]. The URL of a sign-in does not always
+        // show it (PAR, JAR).
+        private const val STATE_OPTION = "state"
+
+        // Longest the browser waits for its sign-in to be listed on the disk.
+        private const val STORE_WAIT_MS = 500L
 
         // How long after [dismissBrowser] the host's first resume still counts
-        // as our own relaunch on a host that does not forward onNewIntent. A
+        // as our own relaunch on a host whose new intents are not visible. A
         // heuristic: long enough for a slow device, short enough that a
         // relaunch the system blocked stops shielding the next flow soon. The
         // next flow's own tab stops the host, which closes the window earlier.
@@ -1224,5 +1520,47 @@ class OidcPlugin :
          */
         @JvmStatic
         fun handleRedirect(data: Uri): Boolean = activeInstance?.onRedirect(data) ?: false
+
+        // Tells Dart that [listPendingRedirects] has something new. A signal to
+        // the Dart half of this plugin, not one of the events that apps see.
+        private const val PENDING_REDIRECT_EVENT = "pendingRedirect"
+
+        // Every instance with an engine or a host. The Auth Tab keys of the
+        // others have no owner any more. Main thread only.
+        private val liveInstances = mutableSetOf<OidcPlugin>()
+
+        // One thread for all file access: it keeps the calls in order and off
+        // the main thread. A seam for tests.
+        internal var io: Executor = Executors.newSingleThreadExecutor()
+
+        /**
+         * Takes a [redirect] that [handleRedirect] had no flow for, and keeps it
+         * for Dart if it answers a sign-in that was interrupted. Calls [done] on
+         * the main thread once the redirect is safely stored or dropped.
+         */
+        internal fun keepRedirect(context: Context, redirect: Uri, done: () -> Unit) {
+            val app = context.applicationContext
+            // Listed too, but not interrupted: a call still waits for each.
+            val waiting = liveInstances.mapNotNullTo(mutableSetOf()) { it.listedKey }
+            io.execute {
+                val kept = InterruptedSignInStore(app).answer(redirect, except = waiting)
+                Handler(Looper.getMainLooper()).post {
+                    if (kept) announcePendingRedirect()
+                    done()
+                }
+            }
+        }
+
+        private fun announcePendingRedirect() {
+            for (plugin in liveInstances) {
+                plugin.eventSink?.success(mapOf("type" to PENDING_REDIRECT_EVENT))
+            }
+        }
+
+        /** Forgets what a new process would not know. For tests. */
+        internal fun resetProcessState() {
+            activeInstance = null
+            liveInstances.clear()
+        }
     }
 }

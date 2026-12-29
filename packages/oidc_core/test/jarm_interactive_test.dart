@@ -384,6 +384,35 @@ void main() {
       expect(op.tokenRequests, isEmpty);
     });
 
+    test(
+      "a verified JARM error without a state is the provider's error too",
+      () async {
+        final m = await rawManager(
+          (request) async => OidcAuthorizeRedirect.uri(
+            _jarmRedirect(
+              _sign({
+                'iss': _issuer,
+                'aud': _clientId,
+                'exp': _epoch(const Duration(minutes: 5)),
+                'error': 'access_denied',
+              }),
+            ),
+          ),
+        );
+        await expectLater(
+          m.loginAuthorizationCodeFlow(),
+          throwsA(
+            isA<OidcException>().having(
+              (e) => e.errorResponse?.error,
+              'error',
+              'access_denied',
+            ),
+          ),
+        );
+        expect(op.tokenRequests, isEmpty);
+      },
+    );
+
     test('a JWT whose inner iss is another issuer is rejected', () async {
       final m = await rawManager(
         (request) async => OidcAuthorizeRedirect.uri(

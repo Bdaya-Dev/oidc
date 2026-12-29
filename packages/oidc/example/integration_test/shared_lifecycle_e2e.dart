@@ -28,6 +28,7 @@ import 'package:oidc_example/app_state.dart' as app_state;
 
 import 'conformance/api.dart';
 import 'conformance/browser.dart' show conformanceBrowser;
+import 'conformance/interrupted_platform.dart';
 import 'conformance/lifecycle.dart';
 import 'conformance/manager.dart';
 import 'helpers.dart';
@@ -954,6 +955,59 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
               '${lines.join('\n')}\n${problems.join('; ')}',
             );
     });
+
+    // L11: the app was ended while the user signed in in the browser. The next
+    // manager with the same id finishes the sign-in from the redirect that the
+    // platform kept: with the state, nonce and code verifier that the first one
+    // left in the store, and with the code that the provider really issued.
+    for (final afterInit in platform == 'android' ? [false, true] : <bool>[]) {
+      final name = afterInit
+          ? LifecycleScenario.interruptedAfterInit
+          : LifecycleScenario.interruptedInit;
+      await scenario(name, () async {
+        final real = OidcPlatform.instance;
+        final interrupted = InterruptedPlatform(real);
+        OidcPlatform.instance = interrupted;
+        try {
+          final live = await readyInstance();
+          final id = 'lifecycle-interrupted-$afterInit';
+          final first = await newManager(id, live.issuer);
+          unawaited(
+            first.loginAuthorizationCodeFlow().then<void>(
+              (_) {},
+              onError: (_) {},
+            ),
+          );
+          await interrupted.captured.timeout(_flowBound);
+          await disposeManager(first);
+
+          if (!afterInit) await interrupted.release();
+          final next = await newManager(id, live.issuer);
+          final problems = [
+            if (afterInit && next.currentUser != null)
+              'signed in without the redirect',
+          ];
+          if (afterInit) {
+            final signedIn = next.userChanges().firstWhere((u) => u != null);
+            await interrupted.release();
+            await signedIn.timeout(_flowBound);
+          }
+          if (next.currentUser == null) problems.add('got no user');
+          if (interrupted.kept != 0) problems.add('the redirect is still kept');
+          if (plan.logsOut && next.currentUser != null) {
+            await next.logout().timeout(_flowBound);
+          }
+          final v = await verdictOf(live.id);
+          if (!accepted(v)) problems.add('instance verdict $v');
+          return problems.isEmpty
+              ? LifecycleOutcome.passed(name, v)
+              : LifecycleOutcome.failed(name, problems.join('; '));
+        } finally {
+          OidcPlatform.instance = real;
+          await interrupted.close();
+        }
+      });
+    }
   } finally {
     for (final sub in eventSubs) {
       await sub.cancel();

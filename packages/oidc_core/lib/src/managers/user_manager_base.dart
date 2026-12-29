@@ -33,6 +33,9 @@ typedef _OidcRefreshOutcome = ({
   StackTrace? stackTrace,
 });
 
+/// A sign-in of an earlier run of the app, and the redirect that answers it.
+typedef _InterruptedSignIn = ({OidcAuthorizeState state, Uri redirect});
+
 /// Why a persisted client registration cannot simply be re-used as it is.
 enum _OidcClientRegistrationStaleness {
   /// Usable as-is: it still matches what this build registers for and its
@@ -708,6 +711,28 @@ abstract class OidcUserManagerBase {
   /// has succeeded, and then as of its call.
   int _newestSignOut = 0;
 
+  /// When that sign-out began. The sign-ins of earlier runs of the app have no
+  /// number, so the time tells for them, see [_beganBefore].
+  DateTime? _newestSignOutBegan;
+
+  /// The numbers of the sign-ins that this manager has open in the browser, by
+  /// their `state`.
+  final Map<String, int> _openSignIns = {};
+
+  /// Numbers a sign-out that begins now. It ends nothing before
+  /// [_countSignOut].
+  _OpenLogout _newSignOut({OidcUser? user}) =>
+      _OpenLogout(began: clock.now(), number: ++_lastNumber, user: user);
+
+  /// Makes [signOut] end every sign-in that began before it.
+  _OpenLogout _countSignOut(_OpenLogout signOut) {
+    if (signOut.number > _newestSignOut) {
+      _newestSignOut = signOut.number;
+      _newestSignOutBegan = signOut.began;
+    }
+    return signOut;
+  }
+
   /// How many sign-outs are still deleting the stored session.
   int _signOutsRunning = 0;
 
@@ -1374,6 +1399,39 @@ abstract class OidcUserManagerBase {
   /// web/desktop).
   @protected
   Stream<OidcEvent> listenToNativeBrowserEvents() => const Stream.empty();
+
+  /// The redirects of interrupted sign-ins that the platform keeps, by the
+  /// `state` of the sign-in each one answers. Such a sign-in was started by an
+  /// earlier run of the app, which the system ended while the user was in the
+  /// browser.
+  ///
+  /// It may contain sign-ins of other managers. The platform goes on keeping
+  /// all of them until [forgetInterruptedSignIns]. [init] calls this, and so
+  /// does every event of [interruptedRedirectArrivals].
+  ///
+  /// Empty by default. A platform manager overrides it.
+  @protected
+  Future<Map<String, Uri>> interruptedRedirects() async => const {};
+
+  /// Makes the platform forget the sign-ins with these [states]: it deletes the
+  /// redirect it keeps for one, and doesn't keep one that arrives later.
+  ///
+  /// Returns the ones whose redirect it still had, each to one caller only. The
+  /// manager uses a redirect only when it gets its `state` back, so two managers
+  /// never use the same authorization code.
+  ///
+  /// Does nothing by default. A platform manager overrides it together with
+  /// [interruptedRedirects].
+  @protected
+  Future<Set<String>> forgetInterruptedSignIns(Set<String> states) async =>
+      const {};
+
+  /// Fires when [interruptedRedirects] has another redirect, for example because
+  /// the user finished the sign-in only after the app was running again.
+  ///
+  /// Never fires by default.
+  @protected
+  Stream<void> interruptedRedirectArrivals() => const Stream.empty();
 
   /// The current authenticated user.
   OidcUser? get currentUser => userSubject.value;
@@ -2230,9 +2288,11 @@ abstract class OidcUserManagerBase {
   /// back, hands it to [handleSuccessfulAuthResponse] for [grantType].
   ///
   /// Returns null when the platform returns no response, for example when the
-  /// user closes the browser. Throws an [OidcException] when the provider
-  /// returns an error, or when the `iss` parameter of the response does not
-  /// match the provider's issuer.
+  /// user closes the browser, and when a sign-out ends the sign-in before its
+  /// response is used. Throws an [OidcException] when the provider
+  /// returns an error, when the `state` of the response is neither that of
+  /// [request] nor the one a hook or an extra parameter has replaced it with,
+  /// or when its `iss` parameter does not match the provider's issuer.
   @protected
   Future<OidcUser?> tryGetAuthResponse({
     required OidcAuthorizeRequest request,
@@ -2241,14 +2301,33 @@ abstract class OidcUserManagerBase {
     required OidcProviderMetadata metadata,
     required Map<String, dynamic> prep,
   }) async {
+    // Everything of this sign-in is stored under this one. A hook may change the
+    // state of [request].
+    final ownState = request.state;
+    if (_overtaken && !isWeb) {
+      // Signed out while the request was prepared, so no browser has to open. On
+      // the web its window is open already.
+      await _dropOwnState(ownState);
+      return null;
+    }
     // Only the authorization step is inside this `try`: RFC 9207 `iss` is a
     // parameter of AUTHORIZATION responses (including their error responses),
     // so the mix-up check in the `catch` must never see an error from the
     // token endpoint, whose responses carry no `iss`.
     final OidcAuthorizeResponse? response;
+    final expectedStates = {ownState};
+    if ((ownState, _attempt) case (final state?, final attempt?)) {
+      _openSignIns[state] = attempt.number;
+    }
     try {
       response = await (settings.hooks?.authorization).execute(
         defaultExecution: (request) async {
+          // The provider answers with what is sent, which a hook or an extra
+          // parameter may have changed.
+          final sent = request.request.toMap();
+          expectedStates.add(
+            sent[OidcConstants_AuthParameters.state]?.toString(),
+          );
           final redirect = await getAuthorizationRedirect(
             request.metadata,
             request.request,
@@ -2274,8 +2353,13 @@ abstract class OidcUserManagerBase {
       if (response == null) {
         rethrow;
       }
+      // An empty state is a missing one (RFC 6749 appendix A.5).
+      final state = switch (response.state) {
+        '' => null,
+        final state => state,
+      };
+      await _checkStateOfAnswer(state, expectedStates, ownState: ownState);
       //if we have a response, remove it from the store.
-      final state = response.state;
       if (state != null) {
         await store.setStateResponseData(state: state, stateData: null);
       }
@@ -2308,11 +2392,19 @@ abstract class OidcUserManagerBase {
         );
       }
       rethrow;
+    } finally {
+      _openSignIns.remove(ownState);
     }
     if (response == null) {
       return null;
     }
+    if (_overtaken) {
+      // Signed out while the browser was open. The code stays unused.
+      await _dropOwnState(ownState);
+      return null;
+    }
     final state = response.state;
+    await _checkStateOfAnswer(state, expectedStates, ownState: ownState);
 
     //since we already have a response, remove it from the store.
     if (state != null) {
@@ -2325,6 +2417,33 @@ abstract class OidcUserManagerBase {
       grantType: grantType,
       metadata: metadata,
     );
+  }
+
+  /// Fails the sign-in stored under [ownState] when the [state] of its answer is
+  /// none of the [expected] ones. What is stored under that one belongs to
+  /// another request, and stays.
+  ///
+  /// An answer without a state is left to the caller: an error may come without.
+  Future<void> _checkStateOfAnswer(
+    String? state,
+    Set<String?> expected, {
+    required String? ownState,
+  }) async {
+    if (state == null || expected.contains(state)) {
+      return;
+    }
+    await _dropOwnState(ownState, reason: 'failed');
+    logAndThrow("Didn't receive correct state value.");
+  }
+
+  /// Removes what a sign-in that has ended has stored under [ownState].
+  Future<void> _dropOwnState(
+    String? ownState, {
+    String reason = 'signed-out',
+  }) async {
+    if (ownState case final state?) {
+      await _removeStoredState(state, reason: reason);
+    }
   }
 
   /// Logs the user in with the Hybrid flow (OpenID Connect Core §3.3).
@@ -2521,6 +2640,9 @@ abstract class OidcUserManagerBase {
   /// client registration stays stored, and so does what a sign-in that begins
   /// after this call has stored.
   ///
+  /// A sign-in that is open in the browser ends: its call returns null. On
+  /// Android it isn't finished by a later run of the app either.
+  ///
   /// Calling it is a sign-out wherever the call is made from, including your
   /// hooks, settings callbacks and [saveUser]. Work that is still running
   /// doesn't sign the user back in. A call from a hook of older work also signs
@@ -2596,19 +2718,13 @@ abstract class OidcUserManagerBase {
     _cancelOfflineRetry();
     if (!countAsSignOut) {
       // This ends no sign-in at all.
-      return _deleteStoredSession(
-        signInsSince: DateTime.fromMillisecondsSinceEpoch(0),
-        isSignOut: false,
-      );
+      return _deleteStoredSession(isSignOut: false);
     }
     final logout = _endingLogout;
-    final began = logout?.began ?? clock.now();
+    // A [logout] has its number from when it began. A sign-in since then is
+    // newer.
+    final signOut = logout ?? _countSignOut(_newSignOut());
     _clearedCount++;
-    if (logout == null) {
-      // A [logout] has its number from when it began. A sign-in since then is
-      // newer.
-      _newestSignOut = ++_lastNumber;
-    }
     _signOutsRunning++;
     _endPauses();
     _endTurns();
@@ -2619,7 +2735,11 @@ abstract class OidcUserManagerBase {
     unawaited(sessionSub?.cancel());
     sessionSub = null;
     try {
-      return await _deleteStoredSession(signInsSince: began, isSignOut: true);
+      try {
+        return await _deleteStoredSession(isSignOut: true);
+      } finally {
+        await _endSignInsBefore(signOut.began);
+      }
     } finally {
       _signOutsRunning--;
       if (_signedInMeanwhile case final signIn?) {
@@ -2697,15 +2817,118 @@ abstract class OidcUserManagerBase {
     }
   }
 
-  /// The work of [_clearStoredSession]. The sign-ins that began at
-  /// [signInsSince] or later go on, so what they have stored is left alone.
+  /// Whether [state] was stored before [signOut]. One from the future was too:
+  /// the clock has been set back since.
+  static bool _beganBefore(DateTime signOut, OidcState state) =>
+      state.createdAt.isBefore(signOut) || state.createdAt.isAfter(clock.now());
+
+  /// Whether a sign-out that began at [signOut] ends the sign-in of [state].
+  ///
+  /// The number tells for a sign-in that this manager has open. Its state only
+  /// has the time when it was stored, and the sign-in began before that.
+  bool _isEndedBy(DateTime signOut, OidcState state) =>
+      switch (_openSignIns[state.id]) {
+        final number? => number <= _newestSignOut,
+        null => _beganBefore(signOut, state),
+      };
+
+  /// Ends the sign-ins in the browser that began before [signOut], also those of
+  /// an earlier run of the app: deletes what they have stored and makes the
+  /// platform forget them. Later ones go on, and so do those of other managers.
+  ///
+  /// Never throws.
+  Future<void> _endSignInsBefore(DateTime signOut) async {
+    final ended = <String>{};
+    try {
+      // The code verifiers first. A sign-in stores its state before its
+      // verifier, so one that begins meanwhile isn't taken for a verifier
+      // without a sign-in. They are stored without the id of the manager.
+      for (final key in await store.getAllKeys(
+        OidcStoreNamespace.secureTokens,
+      )) {
+        if (key.startsWith(_codeVerifierKeyPrefix)) {
+          ended.add(key.substring(_codeVerifierKeyPrefix.length));
+        }
+      }
+    } on Object catch (e, st) {
+      _logStoreFailure('Reading the stored code verifiers failed.', e, st);
+    }
+    try {
+      final states = await store.getMany(
+        OidcStoreNamespace.state,
+        keys: await store.getAllKeys(OidcStoreNamespace.state),
+      );
+      for (final MapEntry(:key, value: raw) in states.entries) {
+        final state = _tryReadState(raw);
+        if (state is OidcAuthorizeState &&
+            state.managerId == id &&
+            _isEndedBy(signOut, state)) {
+          ended.add(key);
+        } else if (state != null) {
+          ended.remove(key);
+        }
+      }
+    } on Object catch (e) {
+      logger.warning(
+        'Reading the sign-ins under way failed (${e.runtimeType}), so what '
+        'they have stored is deleted too.',
+      );
+    }
+    if (ended.isEmpty) {
+      return;
+    }
+    Future<void> remove(OidcStoreNamespace namespace, Set<String> keys) async {
+      try {
+        await store.removeMany(namespace, keys: keys);
+      } on Object catch (e, st) {
+        _logStoreFailure('Deleting an ended sign-in failed.', e, st);
+      }
+    }
+
+    // At the same time, because one of them may fail or never end, and a
+    // sign-in can't be finished once any of them is gone.
+    await Future.wait([
+      remove(OidcStoreNamespace.secureTokens, {
+        for (final state in ended) '$_codeVerifierKeyPrefix$state',
+      }),
+      // On the web the redirect page reads the state to find the page that waits
+      // for the answer. That one ends the sign-in, and the sweep of the stale
+      // states removes what a closed page leaves.
+      if (!isWeb) ...[
+        remove(OidcStoreNamespace.state, ended),
+        remove(OidcStoreNamespace.stateResponse, ended),
+        _forgetAtPlatform(ended),
+      ],
+    ]);
+  }
+
+  /// [_endSignInsBefore] for a sign-out that asks the provider first, which it
+  /// doesn't keep waiting for long.
+  ///
+  /// The end of the sign-out does the same, but may never come: the system can
+  /// end the app while the browser is open. On the web the next page gets there,
+  /// so nothing is done here.
+  Future<void> _endSignInsAtOnce(DateTime signOut) async {
+    if (isWeb) {
+      return;
+    }
+    await _endSignInsBefore(signOut).timeout(
+      _storedStateCleanupBound,
+      onTimeout: () => logger.warning(
+        'Deleting what the ended sign-ins have stored is taking too long; '
+        'continuing in the background.',
+      ),
+    );
+  }
+
+  /// The work of [_clearStoredSession]. What the sign-ins under way have stored
+  /// is left alone.
   ///
   /// Without [isSignOut], a session that another tab has saved instead of the
   /// current user's is left alone too. The app's [forgetUser] may have taken its
   /// time since the manager decided to delete that one, and may have published
   /// nobody before.
   Future<Map<String, String>> _deleteStoredSession({
-    required DateTime signInsSince,
     required bool isSignOut,
   }) async {
     final cleanup = isSignOut ? null : Zone.current[_cleanupKey] as _CleanUp?;
@@ -2787,12 +3010,15 @@ abstract class OidcUserManagerBase {
           // The dynamic client registration is app-instance identity, not user
           // identity: forgetting the user (including on a terminal refresh
           // failure) must not orphan the client at the OP and mint a fresh one
-          // on the next launch.
-          preserveKeyPrefixes: const {clientRegistrationKeyPrefix},
+          // on the next launch. Which sign-ins under way a sign-out ends is
+          // decided by [_endSignInsBefore].
+          preserveKeyPrefixes: const {
+            clientRegistrationKeyPrefix,
+            _codeVerifierKeyPrefix,
+          },
         ),
-        // Not parameters: apps override [cleanUpStore].
+        // Not a parameter: apps override [cleanUpStore].
         zoneValues: {
-          _signInsSinceKey: signInsSince,
           _isReplacedKey: switch (isSignOut) {
             true => logout?.user == null ? null : isOfOtherTab,
             false => user == null ? null : isReplaced,
@@ -2969,24 +3195,20 @@ abstract class OidcUserManagerBase {
       await send(token);
       return;
     }
-    final signOut = _OpenLogout(
-      began: clock.now(),
-      number: ++_lastNumber,
-      user: currentUser,
-    );
+    final signOut = _newSignOut(user: currentUser);
     _openRevocations.add(signOut);
     try {
       if (await send(token) == null) {
         // Without a response the revocation failed.
         return;
       }
-      if (signOut.number > _newestSignOut) {
-        _newestSignOut = signOut.number;
-      }
+      _countSignOut(signOut);
       _revokedTokens.add(token);
       try {
         await _endLogout(signOut, _forgetAfterLogout);
       } finally {
+        // Also when a newer user stays signed in.
+        await _endSignInsAtOnce(signOut.began);
         if (isOfSession) {
           await _waitForRevocation(revokeNewer(signOut));
         }
@@ -3100,6 +3322,10 @@ abstract class OidcUserManagerBase {
   /// opened. The tokens it got are revoked once the logout has gone through, and
   /// so are those of the stored session, when another tab has saved a newer one.
   ///
+  /// It accepts only the answer to a logout of the same manager, or one without
+  /// a `state`, because some providers don't send it back. After any other
+  /// answer it throws an [OidcException], and the user stays signed in.
+  ///
   /// With nobody signed in, it ends a session that was kept (see [keptSession]).
   /// That one is deleted first, so it is gone even when the logout fails after
   /// that. Without one, nothing is sent and no browser opens.
@@ -3124,16 +3350,12 @@ abstract class OidcUserManagerBase {
       ensureInit();
     }
     // Counted first: no sign-in under way may bring the session back.
-    final number = _newestSignOut = ++_lastNumber;
+    final logout = _openLogout = _countSignOut(_newSignOut());
     final currentUser = this.currentUser;
     // Remembered now, because a refresh may replace them at any time.
     final held = currentUser?.token.refreshToken;
     final refreshToken = held == null ? null : _latestRefreshToken(held);
     final accessToken = currentUser?.token.accessToken;
-    final logout = _openLogout = _OpenLogout(
-      began: clock.now(),
-      number: number,
-    );
     if (settings.revokeTokensOnLogout) {
       _revokedTokens.addAll({?refreshToken, ?accessToken});
     }
@@ -3162,6 +3384,10 @@ abstract class OidcUserManagerBase {
     final discoveryDocument = knownDocument;
     final platformOptions = getPlatformOptions(options);
     final prep = _prepareForRedirectFlow(platformOptions);
+    if (waiting == null) {
+      // After [prep], which has to come before anything that waits.
+      await _endSignInsAtOnce(logout.began);
+    }
     // Best-effort token revocation (RFC 7009) before ending the session, so the
     // refresh and access tokens are invalidated server-side on logout. This is
     // a no-op when the OP advertises no `revocation_endpoint`, and it MUST NEVER
@@ -3297,7 +3523,20 @@ abstract class OidcUserManagerBase {
       await finish(_forgetAfterLogout);
       return;
     }
-    await finish(() => handleEndSessionResponse(result: result));
+    await finish(() async {
+      final state = result.state;
+      if (state != null && state != stateData.id) {
+        // The answer to an earlier logout of this manager will do as well.
+        final stored = await store.getStateData(state);
+        final other = stored == null
+            ? null
+            : OidcState.fromStorageString(stored);
+        if (other is! OidcEndSessionState || other.managerId != id) {
+          logAndThrow("Didn't receive correct state value.");
+        }
+      }
+      await handleEndSessionResponse(result: result);
+    });
   }
 
   /// Brings [logout] to its end with [forget], in which the user is forgotten.
@@ -7415,9 +7654,6 @@ abstract class OidcUserManagerBase {
   /// [OidcStoreNamespace.secureTokens] (it holds bearer-grade secrets) but
   /// identifies the *app instance*, not the signed-in user, so [forgetUser]
   /// must not destroy it.
-  ///
-  /// While it runs for a sign-out, it also leaves the PKCE code verifiers of the
-  /// sign-ins that began after the sign-out.
   @protected
   Future<void> cleanUpStore({
     required Set<OidcStoreNamespace> toDelete,
@@ -7442,39 +7678,24 @@ abstract class OidcUserManagerBase {
       final toRemove = preserveKeyPrefixes.isEmpty
           ? keys
           : keys.where((k) => !preserveKeyPrefixes.any(k.startsWith)).toSet();
-      final since = element == OidcStoreNamespace.secureTokens
-          ? Zone.current[_signInsSinceKey] as DateTime?
-          : null;
-      final verifiers = {
-        if (since != null)
-          ...toRemove.where((k) => k.startsWith(_codeVerifierKeyPrefix)),
-      };
-      Future<void> remove(Set<String> keys) async {
-        if (keys.isNotEmpty) {
-          await store.removeMany(element, keys: keys, managerId: id);
+      Future<void> remove() async {
+        if (toRemove.isNotEmpty) {
+          await store.removeMany(element, keys: toRemove, managerId: id);
         }
       }
 
-      // The session first: the rest needs another part of the store.
-      final session = toRemove.difference(verifiers);
       await (element == OidcStoreNamespace.secureTokens
           ? _lockStore(() async {
               if (!await _isReplacedInStore()) {
-                await remove(session);
+                await remove();
               }
             })
-          : remove(session));
-      if (since != null && verifiers.isNotEmpty) {
-        await remove(await _verifiersFromBefore(since, verifiers));
-      }
+          : remove());
     }
   }
 
   static const _codeVerifierKeyPrefix =
       '${OidcConstants_AuthParameters.codeVerifier}.';
-
-  /// The zone key of the moment when a sign-out began, for [cleanUpStore].
-  final Object _signInsSinceKey = Object();
 
   /// The zone key of the function that tells [cleanUpStore] whether a stored
   /// token as JSON is of another session than the one to delete.
@@ -7494,37 +7715,6 @@ abstract class OidcUserManagerBase {
     } on Object catch (e, st) {
       _logStoreFailure('Reading the store before a removal failed.', e, st);
       return false;
-    }
-  }
-
-  /// Those of [verifiers], keys of stored code verifiers, whose sign-in began
-  /// before [since] or isn't known.
-  Future<Set<String>> _verifiersFromBefore(
-    DateTime since,
-    Set<String> verifiers,
-  ) async {
-    String stateOf(String key) => key.substring(_codeVerifierKeyPrefix.length);
-    bool isFromBefore(String state) =>
-        OidcState.fromStorageString(state).createdAt.isBefore(since);
-    try {
-      final states = await store.getMany(
-        OidcStoreNamespace.state,
-        keys: {for (final key in verifiers) stateOf(key)},
-      );
-      return {
-        for (final key in verifiers)
-          if (switch (states[stateOf(key)]) {
-            final state? => isFromBefore(state),
-            null => true,
-          })
-            key,
-      };
-    } on Object catch (e) {
-      logger.warning(
-        'Reading the sign-ins under way failed (${e.runtimeType}), so what '
-        'they have stored is deleted too.',
-      );
-      return verifiers;
     }
   }
 
@@ -9735,70 +9925,15 @@ abstract class OidcUserManagerBase {
             // start.
             continue;
           }
-          final OidcAuthorizeResponse resp;
-          try {
-            resp = await OidcEndpoints.parseAuthorizeResponse(
-              responseUri: stateResponseUrl,
-              // Enables JARM: a signed `response` JWT is verified against the
-              // provider keys (never `alg:none`) and its `iss`/`aud`/`exp` are
-              // enforced before its inner parameters are used.
-              keyStore: keyStore,
-              allowedAlgorithms: jarmSigningAlgorithms(discoveryDocument),
-              expectedAudience: clientCredentials.clientId,
-              jarmExpiryTolerance: settings.expiryTolerance,
-              // A request that asked for JARM is held to it here too: the
-              // parameters at the location its mode pins must be a JARM
-              // response, or the stored redirect is refused.
-              requestedResponseMode: stateData.responseMode,
-              // RFC 9207: validate `iss` (incl. on error redirects) before the
-              // server-error throw; require it when the AS advertises support.
-              expectedIssuer: discoveryDocument.issuer,
-              requireIss: discoveryDocument
-                  .authorizationResponseIssParameterSupportedOrDefault,
-              // JARM's JWKS fetch goes through the manager's client too.
-              client: requestClient,
-              // The response was stored under this key by the redirect page,
-              // which for a JARM response read it from the unverified JWT.
-              // The verified `state` must agree, also for an error response.
-              expectedState: entry.key,
-            );
-          } on Object {
-            // #507: an error (or otherwise unusable) redirect is consumed by
-            // this one read. It is reported to the caller of init() once and
-            // removed with its state, so it cannot make every later init()
-            // throw until clearUnusedStates() ages it out. The success path
-            // gets the same cleanup from handleSuccessfulAuthResponse.
-            //
-            // A storage failure here must not replace the original error, and
-            // the state key (the one the stale sweep enumerates) goes last so
-            // a failed delete leaves something to retry from.
-            //
-            // The wait is bounded: after [_storedStateCleanupBound] the
-            // original error is rethrown anyway and the unfinished cleanup
-            // carries on detached, in the same order.
-            await _removeStoredState(
-              entry.key,
-              reason: 'consumed error response',
-            ).timeout(
-              _storedStateCleanupBound,
-              onTimeout: () => logger.warning(
-                'Cleaning up the consumed error response is taking too long; '
-                'continuing in the background.',
-              ),
-            );
-            rethrow;
-          }
-
+          final resp = await _parseEarlierResponse(
+            stateResponseUrl,
+            state: entry.key,
+            responseMode: stateData.responseMode,
+          );
           // The sign-in began before this start, so a sign-out made since the
           // start came later.
           await _runAttempt(
-            () => handleSuccessfulAuthResponse(
-              response: resp,
-              grantType: resp.code == null
-                  ? OidcConstants_GrantType.implicit
-                  : OidcConstants_GrantType.authorizationCode,
-              metadata: discoveryDocument,
-            ),
+            () => _useEarlierResponse(resp),
             isSignIn: true,
             number: _attempt?.number,
           );
@@ -9845,6 +9980,301 @@ abstract class OidcUserManagerBase {
       }
     }
     return false;
+  }
+
+  /// Reads [responseUri], the answer to the sign-in [state] of an earlier page
+  /// or an earlier run of the app, which asked for [responseMode].
+  ///
+  /// Throws when it is an error response or can't be used. The stored state is
+  /// removed then.
+  Future<OidcAuthorizeResponse> _parseEarlierResponse(
+    Uri responseUri, {
+    required String state,
+    required String? responseMode,
+  }) async {
+    try {
+      return await OidcEndpoints.parseAuthorizeResponse(
+        responseUri: responseUri,
+        // Enables JARM: a signed `response` JWT is verified against the
+        // provider keys (never `alg:none`) and its `iss`/`aud`/`exp` are
+        // enforced before its inner parameters are used.
+        keyStore: keyStore,
+        allowedAlgorithms: jarmSigningAlgorithms(discoveryDocument),
+        expectedAudience: clientCredentials.clientId,
+        jarmExpiryTolerance: settings.expiryTolerance,
+        // A request that asked for JARM is held to it here too: the
+        // parameters at the location its mode pins must be a JARM
+        // response, or the redirect is refused.
+        requestedResponseMode: responseMode,
+        // RFC 9207: validate `iss` (incl. on error redirects) before the
+        // server-error throw; require it when the AS advertises support.
+        expectedIssuer: discoveryDocument.issuer,
+        requireIss: discoveryDocument
+            .authorizationResponseIssParameterSupportedOrDefault,
+        // JARM's JWKS fetch goes through the manager's client too.
+        client: requestClient,
+        // The redirect page or the platform found the sign-in by the state of
+        // the response, which for a JARM response is in the unverified JWT.
+        // The verified `state` must agree, also for an error response.
+        expectedState: state,
+      );
+    } on Object {
+      // #507: an error (or otherwise unusable) redirect is consumed by
+      // this one read. It is reported once and removed with its state, so it
+      // cannot make every later init() throw until clearUnusedStates() ages
+      // it out. The success path gets the same cleanup from
+      // handleSuccessfulAuthResponse.
+      //
+      // A storage failure here must not replace the original error, and
+      // the state key (the one the stale sweep enumerates) goes last so
+      // a failed delete leaves something to retry from.
+      //
+      // The wait is bounded: after [_storedStateCleanupBound] the
+      // original error is rethrown anyway and the unfinished cleanup
+      // carries on detached, in the same order.
+      await _removeStoredState(
+        state,
+        reason: 'consumed error response',
+      ).timeout(
+        _storedStateCleanupBound,
+        onTimeout: () => logger.warning(
+          'Cleaning up the consumed error response is taking too long; '
+          'continuing in the background.',
+        ),
+      );
+      rethrow;
+    }
+  }
+
+  /// Signs in with [response], which [_parseEarlierResponse] has read.
+  Future<OidcUser?> _useEarlierResponse(OidcAuthorizeResponse response) =>
+      handleSuccessfulAuthResponse(
+        response: response,
+        grantType: response.code == null
+            ? OidcConstants_GrantType.implicit
+            : OidcConstants_GrantType.authorizationCode,
+        metadata: discoveryDocument,
+      );
+
+  /// The sign-ins of this manager that the platform keeps a redirect for.
+  ///
+  /// Only looks: the platform goes on keeping them, so that a start that fails
+  /// or ends before it can finish one leaves it to the next. What nobody can
+  /// ever finish is forgotten at once. A `state` that this manager doesn't know
+  /// is left alone, because it may belong to another manager.
+  ///
+  /// Never throws: a platform that fails, or doesn't answer in time, counts as
+  /// having nothing. The next of the [interruptedRedirectArrivals] looks again.
+  Future<List<_InterruptedSignIn>> _interruptedSignIns() async {
+    final found = <_InterruptedSignIn>[];
+    try {
+      final redirects = await interruptedRedirects().timeout(
+        _storedStateCleanupBound,
+      );
+      for (final MapEntry(key: state, value: redirect) in redirects.entries) {
+        final raw = await store.getStateData(state);
+        final stateData = raw == null ? null : _tryReadState(raw);
+        if (stateData == null || stateData.managerId != id) {
+          continue;
+        }
+        if (stateData is OidcAuthorizeState &&
+            _isSameEndpoint(stateData.redirectUri, redirect) &&
+            !stateData.createdAt.isBefore(
+              clock.now().subtract(_staleStateAge),
+            )) {
+          found.add((state: stateData, redirect: redirect));
+          continue;
+        }
+        await _forgetAtPlatform({state});
+      }
+    } on Object catch (e) {
+      // Only the type is logged: the redirect holds the authorization code, and
+      // an error may quote it.
+      logger.warning(
+        'Could not look for interrupted sign-ins (${e.runtimeType}).',
+      );
+    }
+    return found;
+  }
+
+  /// The state in [raw], a stored one, or null when it can't be read. The
+  /// stale-state sweep removes such a state.
+  OidcState? _tryReadState(String raw) {
+    try {
+      return OidcState.fromStorageString(raw);
+    } on Object {
+      return null;
+    }
+  }
+
+  /// [forgetInterruptedSignIns] for [states]. Never throws, and doesn't wait
+  /// for ever for a platform that doesn't answer: the result is null then.
+  Future<Set<String>?> _forgetAtPlatform(Set<String> states) async {
+    try {
+      return await forgetInterruptedSignIns(
+        states,
+      ).timeout(_storedStateCleanupBound);
+    } on Object catch (e) {
+      logger.warning(
+        'The platform could not forget a sign-in (${e.runtimeType}).',
+      );
+      return null;
+    }
+  }
+
+  /// Whether [a] and [b] have the same scheme, host, port and path. The query
+  /// and fragment are where the response parameters are.
+  ///
+  /// One slash at the end of the path makes no difference, because a server
+  /// that rebuilds the address may add or drop it. `RedirectLink.kt` in
+  /// oidc_android has the same rule.
+  static bool _isSameEndpoint(Uri a, Uri b) {
+    String path(Uri uri) => uri.path.endsWith('/')
+        ? uri.path.substring(0, uri.path.length - 1)
+        : uri.path;
+    return a.scheme == b.scheme &&
+        a.host == b.host &&
+        a.port == b.port &&
+        path(a) == path(b);
+  }
+
+  /// Subscribes to [interruptedRedirectArrivals]. Called before the first look,
+  /// so a redirect that arrives while [init] runs is not missed.
+  void _listenForInterruptedRedirects() {
+    try {
+      toDispose.add(
+        interruptedRedirectArrivals().listen(
+          (_) => _resumeInterruptedSignIns(),
+          onError: (Object e) => logger.warning(
+            'Listening for interrupted sign-ins failed (${e.runtimeType}).',
+          ),
+        ),
+      );
+    } on Object catch (e) {
+      logger.warning(
+        'Could not listen for interrupted sign-ins (${e.runtimeType}).',
+      );
+    }
+  }
+
+  /// The last [_resumeInterruptedSignIns] pass; the next one waits for it, so
+  /// two arrivals never redeem the same authorization code twice.
+  Future<void> _interruptedSignInPass = Future.value();
+
+  /// Finishes a sign-in whose redirect arrived after [init] looked for one.
+  void _resumeInterruptedSignIns() {
+    _interruptedSignInPass = _interruptedSignInPass.then((_) async {
+      try {
+        await initFuture;
+      } on Object {
+        // Without a discovery document nothing can be finished. The platform
+        // still has the redirect for the next manager.
+        return;
+      }
+      await _finishInterruptedSignIns();
+    });
+  }
+
+  /// Finishes the [_interruptedSignIns]. Returns whether one of them has signed
+  /// a user in.
+  ///
+  /// Each of them is a sign-in like any other: it wins over the check of the
+  /// stored session, and a sign-out after it began ends it.
+  ///
+  /// Never throws: nobody asked for these sign-ins in this run of the app, so a
+  /// failure is reported as an [OidcInterruptedSignInFailedEvent].
+  Future<bool> _finishInterruptedSignIns() async {
+    var signedIn = false;
+    if (_clientMissing) {
+      // Nothing to finish one with. The platform keeps them for the next start.
+      return signedIn;
+    }
+    // Before the list, so that a sign-out from now on ends them all.
+    final now = ++_lastNumber;
+    for (final signIn in await _interruptedSignIns()) {
+      if (_isDisposed) {
+        // The platform keeps the rest for the next manager.
+        break;
+      }
+      final number = _numberFor(signIn.state, now);
+      final rejection = _Rejection();
+      try {
+        final user = await runZoned(
+          () => _runAttempt(
+            () => _finishInterruptedSignIn(signIn),
+            isSignIn: true,
+            number: number,
+          ),
+          zoneValues: {_rejectionKey: rejection},
+        );
+        if (user != null) {
+          signedIn = true;
+        } else {
+          throw OidcException(
+            'The interrupted sign-in signed nobody in.',
+            internalException: rejection.error,
+          );
+        }
+      } on _RedirectTaken {
+        logger.fine('The redirect of an interrupted sign-in is taken already.');
+      } on Object catch (e, st) {
+        if (number <= _newestSignOut) {
+          // Ended by a sign-out, so there is no failure to report.
+          continue;
+        }
+        logger.warning(
+          'An interrupted sign-in could not be finished (${e.runtimeType}).',
+        );
+        emitEvent(
+          OidcInterruptedSignInFailedEvent.now(error: e, stackTrace: st),
+        );
+      }
+    }
+    return signedIn;
+  }
+
+  /// The number of an interrupted sign-in, which an earlier run of the app has
+  /// stored as [state], when it is finished [now].
+  ///
+  /// If a sign-out here began after it, it is the number of that sign-out, which
+  /// ends it then: at once, or when a revocation under way succeeds.
+  int _numberFor(OidcState state, int now) {
+    var number = now;
+    for (final (began, signOut) in [
+      (_newestSignOutBegan, _newestSignOut),
+      for (final it in _openRevocations) (it.began, it.number),
+    ]) {
+      if (began != null && signOut < number && _beganBefore(began, state)) {
+        number = signOut;
+      }
+    }
+    return number;
+  }
+
+  /// Signs in with the redirect of [signIn].
+  ///
+  /// First it takes the redirect from the platform, which gives it to one caller
+  /// only and forgets it then. So the code is sent at most once, also when the
+  /// app is killed meanwhile or another manager has listed it too. It is never
+  /// written to the [store].
+  ///
+  /// Throws [_RedirectTaken] when the platform doesn't have it any more. When
+  /// the platform fails, nobody can tell, and the sign-in is finished.
+  Future<OidcUser?> _finishInterruptedSignIn(_InterruptedSignIn signIn) async {
+    final state = signIn.state.id;
+    final taken = await _forgetAtPlatform({state});
+    if (taken != null && !taken.contains(state)) {
+      throw const _RedirectTaken();
+    }
+    final response = await _parseEarlierResponse(
+      signIn.redirect,
+      state: state,
+      responseMode: signIn.state.responseMode,
+    );
+    if (_overtaken) {
+      return null;
+    }
+    return _useEarlierResponse(response);
   }
 
   /// Removes a stored state and everything keyed by it, dependents (response
@@ -10173,7 +10603,11 @@ abstract class OidcUserManagerBase {
   Future<void> _startFromStore() async {
     await store.init();
     _storeReady = true;
+    // Before the first look, so that none is missed.
+    _listenForInterruptedRedirects();
+    // An interrupted sign-in needs the network path, like any other sign-in.
     if (settings.initMode == OidcInitMode.cacheFirst &&
+        (await _interruptedSignIns()).isEmpty &&
         await _tryCacheFirstInit()) {
       return;
     }
@@ -10189,7 +10623,7 @@ abstract class OidcUserManagerBase {
     unawaited(clearUnusedStates());
     if (!await loadLogoutRequests()) {
       //no logout requests.
-      if (!await loadStateResult()) {
+      if (!await _finishInterruptedSignIns() && !await loadStateResult()) {
         //no state results.
         await loadCachedTokens();
       }
@@ -10807,6 +11241,12 @@ abstract class OidcUserManagerBase {
 /// Why a user was rejected, when one was.
 class _Rejection {
   Object? error;
+}
+
+/// The platform doesn't have the redirect of an interrupted sign-in any more:
+/// another manager uses it, or a sign-out has ended the sign-in.
+class _RedirectTaken implements Exception {
+  const _RedirectTaken();
 }
 
 /// Work marked on everything it starts, for as long as it runs.
