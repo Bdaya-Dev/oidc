@@ -42,11 +42,15 @@ class FileOidcStore implements OidcStore {
       if (content.isEmpty) {
         return {};
       }
-      return jsonDecode(content) as Map<String, dynamic>;
+      final data = jsonDecode(content);
+      if (data is Map<String, dynamic>) {
+        return data;
+      }
+      _logger.err('Ignoring the store file: it is not a JSON object.');
+      return {};
     } on Exception catch (e) {
-      _logger.err(
-        'Error reading store file: ${OidcInternalUtilities.errorForLog(e)}',
-      );
+      // Only the type: a FormatException quotes the file, tokens included.
+      _logger.err('Error reading store file: ${e.runtimeType}');
       return {};
     }
   }
@@ -275,7 +279,10 @@ class FileOidcStore implements OidcStore {
     if (content.isEmpty) {
       return;
     }
-    final data = jsonDecode(content) as Map<String, dynamic>;
+    final data = jsonDecode(content);
+    if (data is! Map<String, dynamic>) {
+      throw const FormatException('The store file is not a JSON object.');
+    }
     final prefix = _getPrefix(OidcStoreNamespace.secureTokens, null);
     final before = data.length;
     data.removeWhere(
@@ -292,8 +299,14 @@ class FileOidcStore implements OidcStore {
 
   /// Reads the CLI configuration from the store.
   Future<Map<String, dynamic>> getConfig() async {
-    final data = await _read();
-    return (data['config'] as Map<String, dynamic>?) ?? {};
+    final config = (await _read())['config'];
+    if (config is Map<String, dynamic>) {
+      return config;
+    }
+    if (config != null) {
+      _logger.err('Ignoring the stored config: it is not a JSON object.');
+    }
+    return {};
   }
 
   /// Persists the CLI configuration to the store.

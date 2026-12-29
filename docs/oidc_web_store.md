@@ -25,8 +25,10 @@ Constructor options:
 
 Tokens are encrypted with AES-GCM through WebCrypto. The key is non-extractable and kept in IndexedDB. The `encryption` option decides what happens when WebCrypto or IndexedDB isn't available, for example on a page that isn't a secure context:
 
-- `OidcWebStoreEncryption.preferred` (default): fall back to plaintext in `localStorage` and log one warning.
-- `OidcWebStoreEncryption.required`: throw an `OidcException` instead of writing plaintext.
+- `OidcWebStoreEncryption.preferred` (default): fall back to plaintext in `localStorage` and log one warning. A token that is already encrypted reads as missing.
+- `OidcWebStoreEncryption.required`: throw an `OidcException` instead of writing plaintext, and when reading a token that is already encrypted.
+
+Every call tries to load the key again, so a browser that recovers doesn't need a page reload.
 
 !!! warning "This does not protect against XSS"
     Encryption guards against someone reading a disk, a backup or DevTools. A script running on your page can still read tokens through the store. Defend against XSS itself, and consider a backend-for-frontend for high-value apps.

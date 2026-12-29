@@ -5412,10 +5412,23 @@ abstract class OidcUserManagerBase {
         }
         _sessionIsStored = false;
         _savedToken = values[OidcConstants_Store.currentToken];
+        // After a failed read, this write may make the store start over. Not
+        // writing would lose the new refresh token.
+        final registration = _secureStoreUnreadable
+            ? _clientRegistration
+            : null;
         await _markWriteErrors(
           () => store.setMany(
             OidcStoreNamespace.secureTokens,
-            values: values,
+            values: {
+              if (registration != null)
+                ..._clientRegistrationRecord(
+                  _requireClientRegistrationIssuer(),
+                  registration,
+                  fingerprint: _clientRegistrationFingerprint ?? '',
+                ),
+              ...values,
+            },
             managerId: id,
           ),
         );
@@ -8621,10 +8634,10 @@ abstract class OidcUserManagerBase {
   /// Converts a registration [response] into the credentials this manager would
   /// run as, rejecting one this platform must not accept.
   ///
-  /// On web the client MUST be public: `OidcStoreNamespace.secureTokens` has no
-  /// real secret-storage primitive in a browser (see `OidcDefaultStore`), so a
-  /// `client_secret` — and the long-lived RFC 7592 `registration_access_token`
-  /// beside it — would land in `localStorage`, readable by any injected script
+  /// On web the client MUST be public. A `client_secret` — and the long-lived
+  /// RFC 7592 `registration_access_token` beside it — would land in
+  /// `localStorage`. `OidcDefaultStore` encrypts it there by default, but any
+  /// injected script can have the browser decrypt it
   /// (OAuth 2.0 for Browser-Based Apps §6.1: browser-based apps "are considered
   /// public clients" and cannot keep a secret). Refusing loudly beats storing
   /// it: the app can then register a public client, or move the confidential
@@ -9169,7 +9182,29 @@ abstract class OidcUserManagerBase {
     _recordFingerprintMember: fingerprint,
   });
 
-  /// Persists the record for [issuer]. THE ONLY WRITE of the registration key.
+  /// What is stored for the client that [issuer] registered, by its key.
+  Map<String, String> _clientRegistrationRecord(
+    Uri issuer,
+    OidcClientRegistrationResponse response, {
+    required String fingerprint,
+  }) => {
+    clientRegistrationStoreKey(issuer): encodeClientRegistrationRecord(
+      response,
+      fingerprint: fingerprint,
+      // The web guard refuses an issued client_secret, but the RFC 7592
+      // members are bearer credentials for the same client. On web
+      // `secureTokens` is localStorage. The default store encrypts it, but an
+      // injected script can have the browser decrypt it, read them and take
+      // over the registration.
+      // Refusing them costs RFC 7592 management on web, which the manager
+      // does not automate anyway -- the app calls OidcEndpoints directly
+      // and can hold the token itself if it accepts that risk.
+      redactManagementCredentials: isWeb,
+    ),
+  };
+
+  /// Persists the record for [issuer]. The only write of the registration key,
+  /// but for [_writeSession], which stores the same record again.
   ///
   /// A store that cannot take the write (a locked keychain, a full disk) throws
   /// a typed [OidcException] rather than passing the raw platform error up: the
@@ -9183,21 +9218,12 @@ abstract class OidcUserManagerBase {
   }) async {
     final key = clientRegistrationStoreKey(issuer);
     try {
-      await store.set(
+      await store.setMany(
         OidcStoreNamespace.secureTokens,
-        key: key,
-        value: encodeClientRegistrationRecord(
+        values: _clientRegistrationRecord(
+          issuer,
           response,
           fingerprint: fingerprint,
-          // The web guard refuses an issued client_secret, but the RFC 7592
-          // members are bearer credentials for the same client and were being
-          // written whole via `response.src`. On web `secureTokens` is
-          // localStorage unless the app supplies FlutterSecureStorage, so any
-          // injected script could read them and take over the registration.
-          // Refusing them costs RFC 7592 management on web, which the manager
-          // does not automate anyway -- the app calls OidcEndpoints directly
-          // and can hold the token itself if it accepts that risk.
-          redactManagementCredentials: isWeb,
         ),
         managerId: id,
       );
@@ -9603,6 +9629,24 @@ abstract class OidcUserManagerBase {
     return true;
   }
 
+  /// How old the persisted discovery document is, from its fetched-at sidecar.
+  ///
+  /// Null when the age is unknown: no sidecar, not a number, outside the
+  /// [DateTime] range, or in the future. A future time would otherwise keep
+  /// the document fresh until the clock got there.
+  static Duration? _discoveryAge(String? sidecar) {
+    final ms = sidecar == null ? null : int.tryParse(sidecar);
+    // DateTime.fromMillisecondsSinceEpoch throws beyond this.
+    const limit = 8640000000000000;
+    if (ms == null || ms < -limit || ms > limit) {
+      return null;
+    }
+    final age = clock.now().toUtc().difference(
+      DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
+    );
+    return age.isNegative ? null : age;
+  }
+
   /// Returns `true` when the persisted discovery document is older than
   /// [OidcUserManagerSettings.discoveryDocumentMaxAge] (or its age is unknown).
   /// Eagerly-supplied documents (no [discoveryDocumentUri]) are never stale.
@@ -9620,12 +9664,8 @@ abstract class OidcUserManagerBase {
       key: '$uri$discoveryFetchedAtSuffix',
       managerId: id,
     );
-    final ms = sidecar == null ? null : int.tryParse(sidecar);
-    if (ms == null) {
-      return true;
-    }
-    final fetchedAt = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
-    return clock.now().toUtc().difference(fetchedAt) > maxAge;
+    final age = _discoveryAge(sidecar);
+    return age == null || age > maxAge;
   }
 
   /// Background (cache-first) discovery refresh: re-fetches from the network
@@ -9823,20 +9863,17 @@ abstract class OidcUserManagerBase {
     // use the cached document (matching the JWKS loader's timestamp scheme).
     if (cachedMetadata != null &&
         settings.discoveryDocumentMaxAge > Duration.zero) {
-      final tsRaw = cachedValues['$key$discoveryFetchedAtSuffix'];
-      final ms = tsRaw == null ? null : int.tryParse(tsRaw);
-      if (ms != null) {
-        final fetchedAt = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
-        final age = clock.now().toUtc().difference(fetchedAt);
-        if (age <= settings.discoveryDocumentMaxAge) {
-          final seeded = _applyMetadataSeed(cachedMetadata);
-          if (_cachedDiscoveryIssuerIsAcceptable(seeded)) {
-            currentDiscoveryDocument = seeded;
-            return;
-          }
-          await _discardCachedDiscovery(key);
-          fallback = null;
+      final age = _discoveryAge(
+        cachedValues['$key$discoveryFetchedAtSuffix'],
+      );
+      if (age != null && age <= settings.discoveryDocumentMaxAge) {
+        final seeded = _applyMetadataSeed(cachedMetadata);
+        if (_cachedDiscoveryIssuerIsAcceptable(seeded)) {
+          currentDiscoveryDocument = seeded;
+          return;
         }
+        await _discardCachedDiscovery(key);
+        fallback = null;
       }
     }
 
