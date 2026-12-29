@@ -153,7 +153,7 @@ Future<void> runLifecycleConformanceTest(
   final disposed = <OidcUserManager>{};
   Future<OidcUserManager> startManager(OidcUserManager manager) async {
     managers.add(manager);
-    app_state.managersRx.update((all) => all..add(manager));
+    app_state.managersRx.value = [...app_state.managersRx.value, manager];
     await manager.init();
     return manager;
   }
@@ -177,7 +177,9 @@ Future<void> runLifecycleConformanceTest(
 
   Future<void> disposeManager(OidcUserManager manager) async {
     if (!disposed.add(manager)) return;
-    app_state.managersRx.update((all) => all..remove(manager));
+    app_state.managersRx.value = [
+      ...app_state.managersRx.value.where((m) => m != manager),
+    ];
     await manager.dispose();
   }
 

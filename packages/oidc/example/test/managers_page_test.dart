@@ -1,4 +1,3 @@
-import 'package:bdaya_shared_value/bdaya_shared_value.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
@@ -73,9 +72,7 @@ void main() {
       ..devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      SharedValue.wrapApp(
-        const MaterialApp(home: Scaffold(body: ManagersPage())),
-      ),
+      const MaterialApp(home: Scaffold(body: ManagersPage())),
     );
     expect(
       find.byKey(
@@ -88,7 +85,7 @@ void main() {
     await tester.tap(find.byKey(const Key('managers.add')));
     await tester.pump();
 
-    expect(app_state.managersRx.$.map((m) => m.id), contains('duende-1'));
+    expect(app_state.managersRx.value.map((m) => m.id), contains('duende-1'));
     expect(
       find.byKey(const ValueKey('managers.card.duende-1')),
       findsOneWidget,
@@ -100,7 +97,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('managers.card.duende-1')), findsNothing);
     expect(
-      app_state.managersRx.$.map((m) => m.id),
+      app_state.managersRx.value.map((m) => m.id),
       isNot(contains('duende-1')),
     );
   });

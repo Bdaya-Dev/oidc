@@ -96,10 +96,12 @@ class _ManagersPageState extends State<ManagersPage> {
 
   Future<void> _dispose(OidcUserManager m) async {
     await _subs.remove(m)?.cancel();
-    if (app_state.currentManagerRx.$ == m) {
-      app_state.currentManagerRx.$ = app_state.duendeManager;
+    if (app_state.currentManagerRx.value == m) {
+      app_state.currentManagerRx.value = app_state.duendeManager;
     }
-    app_state.managersRx.update((all) => all..remove(m));
+    app_state.managersRx.value = [
+      ...app_state.managersRx.value.where((m) => m != m),
+    ];
     setState(() {
       _selected.remove(m);
       _events.remove(m);
@@ -117,7 +119,7 @@ class _ManagersPageState extends State<ManagersPage> {
       flowTimeoutSeconds: _shortTimeout ? 10 : null,
       allowVisiblePromptNoneOnNative: _allowVisiblePromptNone,
     );
-    app_state.managersRx.update((all) => all..add(manager));
+    app_state.managersRx.value = [...app_state.managersRx.value, manager];
     setState(() => _selected.add(manager));
   }
 
@@ -125,8 +127,13 @@ class _ManagersPageState extends State<ManagersPage> {
       Future.wait(_selected.map(action));
 
   @override
-  Widget build(BuildContext context) {
-    final managers = app_state.managersRx.of(context);
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: app_state.managersRx,
+    builder: (context, _) => _build(context),
+  );
+
+  Widget _build(BuildContext context) {
+    final managers = app_state.managersRx.value;
     _selected.retainWhere(managers.contains);
     final theme = Theme.of(context);
     return ListView(
