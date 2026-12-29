@@ -28,8 +28,11 @@ void main() {
     OidcDefaultStoreWebSessionManagementLocation location =
         OidcDefaultStoreWebSessionManagementLocation.sessionStorage,
   }) async {
-    final store = OidcDefaultStore(webSessionManagementLocation: location)
-      ..testIsWeb = true;
+    // .insecure(): only the session namespace is under test, and the strict
+    // default needs the real encrypted web store, which the VM doesn't have.
+    final store = OidcDefaultStore.insecure(
+      webSessionManagementLocation: location,
+    )..testIsWeb = true;
     await store.init();
     return store;
   }

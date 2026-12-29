@@ -19,9 +19,7 @@ final manager = OidcUserManager.lazy(
   clientCredentials: const OidcClientAuthentication.none(
     clientId: 'interactive.public',
   ),
-  store: OidcDefaultStore(
-    secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-  ),
+  store: OidcDefaultStore(),
   settings: OidcUserManagerSettings(
     // Port 0 binds a free port and writes it into the request
     // (RFC 8252 section 7.3). Use a fixed port if your provider needs the
