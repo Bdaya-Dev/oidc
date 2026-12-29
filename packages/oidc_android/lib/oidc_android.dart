@@ -5,16 +5,25 @@ import 'package:flutter/widgets.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
-Stream<OidcNativeBrowserEvent>? _sharedNativeEvents;
+Stream<Map<Object?, Object?>>? _sharedNativeEvents;
 
 /// The native event channel is process-wide and a Flutter [EventChannel] keeps
 /// a single handler (the last listener wins, and any cancel tears it down for
 /// everyone), so every manager shares one broadcast stream.
-Stream<OidcNativeBrowserEvent> _nativeEvents() =>
-    _sharedNativeEvents ??= streamNativeEvents()
-        .map(OidcNativeBrowserEvent.fromMap)
-        .where((e) => e != null)
-        .cast<OidcNativeBrowserEvent>();
+Stream<Map<Object?, Object?>> _nativeEvents() =>
+    _sharedNativeEvents ??= streamNativeEvents();
+
+/// The type of the native event that announces a new pending redirect. It is a
+/// signal to this package, so [OidcNativeBrowserEvent.fromMap] does not know it
+/// and apps never see it. `OidcPlugin.kt` has the same value.
+@visibleForTesting
+const pendingRedirectEventType = 'pendingRedirect';
+
+/// The entry of a native call's options that holds the `state` of the request.
+/// By it the native side tells the answer to the request from other links, also
+/// after Android ended the app. `OidcPlugin.kt` has the same value.
+@visibleForTesting
+const stateOption = 'state';
 
 /// One Custom Tab / Auth Tab at a time, process-wide: the native plugin has a
 /// single pending flow, so every [OidcAndroid] shares one coordinator.
@@ -91,9 +100,36 @@ class OidcAndroid extends OidcPlatform {
   }
 
   @override
-  Stream<OidcNativeBrowserEvent> nativeBrowserEvents() => _nativeEvents().map(
-    (e) => e.withOwner(_coordinator.ownerOfNativeFlow(e.flowId)),
-  );
+  Stream<OidcNativeBrowserEvent> nativeBrowserEvents() => _nativeEvents()
+      .map(OidcNativeBrowserEvent.fromMap)
+      .where((e) => e != null)
+      .cast<OidcNativeBrowserEvent>()
+      .map((e) => e.withOwner(_coordinator.ownerOfNativeFlow(e.flowId)));
+
+  @override
+  Future<Map<String, Uri>> pendingRedirects() async {
+    final redirects = <String, Uri>{};
+    final unreadable = <String>{};
+    final stored = await _hostApi.listPendingRedirects();
+    for (final MapEntry(key: state, value: text) in stored.entries) {
+      if (Uri.tryParse(text) case final redirect?) {
+        redirects[state] = redirect;
+      } else {
+        unreadable.add(state);
+      }
+    }
+    await forgetSignIns(unreadable);
+    return redirects;
+  }
+
+  @override
+  Future<Set<String>> forgetSignIns(Set<String> states) async => {
+    if (states.isNotEmpty) ...await _hostApi.forgetSignIns(states.toList()),
+  };
+
+  @override
+  Stream<void> pendingRedirectArrivals() =>
+      _nativeEvents().where((e) => e['type'] == pendingRedirectEventType);
 
   @override
   Future<void> cancelInteraction(String ownerId) =>
@@ -201,7 +237,12 @@ class OidcAndroid extends OidcPlatform {
           // `native_option_wiring_test.dart` checks only that an option is
           // REFERENCED in OidcPlugin.kt, not which launch path reaches it, so it
           // cannot catch this.
-          options.android.toJson(),
+          {
+            ...options.android.toJson(),
+            // Sent apart, because the URL of a PAR or JAR request does not
+            // show it.
+            stateOption: ?request.state,
+          },
         ),
       ),
     );
@@ -240,7 +281,7 @@ class OidcAndroid extends OidcPlatform {
           url.toString(),
           postLogout?.toString(),
           postLogout?.scheme,
-          options.android.toJson(),
+          {...options.android.toJson(), stateOption: ?request.state},
         ),
       ),
     );

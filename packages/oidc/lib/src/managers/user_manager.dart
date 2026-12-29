@@ -189,6 +189,18 @@ class OidcUserManager extends OidcUserManagerBase {
       );
 
   @override
+  Future<Map<String, Uri>> interruptedRedirects() =>
+      OidcPlatform.instance.pendingRedirects();
+
+  @override
+  Future<Set<String>> forgetInterruptedSignIns(Set<String> states) =>
+      OidcPlatform.instance.forgetSignIns(states);
+
+  @override
+  Stream<void> interruptedRedirectArrivals() =>
+      OidcPlatform.instance.pendingRedirectArrivals();
+
+  @override
   Future<void> cancelPlatformInteraction(String ownerId) =>
       OidcFlutter.cancelInteraction(ownerId);
 }

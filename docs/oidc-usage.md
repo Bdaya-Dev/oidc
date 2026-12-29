@@ -259,7 +259,7 @@ Settings that control the behavior of the instance.
         - `useAuthTab`: `OidcAuthTabMode.auto` (default) uses the Auth Tab API when the browser supports it (Chrome 137 or newer) and a Custom Tab otherwise. `force` always uses Auth Tab and fails when it's unavailable. `never` always uses a Custom Tab.
         - `ephemeralBrowsing` (default `false`): ask for a private session that doesn't share cookies. Ignored when the browser doesn't support it.
         - `flowTimeoutSeconds` (default `null`, no timeout): if no redirect arrives in time, the call throws an `OidcFlowTimeoutException` (an `OidcException`, not `null`, which means the user cancelled). Mainly useful for CI and unattended runs. It also bounds the wait for a Custom Tab the user minimized into Chrome's floating window and closed from there, which Chrome reports only to users who allow usage reporting.
-        - Appearance of the Custom Tab: `colorSchemes`, `shareState`, `showTitle`, `urlBarHidingEnabled`, `closeButtonPosition`, `partialCustomTabs` (a bottom-sheet tab), and `rawIntentExtras` for serializable extras the plugin forwards to the intent.
+        - Appearance of the Custom Tab: `colorSchemes`, `shareState`, `showTitle`, `urlBarHidingEnabled`, `closeButtonPosition`, `partialCustomTabs` (a bottom-sheet tab), and `rawIntentExtras` for serializable extras the plugin forwards to the intent. With `partialCustomTabs`, a sign-in can keep waiting after the user closed the tab, so set `flowTimeoutSeconds` to limit the wait.
         - `allowInsecureConnections` has no effect on the default Custom Tabs transport, because the browser decides what TLS to accept.
         - `preferredBrowserPackages` and `warmup` are declared but not wired up yet; setting them does nothing today.
     - iOS and macOS, `OidcNativeOptionsApple` (set on `ios` and `macos` separately):
@@ -397,7 +397,7 @@ After constructing the manager with the proper settings, you need to call `manag
 2. It initializes the store you passed (`OidcStore.init()`).
 3. It retrieves the discovery document, if you used the lazy constructor.
 4. It takes the `jwks_uri` from the discovery document, if there is one. The keys are loaded from there when a signature has to be checked.
-5. It loads pending logout requests and state results (from `samePage` redirects). If there are none, it tries to load cached tokens.
+5. It loads pending logout requests and state results (from `samePage` redirects, or from a sign-in during which Android closed the app). If there are none, it tries to load cached tokens.
 6. If the loaded ID token or access token has expired, it refreshes them when a refresh token exists. Without one, it removes the session from the store when the ID token has expired. With `supportOfflineAuth` on, it keeps the session.
 7. It starts listening for incoming front-channel logout requests.
 8. It starts listening for token expiry events, to refresh the token automatically.
@@ -508,6 +508,21 @@ manager.events().listen((event) {
     default:
   }
 });
+```
+
+#### Sign-ins that Android interrupted
+
+If Android closes the app while the user is in the browser, the manager finishes the sign-in when the app runs again: during `init()` if the redirect is already there, or later, when the user returns from the browser. In the second case `currentUser` is still `null` after `init()`, so listen to `userChanges()`.
+
+When the sign-in can't be finished, for example because the authorization code expired, `init()` doesn't throw. The manager emits an `OidcInterruptedSignInFailedEvent` with the `error`. A session from before is loaded and checked as on any other start, so its user stays signed in unless that check ends the session. Subscribe before you call `init()`:
+
+```dart
+manager.events().listen((event) {
+  if (event is OidcInterruptedSignInFailedEvent) {
+    // Tell the user that signing in didn't finish.
+  }
+});
+await manager.init();
 ```
 
 #### Confirming logout at the OP (session management)

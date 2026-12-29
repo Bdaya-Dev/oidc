@@ -246,6 +246,42 @@ void main() {
     );
   });
 
+  test('an Auth Tab that ends at another address fails the call', () async {
+    for (final method in ['authorize', 'endSession']) {
+      mockHostApi(method, (args) async {
+        throw PlatformException(code: 'OTHER_ADDRESS', message: 'elsewhere');
+      });
+    }
+
+    final isFailure = throwsA(
+      isA<OidcException>().having(
+        (e) => e.message,
+        'message',
+        contains('OTHER_ADDRESS'),
+      ),
+    );
+    await expectLater(
+      OidcAndroid().getAuthorizationRedirect(
+        metadata,
+        _authRequest(),
+        const OidcPlatformSpecificOptions(),
+        const {},
+      ),
+      isFailure,
+    );
+    await expectLater(
+      OidcAndroid().getEndSessionResponse(
+        metadata,
+        OidcEndSessionRequest(
+          postLogoutRedirectUri: Uri.parse('com.example.app://logout'),
+        ),
+        const OidcPlatformSpecificOptions(),
+        const {},
+      ),
+      isFailure,
+    );
+  });
+
   test('getEndSessionResponse parses the post-logout redirect state', () async {
     mockHostApi('endSession', (args) async {
       return 'com.example.app://logout?state=logout-state';

@@ -75,7 +75,7 @@ android {
         // Pure Kotlin/AAR: ships no .so, so it is 16 KB page-size compliant.
         implementation 'androidx.browser:browser:1.10.0'
         testImplementation 'org.jetbrains.kotlin:kotlin-test'
-        testImplementation 'org.mockito:mockito-core:5.0.0'
+        testImplementation 'org.mockito:mockito-core:5.20.0'
         // Robolectric runs the plugin against real android.net.Uri / Activity
         // implementations on the JVM. The Dart tests mock the Pigeon channel, so
         // they cannot exercise native redirect capture at all.
