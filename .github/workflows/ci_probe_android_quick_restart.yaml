@@ -400,11 +400,11 @@ jobs:
         # recorded and killed while the step still has time to upload it
         # (tool/ci/android_patrol_watchdog.sh, tested in
         # tool/ci/test_android_patrol_watchdog.py). Status 124.
-        # Android's own accessibility window list, once a second.
+        # Android's own accessibility window list and the activity in front.
         (
           while true; do
-            timeout -k 2 10 adb -s "$EMU_ID" shell "date '+=== %m-%d %H:%M:%S.%N'; dumpsys accessibility | grep -E 'A11yWindow|Window Id|Automation'" >> a11y-windows.txt 2>&1 < /dev/null || echo "dump failed" >> a11y-windows.txt
-            sleep 1
+            timeout -k 2 10 adb -s "$EMU_ID" shell "date '+=== %m-%d %H:%M:%S.%N'; dumpsys accessibility | grep -E 'A11yWindow|Window Id|Automation'; dumpsys activity activities | grep -E 'ResumedActivity'" >> a11y-windows.txt 2>&1 < /dev/null || echo "dump failed" >> a11y-windows.txt
+            sleep 5
           done
         ) &
         DUMP_PID=$!
