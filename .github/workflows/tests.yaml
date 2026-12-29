@@ -3237,6 +3237,19 @@ jobs:
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
         shell: bash
+      # The default store's token file on Windows uses the real DPAPI and file
+      # locks, so no unit job can run these tests. One shard is enough.
+      # run_tallied.sh: `flutter test` exits 0 when killed; see the macos job.
+      # check_test_reports.py: the tally also counts skipped tests.
+      - name: "[Verify step] Test the Windows token file"
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' && matrix.shard == 'rest' }}
+        working-directory: packages/oidc_default_store
+        run: |
+          bash ../oidc/example/tool/run_tallied.sh json 40 build/test-reports/windows.json -- \
+            flutter test testing/windows
+          "$(command -v python3 || command -v python)" "$GITHUB_WORKSPACE/tool/ci/check_test_reports.py" \
+            --root "$GITHUB_WORKSPACE" --package oidc_default_store \
+            --reports 'packages/{package}/build/test-reports/windows.json'
       # Each conformance module rerun (conformanceRerunReason, api.dart) is
       # printed by the harness as one OIDC_E2E_EVENT line. This reads them
       # back from the log, annotates each one with its reason and timing,

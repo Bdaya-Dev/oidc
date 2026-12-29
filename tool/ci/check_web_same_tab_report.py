@@ -15,6 +15,7 @@ SAME_TAB = (
     "a second load keeps the session",
     "sign-out returns with nobody signed in and nothing stored",
     "an error from the provider reaches the app",
+    "a cancelled second sign-in keeps the earlier session",
     "an answer with a state the app didn't issue signs nobody in",
     "coming back without finishing leaves nobody signed in",
 )

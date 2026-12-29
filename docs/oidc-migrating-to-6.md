@@ -73,10 +73,10 @@ works again or the user signs in, nothing else writes to the secure store: `sign
 `prompt=none`, a refresh with a token you pass yourself and the calls that manage a registered client throw an
 `OidcException`. With dynamic client registration, start-up doesn't register a new client either.
 
-One case still throws: a sign-in result is waiting, for example after a redirect on the web, and its `code_verifier`
-can't be read. `init()` then throws the store's error and raises no event, and the result is used up. The stored session
-stays, so a new manager can try again. With dynamic client registration, the result waits for the next start instead if
-the registration can't be read either.
+If a sign-in has just come back, by a redirect in the same tab or after Android closed the app, it waits as long as the
+store can't be read. The next `restoreSession()` or the next start finishes it, and then its user is signed in instead of
+the one from the stored session. A sign-in or sign-out in between ends it. A sign-in that is still waiting after a day
+has failed: the next `restoreSession()` reports it in `failedRedirectSignIn`, and a new start removes it without a report.
 
 Before a refresh at start-up, the manager now writes a key of its own to the secure store and removes it again. If the
 write fails, it doesn't send the refresh token: many providers accept each one only once, and the new one couldn't be
@@ -458,7 +458,18 @@ session too, the manager saves it again. If your store never finishes a deletion
 refreshed until the app restarts.
 
 A sign-in counts once it is saved. If saving it fails, the sign-in throws, and the earlier session, a refresh or a check
-that is still running goes on as if nobody had tried.
+that is still running goes on as if nobody had tried. This now also holds when your own `saveUser()` throws after it has
+called the manager's: the manager puts the earlier session back into the store. Before, the new session stayed stored,
+and the next start signed that user in.
+
+When somebody else signs in, the manager clears the stored user info and attributes before it writes the new tokens. So
+if the app ends in between, nobody gets another user's data. The earlier user may then be signed in without the
+attributes you had set.
+
+A user can leave the provider's page and come back to it later. A sign-out, or a newer sign-in that works, now ends every
+sign-in the same manager started before it. Finishing the old one afterwards changes nothing. Its call returns `null`
+once its page is finished or closed. If the user cancels there, the call can still throw the provider's error. A
+`signInSilent()` that works ends no other sign-in, and neither does the check of the session at the provider.
 
 ## `dispose()` keeps the stored session
 
@@ -470,6 +481,52 @@ removed meanwhile is left alone.
 
 A sign-in now throws an `OidcException` instead of returning `null` when the `state` of the answer isn't the one it sent.
 If your authorization hook changes the `state` of the request, put the original one back into the response.
+
+## `init()` no longer throws when a sign-in in the same tab fails
+
+On the web with the `samePage` navigation mode, your app starts again when the user comes back from the provider, and
+`init()` finishes the sign-in. It used to throw when that failed, for example because the user cancelled or the
+authorization code had expired. Now it completes and signs in the user of the stored session, if there is one. The
+failure is in `failedRedirectSignIn`, and the manager emits it as an `OidcRedirectSignInFailedEvent`.
+
+If you catch the error of `init()` to tell the user about it, read `failedRedirectSignIn` instead:
+
+```dart
+await manager.init();
+if (manager.failedRedirectSignIn case final failure?) {
+  if (failure.isTemporary) {
+    // The network or the provider had a problem. Offer "Try again", which
+    // starts a new sign-in.
+  } else {
+    // `failure.error` says why. `failure.oauthErrorCode` is the error code of
+    // the provider, if it sent one.
+  }
+}
+```
+
+- When a user who is signed in starts another sign-in to switch accounts and it fails, the earlier user is signed in
+  again. A `currentUser` after `init()` therefore doesn't mean that the new sign-in worked. Check `failedRedirectSignIn`
+  first.
+- `access_denied` doesn't say who refused. The user may have cancelled, or the provider may not let them in.
+- The manager never uses the failed answer again. `failedRedirectSignIn` is null after the next start, and as soon as
+  somebody signs in or out.
+- When several sign-ins have come back, the manager starts with the newest. The first one that works counts, and the older
+  ones are removed. Each one that fails before that raises an event.
+- `userChangesAfterInit()` reports the user of the stored session, or `null` if there is none. It used to report the error
+  and end.
+- If you subclass the manager: `loadStateResult()` returns `false` when a sign-in failed. It used to throw.
+
+A sign-in that your app waits for, in a popup, a new tab or on mobile and desktop, still throws from the call that started
+it.
+
+`init()` still throws in these cases, so keep your error handling around it:
+
+- The configuration is wrong.
+- The discovery document can't be loaded and no copy of it is stored.
+- You use dynamic client registration, no usable registration is stored, and the provider refuses a new one or can't be
+  reached.
+- The store can't be opened, or it can't read something other than the session or a sign-in, for example its list of the
+  answers that came back.
 
 ## Closing a Custom Tab on Android ends the call
 
@@ -488,9 +545,9 @@ runs again. You don't have to turn anything on, but check these places in your a
 
 - Somebody can be signed in without a sign-in call in this run of the app. Usually they are there when `init()` returns.
   If they come back from the browser later, `currentUser` changes then, so listen to `userChanges()` too.
-- When the sign-in can't be finished, `init()` still succeeds and `events()` emits the new
-  `OidcInterruptedSignInFailedEvent`. Use it if you want to tell the user. To receive it, subscribe before you call
-  `init()`.
+- When the sign-in can't be finished, `init()` still succeeds, and the failure is reported as
+  [in the section above](#init-no-longer-throws-when-a-sign-in-in-the-same-tab-fails). A user can also come back after
+  `init()`, so listen to `events()` too.
 - The Android plugin accepts the answer to a sign-in only at your redirect address and with the `state` that was sent. If
   your provider leaves the `state` out of a successful answer, the call throws, or returns `null` once the user closes the
   browser. This has to be fixed at the provider.
@@ -511,7 +568,8 @@ refers to one, copy the string into your app.
 ## New API
 
 - `OidcUserManagerBase.restoreSession()` and `keptSession`.
-- `OidcInterruptedSignInFailedEvent`.
+- `OidcUserManagerBase.failedRedirectSignIn` and `OidcRedirectSignInFailedEvent`, with `isTemporary` and
+  `oauthErrorCode`.
 - `OidcStoredSessionKeptEvent`, with `OidcStoredSessionKeptReason` and `retryMayHelp`.
 - `OidcTokenRefreshFailedEvent.failedCallback`, the name of your callback that threw during a refresh.
 - `OidcKeySetUnavailableException` and its subclass `OidcKeySetUrlRefusedException`.

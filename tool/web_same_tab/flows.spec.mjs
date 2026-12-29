@@ -95,6 +95,23 @@ test('an error from the provider reaches the app', async ({
   await expect(body(page)).not.toHaveAttribute('data-error');
 });
 
+test('a cancelled second sign-in keeps the earlier session', async ({
+  page,
+  app,
+  provider,
+}) => {
+  await signIn(page, app);
+  await page.click('#login');
+  await page.click('#deny');
+  await expect(page).toHaveURL(startPage(app));
+  await expectApp(page, subject);
+  await expect(body(page)).toHaveAttribute('data-error', 'access_denied');
+  expect(provider.seen.token).toBe(1);
+  await page.reload();
+  await expectApp(page, subject);
+  await expect(body(page)).not.toHaveAttribute('data-error');
+});
+
 test("an answer with a state the app didn't issue signs nobody in", async ({
   page,
   app,

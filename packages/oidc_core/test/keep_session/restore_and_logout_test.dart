@@ -167,42 +167,6 @@ void main() {
     });
   });
 
-  test('a failed sign-in return leaves the session untouched', () async {
-    await inFakeTime(() async {
-      final h = Harness(Scenario());
-      await h.prepare(OidcInitMode.blockingValidate);
-      final state = OidcAuthorizeState(
-        redirectUri: Uri.parse('app://cb'),
-        extraTokenHeaders: null,
-        extraTokenParams: null,
-        options: null,
-        codeChallenge: 'challenge',
-        originalUri: null,
-        nonce: 'n',
-        clientId: 'client-1',
-        managerId: h.manager.id,
-      );
-      await h.store.setStateData(
-        state: state.id,
-        stateData: state.toStorageString(),
-      );
-      await h.store.setStateResponseData(
-        state: state.id,
-        stateData: 'app://cb?error=access_denied&state=${state.id}',
-      );
-
-      await expectLater(h.manager.init(), throwsA(isA<OidcException>()));
-
-      expect(await h.storedRefreshToken(), 'rt');
-      expect(h.manager.keptSession, isNull);
-      await expectLater(h.manager.restoreSession(), throwsA(anything));
-
-      await h.manager.logout();
-      expect(await h.sessionKept, isFalse);
-      await h.manager.dispose();
-    });
-  });
-
   test(
     'a cancelled sign-in during a retry leaves the retry its result',
     () async {

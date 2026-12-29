@@ -95,7 +95,7 @@ class _App extends SignedInApp {
   bool isUpdated = false;
 
   @override
-  OidcDefaultStore Function() get newStore =>
+  OidcStore Function() get newStore =>
       isUpdated ? OidcDefaultStore.new : super.newStore;
 }
 

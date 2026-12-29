@@ -9,6 +9,12 @@
 
 An [OpenID Connect relying party][spec_link] for Flutter: sign users in with the system browser, keep their session, and refresh tokens for you. Version 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the OpenID Connect™ protocol ([listing](https://openid.net/developers/certified-openid-connect-implementations/)). Newer versions aren't certified, but CI tests them against the OpenID conformance suite.
 
+<p>
+  <img src="https://raw.githubusercontent.com/Bdaya-Dev/oidc/main/packages/oidc/screenshots/ios-sign-in.png" width="200" alt="Example app on iOS with a Sign in button">
+  <img src="https://raw.githubusercontent.com/Bdaya-Dev/oidc/main/packages/oidc/screenshots/ios-provider.png" width="200" alt="Identity provider sign-in page in the iOS browser sheet">
+  <img src="https://raw.githubusercontent.com/Bdaya-Dev/oidc/main/packages/oidc/screenshots/ios-signed-in.png" width="200" alt="Example app on iOS after sign-in, showing the demo user">
+</p>
+
 ## Install
 
 You need the [Flutter SDK][flutter_install_link]. Then run:
@@ -85,6 +91,15 @@ The redirect URI is the one value that changes per platform, and each platform n
 - [Session management](https://bdaya-dev.github.io/oidc/oidc-session-management/) (`check_session_iframe`, web only).
 - [Several managers in one app](https://bdaya-dev.github.io/oidc/oidc-multiple-managers/), for multiple identity providers or accounts.
 
+## Not supported
+
+- Acting as an identity provider. This is a client (relying party) only.
+- Showing the provider's sign-in page in an embedded WebView. Redirect-based sign-in uses the system browser.
+- Client-initiated backchannel authentication (CIBA).
+- Receiving back-channel logout calls in the app, since a provider can't reach a phone or a browser tab. If you run a backend, [`oidc_core`](https://pub.dev/packages/oidc_core) can validate the logout token there.
+- Front-channel logout and session management outside the web.
+- Fuchsia.
+
 ## Certification and conformance
 
 | Profile | Certified (0.12.0) | Conformance suite in CI |
@@ -113,6 +128,13 @@ The [full comparison](https://bdaya-dev.github.io/oidc/oidc-conformance/) covers
 ## Documentation
 
 The [documentation site](https://bdaya-dev.github.io/oidc/) has the guides. To upgrade from an earlier major version, follow the [migration guides](https://bdaya-dev.github.io/oidc/migration/). `oidc` builds on [![oidc_core][oidc_core_image]][oidc_core_link], which holds the platform-independent logic.
+
+## Help and contributing
+
+- Questions and ideas go to [GitHub Discussions](https://github.com/Bdaya-Dev/oidc/discussions).
+- Bugs go to the [issue tracker](https://github.com/Bdaya-Dev/oidc/issues). Include the platform, the package versions and the steps to reproduce, and leave tokens and secrets out of logs.
+- To change the code, read [CONTRIBUTING.md](https://github.com/Bdaya-Dev/oidc/blob/main/CONTRIBUTING.md), which covers setting up the workspace and running the tests.
+- Report vulnerabilities privately, as [SECURITY.md](https://github.com/Bdaya-Dev/oidc/blob/main/SECURITY.md) describes, not in a public issue.
 
 [flutter_install_link]: https://docs.flutter.dev/get-started/install
 

@@ -15,10 +15,14 @@ import 'host_os_stub.dart' if (dart.library.io) 'host_os_io.dart' as host_os;
 import 'html_stub.dart' if (dart.library.js_interop) 'html_web.dart' as html;
 import 'keyring_value.dart';
 import 'newer_token.dart';
+import 'token_file.dart';
 import 'web_secure_tokens.dart';
 import 'web_secure_tokens_stub.dart'
     if (dart.library.js_interop) 'web_secure_tokens_web.dart'
     as web_tokens;
+import 'windows_tokens_stub.dart'
+    if (dart.library.io) 'windows_tokens_io.dart'
+    as windows_tokens;
 
 // coverage:ignore-line
 final _logger = Logger('Oidc.DefaultStore');
@@ -37,9 +41,10 @@ enum OidcDefaultStoreWebSessionManagementLocation {
 /// this relies on:
 /// - for the [OidcStoreNamespace.secureTokens] namespace:
 ///     - by default ([OidcDefaultStore.new], or its alias
-///       [OidcDefaultStore.secure]) we use [FlutterSecureStorage] on native
-///       platforms and AES-GCM encrypted `localStorage` (via `OidcWebStore`
-///       from `package:oidc_web_core`) on web,
+///       [OidcDefaultStore.secure]) we use [FlutterSecureStorage] on Android,
+///       iOS, macOS and Linux, a file encrypted for the Windows user on Windows,
+///       and AES-GCM encrypted `localStorage` (via `OidcWebStore` from
+///       `package:oidc_web_core`) on web,
 ///     - with [OidcDefaultStore.insecure] the values are stored UNENCRYPTED
 ///       via `shared_preferences`.
 /// - for the [OidcStoreNamespace.session] namespace
@@ -78,6 +83,15 @@ class OidcDefaultStore implements OidcStore {
   /// - On Android the tokens have a file and a Keystore key of their own, apart
   ///   from any other `FlutterSecureStorage` in the app. See
   ///   [recommendedAndroidOptions] for what happens when the key doesn't work.
+  /// - On Windows the tokens are in `oidc_default_store.dat` in the app's
+  ///   support folder, which DPAPI encrypts for the current Windows user. If the
+  ///   file can't be read, for example because another program has locked it,
+  ///   reads and removals throw and the file stays as it is. If its content
+  ///   can't be decrypted, the next write starts a new file, so that the user can
+  ///   sign in again, and keeps the old one next to it as
+  ///   `oidc_default_store.dat.unreadable-<number>` (at most three). In
+  ///   `flutter test` the store uses [FlutterSecureStorage] on Windows too, so
+  ///   that mocks work.
   /// - On Linux the store writes values in a form of its own, also into a
   ///   [secureStorageInstance]. Values that 2.x wrote there are read as before.
   ///   The reason is that GNOME Keyring can't read a quote, a backslash or a
@@ -95,16 +109,18 @@ class OidcDefaultStore implements OidcStore {
   ///   is written to secure storage and read back, and only then is the
   ///   plaintext copy deleted. If that fails the plaintext is left intact and an
   ///   [OidcException] is thrown, so upgrading never logs users out, and the
-  ///   next read tries again. The key registry (key names only, no secrets)
-  ///   stays in `shared_preferences` and needs no migration. Later reads and
-  ///   writes also try to delete a plaintext copy of the key, and only log it
-  ///   when that fails. A removal throws an [OidcException] instead, because the
-  ///   next read could migrate a copy that is left behind and bring a removed
-  ///   token back. Remove the keys again in that case: they stay in [getAllKeys]
-  ///   until a removal succeeds.
+  ///   next read tries again. In the store's own file on Windows, the write is
+  ///   enough. The key registry (key names only, no secrets) stays in
+  ///   `shared_preferences` and needs no migration. Later reads and writes also
+  ///   try to delete a plaintext copy of the key, and only log it when that
+  ///   fails. A removal throws an [OidcException] instead, because the next read
+  ///   could migrate a copy that is left behind and bring a removed token back.
+  ///   Remove the keys again in that case: they stay in [getAllKeys] until a
+  ///   removal succeeds.
   /// - On iOS, macOS, Linux and Windows, a token that 0.x left in secure storage
-  ///   is used only if its key is in [getAllKeys], and otherwise removed. On
-  ///   Android and web it is always ignored.
+  ///   is used only if its key is in [getAllKeys]. Otherwise it is removed, or
+  ///   on Windows left where it is and never used. On Android and web it is
+  ///   always ignored.
   ///
   /// On web, unless you pass [secureStorageInstance] explicitly, the
   /// [OidcStoreNamespace.secureTokens] namespace is encrypted at rest with
@@ -326,10 +342,11 @@ class OidcDefaultStore implements OidcStore {
   ///
   /// It is `null` for [OidcDefaultStore.insecure], which keeps the
   /// [OidcStoreNamespace.secureTokens] namespace in `package:shared_preferences`
-  /// (plaintext on most platforms and `localStorage` on web), and on web for
-  /// the default constructor, which encrypts through an internal
-  /// `OidcWebStore` instead. When it is set, every secureTokens operation goes
-  /// through it and a failure throws an [OidcException].
+  /// (plaintext on most platforms and `localStorage` on web). It is also `null`
+  /// for the default constructor on web, which encrypts through an internal
+  /// `OidcWebStore` instead, and on Windows, where the store has its own
+  /// encrypted file. When it is set, every secureTokens operation goes through
+  /// it and a failure throws an [OidcException].
   ///
   /// On web `localStorage` is readable by any injected script (Browser-Based
   /// Apps BCP §8), and `flutter_secure_storage` there only obfuscates. Prefer a
@@ -337,8 +354,16 @@ class OidcDefaultStore implements OidcStore {
   ///
   /// Read-only: pass a storage to the constructor instead. A setter would let
   /// code turn a secure store into a plaintext one after construction.
-  FlutterSecureStorage? get secureStorage => _secureStorage;
+  FlutterSecureStorage? get secureStorage =>
+      _windowsTokens == null ? _secureStorage : null;
   FlutterSecureStorage? _secureStorage;
+
+  /// The default constructor's token file on Windows, used instead of
+  /// [_secureStorage].
+  TokenFile? get _windowsTokens =>
+      testUsesWindowsTokenFile && _strictSecure && !_explicitSecureStorage
+      ? testTokenFile
+      : null;
 
   /// The tail of the last operation on each storage key; see [_inOrder].
   final Map<String, Future<void>> _tails = {};
@@ -429,6 +454,15 @@ class OidcDefaultStore implements OidcStore {
   @visibleForTesting
   bool testHostSharesPrefsFile = host_os.hostSharesPrefsFile;
 
+  /// Whether the default constructor keeps tokens in its own file on Windows.
+  /// False in `flutter test`, where a test has to ask for the real file.
+  @visibleForTesting
+  bool testUsesWindowsTokenFile = windows_tokens.usesWindowsTokenFile;
+
+  /// The file that [testUsesWindowsTokenFile] is about.
+  @visibleForTesting
+  late TokenFile testTokenFile = windows_tokens.openWindowsTokenFile();
+
   /// if true, we use the `sessionStorage` on web for the [OidcStoreNamespace.session] namespace.
   final OidcDefaultStoreWebSessionManagementLocation
   webSessionManagementLocation;
@@ -446,10 +480,11 @@ class OidcDefaultStore implements OidcStore {
 
   /// Whether the store's own storage can hold tokens that 3.0 didn't write: 0.x
   /// used it too, and so did apps that passed a plain storage in 2.x. On Android
-  /// it has a file of its own.
+  /// and Windows it has a file of its own.
   bool get _storageIsOlder =>
       _strictSecure &&
       !_explicitSecureStorage &&
+      _windowsTokens == null &&
       defaultTargetPlatform != TargetPlatform.android;
 
   /// The name of a token in secure storage.
@@ -473,7 +508,12 @@ class OidcDefaultStore implements OidcStore {
     OidcStoreNamespace namespace,
     Iterable<String> keys,
     String? managerId,
-  ) => {for (final key in keys) _getKey(namespace, key, managerId)};
+  ) => {
+    for (final key in keys) _getKey(namespace, key, managerId),
+    // An import on Windows is about every key of the manager.
+    if (namespace == OidcStoreNamespace.secureTokens && _windowsTokens != null)
+      _getKey(namespace, '', managerId),
+  };
 
   String _getNamespaceKeys(OidcStoreNamespace namespace, String? managerId) {
     return [
@@ -587,7 +627,10 @@ class OidcDefaultStore implements OidcStore {
           }
         } else if (value is List) {
           if (await async.getStringList(key) == null) {
-            await async.setStringList(key, value.cast<String>());
+            // A real list, not the view that `cast` returns: it checks the
+            // entries here, and with a view in memory a later cast of a number
+            // can crash the Dart VM before 3.15 (dart-lang/sdk#64620).
+            await async.setStringList(key, value.cast<String>().toList());
           }
         }
       }
@@ -998,17 +1041,30 @@ class OidcDefaultStore implements OidcStore {
     final moved = <String>{};
     // Sequential on purpose, see flutter_secure_storage issue #381.
     for (final k in keys) {
+      final name = _secureName(namespace, k, managerId);
       String? value;
       try {
-        value = await _readSecure(
-          storage,
-          _secureName(namespace, k, managerId),
-        );
+        value = await _readSecure(storage, name);
       } catch (e, st) {
         throw _secureStorageFailure('read', e, st);
       }
       if (value == null) {
-        value = await _moveToSecure(storage, namespace, k, managerId);
+        value = await _moveToSecure(
+          namespace,
+          k,
+          managerId,
+          olderStorage: storage,
+          write: (value) async {
+            try {
+              await _callSecure(
+                storage,
+                () => storage.write(key: name, value: _toStored(value)),
+              );
+            } catch (e, st) {
+              throw _secureStorageFailure('move a value into', e, st);
+            }
+          },
+        );
         if (value != null) {
           moved.add(k);
         }
@@ -1132,11 +1188,19 @@ class OidcDefaultStore implements OidcStore {
           key,
       token,
     ];
-    try {
-      for (final key in loses) {
-        await (keepsOld
+    await _removeOlderCopy([
+      for (final key in loses)
+        () => keepsOld
             ? _removePlaintext(namespace, {key}, managerId)
-            : _removeOldSecure(storage, namespace, key, managerId));
+            : _removeOldSecure(storage, namespace, key, managerId),
+    ]);
+  }
+
+  /// Runs [removals] one after the other, up to the first that fails.
+  Future<void> _removeOlderCopy(List<Future<void> Function()> removals) async {
+    try {
+      for (final remove in removals) {
+        await remove();
       }
     } catch (e, st) {
       throw OidcException(
@@ -1156,18 +1220,23 @@ class OidcDefaultStore implements OidcStore {
   /// Only a listed key counts: every version lists a key before it writes the
   /// value, and a sign-out takes it off the list. An unlisted value was left
   /// behind, for example by a user who signed out after the app had changed its
-  /// storage, so it is deleted. While the list, or a newer plaintext copy, could
-  /// be there but can't be read, nothing is used or deleted.
+  /// storage, so it is deleted. While [_maybeUnread], only a listed plaintext
+  /// value is used, and nothing else is used or deleted.
+  ///
+  /// The token file on Windows has no [olderStorage]: see [_import].
   Future<String?> _moveToSecure(
-    FlutterSecureStorage storage,
     OidcStoreNamespace namespace,
     String key,
-    String? managerId,
-  ) async {
+    String? managerId, {
+    required Future<void> Function(String value) write,
+    FlutterSecureStorage? olderStorage,
+  }) async {
     // Plaintext goes first: it is what 2.x used last.
     final plaintext = (await _defaultGetMany(namespace, {key}, managerId))[key];
-    final value =
-        plaintext ?? await _oldSecureValue(storage, namespace, key, managerId);
+    var value = plaintext;
+    if (value == null && olderStorage != null) {
+      value = await _oldSecureValue(olderStorage, namespace, key, managerId);
+    }
     if (value == null) {
       return null;
     }
@@ -1181,27 +1250,23 @@ class OidcDefaultStore implements OidcStore {
       // to compare it with, so this value can belong to the older copy. Outside
       // [_sessionKeys] that matters only if both have one.
       Future<bool> hasOld(String key) async =>
-          await _oldSecureValue(storage, namespace, key, managerId) != null;
+          olderStorage != null &&
+          await _oldSecureValue(olderStorage, namespace, key, managerId) !=
+              null;
       if (await hasOld(OidcConstants_Store.currentToken) &&
           (_sessionKeys.contains(key) || await hasOld(key))) {
         return null;
       }
     }
     if (listed) {
-      try {
-        await _callSecure(
-          storage,
-          () => storage.write(
-            key: _secureName(namespace, key, managerId),
-            value: _toStored(value),
-          ),
-        );
-      } catch (e, st) {
-        throw _secureStorageFailure('move a value into', e, st);
-      }
+      await write(value);
       return value;
     }
-    await _removeOldSecureBestEffort(storage, namespace, {key}, managerId);
+    if (olderStorage != null) {
+      await _removeOldSecureBestEffort(olderStorage, namespace, {
+        key,
+      }, managerId);
+    }
     await _removePlaintextBestEffort(namespace, {key}, managerId);
     return null;
   }
@@ -1552,17 +1617,7 @@ class OidcDefaultStore implements OidcStore {
         } catch (e, st) {
           throw _secureStorageFailure('remove', e, st);
         }
-        try {
-          await _removePlaintext(namespace, {key}, managerId);
-        } catch (e, st) {
-          throw OidcException(
-            'OidcDefaultStore: a plaintext copy of the secureTokens namespace '
-            'could not be deleted from shared_preferences, so the removal is not '
-            'complete. Remove the keys again.',
-            internalException: e,
-            internalStackTrace: st,
-          );
-        }
+        await _removePlaintextFully(namespace, key, managerId);
         final name = _secureName(namespace, key, managerId);
         try {
           await _callSecure(storage, () => storage.delete(key: name));
@@ -1571,6 +1626,356 @@ class OidcDefaultStore implements OidcStore {
         }
       },
   ]);
+
+  Future<void> _removePlaintextFully(
+    OidcStoreNamespace namespace,
+    String key,
+    String? managerId,
+  ) async {
+    try {
+      await _removePlaintext(namespace, {key}, managerId);
+    } catch (e, st) {
+      throw OidcException(
+        'OidcDefaultStore: a plaintext copy of the secureTokens namespace '
+        'could not be deleted from shared_preferences, so the removal is not '
+        'complete. Remove the keys again.',
+        internalException: e,
+        internalStackTrace: st,
+      );
+    }
+  }
+
+  OidcException _tokenFileFailure(
+    String operation,
+    Object error,
+    StackTrace stackTrace,
+  ) => OidcException(
+    "OidcDefaultStore: could not $operation in the app's support folder, and no "
+    'plaintext fallback is used. Another program may have the file open, or '
+    'Windows cannot decrypt it at the moment. Trying again later can work.',
+    internalException: error,
+    internalStackTrace: stackTrace,
+  );
+
+  Future<Map<String, String>> _readTokenFile(TokenFile file) async {
+    try {
+      return await file.read();
+    } catch (e, st) {
+      throw _tokenFileFailure('read the encrypted token file', e, st);
+    }
+  }
+
+  Future<Map<String, String>> _fileGetMany(
+    TokenFile file,
+    OidcStoreNamespace namespace,
+    Set<String> keys,
+    String? managerId,
+  ) async {
+    var stored = await _readTokenFile(file);
+    Map<String, String> found() => {
+      for (final key in keys)
+        if (stored[_getKey(namespace, key, managerId)] case final value?)
+          key: value,
+    };
+
+    final session = _getKey(namespace, '', managerId);
+    if (!_isImported(stored, session)) {
+      final listed = await getAllKeys(namespace, managerId: managerId);
+      if (keys.any(listed.contains)) {
+        if (_goesWithoutImport.contains(session)) {
+          return found();
+        }
+        final Map<String, String> pluginFile;
+        try {
+          pluginFile = await file.readPluginFile();
+        } catch (e, st) {
+          throw _tokenFileFailure(
+            'read the tokens that an older version of the app stored in '
+            'flutter_secure_storage.dat',
+            e,
+            st,
+          );
+        }
+        if (!await _import(file, stored, pluginFile, namespace, managerId)) {
+          return found();
+        }
+        stored = await _readTokenFile(file);
+      }
+    }
+
+    if (stored[_importMark(session)] == _ended) {
+      return found();
+    }
+
+    // Left behind by an import or a write, or stored by 2.x after a downgrade.
+    final plaintext = await _defaultGetMany(namespace, keys, managerId);
+    var isChanged = false;
+    for (final key in plaintext.keys) {
+      final name = _getKey(namespace, key, managerId);
+      if (stored.containsKey(name)) {
+        await _removePlaintextBestEffort(namespace, {key}, managerId);
+        continue;
+      }
+      // Another copy of the app can move it first, and store a newer value.
+      isChanged = true;
+      final moved = await _moveToSecure(
+        namespace,
+        key,
+        managerId,
+        write: (value) => _changeFile(file, {name: value}, unless: name),
+      );
+      if (moved != null) {
+        await _removePlaintextBestEffort(namespace, {key}, managerId);
+      }
+    }
+    if (isChanged) {
+      stored = await _readTokenFile(file);
+    }
+    return found();
+  }
+
+  Future<void> _fileSetMany(
+    TokenFile file,
+    OidcStoreNamespace namespace,
+    Map<String, String> values,
+    String? managerId,
+  ) async {
+    await _changeFile(file, {
+      for (final MapEntry(:key, :value) in values.entries)
+        _getKey(namespace, key, managerId): value,
+    }, startOver: true);
+    await _removePlaintextBestEffort(namespace, values.keys.toSet(), managerId);
+  }
+
+  /// As in [_strictRemoveMany], a key keeps its secure value until its plaintext
+  /// copies are gone. The rest goes in one step.
+  Future<void> _fileRemoveMany(
+    TokenFile file,
+    OidcStoreNamespace namespace,
+    Set<String> keys,
+    String? managerId,
+  ) async {
+    final endsSession = keys.contains(OidcConstants_Store.currentToken);
+    if (endsSession) {
+      // Or an older copy would count if only the newer one can be removed.
+      await _importBeforeChange(file, namespace, keys, managerId);
+    }
+    final changes = <String, String?>{};
+    await _tryAll([
+      for (final key in keys)
+        () async {
+          await _removePlaintextFully(namespace, key, managerId);
+          changes[_getKey(namespace, key, managerId)] = null;
+        },
+      () async {
+        if (endsSession && changes.length == keys.length) {
+          changes[_importMark(_getKey(namespace, '', managerId))] = '';
+        }
+        try {
+          await file.change(changes);
+        } catch (e, st) {
+          throw _tokenFileFailure(
+            'remove tokens from the encrypted token file',
+            e,
+            st,
+          );
+        }
+      },
+    ]);
+  }
+
+  /// Only a write that the app asks for may [startOver]: moving an old value
+  /// during a read must not end a session.
+  Future<void> _changeFile(
+    TokenFile file,
+    Map<String, String?> changes, {
+    String? unless,
+    bool startOver = false,
+  }) async {
+    final bool startedOver;
+    try {
+      startedOver = await file.change(
+        changes,
+        unless: unless,
+        startOver: startOver,
+      );
+    } catch (e, st) {
+      throw _tokenFileFailure('write the encrypted token file', e, st);
+    }
+    if (startedOver) {
+      _logger.warning(
+        'OidcDefaultStore: Windows cannot decrypt the token file, so a new one '
+        'was started. The sessions in the old file are lost to the app, and the '
+        'file is kept next to the new one.',
+      );
+    }
+  }
+
+  /// The mark in the token file that a session has been imported. A [session] is
+  /// what the names of its values start with: the prefix, the manager's id and
+  /// the namespace.
+  static String _importMark(String session) => 'imported: $session';
+
+  /// The mark of a session that a sign-in or sign-out has ended while the
+  /// plugin's file could not be read. The plaintext copy doesn't count any more
+  /// either, until a sign-out has deleted it: nobody knows which one was newer,
+  /// and what is left of it must not get into a new session.
+  static const _ended = 'ended';
+
+  /// After the file was started over, nobody knows what had been imported, and
+  /// an older copy could be of somebody who has signed out since.
+  static bool _isImported(Map<String, String> stored, String session) =>
+      stored.containsKey(_importMark(session)) ||
+      stored.containsKey(TokenFile.startedOver);
+
+  /// Sessions that [_importBeforeChange] is done with.
+  final _imported = <String>{};
+
+  /// Sessions that were written to while the plugin's file could not be read.
+  /// Their import has to wait for the next start: until then it could replace
+  /// what a sign-in under way has stored.
+  final _goesWithoutImport = <String>{};
+
+  /// Copies the session of one manager from where older versions kept it into
+  /// the token file, and marks it there in the same step. Returns `false`,
+  /// without any change, while it isn't known which old values are current.
+  ///
+  /// Up to 0.4.0+3 the default store used `flutter_secure_storage`. From 0.5.0
+  /// to 2.0.0 it did so only if the app passed one, and kept plaintext
+  /// otherwise, without touching what was there. So the plugin's file can hold
+  /// the current session or a much older one. The rules are those of
+  /// [_moveToSecure] and [_keepNewerCopy].
+  ///
+  /// The plugin's file is never changed, so an old value in it can't be deleted.
+  /// Instead the mark ends its use for this session: a token that is removed
+  /// from the token file can't come back.
+  Future<bool> _import(
+    TokenFile file,
+    Map<String, String> stored,
+    Map<String, String> pluginFile,
+    OidcStoreNamespace namespace,
+    String? managerId,
+  ) async {
+    const token = OidcConstants_Store.currentToken;
+    final session = _getKey(namespace, '', managerId);
+    final listed = await getAllKeys(namespace, managerId: managerId);
+    final old = {
+      for (final key in listed)
+        if (pluginFile['$session$key'] case final value?) key: value,
+    };
+    final plaintext = {
+      // The token first. Another copy of the app can be deleting this session,
+      // and then the token goes last.
+      for (final keys in [
+        {token}.intersection(listed),
+        listed,
+      ])
+        ...await _defaultGetMany(namespace, keys, managerId),
+    };
+    // What another manager stored doesn't matter here.
+    final maybeUnread =
+        _legacyCopyFailed ||
+        [
+          _getNamespaceKeys(namespace, managerId),
+          for (final key in listed) '$session$key',
+        ].any(_prefs.failedToRead);
+    if (maybeUnread && pluginFile.keys.any((k) => k.startsWith(session))) {
+      return false;
+    }
+    final Map<String, String> values;
+    if ((old[token], plaintext[token]) case (
+      final oldToken?,
+      final plaintextToken?,
+    )) {
+      final keepsOld = isNewerToken(oldToken, plaintextToken) ?? false;
+      if (keepsOld) {
+        final loses = [
+          for (final key in listed.difference({token}))
+            if (_sessionKeys.contains(key) || old.containsKey(key)) key,
+          token,
+        ];
+        await _removeOlderCopy([
+          for (final key in loses)
+            () => _removePlaintext(namespace, {key}, managerId),
+        ]);
+      }
+      final (newer, older) = keepsOld ? (old, plaintext) : (plaintext, old);
+      values = {
+        for (final MapEntry(:key, :value) in older.entries)
+          if (!_sessionKeys.contains(key)) key: value,
+        ...newer,
+      };
+    } else {
+      values = {...old, ...plaintext};
+    }
+    // A write that went ahead without the import can have stored something
+    // since. It stays, unless there is a session: its values belong together.
+    final isSession = values.containsKey(token);
+    final mark = _importMark(session);
+    await _changeFile(file, {
+      for (final MapEntry(:key, :value) in values.entries)
+        if (isSession || !stored.containsKey('$session$key'))
+          '$session$key': value,
+      mark: '',
+    }, unless: mark);
+    await _removePlaintextBestEffort(
+      namespace,
+      plaintext.keys.toSet(),
+      managerId,
+    );
+    return true;
+  }
+
+  /// Runs [_import] before [keys] are written or removed, and before new ones
+  /// are listed: it takes the old value of a listed key for a current one, and
+  /// the app can stop before the new value is written.
+  ///
+  /// A plugin's file that can't be read doesn't stop the change, or nobody could
+  /// sign in or out. The session isn't marked then, so the next start tries
+  /// again, unless the token is one of [keys]: then the old session is over.
+  Future<void> _importBeforeChange(
+    TokenFile file,
+    OidcStoreNamespace namespace,
+    Set<String> keys,
+    String? managerId,
+  ) async {
+    final session = _getKey(namespace, '', managerId);
+    if (_imported.contains(session)) {
+      return;
+    }
+    final Map<String, String> stored;
+    try {
+      stored = await file.read(patient: true);
+    } catch (e, st) {
+      if (e is TokenFileException && e.unreadable) {
+        // A write starts the file over, and a removal fails.
+        return;
+      }
+      throw _tokenFileFailure('write the encrypted token file', e, st);
+    }
+    var isImported = _isImported(stored, session);
+    if (!isImported && !_goesWithoutImport.contains(session)) {
+      Map<String, String>? pluginFile;
+      try {
+        pluginFile = await file.readPluginFile();
+      } catch (e) {
+        _logger.warning(
+          'OidcDefaultStore: tokens that an older version stored cannot be read '
+          // ignore: invalid_use_of_internal_member
+          'at the moment. Error: ${OidcInternalUtilities.errorForLog(e)}',
+        );
+      }
+      isImported =
+          pluginFile != null &&
+          await _import(file, stored, pluginFile, namespace, managerId);
+    }
+    if (!isImported && keys.contains(OidcConstants_Store.currentToken)) {
+      final mark = _importMark(session);
+      await _changeFile(file, {mark: _ended}, unless: mark);
+      isImported = true;
+    }
+    (isImported ? _imported : _goesWithoutImport).add(session);
+  }
 
   /// Removing from a `shared_preferences` file that cannot be read changes
   /// nothing on disk, so a plaintext token in it would be back once the file is
@@ -1602,6 +2007,9 @@ class OidcDefaultStore implements OidcStore {
           }
           if (_webSecureTokens case final web?) {
             return web.getMany(namespace, keys: keys, managerId: managerId);
+          }
+          if (_windowsTokens case final file?) {
+            return _fileGetMany(file, namespace, keys, managerId);
           }
           if (_secureStorage case final storage?) {
             return _strictGetMany(storage, namespace, keys, managerId);
@@ -1639,6 +2047,14 @@ class OidcDefaultStore implements OidcStore {
     String? managerId,
   }) => _inOrder(_getKeys(namespace, values.keys, managerId), () async {
     if (namespace == OidcStoreNamespace.secureTokens) {
+      if (_windowsTokens case final file?) {
+        await _importBeforeChange(
+          file,
+          namespace,
+          values.keys.toSet(),
+          managerId,
+        );
+      }
       await _removeUnlisted(namespace, values.keys.toSet(), managerId);
     }
     // The index goes first, so that no value is ever stored without its key.
@@ -1658,6 +2074,8 @@ class OidcDefaultStore implements OidcStore {
           await _defaultSetMany(namespace, values, managerId);
         } else if (_webSecureTokens case final web?) {
           await web.setMany(namespace, values: values, managerId: managerId);
+        } else if (_windowsTokens case final file?) {
+          await _fileSetMany(file, namespace, values, managerId);
         } else if (_secureStorage case final storage?) {
           await _strictSetMany(storage, namespace, values, managerId);
         } else {
@@ -1711,6 +2129,8 @@ class OidcDefaultStore implements OidcStore {
           await _removePlaintext(namespace, keys, managerId);
         } else if (_webSecureTokens case final web?) {
           await web.removeMany(namespace, keys: keys, managerId: managerId);
+        } else if (_windowsTokens case final file?) {
+          await _fileRemoveMany(file, namespace, keys, managerId);
         } else if (_secureStorage case final storage?) {
           await _strictRemoveMany(storage, namespace, keys, managerId);
         } else {
@@ -1804,6 +2224,10 @@ class _OidcTolerantPrefsBackend implements _OidcPrefsBackend {
   /// Whether anything in the file could not be read so far in this run.
   bool get hadUnreadable => _warned;
 
+  /// Whether [key] could not be read at some point in this run.
+  bool failedToRead(String key) => _failedToRead.contains(key);
+  final _failedToRead = <String>{};
+
   /// Whether the last parse of the file failed even when tried again.
   bool _damaged = false;
 
@@ -1816,7 +2240,7 @@ class _OidcTolerantPrefsBackend implements _OidcPrefsBackend {
     if (_memory.containsKey(key)) {
       return _memory[key] as String?;
     }
-    return (await _tryRead(() => _inner.getString(key))).value;
+    return (await _tryRead(key, () => _inner.getString(key))).value;
   }
 
   @override
@@ -1824,7 +2248,7 @@ class _OidcTolerantPrefsBackend implements _OidcPrefsBackend {
     if (_memory.containsKey(key)) {
       return _memory[key] as List<String>?;
     }
-    return (await _tryRead(() => _inner.getStringList(key))).value;
+    return (await _tryRead(key, () => _inner.getStringList(key))).value;
   }
 
   @override
@@ -1842,7 +2266,7 @@ class _OidcTolerantPrefsBackend implements _OidcPrefsBackend {
   /// Whether the file as a whole can be read: a key that is never written only
   /// fails to read when the file is damaged.
   Future<bool> isFileReadable() async =>
-      (await _tryRead(() => _inner.getString(_probeKey))).readable;
+      (await _tryRead(_probeKey, () => _inner.getString(_probeKey))).readable;
 
   static const _probeKey = 'oidc.__readable_probe';
 
@@ -1862,6 +2286,7 @@ class _OidcTolerantPrefsBackend implements _OidcPrefsBackend {
   }
 
   Future<({bool readable, T? value})> _tryRead<T>(
+    String key,
     Future<T?> Function() read,
   ) async {
     try {
@@ -1870,12 +2295,13 @@ class _OidcTolerantPrefsBackend implements _OidcPrefsBackend {
       return (readable: true, value: value);
     } on FormatException {
       _damaged = true;
-      _warn();
       // A `null` or a value of the wrong type surfaces as a failed cast.
       // ignore: avoid_catching_errors
     } on TypeError {
-      _warn();
+      // Only this value is damaged.
     }
+    _failedToRead.add(key);
+    _warn();
     return (readable: false, value: null);
   }
 

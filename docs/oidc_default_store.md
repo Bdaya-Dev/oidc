@@ -10,7 +10,7 @@ description: "OidcDefaultStore is the OidcStore for Flutter apps: secure storage
 
 | Namespace | Mobile and desktop | Web |
 | --- | --- | --- |
-| `secureTokens` (access, refresh and ID tokens, PKCE verifier) | [flutter_secure_storage][flutter_secure_storage_link] by default; `shared_preferences` with `.insecure()` | AES-GCM encrypted `localStorage` by default; plaintext `localStorage` with `.insecure()` |
+| `secureTokens` (access, refresh and ID tokens, PKCE verifier) | [flutter_secure_storage][flutter_secure_storage_link] by default, on Windows an encrypted file; `shared_preferences` with `.insecure()` | AES-GCM encrypted `localStorage` by default; plaintext `localStorage` with `.insecure()` |
 | `session` | `shared_preferences` | `sessionStorage` by default, or `localStorage` |
 | `state` | `shared_preferences` | `localStorage` (required for `samePage` navigation) |
 | everything else | `shared_preferences` | `shared_preferences` (`localStorage`) |
@@ -29,7 +29,7 @@ final plain = OidcDefaultStore.insecure();
 
 | Constructor | `secureTokens` |
 | --- | --- |
-| `OidcDefaultStore()` | Native: platform secure storage with the options of `createHardenedSecureStorage()`, unless you pass `secureStorageInstance`. On Android it has a file and a Keystore key of its own. Web: AES-GCM encrypted `localStorage`. If encryption or secure storage fails it throws an `OidcException`; it never falls back to plaintext. `OidcDefaultStore.secure()` is the same constructor under an explicit name. |
+| `OidcDefaultStore()` | Native: platform secure storage with the options of `createHardenedSecureStorage()`, unless you pass `secureStorageInstance`. On Android it has a file and a Keystore key of its own, on Windows an encrypted file of its own. Web: AES-GCM encrypted `localStorage`. If encryption or secure storage fails it throws an `OidcException`; it never falls back to plaintext. `OidcDefaultStore.secure()` is the same constructor under an explicit name. |
 | `OidcDefaultStore.insecure()` | Plaintext `shared_preferences` (`localStorage` on web). |
 
 Other constructor options:
@@ -43,7 +43,7 @@ Other constructor options:
 
 In 3.0.0, `OidcDefaultStore()` keeps tokens in secure storage. In 2.x it wrote them in plaintext unless you passed `secureStorageInstance`, and fell back to plaintext when secure storage failed. Users stay signed in: the first read moves each plaintext token into secure storage (see below). Where secure storage isn't available, the store now throws an `OidcException` instead of writing plaintext. That happens on Linux without an unlocked default keyring, on macOS without the Keychain Sharing entitlement (or the legacy-keychain option below), and on web outside a secure origin or without IndexedDB. Fix the platform setup, or switch to `OidcDefaultStore.insecure()` to keep the 2.x behavior on purpose.
 
-On iOS, macOS, Linux and Windows, a token that 0.x left in secure storage is used only if its key is on the store's list of keys, and otherwise removed. On Android and web it is always ignored. After an update straight from 0.4 or older, users may have to sign in again, and on Android and web they have to.
+On iOS, macOS, Linux and Windows, a token that 0.x left in secure storage is used only if its key is on the store's list of keys. Otherwise it is removed, or on Windows left where it is and never used. On Android and web it is always ignored. After an update straight from 0.4 or older, users may have to sign in again, and on Android and web they have to.
 
 The `sharedPreferences` parameter, which took the legacy synchronous `SharedPreferences`, is gone. Remove the argument, or pass a `SharedPreferencesAsync` as `sharedPreferencesAsync` if the rest of your app shares one:
 
@@ -78,11 +78,12 @@ Copy the `keys.` lists too: a token whose key isn't on the list counts as left b
 
 The `secureStorage` field is read-only. Pass the storage as `secureStorageInstance` instead of assigning it after construction.
 
-If you already passed `secureStorageInstance` in 2.x, for example `OidcDefaultStore.createHardenedSecureStorage()`, keep passing it. `OidcDefaultStore()` without it looks in a different place on Android and on web. On iOS, macOS, Linux and Windows users stay signed in without it. If you drop it, your users on Android and web are signed out once, and the old encrypted tokens stay on the device until you delete them. If your app used the default before it passed a storage, an older plaintext token can still be there, and it can win over the current one. On iOS, macOS, Linux and Windows the store keeps the newer of the two. This deletes the old encrypted tokens:
+If you already passed `secureStorageInstance` in 2.x, for example `OidcDefaultStore.createHardenedSecureStorage()`, keep passing it. `OidcDefaultStore()` without it looks in a different place on Android and on web. On iOS, macOS, Linux and Windows users stay signed in without it, and on Windows the store's own file is [safer](#when-the-token-file-on-windows-cant-be-read) than a storage you pass. If you drop it, your users on Android and web are signed out once, and the old encrypted tokens stay on the device until you delete them. If your app used the default before it passed a storage, an older plaintext token can still be there, and it can win over the current one. On iOS, macOS, Linux and Windows the store keeps the newer of the two. This deletes the old encrypted tokens:
 
 ```dart
-// Only on Android and web. On the other platforms the place is the same, so
-// this would delete the current session.
+// Only on Android and web. On Windows the store copies these tokens itself, and
+// on the other platforms the place is the same, so this would delete the
+// current session.
 if (kIsWeb || defaultTargetPlatform == TargetPlatform.android) {
   final old = OidcDefaultStore.createHardenedSecureStorage(); // what you passed
   for (final key in (await old.readAll()).keys.where((key) => key.startsWith('oidc.'))) {
@@ -111,18 +112,19 @@ Tests that don't build widgets can use `test()` instead, which runs on the real 
 
 ### Migrating existing plaintext tokens
 
-The default store migrates on read. If a key has no value in secure storage but a plaintext copy exists, and the key is on the store's list of keys, the value is written to secure storage first, and the plaintext copy is deleted only after the value could be read back. If that fails, the plaintext stays and an `OidcException` is thrown, so an upgrade does not log users out. The next read tries again. A plaintext copy whose key isn't on the list was left behind after a sign-out, so it is deleted instead. While the list can't be read, nothing is moved or deleted. `OidcDefaultStore.insecure()` goes by the list in the same way.
+The default store migrates on read. If a key has no value in secure storage but a plaintext copy exists, and the key is on the store's list of keys, the value is written to secure storage first, and the plaintext copy is deleted only after the value could be read back (in the store's own file on Windows, after the write). If that fails, the plaintext stays and an `OidcException` is thrown, so an upgrade does not log users out. The next read tries again. A plaintext copy whose key isn't on the list was left behind after a sign-out, so it is deleted instead. While the list can't be read, nothing is moved or deleted. `OidcDefaultStore.insecure()` goes by the list in the same way.
 
-If a session has two stored copies on iOS, macOS, Linux or Windows, one in plaintext and one that an earlier version put into secure storage, the store keeps the newer one and deletes the other. If it can't tell which one is newer, it keeps the plaintext copy.
+If a session has two stored copies on iOS, macOS, Linux or Windows, one in plaintext and one that an earlier version put into secure storage, the store keeps the newer one and deletes the other. If it can't tell which one is newer, it keeps the plaintext copy. On Windows an older copy in the file of `flutter_secure_storage` isn't deleted, but the store [never uses it again](#when-the-token-file-on-windows-cant-be-read).
 
 If the app stops before the plaintext copy is deleted, or the delete fails, the next read of that key deletes it. Writes delete a plaintext copy as well, including the one the pre-async `shared_preferences` API left under a `flutter.` prefix. If a read or write can't delete the copy, the store logs a warning and the call still succeeds, so the copy stays on the device until a later call deletes it.
 
 Removals are stricter, because a copy that is left behind could be migrated by the next read and sign the user in again. If any copy can't be deleted, the removal throws an `OidcException`. The newest token stays until the older copies are gone, so the user can still be signed in at the next start. The keys stay listed, so calling `forgetUser()` again removes what is left.
 
-There are two cases the store can't handle for you, both on Windows and Linux:
+There are three cases the store can't handle for you, all on Windows and Linux:
 
 - If you pass a `SharedPreferencesAsync` with a custom `fileName`, the `flutter.` copy sits in the default file, where the store can't reach it. Delete it yourself once you have copied your data.
 - `shared_preferences` doesn't report a failed write to its file, so the store can't tell that a plaintext copy wasn't deleted.
+- Until the first start after the update has moved the tokens, only one copy of the app should be running, because `shared_preferences` answers from memory and doesn't see what another copy changed.
 
 ### Changing the storage later
 
@@ -176,7 +178,7 @@ Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore
     ```
 
     Let only one copy of your app run at a time. All its values are in one entry, so two copies that save at the same moment can undo each other's changes.
-- **Windows**: no extra setup. `flutter_secure_storage` keeps all values in one file, including the ones your app stores itself. If Windows can't decrypt that file, or the app is closed while it is being written, the plugin deletes it. If another process locks the file for a moment, the plugin takes it for empty, and the next write drops the other values. The user then has to sign in again, and `restoreSession()` can't bring the session back, even where `keptSession` reports `storeUnavailable`. If the file can't be written, saving never ends. No option changes any of this.
+- **Windows**: no extra setup. The tokens are in `oidc_default_store.dat` in the app's support folder. Windows encrypts the file for the current user (DPAPI): other users can't read it, but other programs of the same user can. See [When the token file on Windows can't be read](#when-the-token-file-on-windows-cant-be-read).
 
 ### When the Android Keystore fails
 
@@ -196,6 +198,30 @@ A few cases remain:
 - If you pass a storage with other Android options, those options apply and the store does none of the above.
 
 Keep the files out of Android backups, so that a new phone starts without them. [Getting started](oidc-getting-started.md#secure-storage-disable-backup) lists them.
+
+### When the token file on Windows can't be read
+
+Windows can't decrypt the file if it comes from another PC or another user, or after an administrator has reset the password of a local account. Another program, such as a backup, can also lock the file for a moment. A read then tries again for half a second, a write or removal for four seconds.
+
+If that doesn't help, the call throws an `OidcException`. The file stays as it is, so the session is there again once it can be read. `init()` still completes, with nobody signed in. `keptSession` then has the reason `storeUnavailable`, and `restoreSession()` tries again.
+
+If the content can't be decrypted, the next write starts a new file, so that the user can sign in again. All managers share the file, so their sessions are lost too, and the store no longer copies sessions from `flutter_secure_storage` (see below). A sign-in writes before it opens the browser, so this happens even if the user then cancels. The old file stays in the folder as `oidc_default_store.dat.unreadable-<number>`, and the store keeps the last three of them.
+
+A write replaces the file in one step. If the app is closed in the middle of it, the old content is still there.
+
+If an older version of your app kept the tokens in `flutter_secure_storage`, the store copies the session of each manager the first time it needs it, unless the user has signed out. It doesn't change the old file, so the old tokens stay in it. If the old file can't be read at that point, reads throw an `OidcException` as described above. That also happens if the session has a plaintext copy, because that copy could be the older one.
+
+The user can still sign in then, and the new session replaces both old copies. If the user cancels, the store looks at the old file again at the next start.
+
+If you pass `secureStorageInstance`, the tokens go through `flutter_secure_storage` on Windows too. It keeps all values in one file, including the ones your app stores itself, and no option changes how it deals with errors:
+
+- If Windows can't decrypt the file, or the app is closed while it is being written, the plugin deletes it.
+- If another process locks the file for a moment, the plugin takes it for empty, and the next write drops the other values.
+- If the file can't be written, saving never ends.
+
+After a lost file the user has to sign in again, and `restoreSession()` can't bring the session back, even where `keptSession` reports `storeUnavailable`.
+
+In `flutter test` the store uses `flutter_secure_storage` on Windows as well, so `FlutterSecureStorage.setMockInitialValues` works there.
 
 ### Web
 

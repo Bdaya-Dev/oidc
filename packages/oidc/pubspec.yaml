@@ -6,6 +6,21 @@ issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
 documentation: https://bdaya-dev.github.io/oidc/oidc-getting-started/
 funding:
   - https://github.com/sponsors/Bdaya-Dev
+screenshots:
+  - description: 'Signed in on iOS: the example app shows the user and the session status.'
+    path: screenshots/ios-signed-in.png
+  - description: 'The sign-in button of the example app on iOS.'
+    path: screenshots/ios-sign-in.png
+  - description: 'The identity provider page in the iOS system browser sheet.'
+    path: screenshots/ios-provider.png
+  - description: 'Signed in on Android, with token refresh and logout actions.'
+    path: screenshots/android-signed-in.png
+  - description: 'Signed in on the web.'
+    path: screenshots/web-signed-in.png
+  - description: 'Signed in on Windows.'
+    path: screenshots/windows-signed-in.png
+  - description: 'Signed in on Linux.'
+    path: screenshots/linux-signed-in.png
 topics: ["oidc", "openidconnect", "oauth", "authentication"]
 homepage: https://bdaya-dev.github.io/oidc/
 resolution: workspace
