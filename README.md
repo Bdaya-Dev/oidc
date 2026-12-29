@@ -8,6 +8,12 @@
 
 This repository holds `oidc`, an OpenID Connect and OAuth 2.0 client for Dart and Flutter, along with the packages it is built from. It runs on Android, iOS, macOS, Windows, Linux and the web.
 
+<p>
+  <img src="https://raw.githubusercontent.com/Bdaya-Dev/oidc/main/packages/oidc/screenshots/ios-sign-in.png" width="200" alt="Example app on iOS with a Sign in button">
+  <img src="https://raw.githubusercontent.com/Bdaya-Dev/oidc/main/packages/oidc/screenshots/ios-provider.png" width="200" alt="Identity provider sign-in page in the iOS browser sheet">
+  <img src="https://raw.githubusercontent.com/Bdaya-Dev/oidc/main/packages/oidc/screenshots/ios-signed-in.png" width="200" alt="Example app on iOS after sign-in, showing the demo user">
+</p>
+
 ## Certification and conformance
 
 [![OpenID Certified](https://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/certification/)

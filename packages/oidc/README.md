@@ -9,6 +9,12 @@
 
 An [OpenID Connect relying party][spec_link] for Flutter: sign users in with the system browser, keep their session, and refresh tokens for you. Version 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the OpenID Connect™ protocol ([listing](https://openid.net/developers/certified-openid-connect-implementations/)). Newer versions aren't certified, but CI tests them against the OpenID conformance suite.
 
+<p>
+  <img src="https://raw.githubusercontent.com/Bdaya-Dev/oidc/main/packages/oidc/screenshots/ios-sign-in.png" width="200" alt="Example app on iOS with a Sign in button">
+  <img src="https://raw.githubusercontent.com/Bdaya-Dev/oidc/main/packages/oidc/screenshots/ios-provider.png" width="200" alt="Identity provider sign-in page in the iOS browser sheet">
+  <img src="https://raw.githubusercontent.com/Bdaya-Dev/oidc/main/packages/oidc/screenshots/ios-signed-in.png" width="200" alt="Example app on iOS after sign-in, showing the demo user">
+</p>
+
 ## Install
 
 You need the [Flutter SDK][flutter_install_link]. Then run:
