@@ -5,6 +5,7 @@ Run: python3 -m unittest tool/ci/test_check_lower_bounds.py
 
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -62,6 +63,25 @@ class LowerBoundsTest(unittest.TestCase):
         self.assertEqual(clb.reachable(bounds, lambda pins: True), bounds)
         self.assertEqual(clb.reachable(bounds, lambda pins: "meta" not in pins),
                          {"a": "1.0.0", "z": "2.0.0"})
+
+    def test_a_bound_that_lost_to_another_gets_its_own_set(self):
+        bounds = {"a": "1.0.0", "b": "1.0.0", "meta": "1.0.0"}
+
+        def resolves(pins):
+            return "meta" not in pins and not {"a", "b"} <= set(pins)
+
+        self.assertEqual(clb.pin_sets(bounds, resolves),
+                         ([{"a": "1.0.0"}, {"b": "1.0.0"}], ["meta"]))
+        self.assertEqual(clb.pin_sets(bounds, lambda pins: True), ([bounds], []))
+
+    def test_public_libraries(self):
+        with tempfile.TemporaryDirectory() as lib:
+            for path, text in [("a.dart", ""), ("sub/b.dart", ""), ("src/c.dart", ""),
+                               ("sub/d.g.dart", "part of 'b.dart';")]:
+                os.makedirs(os.path.dirname(os.path.join(lib, path)), exist_ok=True)
+                with open(os.path.join(lib, path), "w", encoding="utf-8") as f:
+                    f.write(text)
+            self.assertEqual(clb.public_libraries(lib), ["a.dart", "sub/b.dart"])
 
     def test_what_makes_it_run(self):
         for path, expected in [("packages/a/pubspec.yaml", True),

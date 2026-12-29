@@ -132,6 +132,22 @@ def reachable(bounds, resolves):
     return pins
 
 
+def pin_sets(bounds, resolves):
+    """(sets of pins to test, names of the bounds in none of them). A bound that
+    lost to another in one set goes first in the next, so each one that resolves
+    at all gets tested."""
+    sets, rest = [], list(bounds)
+    while True:
+        order = rest + [n for n in bounds if n not in rest]
+        pins = reachable({n: bounds[n] for n in order}, resolves)
+        won = [n for n in rest if n in pins]
+        if won or not sets:
+            sets.append(pins)
+        rest = [n for n in rest if n not in pins]
+        if not won or not rest:
+            return sets, sorted(rest)
+
+
 def pin(path, spec, pins):
     with open(path, "w", encoding="utf-8") as f:
         yaml.safe_dump(dict(spec, dependencies={**(spec.get("dependencies") or {}), **pins}),
@@ -164,9 +180,21 @@ def analyzer_errors(output):
             for d in report["diagnostics"] if d["severity"] == "ERROR"]
 
 
+def public_libraries(lib):
+    """Every library under [lib] that an app may import: not src/, no parts."""
+    found = []
+    for path in glob.glob("**/*.dart", root_dir=lib, recursive=True):
+        path = path.replace(os.sep, "/")
+        with open(os.path.join(lib, path), encoding="utf-8") as f:
+            part = re.search(r"(?m)^part of\b", f.read())
+        if not path.startswith("src/") and path != PROBE and not part:
+            found.append(path)
+    return sorted(found)
+
+
 def build_commands(name, flutter, directory):
     """The probe's source and the commands that compile it and the binaries."""
-    libs = sorted(f for f in os.listdir(os.path.join(directory, "lib")) if f.endswith(".dart"))
+    libs = public_libraries(os.path.join(directory, "lib"))
     source = "".join(f"// ignore: unused_import\nimport 'package:{name}/{f}' as l{i};\n"
                      for i, f in enumerate(libs)) + "\nvoid main() {}\n"
     entry = f"lib/{PROBE}"
@@ -203,34 +231,38 @@ def check(name, packages, shared, work, local):
         pin(pubspec, copy, pins)
         return run([tool, "pub", "get"], directory).returncode == 0
 
-    pins = reachable(bounds, resolves)
-    unreachable = [f"{n} {v}" for n, v in bounds.items() if n not in pins]
-    pin(pubspec, copy, pins)
-    r = run([tool, "pub", "get"], directory)
-    if not r.returncode and unreachable:
-        r = run([tool, "pub", "downgrade", *(n for n in bounds if n not in pins)], directory)
-    if r.returncode:
-        return failed("resolve", r.stdout + r.stderr)
-    targets = [d for d in ("lib", "bin") if os.path.isdir(os.path.join(directory, d))]
-    r = run(["dart", "analyze", "--no-fatal-warnings", "--format=json", *targets], directory)
-    if r.returncode:
-        try:
-            errors = analyzer_errors(r.stdout)
-        except (ValueError, KeyError):
-            errors = []
-        return failed("analyze", "\n".join(errors) or r.stdout + r.stderr)
-    probe, commands = build_commands(name, flutter, directory)
-    with open(os.path.join(directory, "lib", PROBE), "w", encoding="utf-8") as f:
-        f.write(probe)
-    if flutter and name in WEB:
-        os.makedirs(os.path.join(directory, "web"), exist_ok=True)
-        with open(os.path.join(directory, "web", "index.html"), "w", encoding="utf-8") as f:
-            f.write('<!DOCTYPE html><html><head></head><body>'
-                    '<script src="flutter_bootstrap.js" async></script></body></html>\n')
-    for command in commands:
-        r = run(command, directory)
+    sets, rest = pin_sets(bounds, resolves)
+    unreachable = [f"{n} {bounds[n]}" for n in rest]
+    probe = os.path.join(directory, "lib", PROBE)
+    for pins in sets:
+        pin(pubspec, copy, pins)
+        r = run([tool, "pub", "get"], directory)
+        others = [n for n in bounds if n not in pins]
+        if not r.returncode and others:
+            r = run([tool, "pub", "downgrade", *others], directory)
         if r.returncode:
-            return failed("build", r.stdout + r.stderr)
+            return failed("resolve", r.stdout + r.stderr)
+        targets = [d for d in ("lib", "bin") if os.path.isdir(os.path.join(directory, d))]
+        r = run(["dart", "analyze", "--no-fatal-warnings", "--format=json", *targets], directory)
+        if r.returncode:
+            try:
+                errors = analyzer_errors(r.stdout)
+            except (ValueError, KeyError):
+                errors = []
+            return failed("analyze", "\n".join(errors) or r.stdout + r.stderr)
+        text, commands = build_commands(name, flutter, directory)
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write(text)
+        if flutter and name in WEB:
+            os.makedirs(os.path.join(directory, "web"), exist_ok=True)
+            with open(os.path.join(directory, "web", "index.html"), "w", encoding="utf-8") as f:
+                f.write('<!DOCTYPE html><html><head></head><body>'
+                        '<script src="flutter_bootstrap.js" async></script></body></html>\n')
+        for command in commands:
+            r = run(command, directory)
+            if r.returncode:
+                return failed("build", r.stdout + r.stderr)
+        os.remove(probe)
     return {"package": name, "ok": True, "unreachable": unreachable}
 
 
