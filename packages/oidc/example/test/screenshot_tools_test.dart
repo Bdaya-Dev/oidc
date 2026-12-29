@@ -261,7 +261,13 @@ esac''',
     final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final port = socket.port;
     await socket.close();
-    write('fail.sh', 'if [ "\$1" = hangs ]; then exec sleep 60; fi\nexit 3\n');
+    // The failing case also writes a byte that is not UTF-8.
+    write(
+      'fail.sh',
+      'if [ "\$1" = hangs ]; then exec sleep 60; fi\n'
+          "printf '\\377' >&2\n"
+          'exit 3\n',
+    );
     unawaited(
       idp.main([
         '--port',

@@ -175,7 +175,9 @@ Future<bool> _capture(String name) async {
   ]);
   final out = StringBuffer();
   for (final stream in [process.stdout, process.stderr]) {
-    stream.transform(utf8.decoder).listen(out.write);
+    // Only for the log: a Windows tool writes in its code page, and bytes
+    // that are not UTF-8 must not take the provider down.
+    stream.transform(const Utf8Decoder(allowMalformed: true)).listen(out.write);
   }
   // The provider's page signs in only once this has answered, so a command
   // that hangs must not hold it for ever.
