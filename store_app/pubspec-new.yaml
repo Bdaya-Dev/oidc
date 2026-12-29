@@ -1,0 +1,28 @@
+name: store_probe
+publish_to: none
+environment:
+  sdk: ">=3.8.0 <4.0.0"
+dependencies:
+  flutter:
+    sdk: flutter
+  oidc_core: any
+  oidc_default_store: any
+dependency_overrides:
+  flutter_secure_storage_linux: 3.0.3
+  oidc_core:
+    git:
+      url: https://github.com/Bdaya-Dev/oidc.git
+      ref: 9b8afd9055e0c4c0c2f1895efdba7cb68e97f150
+      path: packages/oidc_core
+  oidc_web_core:
+    git:
+      url: https://github.com/Bdaya-Dev/oidc.git
+      ref: 9b8afd9055e0c4c0c2f1895efdba7cb68e97f150
+      path: packages/oidc_web_core
+  oidc_default_store:
+    git:
+      url: https://github.com/Bdaya-Dev/oidc.git
+      ref: 9b8afd9055e0c4c0c2f1895efdba7cb68e97f150
+      path: packages/oidc_default_store
+flutter:
+  uses-material-design: false

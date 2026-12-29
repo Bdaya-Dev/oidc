@@ -1,0 +1,13 @@
+name: store_probe
+publish_to: none
+environment:
+  sdk: ">=3.8.0 <4.0.0"
+dependencies:
+  flutter:
+    sdk: flutter
+  oidc_core: 4.0.1
+  oidc_default_store: 2.0.0
+dependency_overrides:
+  flutter_secure_storage_linux: 3.0.3
+flutter:
+  uses-material-design: false

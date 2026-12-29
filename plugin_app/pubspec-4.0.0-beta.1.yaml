@@ -1,0 +1,12 @@
+name: plugin_probe
+publish_to: none
+environment:
+  sdk: ">=3.8.0 <4.0.0"
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_secure_storage: 11.2.0
+dependency_overrides:
+  flutter_secure_storage_linux: 4.0.0-beta.1
+flutter:
+  uses-material-design: false
