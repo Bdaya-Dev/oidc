@@ -417,8 +417,8 @@ The [oidc_android README](https://pub.dev/packages/oidc_android) has the details
 
 ## `OidcNativeChannels` is gone
 
-`OidcNativeChannels` in `oidc_platform_interface` 2.0.0 was deprecated and is
-now removed. It held the `MethodChannel` names of the native transport from
+`oidc_platform_interface` 2.0.0 removes `OidcNativeChannels`, which was
+deprecated. It held the `MethodChannel` names of the native transport from
 before Pigeon, and no package of this project used them. If your own code
 refers to one, copy the string into your app.
 

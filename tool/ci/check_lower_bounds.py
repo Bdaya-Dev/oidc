@@ -3,9 +3,13 @@
 
 Every package is copied out of the workspace, which would otherwise hide a
 constraint that is too low, and stripped of its dev dependencies, which an app
-that depends on it never resolves. Then `pub downgrade` takes every direct
-dependency to its lowest version, `dart analyze` checks lib/ and bin/, and a compile of every public
-library catches an old dependency that no longer builds.
+that depends on it never resolves. Then every direct dependency is pinned to the
+lowest version its constraint names, `dart analyze` checks lib/ and bin/, and a
+compile of every public library catches an old dependency that no longer builds.
+`pub downgrade` alone would not do: it can stop above a bound that does resolve,
+and pass without ever testing it. A bound that no resolution can reach (the SDK
+or another dependency asks for more) is named in the output, and that dependency
+is taken as low as it goes.
 
 Only the constraints in our own pubspecs are judged. Transitive dependencies
 stay as new as those allow: a too-low bound in somebody else's pubspec is not
@@ -57,7 +61,8 @@ def affects(changed, directories):
     """Whether these paths can change what a lower bound is checked against."""
     watched = [f"packages/{d}/{what}" for d in directories
                for what in ("pubspec.yaml", "lib/", "bin/")]
-    return any(path == "tool/ci/check_lower_bounds.py"
+    own = ("tool/ci/check_lower_bounds.py", "tool/ci/test_check_lower_bounds.py")
+    return any(path in own
                or any(path == w or (w.endswith("/") and path.startswith(w))
                       for w in watched)
                for path in changed)
@@ -108,10 +113,29 @@ def standalone(spec, overrides):
     return out
 
 
-def direct_dependencies(spec, local):
-    """The dependencies `pub downgrade` can move: hosted, and not from a copy."""
-    return sorted(n for n, c in (spec.get("dependencies") or {}).items()
-                  if n not in local and not (isinstance(c, dict) and "sdk" in c))
+def direct_bounds(spec, local):
+    """{name: lowest version} of the hosted direct dependencies not from a copy."""
+    bounds = {n: lower_bound(c) for n, c in (spec.get("dependencies") or {}).items()
+              if n not in local and not isinstance(c, dict)}
+    return {n: b for n, b in sorted(bounds.items()) if b}
+
+
+def reachable(bounds, resolves):
+    """The largest set of [bounds] that resolves together, taken all at once or
+    else one by one. `resolves(pins)` says whether these exact versions do."""
+    if resolves(bounds):
+        return dict(bounds)
+    pins = {}
+    for name, version in bounds.items():
+        if resolves({**pins, name: version}):
+            pins[name] = version
+    return pins
+
+
+def pin(path, spec, pins):
+    with open(path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(dict(spec, dependencies={**(spec.get("dependencies") or {}), **pins}),
+                       f, sort_keys=False)
 
 
 def copy_package(source, target, overrides):
@@ -170,10 +194,21 @@ def check(name, packages, shared, work, local):
     def failed(step, detail):
         return {"package": name, "ok": False, "step": step, "detail": detail[-4000:]}
 
+    pubspec = os.path.join(directory, "pubspec.yaml")
+    with open(pubspec, encoding="utf-8") as f:
+        copy = yaml.safe_load(f)
+    bounds = direct_bounds(spec, local)
+
+    def resolves(pins):
+        pin(pubspec, copy, pins)
+        return run([tool, "pub", "get"], directory).returncode == 0
+
+    pins = reachable(bounds, resolves)
+    unreachable = [f"{n} {v}" for n, v in bounds.items() if n not in pins]
+    pin(pubspec, copy, pins)
     r = run([tool, "pub", "get"], directory)
-    names = direct_dependencies(spec, local)
-    if not r.returncode and names:
-        r = run([tool, "pub", "downgrade", *names], directory)
+    if not r.returncode and unreachable:
+        r = run([tool, "pub", "downgrade", *(n for n in bounds if n not in pins)], directory)
     if r.returncode:
         return failed("resolve", r.stdout + r.stderr)
     targets = [d for d in ("lib", "bin") if os.path.isdir(os.path.join(directory, d))]
@@ -196,12 +231,15 @@ def check(name, packages, shared, work, local):
         r = run(command, directory)
         if r.returncode:
             return failed("build", r.stdout + r.stderr)
-    return {"package": name, "ok": True}
+    return {"package": name, "ok": True, "unreachable": unreachable}
 
 
 def main(argv):
     if argv[:1] == ["needed"]:
         packages = published_packages(ROOT)
+        if not packages:
+            print("::error::no published package found under packages/")
+            return 1
         changed = subprocess.run(
             ["git", "diff", "--name-only", "--no-renames", f"{argv[1]}...HEAD"],
             cwd=ROOT, check=True, capture_output=True, encoding="utf-8").stdout.splitlines()
@@ -243,6 +281,10 @@ def main(argv):
                 result = future.result()
                 print(f"{result['package']}: {'ok' if result['ok'] else 'FAILED'}", flush=True)
                 results.append(result)
+    for r in sorted(results, key=lambda r: r["package"]):
+        if r.get("unreachable"):
+            print(f"{r['package']}: nothing resolves these bounds, so they were not "
+                  f"tested: {', '.join(r['unreachable'])}")
     bad = sorted((r for r in results if not r["ok"]), key=lambda r: r["package"])
     for r in bad:
         print(f"::error title=Lowest versions::{r['package']} does not {r['step']}")

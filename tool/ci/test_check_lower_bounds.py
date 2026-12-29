@@ -52,16 +52,23 @@ class LowerBoundsTest(unittest.TestCase):
                               "dev_dependencies": {"test": "^1.0.0"}}, {"core": "/c"})
         self.assertEqual(out, {"name": "x", "dependency_overrides": {"core": {"path": "/c"}}})
 
-    def test_only_direct_hosted_dependencies_are_downgraded(self):
+    def test_only_direct_hosted_dependencies_are_pinned(self):
         spec = {"dependencies": {"http": "^1.0.0", "core": "^1.0.0",
                                  "flutter": {"sdk": "flutter"}}}
-        self.assertEqual(clb.direct_dependencies(spec, {"core"}), ["http"])
+        self.assertEqual(clb.direct_bounds(spec, {"core"}), {"http": "1.0.0"})
+
+    def test_every_bound_that_resolves_is_pinned(self):
+        bounds = {"a": "1.0.0", "meta": "1.1.0", "z": "2.0.0"}
+        self.assertEqual(clb.reachable(bounds, lambda pins: True), bounds)
+        self.assertEqual(clb.reachable(bounds, lambda pins: "meta" not in pins),
+                         {"a": "1.0.0", "z": "2.0.0"})
 
     def test_what_makes_it_run(self):
         for path, expected in [("packages/a/pubspec.yaml", True),
                                ("packages/a/lib/src/a.dart", True),
                                ("packages/a/bin/a.dart", True),
                                ("tool/ci/check_lower_bounds.py", True),
+                               ("tool/ci/test_check_lower_bounds.py", True),
                                ("packages/a/test/a_test.dart", False),
                                ("packages/a/example/pubspec.yaml", False),
                                ("packages/ab/lib/a.dart", False)]:
