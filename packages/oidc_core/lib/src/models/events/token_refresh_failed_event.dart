@@ -6,8 +6,8 @@ import '../key_verdict.dart';
 ///
 /// {@category Events}
 enum OidcTokenRefreshSource {
-  /// The automatic refresh-on-expiry path (the `expiring` timer fired and the
-  /// manager tried to exchange the refresh token in the background).
+  /// The automatic refresh: the one before the token expires, or a retry in
+  /// offline mode.
   autoExpiry,
 
   /// An explicit, caller-initiated `refreshToken()` call.
@@ -73,6 +73,8 @@ enum OidcTokenRefreshFailureKind {
 /// the [OidcException] that `refreshToken()` still throws (the throw is
 /// preserved unchanged). This mirrors the MSAL pattern: the awaiting caller
 /// gets the exception, while background observers of `events()` get the event.
+/// When offline mode absorbs the failure, `refreshToken()` returns the current
+/// user, and this event is the only report of it.
 ///
 /// {@category Events}
 class OidcTokenRefreshFailedEvent extends OidcEvent {
@@ -174,15 +176,24 @@ class OidcTokenRefreshFailedEvent extends OidcEvent {
   /// [OidcTokenRefreshFailureKind.transient] (recoverable — session kept).
   final OidcTokenRefreshFailureKind kind;
 
-  /// Whether the offline machinery scheduled an automatic retry for this
-  /// failure. `false` when offline support is disabled, when the failure is
-  /// terminal, or on paths that do not schedule retries (manual / startup). A
-  /// `refreshToken()` call does schedule one when the automatic refresh,
-  /// `getAccessToken()` or `signInSilent()` has joined it.
+  /// Whether the manager sends the refresh again by itself.
   ///
-  /// The retry sends a request only once the token is due for a refresh, which
-  /// [OidcUserManagerSettings.refreshBefore] decides. For a token without an
-  /// expiry time it sends none.
+  /// It does when offline mode absorbs the failure, whichever [source] it has.
+  /// The call that asked for the refresh then returns the cached token or user.
+  /// The retry comes after [OidcUserManagerSettings.offlineRefreshRetryDelay],
+  /// or later if the provider asked for that with `Retry-After`, even if the
+  /// access token is still valid by then. For [OidcTokenRefreshSource.startupLoad]
+  /// that time starts once the user of the stored session is signed in. If the
+  /// start then signs nobody in, for example because the session can't be saved,
+  /// no retry comes.
+  ///
+  /// It is `false` when offline support is disabled or the provider refused the
+  /// refresh. A call throws the error then, and its caller decides about another
+  /// try. It is also `false` when there is nothing to send again: nobody is
+  /// signed in, the session has no refresh token or a newer one, or a
+  /// `refreshToken()` call was made for another provider.
+  ///
+  /// A sign-in, a sign-out and [OidcUserManagerBase.dispose] cancel the retry.
   final bool willRetry;
 
   /// The RFC 6749 §5.2 `error` code parsed from the token-endpoint response

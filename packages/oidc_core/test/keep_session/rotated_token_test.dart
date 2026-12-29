@@ -104,7 +104,7 @@ void main() {
         await inFakeTime(() async {
           final h = Harness(
             Scenario(storedKeys: true, offlineAuth: offlineAuth),
-          );
+          )..rotating = true;
           await h.start(OidcInitMode.blockingValidate);
           final before = await h.storedIdToken();
           _loseKeys(h);
@@ -115,7 +115,9 @@ void main() {
             } on Object catch (_) {
               // With offline auth off the caller gets the error.
             }
-            await h.settle();
+            // With it on, the manager retries by itself after 30 seconds, and
+            // after 60 the next time. This looks before that.
+            await Future<void>.delayed(const Duration(seconds: 29));
           }
 
           await attempt();
@@ -127,11 +129,18 @@ void main() {
           await attempt();
           expect(h.sentRefreshTokens, ['rt', 'rt-2']);
 
+          // So does the retry. Without offline auth there is none.
+          await Future<void>.delayed(const Duration(seconds: 32));
+          expect(h.sentRefreshTokens, ['rt', 'rt-2', if (offlineAuth) 'rt-3']);
+          final saved = offlineAuth ? 'rt-4' : 'rt-3';
+          expect(await h.storedRefreshToken(), saved);
+          expect(await h.storedIdToken(), before);
+
           _recoverKeys(h);
           h.sentRefreshTokens.clear();
           await h.restart(OidcInitMode.blockingValidate);
           expect(await h.manager.refreshToken(), isNotNull);
-          expect(h.sentRefreshTokens, ['rt-2']);
+          expect(h.sentRefreshTokens, [saved]);
           await h.manager.dispose();
         });
       });

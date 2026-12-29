@@ -338,16 +338,16 @@ void main() {
         consent,
       ];
       final light = LegExpectations.parse(json, 'light');
-      expect(light.tests, 22);
+      expect(light.tests, 23);
       expect(light.requiredTests, chain);
       final heavy = LegExpectations.parse(json, 'heavy');
-      expect(heavy.tests, 8);
+      expect(heavy.tests, 9);
       expect(heavy.requiredTests, [registration]);
       final noTokenLight = LegExpectations.parse(json, 'no-token-light');
-      expect(noTokenLight.tests, 11);
+      expect(noTokenLight.tests, 12);
       expect(noTokenLight.requiredTests, chain);
       final noTokenHeavy = LegExpectations.parse(json, 'no-token-heavy');
-      expect(noTokenHeavy.tests, 7);
+      expect(noTokenHeavy.tests, 8);
       expect(noTokenHeavy.requiredTests, [registration]);
     });
 

@@ -457,7 +457,7 @@ jobs:
           # Runs every patrol_test/*_test.dart (conformance + e2e + offline) on
           # the iOS simulator and collects Dart coverage via the VM service.
           # CONFORMANCE_SHARD (read by patrol_test/app_test.dart) restricts
-          # which of the 13 conformance plans this matrix leg registers; the 3
+          # which of the 13 conformance plans this matrix leg registers; the 4
           # offline-mode tests in patrol_test/offline_mode_test.dart are not
           # sharded and run in every leg (they're fast and run no network
           # conformance flow).
