@@ -61,6 +61,22 @@ podspec. They run when the podspec, the plugin's native sources or
 Xcode projects, the check or `macos_integration.yaml` changed, and on every
 nightly and other full run (`tool/ci/job_select.py`).
 
+## The lowest allowed versions
+
+The `lower_bounds` job (`tool/ci/check_lower_bounds.py`) copies each published
+package out of the workspace, pins its direct dependencies to the lowest
+versions its pubspec allows, then analyzes and compiles it. It works on pull
+requests that change the `pubspec.yaml`, `lib/` or `bin/` of a published
+package. Our own packages come from the pull request's code, except on the
+release pull request, which takes them from pub.dev at their lowest allowed
+version (unpublished versions come from the pull request). A failure means a
+constraint is too low: raise it.
+
+A bound that no resolution can reach is named in the job's log.
+
+Transitive dependencies are not taken down. A too-low bound in another
+package's pubspec is not one we can repair.
+
 ## Where the Apple jobs run
 
 `ios` and `macos` run on a hosted image or on the maintainers' self-hosted Mac.

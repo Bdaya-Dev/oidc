@@ -9,41 +9,6 @@
 /// BYTE-FOR-BYTE identical to the values declared here.
 library;
 
-/// Domain-prefixed platform-channel names for the legacy hand-rolled
-/// `MethodChannel` transport.
-///
-/// {@template oidc_native_channels_deprecated}
-/// Deprecated: the native transport now uses Pigeon (`OidcAndroidHostApi` /
-/// `OidcAppleHostApi` + the `streamNativeEvents` event channel), which owns its
-/// own channel names (`dev.flutter.pigeon.oidc_platform_interface.*`). These
-/// constants are no longer used by the implementations and are kept only to
-/// avoid breaking any external references; they will be removed in a future
-/// release.
-/// {@endtemplate}
-@Deprecated(
-  'The native transport moved to Pigeon, which owns its channel names. '
-  'These constants are unused and will be removed in a future release.',
-)
-abstract final class OidcNativeChannels {
-  /// The Android Chrome-Custom-Tabs channel.
-  static const String android = 'com.bdayadev.oidc/android';
-
-  /// The iOS `ASWebAuthenticationSession` channel.
-  static const String ios = 'com.bdayadev.oidc/ios';
-
-  /// The macOS `ASWebAuthenticationSession` channel.
-  static const String macos = 'com.bdayadev.oidc/macos';
-
-  /// The Android observability `EventChannel`.
-  static const String androidEvents = 'com.bdayadev.oidc/android/events';
-
-  /// The iOS observability `EventChannel`.
-  static const String iosEvents = 'com.bdayadev.oidc/ios/events';
-
-  /// The macOS observability `EventChannel`.
-  static const String macosEvents = 'com.bdayadev.oidc/macos/events';
-}
-
 /// Logical method names for the native browser primitive.
 ///
 /// These match the Pigeon `OidcAndroidHostApi` method names and are also used

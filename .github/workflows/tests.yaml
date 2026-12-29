@@ -1316,6 +1316,39 @@ jobs:
   # generous margin given the artifact download and dart pub global
   # activate steps are network-dependent and not purely CPU-bound like the
   # measured samples.
+  # Every published package against the lowest dependency versions it allows
+  # (tool/ci/check_lower_bounds.py). Pull requests only: the job answers early
+  # unless a pubspec or lib/ of a published package changed, and the release
+  # pull request always runs it, taking our own packages from pub.dev.
+  lower_bounds:
+    needs: changes
+    if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.code == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      RELEASE: ${{ startsWith(github.head_ref, 'release-') }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Is there anything to check?
+        id: need
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 tool/ci/check_lower_bounds.py needed "$BASE"
+      - name: Set up Environment
+        if: steps.need.outputs.needed == 'true' || env.RELEASE == 'true'
+        uses: ./.github/actions/flutter_base
+      - name: "[Verify step] Lowest allowed dependency versions"
+        if: steps.need.outputs.needed == 'true' || env.RELEASE == 'true'
+        run: |
+          python3 -m unittest tool/ci/test_check_lower_bounds.py
+          python3 tool/ci/check_lower_bounds.py --workspace "$([ "$RELEASE" = true ] && echo published || echo local)"
+
   unit_tests_coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -3553,6 +3586,7 @@ jobs:
         unit_wasm,
         unit_flutter,
         unit_tests_coverage,
+        lower_bounds,
         ci_selection_tests,
         android,
         darwin-coordinator,
