@@ -1,6 +1,7 @@
 // The app under test for flows.spec.mjs: a web app that signs in and out in
 // its own tab, and writes what it knows onto `<body>` for the test to read.
-// tabs.spec.mjs opens it in several tabs.
+// tabs.spec.mjs opens it in several tabs, and session.spec.mjs uses its
+// restore and refresh buttons.
 // The root workspace resolves these imports; the packages are not dependencies
 // of the workspace itself.
 // ignore_for_file: depend_on_referenced_packages
@@ -54,6 +55,13 @@ Future<void> main() async {
     );
   }
 
+  // Listens before init(): the cache-first start checks the session after it.
+  manager.events().listen((event) {
+    if (event is OidcStoredSessionKeptEvent) {
+      body.setAttribute('data-kept', event.reason.name);
+    }
+  });
+
   try {
     await manager.init();
   } on Object catch (e) {
@@ -81,5 +89,18 @@ Future<void> main() async {
     await manager.loginAuthorizationCodeFlow(originalUri: here());
   });
   onClick('logout', () => manager.logout(originalUri: here()));
+  onClick('restore', () async {
+    await manager.restoreSession();
+  });
+  onClick('refresh-twice', () async {
+    final users = await Future.wait([
+      manager.refreshToken(),
+      manager.refreshToken(),
+    ]);
+    body.setAttribute(
+      'data-refreshed',
+      users.map((user) => user?.token.accessToken).join(' '),
+    );
+  });
   body.setAttribute('data-ready', 'true');
 }

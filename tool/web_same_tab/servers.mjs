@@ -89,6 +89,8 @@ export async function startProvider({
   // What a test does before the provider looks at a refresh, and before the app
   // gets the answer.
   const hooks = { beforeRefresh: null, beforeRefreshAnswer: null };
+  // The paths that answer 503, as while the provider is down.
+  const down = new Set();
   let origin;
 
   const idToken = (nonce) => {
@@ -163,6 +165,9 @@ export async function startProvider({
 
   const server = await listen(async (req, res, url) => {
     const query = url.searchParams;
+    if (down.has(url.pathname)) {
+      return json(res, 503, { error: 'temporarily_unavailable' });
+    }
     switch (url.pathname) {
       case '/.well-known/openid-configuration':
         return json(res, 200, {
@@ -249,5 +254,5 @@ export async function startProvider({
     }
   });
   origin = server.origin;
-  return { ...server, seen, hooks };
+  return { ...server, seen, hooks, down };
 }

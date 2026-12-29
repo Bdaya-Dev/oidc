@@ -25,10 +25,15 @@ SEVERAL_TABS = (
     "signing out in one tab wins over a refresh in another",
     "a tab whose refresh came second uses the session of the first",
 )
+SESSION = (
+    "a session that start-up can't check is kept, and restored later",
+    "two refresh calls at the same time send the refresh token once",
+)
 CASES = (
     *(("oidc", case) for case in SAME_TAB),
     *(("oidc_web_core", case) for case in SAME_TAB),
     *(("tabs", case) for case in SEVERAL_TABS),
+    *(("session", case) for case in SESSION),
 )
 
 
