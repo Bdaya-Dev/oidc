@@ -230,6 +230,28 @@ void main() {
         }
       }
 
+      test('a sign-in whose token is lost keeps user info of the earlier '
+          'session that was moved already', () async {
+        await plaintext(session);
+        final store = await start(own: storage);
+        await store.get(_tokens, key: 'userInfo');
+        final before = {...keyring._values};
+        keyring.afterWrite = (key) {
+          keyring._values
+            ..clear()
+            ..addAll(before);
+          if (key.endsWith('userInfo')) {
+            throw PlatformException(code: 'Libsecret error');
+          }
+        };
+        await expectLater(
+          store.setMany(_tokens, values: newer),
+          throwsA(isA<OidcException>()),
+        );
+        keyring.afterWrite = null;
+        expect(await readAll(await start(own: storage)), session);
+      });
+
       test(
         'a sign-in whose token is lost keeps the client registration',
         () async {
@@ -292,6 +314,20 @@ void main() {
         );
         keyring.afterWrite = null;
         expect(await store.get(_tokens, key: _token), renewed);
+      });
+
+      test('a save fails, and keeps the plaintext, while nothing can be read, '
+          'not even before it', () async {
+        await plaintext(session);
+        final store = await start(own: storage);
+        keyring.failsRead = true;
+        await expectLater(
+          store.setMany(_tokens, values: newer),
+          throwsA(isA<OidcException>()),
+        );
+        expect(await leftInPlaintext(), session);
+        keyring.failsRead = false;
+        expect(await readAll(await start(own: storage)), newer);
       });
 
       for (final isOnlyOne in [true, false]) {
