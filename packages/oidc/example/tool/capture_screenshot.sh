@@ -114,7 +114,7 @@ case "$CAPTURE_PLATFORM" in
     demo enter
     demo clock -e hhmm 1200
     demo battery -e level 100 -e plugged false
-    demo network -e mobile show -e datatype none -e level 4
+    demo network -e mobile hide
     demo notifications -e visible false
     sleep 1
     state="$(adb shell dumpsys activity service com.android.systemui/.SystemUIService DemoModeController)"
