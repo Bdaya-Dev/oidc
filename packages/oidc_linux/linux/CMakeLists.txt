@@ -26,6 +26,9 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::GTK)
 # It works if the app loads libgcc_s before the engine. INTERFACE hands the
 # option to the app, because Flutter links the app against every plugin.
 # This can go once the oldest Flutter that `oidc` supports has the engine fix.
+#
+# CMake 3.13 ignores CMAKE_REQUIRED_LINK_OPTIONS, so there the check always
+# passes.
 include(CheckCXXSourceCompiles)
 set(LIBGCC_FIRST "LINKER:--push-state,--no-as-needed,-lgcc_s,--pop-state")
 set(CMAKE_REQUIRED_LINK_OPTIONS "${LIBGCC_FIRST}")
