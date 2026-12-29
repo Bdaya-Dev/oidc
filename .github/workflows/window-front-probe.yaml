@@ -1,0 +1,46 @@
+name: "Probe: window in front on Windows"
+
+on:
+  push:
+    branches: [ci-probe/window-front]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: window-front-probe
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.50.4"
+          cache: false
+      - name: Build the app with the plugin
+        working-directory: packages/oidc/example
+        run: flutter build windows --release -t lib/window_front_probe.dart
+      - name: Build the window that stands in for the browser
+        run: |
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /out:"$env:RUNNER_TEMP\browser.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll tool\window_front_probe\browser.cs
+      - name: Measure
+        run: |
+          $app = Get-ChildItem packages/oidc/example/build/windows/x64/runner/Release/*.exe | Select-Object -First 1
+          ./tool/window_front_probe/measure.ps1 -App $app.FullName -Browser "$env:RUNNER_TEMP\browser.exe" -Out "$env:RUNNER_TEMP\window-front"
+      - name: Keep the result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: window-front
+          path: ${{ runner.temp }}/window-front
+          if-no-files-found: error
