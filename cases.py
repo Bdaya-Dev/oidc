@@ -202,12 +202,52 @@ def file_state(account):
     return state
 
 
+TIME_LIMIT = 25
+
+
+def limited(command, **options):
+    """Runs a client. A client that waits for a password prompt never ends, so it is stopped."""
+    try:
+        return subprocess.run(
+            command, capture_output=True, check=False, timeout=TIME_LIMIT, **options
+        )
+    except subprocess.TimeoutExpired as error:
+        return subprocess.CompletedProcess(
+            command, 124, error.stdout or b"", (error.stderr or b"") + b"stopped: no end"
+        )
+
+
+def snapshot(keyring):
+    """The state of the daemon and its files after something odd."""
+    folder = os.path.join(os.environ["XDG_DATA_HOME"], "keyrings")
+    state = {"daemon_exit_code": keyring.process.poll(), "files": {}}
+    for name in sorted(os.listdir(folder)):
+        with open(os.path.join(folder, name), "rb") as file:
+            state["files"][name] = file.read()[:300].decode(errors="replace")
+    for name in ("Collections",):
+        try:
+            state[name] = keyring.call(
+                "org.freedesktop.DBus.Properties", "Get", "(ss)",
+                ("org.freedesktop.Secret.Service", name),
+            )
+        except Exception as error:  # the state itself is the finding
+            state[name] = str(error)[:200]
+    try:
+        state["default"] = keyring.call(
+            "org.freedesktop.Secret.Service", "ReadAlias", "(s)", ("default",)
+        )
+    except Exception as error:
+        state["default"] = str(error)[:200]
+    return state
+
+
 class Busy:
     """Another program that keeps writing and reading an entry of its own."""
 
     def __init__(self):
         self.rounds = 0
         self.wrong = 0
+        self.errors = []
         self.running = True
         self.thread = threading.Thread(target=self.run)
         self.thread.start()
@@ -215,13 +255,12 @@ class Busy:
     def run(self):
         while self.running:
             value = f"other-{self.rounds}"
-            subprocess.run(
-                ["secret-tool", "store", "--label=other", "other", "entry"],
-                input=value.encode(), check=False, capture_output=True,
+            stored = limited(
+                ["secret-tool", "store", "--label=other", "other", "entry"], input=value.encode()
             )
-            found = subprocess.run(
-                ["secret-tool", "lookup", "other", "entry"], check=False, capture_output=True
-            )
+            if stored.returncode and len(self.errors) < 5:
+                self.errors.append(stored.stderr.decode(errors="replace")[:200])
+            found = limited(["secret-tool", "lookup", "other", "entry"])
             self.rounds += 1
             self.wrong += found.stdout.decode() != value
 
@@ -237,7 +276,7 @@ class Native:
         self.binary = os.path.join(HERE, "bin", f"native-{case['plugin']}")
 
     def run(self, *arguments):
-        done = subprocess.run([self.binary, *arguments], capture_output=True, timeout=60)
+        done = limited([self.binary, *arguments])
         if done.returncode:
             return None, f"{done.returncode}: {done.stderr.decode(errors='replace')[:200]}"
         return done.stdout.decode(), None
@@ -255,7 +294,9 @@ def run_app(folder, binary, *arguments):
     result = os.path.join(folder, "result.json")
     if os.path.exists(result):
         os.remove(result)
-    done = subprocess.run([binary, *arguments, result], capture_output=True, timeout=90)
+    done = limited([binary, *arguments, result])
+    if done.returncode == 124:
+        return {"error": "stopped: no end", "value": None}
     if not os.path.exists(result):
         raise RuntimeError(
             f"no result from {binary}, exit code {done.returncode}: {done.stderr.decode()[-500:]}"
@@ -288,9 +329,9 @@ class App:
 
 def independent(account, key, value):
     """What secret-tool finds, a client that isn't the plugin."""
-    done = subprocess.run(
-        ["secret-tool", "lookup", "account", account], capture_output=True, check=False
-    )
+    done = limited(["secret-tool", "lookup", "account", account])
+    if done.returncode == 124:
+        return "stopped: no end"
     text = done.stdout.decode()
     if done.returncode:
         return "no entry"
@@ -323,7 +364,7 @@ def run_case(case, out):
     client = (Native if case["client"] == "native" else App)(case, folder)
     busy = Busy() if case["busy"] else None
     slow = case["pace"] == "slow"
-    counts = dict(runs=0, lost=0, write_errors=0, lost_in_same_run=0)
+    counts = dict(runs=0, lost=0, write_errors=0, lost_in_same_run=0, odd=0)
     path = os.path.join(folder, "value")
 
     def once(size, index, after=None):
@@ -345,6 +386,9 @@ def run_case(case, out):
         counts["lost_in_same_run"] += any(state != "ok" for state in same_run)
         lost = found != "ok"
         counts["lost"] += lost
+        if ("error" in written or error or "stopped" in tool) and counts["odd"] < 5:
+            counts["odd"] += 1
+            report(event="odd", size=size, index=index, written=written, read=error, tool=tool, state=snapshot(keyring))
         report(
             event="run", size=size, index=index, written=written, next_start=found,
             read_error=error, secret_tool=tool, lost=lost,
@@ -355,6 +399,8 @@ def run_case(case, out):
         for index in range(case["count"]):
             for size in SIZES:
                 once(size, index)
+            if counts["odd"] >= 5:
+                break
         if busy:
             busy.stop()
         before_restart = dict(counts)
@@ -368,7 +414,7 @@ def run_case(case, out):
         log = file.read().decode(errors="replace").splitlines()
     report(
         event="case", **before_restart, lost_after_keyring_restart=counts["lost"] - before_restart["lost"],
-        other_program=busy and {"rounds": busy.rounds, "wrong": busy.wrong},
+        other_program=busy and {"rounds": busy.rounds, "wrong": busy.wrong, "errors": busy.errors},
         file=state, daemon_log=sorted(set(log))[:10],
     )
 
@@ -385,9 +431,8 @@ def run_store(case, folder, report):
                     os.path.join(os.environ["XDG_DATA_HOME"], "com.example.store_probe"),
                     ignore_errors=True,
                 )
-                subprocess.run(
-                    ["secret-tool", "clear", "account", "com.example.store_probe.secureStorage"],
-                    check=False,
+                limited(
+                    ["secret-tool", "clear", "account", "com.example.store_probe.secureStorage"]
                 )
                 value = make_value(case["kind"], size, f"{size}/{index}")
                 path = os.path.join(folder, "value")
@@ -446,11 +491,14 @@ def main(system, path):
     failed = False
     with open(path, "w", encoding="utf-8") as out:
         out.write(json.dumps({"event": "versions", "system": system, **versions(system)}) + "\n")
-    for case in cases(system):
+    ordered = list(cases(system))
+    if system == "arch":
+        ordered.sort(key=lambda case: case["keyring"] != "blank")
+    for case in ordered:
         started = time.monotonic()
         done = subprocess.run(
             ["dbus-run-session", "--", sys.executable, __file__, "--case", json.dumps(case), path],
-            check=False,
+            check=False, timeout=900,
         )
         if done.returncode:
             failed = True
