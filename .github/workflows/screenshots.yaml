@@ -32,7 +32,33 @@ env:
   OIDC_ISSUER: http://127.0.0.1:8765
 
 jobs:
+  # A typo in the input would skip jobs and leave the run green without their
+  # pictures.
+  check-platforms:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the platforms input
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          IFS=, read -r -a names <<<"$PLATFORMS"
+          if [ "${#names[@]}" -eq 0 ]; then
+            echo "::error::no platform was named"
+            exit 1
+          fi
+          for name in "${names[@]}"; do
+            case "$name" in
+              web | linux | windows | android | ios) ;;
+              *)
+                echo "::error::unknown platform '$name' (web, linux, windows, android, ios; no spaces)"
+                exit 1
+                ;;
+            esac
+          done
+
   web:
+    needs: check-platforms
     if: contains(format(',{0},', inputs.platforms), ',web,')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -70,6 +96,7 @@ jobs:
           if-no-files-found: error
 
   linux:
+    needs: check-platforms
     if: contains(format(',{0},', inputs.platforms), ',linux,')
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -111,10 +138,9 @@ jobs:
         run: |
           export PATH="$PATH:$HOME/.pub-cache/bin"
           export DESKTOP_SESSION=gnome
-          # The app keeps tokens in the secret service. The keyring steps are
-          # the ones of the Linux E2E job in tests.yaml: gnome-keyring 50 does
+          # The app keeps tokens in the secret service. gnome-keyring 50 does
           # not create a keyring on --unlock, so an unencrypted login keyring
-          # is written first.
+          # is written first; it dies with the runner.
           cat > "$RUNNER_TEMP/keyring_session.sh" <<'EOF'
           set -euo pipefail
           mkdir -p ~/.local/share/keyrings
@@ -140,6 +166,7 @@ jobs:
           if-no-files-found: error
 
   windows:
+    needs: check-platforms
     if: contains(format(',{0},', inputs.platforms), ',windows,')
     runs-on: windows-latest
     timeout-minutes: 40
@@ -177,6 +204,7 @@ jobs:
           if-no-files-found: error
 
   android:
+    needs: check-platforms
     if: contains(format(',{0},', inputs.platforms), ',android,')
     runs-on: ubuntu-latest
     timeout-minutes: 55
@@ -249,6 +277,7 @@ jobs:
           if-no-files-found: error
 
   ios:
+    needs: check-platforms
     if: contains(format(',{0},', inputs.platforms), ',ios,')
     # Hosted macOS only: this never runs on the owner's own Mac.
     runs-on: macos-26
