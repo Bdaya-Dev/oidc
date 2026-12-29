@@ -43,12 +43,17 @@
 // letting `patrol test` report a quiet, empty green.
 
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:bdaya_shared_value/bdaya_shared_value.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
+import 'package:http/http.dart' as http;
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:patrol_plus/patrol.dart';
+import 'package:patrol_plus/src/platform/contracts/contracts.dart'
+    show ConfigureRequest;
+import 'package:patrol_plus/src/platform/contracts/mobile_automator_client.dart';
 
 import '../integration_test/conformance/lifecycle.dart';
 import '../integration_test/e2e_events/recorder.dart';
@@ -102,12 +107,65 @@ Future<ClosedCustomTab> _closeCustomTab(
   // the list again.
   final search = Stopwatch()..start();
   List<String>? windowsBeforePanel;
-  var found = await isFound(within: const Duration(seconds: 15));
-  if (!found) {
-    windowsBeforePanel = await windows();
-    await $.platform.mobile.pressVolumeUp();
-    found = await isFound(within: const Duration(seconds: 30));
+  // The search that failed twice.
+  bool found;
+  try {
+    await android.waitUntilVisible(
+      button,
+      timeout: const Duration(seconds: 15),
+    );
+    found = true;
+  } on Object catch (e) {
+    found = false;
+    _probe('not_visible', {'error': '$e'});
   }
+  final miss = <String, Object?>{
+    'missing': !found,
+    'search_ms': search.elapsedMilliseconds,
+  };
+  if (!found) {
+    // The host sees this line and dumps what Android knows.
+    debugPrint('PROBE_DUMP 15 s without the button');
+    miss['windows_at_15s'] = await windows();
+    miss['other_search_found'] = await isFound(within: Duration.zero);
+    // Does it come back by itself?
+    found = await isFound(within: const Duration(seconds: 60) - search.elapsed);
+    miss['back_by_itself'] = found;
+    miss['waited_ms'] = search.elapsedMilliseconds;
+    if (!found) {
+      debugPrint('PROBE_DUMP 60 s without the button');
+      windowsBeforePanel = await windows();
+      miss['windows_at_60s'] = windowsBeforePanel;
+      final panel = Stopwatch()..start();
+      await $.platform.mobile.pressVolumeUp();
+      miss['pressed_ms'] = panel.elapsedMilliseconds;
+      found = await isFound(within: const Duration(seconds: 15));
+      miss['back_after_panel'] = found;
+      miss['back_after_panel_ms'] = panel.elapsedMilliseconds;
+      miss['windows_after_panel'] = await windows();
+      debugPrint('PROBE_DUMP after the panel');
+      if (!found) {
+        const config = MobileAutomatorConfig();
+        final client = MobileAutomatorClient(
+          http.Client(),
+          Uri.http('${config.host}:${config.port}'),
+        );
+        for (final dontSuppress in [false, true]) {
+          await client.configure(
+            ConfigureRequest(
+              findTimeoutMillis: 10000,
+              androidDontSuppressAccessibilityServices: dontSuppress,
+            ),
+          );
+        }
+        found = await isFound(within: const Duration(seconds: 10));
+        miss['back_after_reconnect'] = found;
+        miss['windows_after_reconnect'] = await windows();
+        debugPrint('PROBE_DUMP after the new connection');
+      }
+    }
+  }
+  _probe('search', miss);
   final record = customTabSearchRecord(
     found: found,
     windowsBeforePanel: windowsBeforePanel,
@@ -185,7 +243,48 @@ void _registerPlan(
   patrolTest(name, body);
 }
 
+var _probeLines = 0;
+
+/// Android cuts a log line after 1023 characters, so this prints parts.
+void _probe(String type, Map<String, Object?> fields) {
+  final id = ++_probeLines;
+  final text = jsonEncode({'type': type, ...fields});
+  final parts = (text.length / 800).ceil();
+  for (var i = 0; i < parts; i++) {
+    final part = text.substring(i * 800, min(text.length, (i + 1) * 800));
+    debugPrint('PROBE $id ${i + 1}/$parts $part');
+  }
+}
+
+/// Seconds since the epoch after which no new round starts.
+const _deadline = int.fromEnvironment('PROBE_DEADLINE');
+
 void main() {
+  ensureLoggingConfigured();
+  e2eHarness = 'patrol';
+  if (_deadline == 0) throw StateError('PROBE_DEADLINE is missing');
+  patrolTest('Probe 00: Basic RP', ($) async {
+    await runOidcConformanceTest(() => _launch($));
+  });
+  for (var round = 1; round <= 24; round++) {
+    final name = 'Probe ${'$round'.padLeft(2, '0')}: up to the partial tab';
+    patrolTest(name, ($) async {
+      if (DateTime.now().millisecondsSinceEpoch ~/ 1000 > _deadline) {
+        _probe('skipped', {'round': round});
+        return;
+      }
+      _probe('start', {'round': round});
+      await runLifecycleConformanceTest(
+        () => _launch($),
+        closeCustomTab: ({required beforeTap}) =>
+            _closeCustomTab($, beforeTap: beforeTap),
+      );
+    });
+  }
+}
+
+// ignore: unused_element
+void _originalMain() {
   // Before any test can replace it.
   final registered = OidcPlatform.instance;
   ensureLoggingConfigured();

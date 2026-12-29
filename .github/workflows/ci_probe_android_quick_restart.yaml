@@ -1,0 +1,584 @@
+# Temporary. Runs only on this branch, which is deleted afterwards.
+name: 'Probe: Android window list'
+on:
+  push:
+    branches:
+    - ci-probe/android-quick-restart
+permissions:
+  contents: read
+jobs:
+  window-list:
+    runs-on: ubuntu-latest
+    env:
+      EMULATOR_REVISION: 37.3.10
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/oidc/example
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v7
+    - name: Set up Environment
+      uses: ./.github/actions/integration_test_base
+    - name: Free disk space
+      run: |
+        set -euxo pipefail
+        df -h
+        # Keep Android SDK (we need it). Remove other heavy toolchains.
+        sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL || true
+        sudo docker image prune --all --force || true
+        sudo docker builder prune -a --force || true
+        df -h
+    - name: Enable KVM
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+    - name: Configure Android AVD home
+      run: |
+        # android-emulator-runner exports ANDROID_AVD_HOME=$HOME/.android/avd
+        # when it first runs, so the AVD lives there whatever is set here.
+        # The same value from the start keeps the cache paths and the steps
+        # before the action in agreement.
+        echo "ANDROID_SDK_HOME=/mnt/.android" >> $GITHUB_ENV
+        echo "ANDROID_AVD_HOME=$HOME/.android/avd" >> $GITHUB_ENV
+        mkdir -p "$HOME/.android/avd"
+        sudo mkdir -p /mnt/.android
+        sudo chown -R "$USER":"$USER" /mnt/.android
+    - name: Set up JDK
+      uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: '21'
+    - name: Install the CI Gradle init script
+      run: |
+        mkdir -p ~/.gradle/init.d
+        cp "$GITHUB_WORKSPACE/tool/ci/gradle/ci-repositories.init.gradle" ~/.gradle/init.d/
+    - name: Gradle cache
+      uses: gradle/actions/setup-gradle@v6
+      with:
+        cache-read-only: ${{ github.ref_name != github.event.repository.default_branch || matrix.shard != 'basic' }}
+        gradle-home-cache-excludes: caches/modules-2
+    - name: Run flutter precache
+      run: flutter precache -v
+    - name: Set up the NDK and CMake
+      id: ndk
+      uses: ./.github/actions/android_ndk
+    - name: Save the NDK and CMake
+      if: steps.ndk.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ${{ steps.ndk.outputs.dir }}
+          ${{ steps.ndk.outputs.cmake-dir }}
+        key: ${{ steps.ndk.outputs.cache-primary-key }}
+    - name: Resolve the Android Emulator directory
+      id: emulator-dir
+      shell: bash
+      run: |
+        if [ -z "${ANDROID_HOME:-}" ] || [ "${ANDROID_HOME#/}" = "$ANDROID_HOME" ]; then
+          echo "::error::ANDROID_HOME is empty or not an absolute path ('${ANDROID_HOME:-}')"
+          exit 1
+        fi
+        echo "dir=$ANDROID_HOME/emulator" >> "$GITHUB_OUTPUT"
+    - name: Restore the Android Emulator
+      id: emulator-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.emulator-dir.outputs.dir }}
+        key: android-emulator-${{ runner.os }}-${{ env.EMULATOR_REVISION }}
+    - name: Install the Android Emulator (cache miss only)
+      id: emulator-install
+      if: steps.emulator-cache.outputs.cache-hit != 'true'
+      timeout-minutes: 15
+      shell: bash
+      run: |
+        set -eo pipefail
+        sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        if [ ! -x "$sdkmanager" ]; then
+          sdkmanager="$(command -v sdkmanager || true)"
+        fi
+        if [ -z "$sdkmanager" ]; then
+          echo "::error::sdkmanager not found under $ANDROID_HOME/cmdline-tools"
+          exit 1
+        fi
+        case "$ANDROID_HOME" in
+          /?*) rm -rf -- "$ANDROID_HOME/emulator" ;;
+          *) echo "::error::ANDROID_HOME is not set to an absolute path"; exit 1 ;;
+        esac
+        "$sdkmanager" --install emulator --channel=0
+    - name: Check the Android Emulator
+      id: emulator-check
+      shell: bash
+      env:
+        EMULATOR_DIR: ${{ steps.emulator-dir.outputs.dir }}
+      run: |
+        fail() {
+          echo "::error::$1"
+          exit 1
+        }
+        dir="$EMULATOR_DIR"
+        [ -n "$dir" ] || fail "the resolved Android Emulator directory is empty"
+        [ -d "$dir" ] || fail "$dir does not exist after the restore or install"
+        [ -x "$dir/emulator" ] || fail "the Android Emulator is missing or incomplete: $dir/emulator is not executable"
+        # The package's own record of what is installed. The binary is not
+        # run: `emulator -version` starts QEMU, which needs display and audio
+        # libraries this step has no business depending on.
+        rc=0
+        actual="$(python3 "$GITHUB_WORKSPACE/tool/ci/sdk_package_revision.py" "$dir/source.properties" --expect "$EMULATOR_REVISION")" || rc=$?
+        case "$rc" in
+          0)
+            echo "Android Emulator $actual installed (pinned)"
+            echo "pinned=true" >> "$GITHUB_OUTPUT"
+            ;;
+          3)
+            echo "::warning::the newest Android Emulator is $actual, not the pinned $EMULATOR_REVISION; bump EMULATOR_REVISION in tests.yaml. Nothing is cached for it."
+            echo "pinned=false" >> "$GITHUB_OUTPUT"
+            ;;
+          *) fail "could not read the Android Emulator's revision from $dir/source.properties (status $rc)" ;;
+        esac
+    - name: Save the Android Emulator
+      if: steps.emulator-cache.outputs.cache-hit != 'true' && steps.emulator-check.outputs.pinned == 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ steps.emulator-dir.outputs.dir }}
+        key: android-emulator-${{ runner.os }}-${{ env.EMULATOR_REVISION }}
+    - name: Restore Android dependency caches
+      id: android-deps-cache
+      uses: ./.github/actions/android_deps_cache
+      with:
+        operation: restore
+    - name: '[Guard] a failing command in a pipe fails the step'
+      run: |
+        # If this job's shell lost pipefail, the `| tee` steps below would
+        # report success for a failing build. Prove the shell has it.
+        if (false | cat) 2>/dev/null; then
+          echo "::error::this job's shell does not fail a failing pipe (no pipefail); set defaults.run.shell"
+          exit 1
+        fi
+    - name: '[Guard] Record the installed SDK packages'
+      shell: bash
+      run: |
+        set -eo pipefail
+        find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-before-gradle.txt"
+        echo "$(wc -l < "$RUNNER_TEMP/sdk-packages-before-gradle.txt") SDK packages installed"
+    - name: Resolve the system image revision
+      id: image
+      env:
+        IMAGE: system-images;android-${{ matrix.api-level }};${{ matrix.target }};${{ matrix.arch }}
+      run: |
+        set -eo pipefail
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list --channel=0 > "$RUNNER_TEMP/sdk-list.txt"
+        revision="$(python3 "$GITHUB_WORKSPACE/tool/ci/system_image_revision.py" "$IMAGE" < "$RUNNER_TEMP/sdk-list.txt")"
+        echo "revision=$revision" >> "$GITHUB_OUTPUT"
+        echo "$IMAGE revision $revision"
+    - name: AVD cache
+      uses: actions/cache/restore@v6
+      id: avd-cache
+      with:
+        path: |
+          ~/.android/avd/*
+          ~/.android/adb*
+        key: avd-v1-image${{ steps.image.outputs.revision }}-emulator${{ env.EMULATOR_REVISION }}-${{ matrix.api-level }}-${{ matrix.arch }}-${{ matrix.target }}-r${{ matrix.ram }}-d${{ matrix.disk }}-novulkan
+    - name: Run flutter precache
+      run: flutter precache -v
+    - name: Activate Patrol CLI (patrol_cli_plus)
+      run: dart pub global activate patrol_cli_plus 6.1.0
+    - name: Prepare Android integration script
+      run: |
+        cat <<'EOF' > android_emulator_ci.sh
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        # patrol_cli_plus installs the `patrol_plus` executable into the pub
+        # cache bin; make sure it's resolvable inside the emulator-runner shell.
+        export PATH="$PATH:$HOME/.pub-cache/bin"
+
+        # The action ran `sdkmanager --install emulator` just before this script. If
+        # it replaced the emulator the workflow pinned, say so: it means a newer
+        # revision was released (the download is then unverified again).
+        emu_props="$ANDROID_HOME/emulator/source.properties"
+        emu_rev="$(sed -n 's/^Pkg.Revision *= *//p' "$emu_props" 2>/dev/null | tr -d '[:space:]\r')"
+        case "$emu_rev" in
+          "$EMULATOR_REVISION"|"$EMULATOR_REVISION".*) echo "Android Emulator $emu_rev (pinned)" ;;
+          *) echo "::warning::Android Emulator is ${emu_rev:-unknown}, not the pinned $EMULATOR_REVISION" ;;
+        esac
+
+        echo "ADB devices before:"
+        if ! timeout -k 2 10 adb devices -l; then
+          echo "::warning::adb devices -l failed or timed out"
+        fi
+
+        # Wait for a device to be 'device' (boot completed)
+        if ! timeout -k 2 120 adb wait-for-device; then
+          echo "::error::no adb device appeared within 120s"
+          exit 1
+        fi
+
+        # Pick the first Android device id
+        EMU_ID="$(adb devices | while read -r serial state _; do if [ "$state" = "device" ]; then echo "$serial"; break; fi; done)"
+        if [ -z "$EMU_ID" ]; then
+          echo "No Android device found. Available devices:"
+          flutter devices
+          exit 1
+        fi
+
+        echo "Using device: $EMU_ID"
+        flutter devices
+
+        # The conformance leg needs a browser that lacks Auth Tab support to
+        # be meaningful, so record what this image actually ships. "No browser"
+        # and "browser present but redirect not captured" are different defects
+        # with different fixes. `pm list packages <filter>` does the matching
+        # itself and prints nothing when no package matches. Output goes to a
+        # file, not a pipe: a hung adb child that outlives `timeout` would
+        # otherwise keep a pipe open and block the read.
+        echo "--- browser packages on the emulator (pre-install) ---"
+        for filter in chrome browser webview firefox; do
+          echo "pm list packages $filter:"
+          if timeout -k 2 10 adb -s "$EMU_ID" shell pm list packages "$filter" > "$RUNNER_TEMP/packages.txt" 2>/dev/null < /dev/null; then
+            cat "$RUNNER_TEMP/packages.txt"
+          else
+            echo "::warning::pm list packages $filter failed or timed out on $EMU_ID"
+          fi
+        done
+        echo "--- what resolves an https VIEW intent ---"
+        if ! timeout -k 2 10 adb -s "$EMU_ID" shell 'cmd package resolve-activity --brief -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d https://example.com' < /dev/null; then
+          echo "::warning::cmd package resolve-activity failed or timed out on $EMU_ID"
+        fi
+        echo "--- end pre-install diagnostics ---"
+
+        # A first-run device shows Chrome's welcome/ToS gate, and a Custom Tab
+        # opened behind it never reaches the auth URL, so no redirect returns.
+        #
+        # /data/local/tmp, not /data/local: the latter is SELinux-blocked. The
+        # first token is a placeholder because Chrome parses the file as an argv
+        # line and discards element 0.
+        # Ref: chromium.org/developers/how-tos/run-chromium-with-flags
+        echo "--- suppressing Chrome first-run ---"
+        # `adb root` restarts adbd and the device goes offline for a moment.
+        # The script runs `adb root`, then waits until adbd serves commands
+        # again, and exits non-zero with an ::error:: line if it never does
+        # (tested in tool/ci/test_adb_wait_after_root.py).
+        "$GITHUB_WORKSPACE/tool/ci/adb_wait_after_root.sh" "$EMU_ID"
+        # An emulator can come up with no internet; fail by name before any test
+        # (tested in tool/ci/test_android_network_wait.py).
+        "$GITHUB_WORKSPACE/tool/ci/android_network_wait.sh" "$EMU_ID"
+        # Every command here must succeed and the file must read back exactly.
+        # On a device where the gate is still up, the browser flows fail much
+        # later with nothing that points back here.
+        CHROME_FLAGS='_ --no-first-run --disable-fre --no-default-browser-check'
+        if ! timeout -k 2 10 adb -s "$EMU_ID" shell "echo '$CHROME_FLAGS' > /data/local/tmp/chrome-command-line" < /dev/null; then
+          echo "::error::could not write /data/local/tmp/chrome-command-line on $EMU_ID"
+          exit 1
+        fi
+        if ! timeout -k 2 10 adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome' < /dev/null; then
+          echo "::error::am set-debug-app --persistent com.android.chrome failed on $EMU_ID"
+          exit 1
+        fi
+        if ! timeout -k 2 10 adb -s "$EMU_ID" shell cat /data/local/tmp/chrome-command-line > "$RUNNER_TEMP/chrome-command-line.txt" 2>/dev/null < /dev/null; then
+          echo "::error::could not read /data/local/tmp/chrome-command-line back from $EMU_ID"
+          exit 1
+        fi
+        written="$(tr -d '\r' < "$RUNNER_TEMP/chrome-command-line.txt")"
+        if [ "$written" != "$CHROME_FLAGS" ]; then
+          echo "::error::/data/local/tmp/chrome-command-line reads back as '$written', expected '$CHROME_FLAGS'"
+          exit 1
+        fi
+        echo "chrome-command-line: $written"
+        echo "--- end Chrome first-run suppression ---"
+
+        # Keep large free blocks in the guest kernel, or adb drops the device.
+        # adbd talks to the host over virtio-vsock, and these images' guest
+        # kernels build every outgoing vsock packet in one linear buffer: a
+        # 64 KiB payload needs a 128 KiB (order-5) kmalloc on API 35's 6.6
+        # kernel and a 64 KiB (order-4) one on API 33's 5.15. When guest memory
+        # is fragmented that allocation fails (silently on 6.6, whose first try
+        # is __GFP_NOWARN; 5.15 would log a page allocation failure in dmesg),
+        # adbd's write fails, adbd shuts the transport down, and the host sees
+        # "device offline", then "device 'emulator-5554' not found" and a dead
+        # test orchestrator. A kretprobe on virtio_transport_alloc_skb caught
+        # it returning NULL in adbd's write thread 8 ms before adbd's SHUTDOWN
+        # (run 51154501195). The big guest-to-host writes are mostly the
+        # coverage report, which is why coverage made the drop frequent.
+        # Upstream Linux has since moved large vsock packets to paged buffers
+        # (Will Deacon's 2025 vsock series, in the android16-6.12 common
+        # kernel). The API 36 google_apis image still ships 6.6.66-android15
+        # and still makes one order-5 allocation per 64 KiB packet, so moving
+        # up does not help yet; drop this block once an image's kernel has
+        # the change. Until then, proactive compaction and a bigger free
+        # reserve keep those blocks available.
+        # Polled by wall clock (90 s) because adbd may still be restarting
+        # from `adb root`. Output goes to files, not a pipe, so a hung adb
+        # child that outlives `timeout` cannot hold the read open.
+        tune_out="$RUNNER_TEMP/guest-vm-tune.txt"
+        tune_err="$RUNNER_TEMP/guest-vm-tune.err"
+        : > "$tune_err"
+        tuned=""
+        deadline=$((SECONDS + 90))
+        while [ "$SECONDS" -lt "$deadline" ]; do
+          : > "$tune_out"
+          if timeout -k 2 20 adb -s "$EMU_ID" shell 'echo 100 > /proc/sys/vm/compaction_proactiveness && echo 131072 > /proc/sys/vm/min_free_kbytes && echo 1 > /proc/sys/vm/compact_memory && cat /proc/sys/vm/compaction_proactiveness /proc/sys/vm/min_free_kbytes' > "$tune_out" 2> "$tune_err" < /dev/null; then
+            tuned="$(tr -d '\r' < "$tune_out" | tr '\n' ' ')"
+            if [ "$tuned" = "100 131072 " ]; then
+              break
+            fi
+          fi
+          sleep 2
+        done
+        if [ "$tuned" != "100 131072 " ]; then
+          echo "::error::could not tune guest memory compaction within 90s (read back '$tuned', last adb stderr: '$(tr '\n' ' ' < "$tune_err")'); the adb transport would drop under fragmentation"
+          exit 1
+        fi
+        echo "guest vm: compaction_proactiveness=100 min_free_kbytes=131072"
+        if ! timeout -k 2 10 adb -s "$EMU_ID" shell 'uname -r; cat /proc/buddyinfo' < /dev/null; then
+          echo "::warning::could not read the guest kernel version and buddyinfo (diagnostic only)"
+        fi
+        # Runs every patrol_test/*_test.dart (conformance + e2e + offline) on
+        # the emulator and collects Dart coverage via the VM service.
+        # --verbose: patrol forwards NO test stdout without it, so the test
+        # names never reach the job log.
+        echo "--- emulator memory ---"
+        # Diagnostic only: a failed read must not abort the run before patrol.
+        if ! timeout -k 2 10 adb -s "$EMU_ID" shell 'grep -E "MemTotal|MemAvailable" /proc/meminfo'; then
+          echo "could not read /proc/meminfo from $EMU_ID"
+        fi
+        # Patrol's Android runner reports a failed Dart test as just
+        # `AssertionError: Dart test failed: <name>` + `null`; the Dart
+        # exception and stack only ever go to logcat (tag `flutter`), which
+        # patrol reads for the VM service URI but never prints. Capture it so
+        # a failure is diagnosable from this job's log and its artifact.
+        # -G enlarges the ring buffer: the 256 KB default rolls over within
+        # a conformance plan.
+        if ! timeout -k 2 10 adb -s "$EMU_ID" logcat -G 16M; then
+          echo "::warning::could not enlarge the logcat buffer; early lines may be lost"
+        fi
+        if ! timeout -k 2 10 adb -s "$EMU_ID" logcat -c; then
+          echo "::warning::could not clear logcat; earlier lines stay in the file"
+        fi
+        # Gradle writes its JUnit XML here. Clear it first so the tally below
+        # can only read this run's reports.
+        rm -rf build/app/outputs/androidTest-results
+        # Stream logcat to the file while patrol runs, not dump it afterwards:
+        # a leg that hangs or hits its step timeout never reaches a dump, and
+        # its artifact then had no logcat at all (the #543 basic 35 artifact
+        # held only patrol-android.log). The scrub step before the upload
+        # reads this same file.
+        adb -s "$EMU_ID" logcat -v threadtime > logcat-android.txt 2>&1 &
+        LOGCAT_PID=$!
+        # Stops the stream and waits for it, so the file is flushed before
+        # anything reads it. The stream may already have died with the
+        # device, so it is only signalled while alive. 143 is the stream
+        # exiting on that SIGTERM, which is the expected end.
+        stop_logcat() {
+          if [ -n "${LOGCAT_PID:-}" ]; then
+            if ! kill "$LOGCAT_PID" 2>/dev/null; then
+              echo "the logcat stream had already exited"
+            fi
+            logcat_rc=0
+            wait "$LOGCAT_PID" 2>/dev/null || logcat_rc=$?
+            if [ "$logcat_rc" -ne 0 ] && [ "$logcat_rc" -ne 143 ]; then
+              echo "::warning::the logcat stream exited with status $logcat_rc"
+            fi
+            LOGCAT_PID=""
+          fi
+        }
+        # A cancelled or timed-out script must stop the stream before the
+        # scrub step reads the file.
+        trap stop_logcat EXIT
+        trap 'stop_logcat; exit 143' INT TERM
+        # Baseline for the tripwire after the run: the SDK packages present
+        # before patrol builds the app (the emulator action's installs are
+        # done by now).
+        find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-before-patrol.txt"
+        # patrol's status is recorded instead of letting `set -e` stop the
+        # script here: the diagnostics below matter most when the run failed.
+        # It decides the result at the end. With pipefail the pipeline's
+        # status is patrol's, since tee succeeds.
+        # A run still going after 15 minutes (green ones end far sooner) is
+        # recorded and killed while the step still has time to upload it
+        # (tool/ci/android_patrol_watchdog.sh, tested in
+        # tool/ci/test_android_patrol_watchdog.py). Status 124.
+        # On a miss the test prints PROBE_DUMP. Nothing is read from the device
+        # before that, so that the run stays like a normal one.
+        (
+          seen=0
+          while true; do
+            n="$(grep -acF PROBE_DUMP logcat-android.txt || true)"
+            if [ "${n:-0}" -gt "$seen" ]; then
+              seen="$n"
+              timeout -k 2 20 adb -s "$EMU_ID" shell "date '+=== %m-%d %H:%M:%S.%N'; dumpsys accessibility; dumpsys window windows; dumpsys input | grep -E 'name=|Focused'" >> a11y-windows.txt 2>&1 < /dev/null || echo "dump failed" >> a11y-windows.txt
+            fi
+            sleep 2
+          done
+        ) > /dev/null 2>&1 &
+        DUMP_PID=$!
+        PATROL_RC=0
+        "$GITHUB_WORKSPACE/tool/ci/android_patrol_watchdog.sh" "$EMU_ID" patrol-hang-diagnostics -- \
+        patrol_plus test \
+          --target patrol_test/app_test.dart \
+          --coverage \
+          --coverage-ignore="**/*.g.dart" \
+          --coverage-workspace \
+          --dart-define=PROBE_DEADLINE=$(($(date +%s) + 3240)) \
+          -d "$EMU_ID" \
+          --verbose \
+          --dart-define=CI=true \
+          --dart-define=CONFORMANCE_SHARD=${CONFORMANCE_SHARD} \
+          --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN} \
+          "--dart-define=CONFORMANCE_FORCE_STALL_MODULE=${FORCE_STALL_MODULE:-}" \
+          2>&1 | tee patrol-android.log || PATROL_RC=$?
+        kill "$DUMP_PID" || true
+        sleep 2
+        stop_logcat
+        # If the device is still reachable, dump the ring buffer too: it
+        # recovers the lines the stream missed when it died mid-run. A second
+        # file, so the stream's own file is left as it was written.
+        if ! timeout -k 2 60 adb -s "$EMU_ID" logcat -d -v threadtime > logcat-android-dump.txt 2>/dev/null < /dev/null; then
+          echo "::warning::could not dump the logcat ring buffer after patrol"
+        fi
+        # The app's side only, selected by logcat itself: `flutter` is the tag
+        # Dart print/logging/uncaught errors use, AndroidRuntime/DEBUG cover a
+        # native crash, and the crash buffer keeps the FATAL EXCEPTION records.
+        if ! timeout -k 2 60 adb -s "$EMU_ID" logcat -d -v threadtime -b main -b crash \
+          -s flutter:V AndroidRuntime:V DEBUG:V System.err:V > logcat-app.txt 2>/dev/null < /dev/null; then
+          echo "::warning::could not dump the app's logcat tags from $EMU_ID"
+        fi
+        # The guest tuning above must still be in place when the tests end.
+        # If the device is gone the read fails; that is reported, and the
+        # patrol status below already fails the run.
+        if timeout -k 2 10 adb -s "$EMU_ID" shell 'cat /proc/sys/vm/compaction_proactiveness /proc/sys/vm/min_free_kbytes' > "$tune_out" 2> "$tune_err" < /dev/null; then
+          held="$(tr -d '\r' < "$tune_out" | tr '\n' ' ')"
+          if [ "$held" != "100 131072 " ]; then
+            echo "::error::guest memory tuning did not hold through the tests (read back '$held')"
+            exit 1
+          fi
+          echo "guest vm tuning held through the tests: $held"
+        else
+          echo "::warning::could not re-read the guest memory tuning after the tests: '$(tr '\n' ' ' < "$tune_err")'"
+        fi
+        echo "patrol exit status: $PATROL_RC"
+        if [ "$PATROL_RC" -ne 0 ]; then
+          echo "--- Dart/app side of the failure (logcat-app.txt, last 400 of $(wc -l < logcat-app.txt) lines) ---"
+          tail -n 400 logcat-app.txt
+          echo "--- end Dart/app side of the failure ---"
+        fi
+
+        # POST-INSTALL, which is the only point this means anything: patrol is what
+        # builds and installs the APK, so probing before it always reports "No
+        # activity found" whether or not the manifest is wired.
+        #
+        # Which schemes the merged manifest routes to OidcRedirectActivity. If
+        # it is registered, capture is wired and a remaining failure is browser
+        # or flow side; if not, the wiring is. Read from the APK patrol built,
+        # not from the device: patrol uninstalls the app when it finishes, so
+        # an adb probe afterwards always reports it missing.
+        echo "--- APK manifest: which schemes reach OidcRedirectActivity? ---"
+        APK=""
+        if [ -d build/app/outputs ]; then
+          APK="$(find build/app/outputs -name 'app-debug.apk' -print -quit)"
+        fi
+        APKANALYZER="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}/cmdline-tools/latest/bin/apkanalyzer"
+        if [ -z "$APK" ]; then
+          echo "no app-debug.apk under build/app/outputs"
+        elif [ ! -x "$APKANALYZER" ]; then
+          echo "::warning::apkanalyzer not found at $APKANALYZER"
+        elif ! "$APKANALYZER" manifest print "$APK" > apk-manifest.xml; then
+          echo "::warning::apkanalyzer could not print the manifest of $APK"
+        elif ! python3 "$GITHUB_WORKSPACE/tool/ci/android_manifest_redirects.py" apk-manifest.xml; then
+          echo "::warning::OidcRedirectActivity is not in the APK manifest"
+        fi
+        echo "--- end post-run diagnostics ---"
+        # Same tripwire as after the first Gradle step, for the build patrol runs (the native CMake build of jni
+        # happens there): a package AGP installs itself is a failure. Placed after
+        # the failure diagnostics so a failed run still prints them first.
+        find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-after-patrol.txt"
+        LC_ALL=C comm -13 "$RUNNER_TEMP/sdk-packages-before-patrol.txt" "$RUNNER_TEMP/sdk-packages-after-patrol.txt" > "$RUNNER_TEMP/sdk-packages-new-in-patrol.txt"
+        if [ -s "$RUNNER_TEMP/sdk-packages-new-in-patrol.txt" ]; then
+          cat "$RUNNER_TEMP/sdk-packages-new-in-patrol.txt"
+          echo "::error::AGP installed SDK packages on its own during the patrol build (listed above); install them in the workflow's NDK and CMake step."
+          exit 1
+        fi
+
+        exit "$PATROL_RC"
+        EOF
+        chmod +x android_emulator_ci.sh
+    - name: Run Android Emulator and Integration Tests
+      id: integration
+      timeout-minutes: 69
+      uses: reactivecircus/android-emulator-runner@v2
+      env:
+        OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+        CONFORMANCE_SHARD: ${{ matrix.shard }}
+        API_LEVEL: ${{ matrix.api-level }}
+        FORCE_STALL_MODULE: ''
+        WATCHDOG_SECONDS: '3840'
+      with:
+        working-directory: packages/oidc/example
+        api-level: ${{ matrix.api-level }}
+        arch: ${{ matrix.arch }}
+        force-avd-creation: false
+        ram-size: ${{ matrix.ram }}
+        disk-size: ${{ matrix.disk }}
+        emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
+        disable-animations: true
+        emulator-boot-timeout: 900
+        target: ${{ matrix.target }}
+        script: ./android_emulator_ci.sh
+    - name: Stop the Android logcat stream
+      if: always()
+      run: '"$GITHUB_WORKSPACE/tool/ci/stop_logcat_stream.sh"'
+    - name: Run flutter doctor
+      if: failure()
+      run: flutter doctor -v
+    - name: '[Security] Scrub secrets before: Upload Android diagnostics'
+      id: scrub_1
+      if: always()
+      uses: ./.github/actions/scrub_artifacts
+      with:
+        allow-empty: 'true'
+        token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+        paths: |
+          packages/oidc/example/patrol-android.log
+          packages/oidc/example/logcat-android.txt
+          packages/oidc/example/logcat-android-dump.txt
+          packages/oidc/example/logcat-app.txt
+          packages/oidc/example/junit-tally.json
+          packages/oidc/example/apk-manifest.xml
+          packages/oidc/example/build/app/outputs/androidTest-results/**/*.xml
+          packages/oidc/example/patrol-hang-diagnostics
+          packages/oidc/example/logcat-android-network.txt
+          packages/oidc/example/logcat-android-network.txt.after-reset
+          packages/oidc/example/conformance-reruns.json
+          packages/oidc/example/build/app/reports/androidTests/**/*.html
+          packages/oidc/example/a11y-windows.txt
+    - name: Upload Android diagnostics
+      if: always() && steps.scrub_1.outcome == 'success'
+      uses: actions/upload-artifact@v7
+      with:
+        name: probe-window-list
+        path: |
+          packages/oidc/example/patrol-android.log
+          packages/oidc/example/logcat-android.txt
+          packages/oidc/example/logcat-android-dump.txt
+          packages/oidc/example/logcat-app.txt
+          packages/oidc/example/junit-tally.json
+          packages/oidc/example/apk-manifest.xml
+          packages/oidc/example/build/app/outputs/androidTest-results/**/*.xml
+          packages/oidc/example/patrol-hang-diagnostics
+          packages/oidc/example/logcat-android-network.txt
+          packages/oidc/example/logcat-android-network.txt.after-reset
+          packages/oidc/example/conformance-reruns.json
+          packages/oidc/example/build/app/reports/androidTests/**/*.html
+          packages/oidc/example/a11y-windows.txt
+        if-no-files-found: warn
+    strategy:
+      matrix:
+        include:
+        - shard: basic
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          ram: 3072M
+          disk: 6G
