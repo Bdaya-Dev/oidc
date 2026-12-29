@@ -87,6 +87,15 @@ class OidcPluginRedirectTest {
         newIntentListener!!.onNewIntent(intent)
     }
 
+    /**
+     * The next flow's tab covers the host right after the relaunch resumed it,
+     * and stays open for longer than the plugin waits after a resume.
+     */
+    private fun nextTabCoversHost() {
+        host.pause().stop()
+        idleFor(5_000)
+    }
+
     private fun startAuthorize(
         redirectUri: String = "com.example.app://callback",
     ): MutableList<Result<String?>> {
@@ -274,6 +283,7 @@ class OidcPluginRedirectTest {
         val second = startAuthorize()
         deliverRelaunch()
         host.restart().start().resume() // the relaunch lands
+        nextTabCoversHost()
 
         assertTrue(second.isEmpty(), "the next flow must survive the cancel's resume")
         assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b&state=s")))
@@ -304,7 +314,8 @@ class OidcPluginRedirectTest {
     @Test
     fun `a relaunch that resumes late does not cancel the next flow`() {
         // On a slow device the relaunch can reach the host long after the next
-        // flow started. Its resume is still ours, whatever the delay.
+        // flow started. Its resume is still ours, whatever the delay, as long as
+        // the next tab then covers the host.
         val first = startAuthorize()
         host.pause().stop()
         plugin.cancel()
@@ -314,6 +325,7 @@ class OidcPluginRedirectTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(30))
         deliverRelaunch()
         host.restart().start().resume()
+        nextTabCoversHost()
 
         assertTrue(second.isEmpty(), "the late relaunch's resume must not end the next flow")
         assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b&state=s")))
@@ -352,6 +364,7 @@ class OidcPluginRedirectTest {
         // onNewIntent is never delivered to the plugin.
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(4_999))
         host.restart().start().resume()
+        nextTabCoversHost()
 
         assertTrue(second.isEmpty(), "the relaunch's resume must not end the next flow")
     }
@@ -506,6 +519,7 @@ class OidcPluginRedirectTest {
         val second = startAuthorize() // before the relaunch resumes the host
         deliverRelaunch()
         host.restart().start().resume() // the relaunch lands
+        nextTabCoversHost()
 
         assertTrue(second.isEmpty(), "flow B must survive the dismissal resume")
         assertTrue(
