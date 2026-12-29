@@ -180,6 +180,14 @@ class OidcPlugin :
     // cannot report its minimize; the resume then has nothing to wait for.
     private var tabHasSession = false
 
+    // Whether the tab of the flow in flight was asked to leave part of the host
+    // visible. Android then only pauses the host and never stops it, so
+    // [hostLeft] says nothing; see [hostWatch].
+    private var tabIsPartial = false
+
+    // Whether anything covers the host, if only partly.
+    private var hostPaused = false
+
     // Counts host resumes, so a grace check only acts for the resume that
     // scheduled it.
     private var resumeGeneration = 0
@@ -459,13 +467,20 @@ class OidcPlugin :
      * nothing else on a host without an Activity Result launcher (#506). A
      * redirect or an Auth Tab result arrives before that resume and has
      * already resolved the flow, so it wins. A host that only paused was never
-     * stopped, so nothing covered it and its resume ends nothing.
+     * stopped, so no full tab covered it and its resume ends nothing.
      *
      * A resume after a stop is not always a closed tab: Chrome 124+ can
      * minimize the tab into a floating window, which resumes the host while the
      * tab stays open. When the tab was launched with a session, the cancel
      * waits [MINIMIZE_GRACE_MS] for that tab's minimize report and is dropped
      * if it arrives; a tab without a session cancels at once.
+     *
+     * A partial tab ([tabIsPartial]) pauses the host without stopping it, so any
+     * resume can mean that it was closed. It does not have to: Android takes a
+     * covered activity that it restarts or recreates through `onResume` to
+     * `onPause` in one step (TransactionExecutorHelper.getLifecyclePath), with
+     * the tab still open. So the cancel always waits here, and is dropped if the
+     * host is paused by then. The next resume decides.
      */
     private val hostWatch = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityStopped(a: Activity) {
@@ -480,22 +495,26 @@ class OidcPlugin :
 
         override fun onActivityResumed(a: Activity) {
             if (a !== activity) return
+            hostPaused = false
             // Both signals are consumed by the first resume, whatever it is.
             val ownRelaunch = relaunchSeen || relaunchWindowOpen()
             relaunchSeen = false
             closeRelaunchWindow()
-            if (ownRelaunch) {
+            // A partial tab opened since the relaunch was sent covers the host
+            // without stopping it. The relaunch then causes no resume, or one
+            // that a pause follows, so it can't explain a resume that lasts.
+            if (ownRelaunch && !tabIsPartial) {
                 // Our own relaunch landed: the browser is gone and nothing
                 // was cancelled by the user.
                 hostLeft = false
                 return
             }
-            if (!hostLeft) return
+            if (!hostLeft && !tabIsPartial) return
             hostLeft = false
             // A minimized tab is still open, floating over the host: the user
             // has not closed it, so the flow stays alive for its redirect.
             if (tabMinimized) return
-            if (!tabHasSession) {
+            if (!tabHasSession && !tabIsPartial) {
                 // No session on this tab means no minimize report can ever arrive.
                 finishWithCancel()
                 return
@@ -507,16 +526,20 @@ class OidcPlugin :
             val generation = ++resumeGeneration
             postOwned(MINIMIZE_GRACE_MS) {
                 if (pendingCallback != null && flowId == expected &&
-                    generation == resumeGeneration && !tabMinimized && !hostLeft
+                    generation == resumeGeneration && !tabMinimized && !hostLeft &&
+                    !(tabIsPartial && hostPaused)
                 ) {
                     finishWithCancel()
                 }
             }
         }
 
+        override fun onActivityPaused(a: Activity) {
+            if (a === activity) hostPaused = true
+        }
+
         override fun onActivityCreated(a: Activity, state: Bundle?) = Unit
         override fun onActivityStarted(a: Activity) = Unit
-        override fun onActivityPaused(a: Activity) = Unit
         override fun onActivitySaveInstanceState(a: Activity, state: Bundle) = Unit
         override fun onActivityDestroyed(a: Activity) = Unit
     }
@@ -1043,6 +1066,7 @@ class OidcPlugin :
             val intent = builder.build()
             applyRawIntentExtras(intent.intent, options)
             intent.launchUrl(host, Uri.parse(url))
+            tabIsPartial = asksForPartialTab(intent.intent)
         } catch (e: RuntimeException) {
             // A builder rejecting an option, or no browser to start. This can
             // run from a posted task, where a throw would crash the app.
@@ -1193,6 +1217,15 @@ class OidcPlugin :
             builder::setBackgroundInteractionEnabled,
         )
     }
+
+    /**
+     * Whether [intent] asks for a tab that leaves part of the host visible. Read
+     * from the Intent, because `rawIntentExtras` can ask for one as well. The
+     * browser may still open a full tab, which stops the host as always.
+     */
+    private fun asksForPartialTab(intent: Intent) =
+        CustomTabsIntent.getInitialActivityHeightPx(intent) > 0 ||
+            CustomTabsIntent.getInitialActivityWidthPx(intent) > 0
 
     /**
      * Forwards `rawIntentExtras` verbatim onto the built Intent.
@@ -1418,6 +1451,7 @@ class OidcPlugin :
 
     private fun cleanup() {
         tabMinimized = false
+        tabIsPartial = false
         pendingCallback = null
         listedKey = null
         expectedRedirect = null

@@ -415,6 +415,12 @@ runs again. You don't have to turn anything on, but check these places in your a
 
 The [oidc_android README](https://pub.dev/packages/oidc_android) has the details.
 
+## Closing a partial Custom Tab ends the call
+
+This applies to Android apps that set `partialCustomTabs`. When the user closed such a tab, the call kept waiting. Now it
+ends as with a full tab: a sign-in returns `null`, and a logout signs the user out. If you set `flowTimeoutSeconds` only
+for this, you can remove it.
+
 ## New API
 
 - `OidcUserManagerBase.restoreSession()` and `keptSession`.

@@ -333,8 +333,8 @@ class OidcNativeOptionsAndroid implements OidcPlatformOptionsMarker {
 
   /// Partial (bottom-sheet) Custom Tab configuration.
   ///
-  /// A sign-in in such a tab can keep waiting after the user closed it, so set
-  /// [flowTimeoutSeconds] to limit the wait.
+  /// The browser may open a full-height tab instead. In both, the call ends when
+  /// the user closes the tab. An Auth Tab ignores this setting.
   final OidcPartialCustomTabs? partialCustomTabs;
 
   /// Optional Custom Tabs service pre-warming.
