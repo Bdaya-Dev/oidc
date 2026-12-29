@@ -12,6 +12,12 @@ platform you ship, or use `OidcDefaultStore.insecure()` to keep plaintext.
 and for widget tests. On Android, exclude the store's
 [new files from backups](oidc-getting-started.md#secure-storage-disable-backup).
 
+On Linux the store writes its values in a new form, also into a storage you pass. If you go back to 2.x of the store,
+your users have to sign in again there, and an app with dynamic client registration registers a new client. Code of your
+own that reads the tokens from that storage gets the new form, so read them through the store instead.
+[Values that your app stores itself](oidc_default_store.md#platform-notes-for-secure-storage) can sign users out on Linux
+if they contain quotes, backslashes or line breaks.
+
 ## A stored session is no longer deleted because it couldn't be checked
 
 This applies with `supportOfflineAuth` off, the default. When start-up can't use the stored session, the table says

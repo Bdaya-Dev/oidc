@@ -18,6 +18,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
+import 'package:oidc_default_store/src/keyring_value.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
@@ -202,7 +203,7 @@ void main() {
 
         expect(await token(await start()), 'from 2.x');
         expect(await token(await start()), 'from 2.x');
-        expect(secure.values, ['from 2.x']);
+        expect(secure.values.map(fromKeyringValue), ['from 2.x']);
         expect(await SharedPreferencesAsync().getString(_name), isNull);
 
         await signOut(await start());
@@ -264,7 +265,10 @@ void main() {
                 await store.getMany(_tokens, keys: _all, managerId: manager),
                 newer,
               );
-              expect(secure.values, unorderedEquals(newer.values));
+              expect(
+                secure.values.map(fromKeyringValue),
+                unorderedEquals(newer.values),
+              );
               expect(await plaintextValues(), isEmpty);
             }
             secure.clear();

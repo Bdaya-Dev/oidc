@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'host_os_stub.dart' if (dart.library.io) 'host_os_io.dart' as host_os;
 import 'html_stub.dart' if (dart.library.js_interop) 'html_web.dart' as html;
+import 'keyring_value.dart';
 import 'newer_token.dart';
 import 'web_secure_tokens.dart';
 import 'web_secure_tokens_stub.dart'
@@ -77,21 +78,30 @@ class OidcDefaultStore implements OidcStore {
   /// - On Android the tokens have a file and a Keystore key of their own, apart
   ///   from any other `FlutterSecureStorage` in the app. See
   ///   [recommendedAndroidOptions] for what happens when the key doesn't work.
+  /// - On Linux the store writes values in a form of its own, also into a
+  ///   [secureStorageInstance]. Values that 2.x wrote there are read as before.
+  ///   The reason is that GNOME Keyring can't read a quote, a backslash or a
+  ///   control character back from a keyring without a password, and then loses
+  ///   all values of the app or fails every call. So if your app keeps values of
+  ///   its own in `FlutterSecureStorage`, encode them and their names too. If
+  ///   you pass a [secureStorageInstance], use none of these characters in
+  ///   [storagePrefix] or in the `id` of a manager.
   /// - If your app passed a [secureStorageInstance] in 2.x, keep passing it.
   ///   Without it the store looks in a different place on Android and web, so
   ///   users there are signed out once and the old encrypted tokens stay on the
   ///   device.
   /// - Plaintext migration: when a read finds no value in secure storage but a
   ///   plaintext (`shared_preferences`) value exists for the same key, the value
-  ///   is written to secure storage and only after that write succeeds is the
-  ///   plaintext copy deleted. If the write fails the plaintext is left intact
-  ///   and an [OidcException] is thrown, so upgrading never logs users out. The
-  ///   key registry (key names only, no secrets) stays in `shared_preferences`
-  ///   and needs no migration. Later reads and writes also try to delete a
-  ///   plaintext copy of the key, and only log it when that fails. A removal
-  ///   throws an [OidcException] instead, because the next read could migrate a
-  ///   copy that is left behind and bring a removed token back. Remove the keys
-  ///   again in that case: they stay in [getAllKeys] until a removal succeeds.
+  ///   is written to secure storage and read back, and only then is the
+  ///   plaintext copy deleted. If that fails the plaintext is left intact and an
+  ///   [OidcException] is thrown, so upgrading never logs users out, and the
+  ///   next read tries again. The key registry (key names only, no secrets)
+  ///   stays in `shared_preferences` and needs no migration. Later reads and
+  ///   writes also try to delete a plaintext copy of the key, and only log it
+  ///   when that fails. A removal throws an [OidcException] instead, because the
+  ///   next read could migrate a copy that is left behind and bring a removed
+  ///   token back. Remove the keys again in that case: they stay in [getAllKeys]
+  ///   until a removal succeeds.
   /// - On iOS, macOS, Linux and Windows, a token that 0.x left in secure storage
   ///   is used only if its key is in [getAllKeys], and otherwise removed. On
   ///   Android and web it is always ignored.
@@ -404,6 +414,9 @@ class OidcDefaultStore implements OidcStore {
   /// prefix to put before the keys.
   ///
   /// by default this is `oidc`
+  ///
+  /// Use no quotes, backslashes or control characters if you pass a
+  /// `secureStorageInstance` on Linux. See [OidcDefaultStore.new].
   final String? storagePrefix;
 
   /// checks if the current platform is web.
@@ -448,7 +461,13 @@ class OidcDefaultStore implements OidcStore {
     OidcStoreNamespace namespace,
     String key,
     String? managerId,
-  ) => _getKey(namespace, _storageIsOlder ? 'v3.$key' : key, managerId);
+  ) {
+    if (!_storageIsOlder) {
+      return _getKey(namespace, key, managerId);
+    }
+    final name = _getKey(namespace, 'v3.$key', managerId);
+    return _usesKeyring ? toKeyringName(name) : name;
+  }
 
   Set<String> _getKeys(
     OidcStoreNamespace namespace,
@@ -893,9 +912,35 @@ class OidcDefaultStore implements OidcStore {
     }
   }
 
+  /// Whether secure storage is a Linux keyring, which needs [toKeyringValue]. A
+  /// browser on Linux has the same [defaultTargetPlatform].
+  bool get _usesKeyring =>
+      !testIsWeb && defaultTargetPlatform == TargetPlatform.linux;
+
+  String _toStored(String value) =>
+      _usesKeyring ? toKeyringValue(value) : value;
+
+  String? _fromStored(String? stored) {
+    if (!_usesKeyring || stored == null) {
+      return stored;
+    }
+    final value = fromKeyringValue(stored);
+    if (value == null) {
+      _warnDamaged();
+    }
+    return value;
+  }
+
+  static void _warnDamaged() => _logger.warning(
+    'OidcDefaultStore: a value in secure storage is damaged and counts as '
+    'missing.',
+  );
+
   Future<String?> _readSecure(FlutterSecureStorage storage, String key) async {
     try {
-      return await _callSecure(storage, () => storage.read(key: key));
+      return _fromStored(
+        await _callSecure(storage, () => storage.read(key: key)),
+      );
     } on PlatformException {
       if (!_handlesAndroidErrors(storage) || !await _canOpen(storage, key)) {
         rethrow;
@@ -906,10 +951,7 @@ class OidcDefaultStore implements OidcStore {
     try {
       return await storage.read(key: key);
     } on PlatformException {
-      _logger.warning(
-        'OidcDefaultStore: a value in secure storage is damaged and counts as '
-        'missing.',
-      );
+      _warnDamaged();
       return null;
     }
   }
@@ -926,7 +968,7 @@ class OidcDefaultStore implements OidcStore {
     try {
       return await _callSecure(
         storage,
-        () => storage.write(key: key, value: value),
+        () => storage.write(key: key, value: _toStored(value)),
       );
     } on PlatformException {
       if (!_handlesAndroidErrors(storage)) {
@@ -953,6 +995,7 @@ class OidcDefaultStore implements OidcStore {
   ) async {
     await _keepNewerCopy(storage, namespace, managerId);
     final res = <String, String>{};
+    final moved = <String>{};
     // Sequential on purpose, see flutter_secure_storage issue #381.
     for (final k in keys) {
       String? value;
@@ -966,17 +1009,68 @@ class OidcDefaultStore implements OidcStore {
       }
       if (value == null) {
         value = await _moveToSecure(storage, namespace, k, managerId);
-      } else {
-        await _removeOldSecureBestEffort(storage, namespace, {k}, managerId);
-        if (await _hasPlaintext(namespace, k, managerId)) {
-          await _removePlaintextBestEffort(namespace, {k}, managerId);
+        if (value != null) {
+          moved.add(k);
         }
       }
       if (value != null) {
         res[k] = value;
       }
     }
+    if (moved.isNotEmpty) {
+      await _readBack(storage, namespace, res, moved, managerId);
+    }
+    for (final k in res.keys) {
+      await _removeOldSecureBestEffort(storage, namespace, {k}, managerId);
+      if (moved.contains(k) || await _hasPlaintext(namespace, k, managerId)) {
+        await _removePlaintextBestEffort(namespace, {k}, managerId);
+      }
+    }
     return res;
+  }
+
+  /// Reads [values] back after the last write, and throws if one is missing or
+  /// one in [moved] is different, before any older copy is deleted.
+  ///
+  /// All of them, because a Linux keyring keeps the values of an app in one
+  /// entry: writing one can lose the others.
+  ///
+  /// Within the second of the write, a keyring can answer from memory. What the
+  /// store writes is safe then too, see [toKeyringValue], but a value of the
+  /// app's own can still cost the entry later.
+  Future<void> _readBack(
+    FlutterSecureStorage storage,
+    OidcStoreNamespace namespace,
+    Map<String, String> values,
+    Set<String> moved,
+    String? managerId,
+  ) async {
+    var isComplete = true;
+    for (final MapEntry(:key, :value) in values.entries) {
+      final name = _secureName(namespace, key, managerId);
+      try {
+        final stored = await _readSecure(storage, name);
+        // Some plugins return null for an empty value. One that wasn't moved can
+        // be newer by now, from another copy of the app.
+        if ((stored ?? '') == value ||
+            (stored != null && !moved.contains(key))) {
+          continue;
+        }
+        isComplete = false;
+        if (stored != null) {
+          // Or the next start would use it and delete the older copy.
+          await _callSecure(storage, () => storage.delete(key: name));
+        }
+      } catch (e, st) {
+        throw _secureStorageFailure('read a value back from', e, st);
+      }
+    }
+    if (!isComplete) {
+      throw const OidcException(
+        'OidcDefaultStore: secure storage did not keep a value that was written '
+        'to it. The older copies are unchanged.',
+      );
+    }
   }
 
   /// The keys that a manager writes together for one session. The others, such
@@ -1061,8 +1155,8 @@ class OidcDefaultStore implements OidcStore {
   }
 
   /// Moves one key to where 3.0 keeps it: from plaintext prefs, or else from
-  /// its old name in secure storage. The old copies are deleted only after the
-  /// write succeeded.
+  /// its old name in secure storage. The caller deletes the old copies of a
+  /// value that this returns.
   ///
   /// Only a listed key counts: every version lists a key before it writes the
   /// value, and a sign-out takes it off the list. An unlisted value was left
@@ -1104,16 +1198,17 @@ class OidcDefaultStore implements OidcStore {
           storage,
           () => storage.write(
             key: _secureName(namespace, key, managerId),
-            value: value,
+            value: _toStored(value),
           ),
         );
       } catch (e, st) {
         throw _secureStorageFailure('move a value into', e, st);
       }
+      return value;
     }
     await _removeOldSecureBestEffort(storage, namespace, {key}, managerId);
     await _removePlaintextBestEffort(namespace, {key}, managerId);
-    return listed ? value : null;
+    return null;
   }
 
   /// The value of [key] under its old name in secure storage.
@@ -1128,11 +1223,12 @@ class OidcDefaultStore implements OidcStore {
       return null;
     }
     try {
-      final value = await storage.read(key: name);
-      if (value == null) {
+      final stored = await storage.read(key: name);
+      if (stored == null) {
         _oldNamesGone.add(name);
       }
-      return value;
+      // An app that passed a storage to 3.0 has the new form there.
+      return _fromStored(stored);
     } catch (e, st) {
       throw _secureStorageFailure('read', e, st);
     }
@@ -1345,8 +1441,31 @@ class OidcDefaultStore implements OidcStore {
       throw _secureStorageFailure('write', e, st);
     }
     final keys = values.keys.toSet();
+    if (await _hasOlderCopy(storage, namespace, keys, managerId)) {
+      await _readBack(storage, namespace, values, const {}, managerId);
+    }
     await _removeOldSecureBestEffort(storage, namespace, keys, managerId);
     await _removePlaintextBestEffort(namespace, keys, managerId);
+  }
+
+  /// Whether there is, or may be, an older copy of one of [keys].
+  Future<bool> _hasOlderCopy(
+    FlutterSecureStorage storage,
+    OidcStoreNamespace namespace,
+    Set<String> keys,
+    String? managerId,
+  ) async {
+    try {
+      for (final key in keys) {
+        if (await _oldSecureValue(storage, namespace, key, managerId) != null ||
+            await _hasPlaintext(namespace, key, managerId)) {
+          return true;
+        }
+      }
+      return false;
+    } on OidcException {
+      return true;
+    }
   }
 
   /// The copies of a key go from the oldest to the current one, each only once

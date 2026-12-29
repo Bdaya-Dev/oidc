@@ -2931,7 +2931,7 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb gnome-keyring dbus libsecret-1-dev libsecret-tools libgtk-3-dev libx11-dev pkg-config cmake ninja-build libblkid-dev liblzma-dev xdg-utils libvulkan1 fonts-liberation libatspi2.0-dev xdotool
+          sudo apt-get install -y xvfb gnome-keyring dbus python3-gi libsecret-1-dev libsecret-tools libgtk-3-dev libx11-dev pkg-config cmake ninja-build libblkid-dev liblzma-dev xdg-utils libvulkan1 fonts-liberation libatspi2.0-dev xdotool
         shell: bash
       - name: Run flutter precache
         run: flutter precache -v
@@ -3010,6 +3010,17 @@ jobs:
             xvfb-run --auto-servernum dbus-run-session -- \
               bash "$RUNNER_TEMP/run_patrol_in_keyring.sh" "${{ matrix.shard }}"
           cp coverage/patrol_lcov.info "coverage/linux-${{ matrix.shard }}-coverage.info"
+      # The daemon can lose a token without a restart: it reads its file again
+      # when a write has changed the time of the file, in whole seconds. So the
+      # run above notices a loss only sometimes. This one reads the session back
+      # in the same process, and again after a restart of the daemon.
+      - name: Keep a session in the keyring
+        if: ${{ !cancelled() && matrix.shard == 'basic' && steps.integration.outcome != 'skipped' }}
+        timeout-minutes: 10
+        run: |
+          flutter build linux --debug --target integration_test/keyring_restart_app.dart
+          xvfb-run --auto-servernum /usr/bin/python3 tool/keyring_restart.py \
+            build/linux/x64/debug/bundle/example
       # Each conformance module rerun (conformanceRerunReason, api.dart) is
       # printed by the harness as one OIDC_E2E_EVENT line. This reads them
       # back from the log, annotates each one with its reason and timing,

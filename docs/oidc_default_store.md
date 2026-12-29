@@ -93,6 +93,8 @@ if (kIsWeb || defaultTargetPlatform == TargetPlatform.android) {
 
 Run it once after the update and catch its errors: it throws if the Keystore fails, and each run on a device without old tokens creates an empty file and a key. `oidc` is the default `storagePrefix`; use yours if you set one. The snippet leaves other values in that storage alone. If you passed a storage with options of your own, such as another `accountName`, dropping it can sign users out on the other platforms too.
 
+On Linux the store writes values in a new form, also into a storage you pass (see [Platform notes](#platform-notes-for-secure-storage)). Values that 2.x wrote there are read as before and get the new form when they are saved again. If your code reads tokens from that storage directly, read them through the store instead.
+
 Web widget tests that build `OidcDefaultStore()` can hang now. On web the default store's `init()` opens IndexedDB, and its token reads and writes go through WebCrypto. Those browser callbacks arrive on the real event loop, but `testWidgets` runs its body in a fake-async zone, so an `await` on them never resumes and the test sits until it times out. In widget tests, use `OidcMemoryStore` from `oidc_core` or `OidcDefaultStore.insecure()`. If the test needs the secure store itself, run `init()` and every call that reads or writes tokens inside `tester.runAsync`:
 
 ```dart
@@ -109,7 +111,7 @@ Tests that don't build widgets can use `test()` instead, which runs on the real 
 
 ### Migrating existing plaintext tokens
 
-The default store migrates on read. If a key has no value in secure storage but a plaintext copy exists, and the key is on the store's list of keys, the value is written to secure storage first, and the plaintext copy is deleted only after that write succeeds. If the write fails the plaintext stays and an `OidcException` is thrown, so an upgrade does not log users out. A plaintext copy whose key isn't on the list was left behind after a sign-out, so it is deleted instead. While the list can't be read, nothing is moved or deleted. `OidcDefaultStore.insecure()` goes by the list in the same way.
+The default store migrates on read. If a key has no value in secure storage but a plaintext copy exists, and the key is on the store's list of keys, the value is written to secure storage first, and the plaintext copy is deleted only after the value could be read back. If that fails, the plaintext stays and an `OidcException` is thrown, so an upgrade does not log users out. The next read tries again. A plaintext copy whose key isn't on the list was left behind after a sign-out, so it is deleted instead. While the list can't be read, nothing is moved or deleted. `OidcDefaultStore.insecure()` goes by the list in the same way.
 
 If a session has two stored copies on iOS, macOS, Linux or Windows, one in plaintext and one that an earlier version put into secure storage, the store keeps the newer one and deletes the other. If it can't tell which one is newer, it keeps the plaintext copy.
 
@@ -126,7 +128,7 @@ There are two cases the store can't handle for you, both on Windows and Linux:
 
 This section is for apps that already shipped with 3.0. If you come from the 2.x default, you can choose `OidcDefaultStore()` or `.insecure()` and your users stay signed in: both read the plaintext tokens that 2.x wrote.
 
-Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore()`, a storage you pass, and the plaintext that `.insecure()` and the 2.x default use. If you change the kind, sign the user out first, or the store starts from what that storage last held. After a change from `OidcDefaultStore()` to another kind, or back to 2.x, users have to sign in again. If you return to `OidcDefaultStore()` later, it finds the session from before, even if the user has signed out since.
+Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore()`, a storage you pass, and the plaintext that `.insecure()` and the 2.x default use. If you change the kind, sign the user out first, or the store starts from what that storage last held. After a change from `OidcDefaultStore()` to another kind, or back to 2.x, users have to sign in again. On Linux that is also true for going back to 2.x with a storage you pass, and dynamic client registration registers a new client then. If you return to `OidcDefaultStore()` later, it finds the session from before, even if the user has signed out since.
 
 ### Platform notes for secure storage
 
@@ -145,7 +147,7 @@ Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore
     The legacy keychain is still encrypted and per-app, but it doesn't give you the data protection class guarantees. Prefer the default for a signed release build.
 
     Keychain items stay when the app is moved to the trash, so an app that is installed again finds the old session.
-- **Linux**: needs `libsecret` and a running, unlocked keyring daemon such as `gnome-keyring`, with a default keyring that already exists. A desktop session sets that up at login. On a headless machine (CI, a container, a server) nothing does, and `gnome-keyring` 50 won't create one for you: unlocking an absent keyring does nothing, and the first write opens a graphical password prompt that can't be answered. Seed an unencrypted login keyring before starting the daemon, inside a D-Bus session:
+- **Linux**: needs `libsecret` and a running, unlocked keyring daemon such as `gnome-keyring`, with a default keyring that already exists. A desktop session sets that up at login. On a headless machine (CI, a container, a server) nothing does, and `gnome-keyring` 50 won't create one for you: unlocking an absent keyring does nothing, and the first write opens a graphical password prompt that can't be answered. Seed a login keyring without a password before starting the daemon, inside a D-Bus session:
 
     ```sh
     mkdir -p ~/.local/share/keyrings && chmod 700 ~/.local/share/keyrings
@@ -156,7 +158,11 @@ Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore
     export GNOME_KEYRING_CONTROL
     ```
 
-    Run that and your app under `dbus-run-session`. The keyring file is unencrypted, so the Secret Service only protects tokens from other users and processes, not from anyone who can read that home directory. The example's CI job uses this recipe.
+    Run that and your app under `dbus-run-session`. Without a password the keyring is a plain text file, so anyone who can read that home directory can read the tokens. The example's CI job uses this recipe.
+
+    GNOME Keyring can't read a quote, a backslash or a control character back from a keyring without a password. One value or name with such a character affects all values of your app, because `flutter_secure_storage` keeps them in one entry. After a quote, all of them are gone. After a value such as `C:\x` or one with a line break, every read and write fails, so nobody can sign in. Neither needs a restart: it can happen right after the value was saved.
+
+    The store writes its tokens in a form without those characters. If your app keeps values of its own in `FlutterSecureStorage`, encode them and their names too, for example with `base64Url`. If you pass a storage, use none of those characters in `storagePrefix` or in the `id` of a manager. Desktop users can have such a keyring as well, if they chose an empty password for it.
 - **Windows**: no extra setup. `flutter_secure_storage` keeps all values in one file, including the ones your app stores itself. If Windows can't decrypt that file, or the app is closed while it is being written, the plugin deletes it. If another process locks the file for a moment, the plugin takes it for empty, and the next write drops the other values. The user then has to sign in again, and `restoreSession()` can't bring the session back, even where `keptSession` reports `storeUnavailable`. If the file can't be written, saving never ends. No option changes any of this.
 
 ### When the Android Keystore fails
