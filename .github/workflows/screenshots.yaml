@@ -208,19 +208,11 @@ jobs:
           adb -s "$EMU_ID" reverse tcp:8765 tcp:8765
           adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line'
           adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome'
-          # A clean status bar (SystemUI demo mode): fixed clock, full battery
-          # and signal, no notification icons.
+          # Lets the capture script put the status bar in demo mode.
           adb -s "$EMU_ID" shell settings put global sysui_demo_allowed 1
-          demo() { adb -s "$EMU_ID" shell am broadcast -a com.android.systemui.demo -e command "$@"; }
-          demo enter
-          demo clock -e hhmm 1200
-          demo battery -e level 100 -e plugged false
           # No wifi icon: the emulator's shows twice, with a "no internet" mark.
           # The app reaches the provider through adb, not through a network.
           adb -s "$EMU_ID" shell svc wifi disable
-          demo network -e wifi hide
-          demo network -e mobile show -e datatype none -e level 4 -e fully true
-          demo notifications -e visible false
           bash tool/run_screenshots.sh android "$GITHUB_WORKSPACE/shots/android" -- \
             patrol_plus test --target patrol_test/screenshots_test.dart --no-label \
               -d "$EMU_ID" --verbose --dart-define=OIDC_ISSUER=http://127.0.0.1:8765

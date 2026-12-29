@@ -120,12 +120,17 @@ void main() {
     final button = r'\077\121\265\377' * 16;
     final blank = r'\377\377\377\377' * 16;
 
-    Map<String, String> android(String focused, {String? screen}) => {
+    Map<String, String> android(
+      String focused, {
+      String? screen,
+      bool demoMode = true,
+    }) => {
       'adb':
           '''
 case "\$*" in
   *"screencap -p"*) echo png ;;
   *screencap*) printf '${screen ?? button}' ;;
+  *DemoModeController*) echo '  isInDemoMode=$demoMode' ;;
   *dumpsys*) echo '  mCurrentFocus=Window{1 u0 $focused}' ;;
 esac''',
     };
@@ -156,6 +161,16 @@ esac''',
       );
       expect(result.exitCode, 1, reason: '${result.stdout}${result.stderr}');
       expect(File(path('out/provider-page.png')).existsSync(), isFalse);
+    });
+
+    test('fails on Android outside status bar demo mode', () async {
+      final result = await capture(
+        'android',
+        'sign-in',
+        android('com.bdayadev.oidc.example/.MainActivity', demoMode: false),
+      );
+      expect(result.exitCode, 1, reason: '${result.stdout}${result.stderr}');
+      expect(File(path('out/sign-in.png')).existsSync(), isFalse);
     });
 
     test('fails on Linux when the window is not there', () async {

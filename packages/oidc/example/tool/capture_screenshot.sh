@@ -107,6 +107,21 @@ case "$CAPTURE_PLATFORM" in
         exit 1
       fi
     fi
+    # A clean status bar (SystemUI demo mode): fixed clock, full battery, no
+    # notification icons. Set before every shot, because the mode does not
+    # last the whole run on the emulator.
+    demo() { adb shell am broadcast -a com.android.systemui.demo -e command "$@" >/dev/null; }
+    demo enter
+    demo clock -e hhmm 1200
+    demo battery -e level 100 -e plugged false
+    demo network -e mobile show -e datatype none -e level 4
+    demo notifications -e visible false
+    sleep 1
+    state="$(adb shell dumpsys activity service com.android.systemui/.SystemUIService DemoModeController)"
+    if [[ "$state" != *isInDemoMode=true* ]]; then
+      echo "the status bar is not in demo mode: ${state:0:300}" >&2
+      exit 1
+    fi
     adb exec-out screencap -p >"$out"
     ;;
   ios)
