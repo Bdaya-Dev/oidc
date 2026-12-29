@@ -60,7 +60,7 @@ index ac87146f..4af2f2d0 100644
  ### Call `init()` and `dispose()` on each manager
  
 diff --git a/docs/oidc_default_store.md b/docs/oidc_default_store.md
-index 1f8fd71a..d166949f 100644
+index 1f8fd71a..c7c743fd 100644
 --- a/docs/oidc_default_store.md
 +++ b/docs/oidc_default_store.md
 @@ -93,6 +93,8 @@ if (kIsWeb || defaultTargetPlatform == TargetPlatform.android) {
@@ -108,7 +108,7 @@ index 1f8fd71a..d166949f 100644
 +
 +    GNOME Keyring can't read a quote, a backslash or a control character back from a keyring without a password. One value or name with such a character affects all values of your app, because `flutter_secure_storage` keeps them in one entry. After a quote, all of them are gone. After a value such as `C:\x` or one with a line break, every read and write fails, so nobody can sign in. Neither needs a restart: it can happen right after the value was saved.
 +
-+    The store writes its tokens in a form without those characters. If your app keeps values of its own in `FlutterSecureStorage`, encode them and their names too, for example with `base64Url`. If you pass a storage, use none of those characters in `storagePrefix` or in the `id` of a manager. Desktop users can have such a keyring as well, if they chose an empty password for it.
++    The store writes its tokens in a form without those characters. If your app keeps values of its own in `FlutterSecureStorage`, encode them and their names too, for example with `base64Url`. If you pass a storage, use none of those characters in `storagePrefix` or in the `id` of a manager. If every read and write fails already, call `deleteAll()` on your `FlutterSecureStorage`. That deletes all values of your app, and users have to sign in again. Desktop users can have such a keyring as well, if they chose an empty password for it.
  - **Windows**: no extra setup. `flutter_secure_storage` keeps all values in one file, including the ones your app stores itself. If Windows can't decrypt that file, or the app is closed while it is being written, the plugin deletes it. If another process locks the file for a moment, the plugin takes it for empty, and the next write drops the other values. The user then has to sign in again, and `restoreSession()` can't bring the session back, even where `keptSession` reports `storeUnavailable`. If the file can't be written, saving never ends. No option changes any of this.
  
  ### When the Android Keystore fails
@@ -388,7 +388,7 @@ index 00000000..8d49a6ba
 +  }
 +}
 diff --git a/packages/oidc_default_store/lib/src/oidc_default_store.dart b/packages/oidc_default_store/lib/src/oidc_default_store.dart
-index 35a29a5b..8aa049fb 100644
+index 35a29a5b..e4b9ba5e 100644
 --- a/packages/oidc_default_store/lib/src/oidc_default_store.dart
 +++ b/packages/oidc_default_store/lib/src/oidc_default_store.dart
 @@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
@@ -522,15 +522,17 @@ index 35a29a5b..8aa049fb 100644
        );
      } on PlatformException {
        if (!_handlesAndroidErrors(storage)) {
-@@ -953,6 +995,7 @@ class OidcDefaultStore implements OidcStore {
+@@ -952,7 +994,8 @@ class OidcDefaultStore implements OidcStore {
+     String? managerId,
    ) async {
      await _keepNewerCopy(storage, namespace, managerId);
-     final res = <String, String>{};
-+    final moved = <String>{};
+-    final res = <String, String>{};
++    var res = <String, String>{};
++    var isMoved = false;
      // Sequential on purpose, see flutter_secure_storage issue #381.
      for (final k in keys) {
        String? value;
-@@ -966,19 +1009,70 @@ class OidcDefaultStore implements OidcStore {
+@@ -966,16 +1009,60 @@ class OidcDefaultStore implements OidcStore {
        }
        if (value == null) {
          value = await _moveToSecure(storage, namespace, k, managerId);
@@ -538,74 +540,65 @@ index 35a29a5b..8aa049fb 100644
 -        await _removeOldSecureBestEffort(storage, namespace, {k}, managerId);
 -        if (await _hasPlaintext(namespace, k, managerId)) {
 -          await _removePlaintextBestEffort(namespace, {k}, managerId);
-+        if (value != null) {
-+          moved.add(k);
-         }
+-        }
++        isMoved |= value != null;
        }
        if (value != null) {
          res[k] = value;
        }
      }
-+    if (moved.isNotEmpty) {
-+      await _readBack(storage, namespace, res, moved, managerId);
++    if (isMoved) {
++      res = await _readBack(storage, namespace, res, managerId);
 +    }
 +    for (final k in res.keys) {
 +      await _removeOldSecureBestEffort(storage, namespace, {k}, managerId);
-+      if (moved.contains(k) || await _hasPlaintext(namespace, k, managerId)) {
++      if (await _hasPlaintext(namespace, k, managerId)) {
 +        await _removePlaintextBestEffort(namespace, {k}, managerId);
 +      }
 +    }
-     return res;
-   }
- 
-+  /// Reads [values] back after the last write, and throws if one is missing or
-+  /// one in [moved] is different, before any older copy is deleted.
++    return res;
++  }
++
++  /// [values] as they are in secure storage after the last write, before any
++  /// older copy is deleted. Throws if one is missing.
 +  ///
 +  /// All of them, because a Linux keyring keeps the values of an app in one
-+  /// entry: writing one can lose the others.
++  /// entry: writing one can lose the others. A different one is newer: another
++  /// copy of the app has saved it meanwhile.
 +  ///
 +  /// Within the second of the write, a keyring can answer from memory. What the
 +  /// store writes is safe then too, see [toKeyringValue], but a value of the
 +  /// app's own can still cost the entry later.
-+  Future<void> _readBack(
++  Future<Map<String, String>> _readBack(
 +    FlutterSecureStorage storage,
 +    OidcStoreNamespace namespace,
 +    Map<String, String> values,
-+    Set<String> moved,
 +    String? managerId,
 +  ) async {
-+    var isComplete = true;
++    final res = <String, String>{};
 +    for (final MapEntry(:key, :value) in values.entries) {
-+      final name = _secureName(namespace, key, managerId);
++      final String? stored;
 +      try {
-+        final stored = await _readSecure(storage, name);
-+        // Some plugins return null for an empty value. One that wasn't moved can
-+        // be newer by now, from another copy of the app.
-+        if ((stored ?? '') == value ||
-+            (stored != null && !moved.contains(key))) {
-+          continue;
-+        }
-+        isComplete = false;
-+        if (stored != null) {
-+          // Or the next start would use it and delete the older copy.
-+          await _callSecure(storage, () => storage.delete(key: name));
-+        }
++        stored = await _readSecure(
++          storage,
++          _secureName(namespace, key, managerId),
++        );
 +      } catch (e, st) {
 +        throw _secureStorageFailure('read a value back from', e, st);
 +      }
++      // Some plugins return null for an empty value.
++      if (stored == null && value.isNotEmpty) {
++        throw const OidcException(
++          'OidcDefaultStore: secure storage did not keep a value that was '
++          'written to it. The older copies are unchanged.',
++        );
++      }
++      res[key] = stored ?? value;
 +    }
-+    if (!isComplete) {
-+      throw const OidcException(
-+        'OidcDefaultStore: secure storage did not keep a value that was written '
-+        'to it. The older copies are unchanged.',
-+      );
-+    }
-+  }
-+
-   /// The keys that a manager writes together for one session. The others, such
-   /// as a client registration, are written once and outlive a session.
-   static const _sessionKeys = {
-@@ -1061,8 +1155,8 @@ class OidcDefaultStore implements OidcStore {
+     return res;
+   }
+ 
+@@ -1061,8 +1148,8 @@ class OidcDefaultStore implements OidcStore {
    }
  
    /// Moves one key to where 3.0 keeps it: from plaintext prefs, or else from
@@ -616,7 +609,7 @@ index 35a29a5b..8aa049fb 100644
    ///
    /// Only a listed key counts: every version lists a key before it writes the
    /// value, and a sign-out takes it off the list. An unlisted value was left
-@@ -1104,16 +1198,17 @@ class OidcDefaultStore implements OidcStore {
+@@ -1104,16 +1191,17 @@ class OidcDefaultStore implements OidcStore {
            storage,
            () => storage.write(
              key: _secureName(namespace, key, managerId),
@@ -636,7 +629,7 @@ index 35a29a5b..8aa049fb 100644
    }
  
    /// The value of [key] under its old name in secure storage.
-@@ -1128,11 +1223,12 @@ class OidcDefaultStore implements OidcStore {
+@@ -1128,11 +1216,12 @@ class OidcDefaultStore implements OidcStore {
        return null;
      }
      try {
@@ -652,18 +645,53 @@ index 35a29a5b..8aa049fb 100644
      } catch (e, st) {
        throw _secureStorageFailure('read', e, st);
      }
-@@ -1345,10 +1441,33 @@ class OidcDefaultStore implements OidcStore {
-       throw _secureStorageFailure('write', e, st);
+@@ -1333,22 +1422,90 @@ class OidcDefaultStore implements OidcStore {
+     Map<String, String> values,
+     String? managerId,
+   ) async {
++    final keys = values.keys.toSet();
++    final replacesOlder = await _hasOlderCopy(
++      storage,
++      namespace,
++      keys,
++      managerId,
++    );
+     try {
+-      for (final entry in values.entries) {
+-        await _writeSecure(
+-          storage,
+-          _secureName(namespace, entry.key, managerId),
+-          entry.value,
+-        );
++      try {
++        for (final entry in values.entries) {
++          await _writeSecure(
++            storage,
++            _secureName(namespace, entry.key, managerId),
++            entry.value,
++          );
++        }
++      } catch (e, st) {
++        throw _secureStorageFailure('write', e, st);
+       }
+-    } catch (e, st) {
+-      throw _secureStorageFailure('write', e, st);
++      if (replacesOlder) {
++        await _readBack(storage, namespace, values, managerId);
++      }
++    } catch (_) {
++      if (replacesOlder) {
++        await _undoWritesBestEffort(storage, namespace, values, managerId);
++      }
++      rethrow;
      }
-     final keys = values.keys.toSet();
-+    if (await _hasOlderCopy(storage, namespace, keys, managerId)) {
-+      await _readBack(storage, namespace, values, const {}, managerId);
-+    }
+-    final keys = values.keys.toSet();
      await _removeOldSecureBestEffort(storage, namespace, keys, managerId);
      await _removePlaintextBestEffort(namespace, keys, managerId);
    }
  
-+  /// Whether there is, or may be, an older copy of one of [keys].
++  /// Whether one of [keys] has, or may have, an older copy that is still in
++  /// use. Next to a current value it is only a leftover.
 +  Future<bool> _hasOlderCopy(
 +    FlutterSecureStorage storage,
 +    OidcStoreNamespace namespace,
@@ -672,14 +700,45 @@ index 35a29a5b..8aa049fb 100644
 +  ) async {
 +    try {
 +      for (final key in keys) {
-+        if (await _oldSecureValue(storage, namespace, key, managerId) != null ||
-+            await _hasPlaintext(namespace, key, managerId)) {
++        final hasOlder =
++            await _oldSecureValue(storage, namespace, key, managerId) != null ||
++            await _hasPlaintext(namespace, key, managerId);
++        if (hasOlder &&
++            await _readSecure(
++                  storage,
++                  _secureName(namespace, key, managerId),
++                ) ==
++                null) {
 +          return true;
 +        }
 +      }
 +      return false;
-+    } on OidcException {
++    } catch (_) {
 +      return true;
++    }
++  }
++
++  /// Deletes what is left of [values] after saving them has failed. The older
++  /// copy stays in use, and an earlier user's token must not get the user info
++  /// of this one.
++  Future<void> _undoWritesBestEffort(
++    FlutterSecureStorage storage,
++    OidcStoreNamespace namespace,
++    Map<String, String> values,
++    String? managerId,
++  ) async {
++    try {
++      for (final MapEntry(:key, :value) in values.entries) {
++        final name = _secureName(namespace, key, managerId);
++        if (await _readSecure(storage, name) == value) {
++          await _callSecure(storage, () => storage.delete(key: name));
++        }
++      }
++    } catch (e) {
++      _logger.warning(
++        'OidcDefaultStore: could not delete a value after saving failed '
++        '(${e.runtimeType}).',
++      );
 +    }
 +  }
 +
@@ -688,10 +747,10 @@ index 35a29a5b..8aa049fb 100644
    /// deleted, the current one is still there and the removal can be repeated.
 diff --git a/packages/oidc_default_store/test/linux_keyring_test.dart b/packages/oidc_default_store/test/linux_keyring_test.dart
 new file mode 100644
-index 00000000..480e12ba
+index 00000000..f09e94a6
 --- /dev/null
 +++ b/packages/oidc_default_store/test/linux_keyring_test.dart
-@@ -0,0 +1,523 @@
+@@ -0,0 +1,628 @@
 +// GNOME Keyring keeps a keyring without a password as a text file and can't read
 +// a value with a quote back from it. `flutter_secure_storage` keeps all values of
 +// an app in one entry, so one such value costs all of them. The E2E job on Linux
@@ -738,12 +797,15 @@ index 00000000..480e12ba
 +  void Function(String key)? afterWrite;
 +  bool failsRead = false;
 +
++  /// Whether it has no password.
++  bool isText = true;
++
 +  /// Whether the plugin returns no empty value, as the one for Linux does.
 +  bool dropsEmpty = false;
 +
 +  /// The daemon reads its file again: after a restart, or after a write.
 +  void restart() {
-+    if (jsonEncode(_values).contains(r'\')) {
++    if (isText && jsonEncode(_values).contains(r'\')) {
 +      _values.clear();
 +    }
 +  }
@@ -872,6 +934,8 @@ index 00000000..480e12ba
 +            throwsA(isA<OidcException>()),
 +          );
 +          expect(await leftInPlaintext(), session);
++          // Or the older token would get the user info of the new one.
++          expect(keyring, isEmpty);
 +
 +          keyring.afterWrite = null;
 +          await store.setMany(_tokens, values: newer);
@@ -879,6 +943,67 @@ index 00000000..480e12ba
 +          expect(await readAll(await start(own: storage)), newer);
 +        });
 +      }
++
++      test('a write that fails halfway leaves nothing next to the older '
++          'copy', () async {
++        await plaintext(session);
++        final store = await start(own: storage);
++        keyring.afterWrite = (key) => key.endsWith('userInfo')
++            ? throw PlatformException(code: 'Libsecret error')
++            : null;
++        await expectLater(
++          store.setMany(_tokens, values: newer),
++          throwsA(isA<OidcException>()),
++        );
++        keyring.afterWrite = null;
++        expect(await readAll(await start(own: storage)), session);
++      });
++
++      test('a failed save keeps a token that another copy of the app has '
++          'renewed', () async {
++        await plaintext(session);
++        final store = await start(own: storage);
++        final renewed = _savedAt(DateTime.utc(2026, 3))[_token]!;
++        keyring.afterWrite = (key) {
++          if (key.endsWith(_registration)) {
++            keyring._values.remove(key);
++            final name = keyring.keys.singleWhere((k) => k.endsWith(_token));
++            keyring._values[name] = toKeyringValue(renewed);
++          }
++        };
++        await expectLater(
++          store.setMany(_tokens, values: newer),
++          throwsA(isA<OidcException>()),
++        );
++        keyring.afterWrite = null;
++        expect(await store.get(_tokens, key: _token), renewed);
++      });
++
++      test(
++        'a save over plaintext fails while nothing can be read back',
++        () async {
++          await plaintext(session);
++          final store = await start(own: storage);
++          keyring.failsRead = true;
++          await expectLater(
++            store.setMany(_tokens, values: newer),
++            throwsA(isA<OidcException>()),
++          );
++          expect(await leftInPlaintext(), session);
++        },
++      );
++
++      test(
++        'a lost write brings no plaintext back that was already replaced',
++        () async {
++          final store = await start(own: storage);
++          await store.setMany(_tokens, values: newer);
++          await plaintext(session);
++          keyring.afterWrite = (_) => keyring.clear();
++          await store.setMany(_tokens, values: newer);
++          expect(await leftInPlaintext(), isEmpty);
++        },
++      );
 +
 +      test('without an older copy, saving reads nothing back', () async {
 +        final store = await start(own: storage);
@@ -903,12 +1028,6 @@ index 00000000..480e12ba
 +        for (final (fault, happens) in <(String, void Function(String))>[
 +          ('cannot be read back', (_) => keyring.failsRead = true),
 +          ('is lost with all others', (_) => keyring.clear()),
-+          (
-+            'comes back as another one',
-+            (key) {
-+              keyring._values[key] = toKeyringValue('another');
-+            },
-+          ),
 +          (
 +            'comes back damaged',
 +            (key) {
@@ -941,47 +1060,38 @@ index 00000000..480e12ba
 +        }
 +      }
 +
-+      test('of several wrong values, none is used at the next start', () async {
-+        await plaintext(session);
-+        var writes = 0;
-+        keyring.afterWrite = (key) => ++writes == 1
-+            ? keyring.remove(key)
-+            : keyring._values[key] = toKeyringValue('another');
-+        await expectLater(
-+          readAll(await start(own: storage)),
-+          throwsA(isA<OidcException>()),
++      for (final isMoved in [true, false]) {
++        test(
++          'a ${isMoved ? 'moved' : 'present'} token that another copy of the '
++          'app renews during a move wins',
++          () async {
++            final store = await start(own: storage);
++            if (!isMoved) {
++              await store.set(_tokens, key: _token, value: session[_token]!);
++            }
++            await plaintext(isMoved ? session : ({...session}..remove(_token)));
++            if (!isMoved) {
++              await SharedPreferencesAsync().setStringList(
++                'oidc.keys.secureTokens',
++                [...session.keys],
++              );
++            }
++            keyring.afterWrite = (key) {
++              if (key.endsWith(_registration)) {
++                final name = keyring.keys.singleWhere(
++                  (k) => k.endsWith(_token),
++                );
++                keyring._values[name] = toKeyringValue(newer[_token]!);
++              }
++            };
++            final renewed = {...session, _token: newer[_token]!};
++            expect(await readAll(await start(own: storage)), renewed);
++            expect(await leftInPlaintext(), isEmpty);
++            keyring.afterWrite = null;
++            expect(await readAll(await start(own: storage)), renewed);
++          },
 +        );
-+        expect(await leftInPlaintext(), session);
-+
-+        keyring.afterWrite = null;
-+        expect(await readAll(await start(own: storage)), session);
-+      });
-+
-+      test('a value that another copy of the app renews during a move '
-+          'stays', () async {
-+        await (await start(
-+          own: storage,
-+        )).set(_tokens, key: _token, value: 'older');
-+        final name = keyring.keys.single;
-+        final prefs = SharedPreferencesAsync();
-+        await prefs.setString('oidc.secureTokens.userInfo', 'info');
-+        await prefs.setStringList('oidc.keys.secureTokens', [
-+          _token,
-+          'userInfo',
-+        ]);
-+
-+        keyring.afterWrite = (_) =>
-+            keyring._values[name] = toKeyringValue('newer');
-+        expect(await readAll(await start(own: storage)), {
-+          _token: 'older',
-+          'userInfo': 'info',
-+        });
-+        keyring.afterWrite = null;
-+        expect(await readAll(await start(own: storage)), {
-+          _token: 'newer',
-+          'userInfo': 'info',
-+        });
-+      });
++      }
 +
 +      test('a write that loses the other values is noticed, even if an earlier '
 +          'start moved those', () async {
@@ -1187,6 +1297,60 @@ index 00000000..480e12ba
 +      expect(app.registrations, 1);
 +      // Nobody reads the nonce of a finished sign-in again.
 +      expect((await leftInPlaintext()).keys, ['nonce']);
++    });
++
++    for (final (fault, happens) in <(String, void Function(String))>[
++      ('is lost', (key) => keyring.remove(key)),
++      (
++        'cannot be written',
++        (_) => throw PlatformException(code: 'Libsecret error'),
++      ),
++    ]) {
++      test('a sign-in whose token $fault fails, and the next start has the '
++          'earlier session (${mode.name})', () async {
++        final app = _App(mode);
++        await app.start();
++        await app.manager.loginAuthorizationCodeFlow();
++        app.isUpdated = true;
++        keyring.afterWrite = (_) => keyring.clear();
++        await app.restart();
++
++        keyring.afterWrite = (key) =>
++            key.endsWith(_token) ? happens(key) : null;
++        await expectLater(
++          app.manager.loginAuthorizationCodeFlow(),
++          throwsA(isA<OidcException>()),
++        );
++        expect(app.manager.currentUser, isNull);
++
++        keyring.afterWrite = null;
++        await app.restart();
++        expect(await app.signedInWith(), 'rt-1');
++      });
++    }
++  }
++
++  for (final platform in const [
++    TargetPlatform.android,
++    TargetPlatform.iOS,
++    TargetPlatform.linux,
++    TargetPlatform.macOS,
++    TargetPlatform.windows,
++  ]) {
++    test('${platform.name}: moved values that are lost stay in plaintext until '
++        'they can be read back', () async {
++      debugDefaultTargetPlatformOverride = platform;
++      keyring.isText = false;
++      await plaintext(session);
++      keyring.afterWrite = (key) =>
++          key.endsWith(_registration) ? keyring.clear() : null;
++      await expectLater(readAll(await start()), throwsA(isA<OidcException>()));
++      expect(await leftInPlaintext(), session);
++
++      keyring.afterWrite = null;
++      expect(await readAll(await start()), session);
++      expect(await leftInPlaintext(), isEmpty);
++      expect(await readAll(await start()), session);
 +    });
 +  }
 +

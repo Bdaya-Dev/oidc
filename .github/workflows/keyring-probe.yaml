@@ -150,3 +150,17 @@ jobs:
             echo "::error::it passes without an app"
             exit 1
           fi
+      - name: What an app's own values do
+        if: ${{ !cancelled() && matrix.change == 'with' && steps.integration.outcome != 'skipped' }}
+        env:
+          PROBE: ${{ runner.temp }}/probe
+        run: |
+          cp "$PROBE/broken_entry_app.dart" integration_test/
+          flutter build linux --debug --target integration_test/broken_entry_app.dart
+          home="$(mktemp -d)"
+          mkdir -m 700 "$home/run"
+          export RESULTS="$home/results.jsonl"
+          env -u XDG_DATA_HOME -u XDG_CONFIG_HOME HOME="$home" XDG_RUNTIME_DIR="$home/run" \
+            timeout 120 xvfb-run --auto-servernum dbus-run-session -- \
+              bash "$PROBE/same_process.sh" seeded "$PWD/build/linux/x64/debug/bundle"
+          sed 's/^/record: /' "$RESULTS"
