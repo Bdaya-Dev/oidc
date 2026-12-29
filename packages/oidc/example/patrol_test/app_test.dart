@@ -42,12 +42,15 @@
 // that selects zero plans fails loudly at the end of main() instead of
 // letting `patrol test` report a quiet, empty green.
 
+import 'dart:convert';
+
 import 'package:bdaya_shared_value/bdaya_shared_value.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:patrol_plus/patrol.dart';
 
+import '../integration_test/conformance/lifecycle.dart';
 import '../integration_test/e2e_events/recorder.dart';
 import '../integration_test/shared_e2e.dart';
 import '../integration_test/shared_lifecycle_e2e.dart';
@@ -79,7 +82,44 @@ Future<ClosedCustomTab> _closeCustomTab(
     resourceName: 'com.android.chrome:id/close_button',
   );
   final android = $.platform.android;
-  await android.waitUntilVisible(button, timeout: const Duration(seconds: 60));
+  Future<bool> isFound({required Duration within}) async {
+    final waiting = Stopwatch()..start();
+    while ((await android.getNativeViews(button)).roots.isEmpty) {
+      if (waiting.elapsed > within) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    return true;
+  }
+
+  Future<List<String>> windows() async => [
+    for (final w in (await android.getNativeViews(null)).roots)
+      '${w.applicationPackage} ${w.className} ${w.visibleBounds}',
+  ];
+
+  // Now and then Patrol doesn't find the button of an open tab. It searches the
+  // windows in Android's accessibility list, so the tab is probably missing
+  // there. The volume panel is a new window, which should make Android build
+  // the list again.
+  final search = Stopwatch()..start();
+  List<String>? windowsBeforePanel;
+  var found = await isFound(within: const Duration(seconds: 15));
+  if (!found) {
+    windowsBeforePanel = await windows();
+    await $.platform.mobile.pressVolumeUp();
+    found = await isFound(within: const Duration(seconds: 30));
+  }
+  final record = customTabSearchRecord(
+    found: found,
+    windowsBeforePanel: windowsBeforePanel,
+    searchTime: search.elapsed,
+  );
+  debugPrint('$lifecycleEventMarker ${jsonEncode(record)}');
+  if (!found) {
+    throw StateError(
+      "Chrome's close button is missing, also after the volume panel opened. "
+      'Windows: ${(await windows()).join('; ')}',
+    );
+  }
   // Longer than the second the plugin waits before it takes a tab for closed.
   await Future<void>.delayed(const Duration(seconds: 3));
   final top = (await android.getNativeViews(
@@ -93,6 +133,7 @@ Future<ClosedCustomTab> _closeCustomTab(
     // opens the tab at full height until it has been restarted once. Its window
     // is translucent all the same, so the app is only paused there too.
     canBePartial: await $.platform.mobile.getOsVersion() >= 35,
+    foundAfterPanel: windowsBeforePanel != null,
   );
 }
 
