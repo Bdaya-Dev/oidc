@@ -52,6 +52,17 @@ Future<void> _offline(
   await h.manager.dispose();
 });
 
+/// Offline mode never began, and the app heard that the user information may be
+/// out of date.
+void _expectOnlyTheWarning(Harness h) {
+  expect(h.manager.isInOfflineMode, isFalse);
+  expect(_entered(h), isEmpty);
+  expect(
+    h.events.whereType<OidcOfflineAuthWarningEvent>().single.warningType,
+    OfflineAuthWarningType.staleUserInfo,
+  );
+}
+
 /// Offline mode is over and doesn't come back, and nothing is sent any more.
 Future<void> _expectOver(Harness h, {required bool networkRestored}) async {
   expect(h.manager.isInOfflineMode, isFalse);
@@ -294,10 +305,7 @@ void main() {
                 h.events.whereType<OidcOfflineAuthWarningEvent>().map(
                   (e) => e.warningType,
                 ),
-                [
-                  if (reason == OfflineModeReason.userInfoUnavailable)
-                    OfflineAuthWarningType.staleUserInfo,
-                ],
+                [OfflineAuthWarningType.staleUserInfo],
               );
               expect(h.sentRefreshTokens, isEmpty);
 
@@ -377,33 +385,91 @@ void main() {
       });
     });
 
-    for (final mode in OidcInitMode.values) {
-      test('without a refresh token nothing could end offline mode, so it does '
-          'not start, ${mode.name}', () async {
+    for (final userInfo in [UserInfo.connectionError, UserInfo.status503]) {
+      for (final mode in OidcInitMode.values) {
+        test('without a refresh token nothing could end offline mode, so only '
+            'the warning comes, ${userInfo.name}, ${mode.name}', () async {
+          await inFakeTime(seconds: 4000, () async {
+            final h = Harness(
+              Scenario(
+                storedKeys: true,
+                offlineAuth: true,
+                refreshToken: null,
+                userInfo: userInfo,
+              ),
+            );
+            await h.start(mode);
+            expect(h.signedIn, isTrue);
+            _expectOnlyTheWarning(h);
+            await h.manager.dispose();
+          });
+        });
+      }
+
+      test('after a refresh in a running app: only the warning comes, '
+          '${userInfo.name}', () async {
         await inFakeTime(seconds: 4000, () async {
           final h = Harness(
             Scenario(
               storedKeys: true,
               offlineAuth: true,
-              refreshToken: null,
-              userInfo: UserInfo.connectionError,
+              userInfo: UserInfo.ok,
             ),
           );
-          await h.start(mode);
-          expect(h.signedIn, isTrue);
-          expect(h.manager.isInOfflineMode, isFalse);
-          expect(_entered(h), isEmpty);
-          expect(
-            h.events
-                .whereType<OidcOfflineAuthWarningEvent>()
-                .single
-                .warningType,
-            OfflineAuthWarningType.staleUserInfo,
-          );
+          await h.start(OidcInitMode.blockingValidate);
+          h.scenario.userInfo = userInfo;
+          await h.manager.refreshToken();
+          await _wait(const Duration(minutes: 10));
+          expect(h.manager.currentUser?.token.accessToken, 'at-2');
+          expect(h.sentRefreshTokens, ['rt']);
+          _expectOnlyTheWarning(h);
           await h.manager.dispose();
         });
       });
     }
+
+    group(
+      'and offlineRefreshRetryDelay throws: the default delay is used,',
+      () {
+        Scenario scenario() => Scenario(
+          storedKeys: true,
+          offlineAuth: true,
+          userInfo: UserInfo.connectionError,
+          retryDelay: (_) => throw StateError('no delay'),
+        );
+
+        Future<void> expectRetry(Harness h, String refreshToken) async {
+          expect(h.signedIn, isTrue);
+          expect(h.manager.isInOfflineMode, isTrue);
+          h.scenario.userInfo = UserInfo.ok;
+          await _wait(_second * 31);
+          expect(h.sentRefreshTokens, [refreshToken]);
+          expect(h.manager.isInOfflineMode, isFalse);
+          await h.manager.dispose();
+        }
+
+        test('at a sign-in', () async {
+          await inFakeTime(seconds: 4000, () async {
+            final h = Harness(scenario());
+            await _prepareSignedOut(h);
+            await h.signInAsOther();
+            await expectRetry(h, 'rt-pw');
+          });
+        });
+
+        for (final mode in OidcInitMode.values) {
+          test('at start-up, ${mode.name}', () async {
+            await inFakeTime(seconds: 4000, () async {
+              final h = Harness(scenario());
+              await h.prepare(mode);
+              await h.manager.init();
+              await _wait(_second * 10);
+              await expectRetry(h, 'rt');
+            });
+          });
+        }
+      },
+    );
 
     test('and the sign-in cannot be saved: nobody is offline', () async {
       await inFakeTime(seconds: 4000, () async {

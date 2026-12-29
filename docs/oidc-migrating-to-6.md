@@ -300,6 +300,10 @@ A failure no longer starts offline mode when there is nothing to retry: nobody i
 token, or `refreshToken()` was called with the discovery document of another provider. When the UserInfo request at a
 sign-in or at start-up fails and offline mode starts, the retry is a refresh, which asks the UserInfo endpoint again.
 
+A UserInfo request that fails after a refresh in a running app no longer starts offline mode either, because the refresh
+itself has worked. Only the `staleUserInfo` warning comes then, as it does for a session without a refresh token. That
+warning now also comes when the UserInfo endpoint answers with a server error, such as a 503.
+
 Offline mode now also ends when nobody is signed in any more. `networkRestored` of the `OidcOfflineModeExitedEvent` is
 `false` then, because nothing is known about the connection. So don't take the event itself for a sign that the network is
 back.

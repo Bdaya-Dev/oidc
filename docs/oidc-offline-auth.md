@@ -148,7 +148,7 @@ The `OfflineAuthWarningType` enum names the security warnings:
 - `usingExpiredToken`: the app is using an expired token.
 - `extendedOfflineDuration`: the user has been offline for a long time.
 - `tokenValidationSkipped`: the token can't be validated with the server.
-- `staleUserInfo`: the user information may be out of date.
+- `staleUserInfo`: the user information may be out of date, because the UserInfo endpoint can't be reached or answers with a server error.
 - `repeatRefreshFailure`: several refresh attempts have failed.
 
 ## Error handling

@@ -7058,9 +7058,10 @@ abstract class OidcUserManagerBase {
   /// be reached. A stored session says nothing about that, unless it replaces the
   /// one whose refresh failed: another tab has reached the provider then.
   ///
-  /// [userInfoFailure] is why the UserInfo endpoint couldn't be reached. The
-  /// retry for it is a refresh, which asks that endpoint again. It isn't needed
-  /// after a refresh that has just worked.
+  /// [userInfoFailure] is why the UserInfo request failed. The retry for it is a
+  /// refresh, which asks that endpoint again. When [source] is a refresh, that
+  /// one has just worked, and only a warning comes. Start-up checks a session
+  /// that it has refreshed once more as a stored one, so that one gets a retry.
   void _settleOfflineMode(
     OidcToken token, {
     required OidcIdTokenSource source,
@@ -7078,12 +7079,11 @@ abstract class OidcUserManagerBase {
         enterOfflineMode(reason: reason, currentToken: token, error: error);
         _retryAfterStart ??= (token: token, delay: calculateRetryDelay());
       }
-      if (reason == OfflineModeReason.userInfoUnavailable) {
-        emitOfflineAuthWarning(
-          warningType: OfflineAuthWarningType.staleUserInfo,
-          message: 'Using cached user information due to network error',
-        );
-      }
+      emitOfflineAuthWarning(
+        warningType: OfflineAuthWarningType.staleUserInfo,
+        message:
+            'Using cached user information due to a network or server error',
+      );
     }
     if (_retryAfterStart case final retry?) {
       _scheduleOfflineRetry(retry.token, retry.delay);
