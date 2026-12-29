@@ -1,5 +1,6 @@
 // A stored error authorization response is consumed by the first init() that
-// reads it: that call reports the error, and the next init() starts clean.
+// reads it: that one starts the app and reports the error, and the next init()
+// has nothing to report.
 // The conformance suite cannot be asked to redirect a stored same-page flow
 // with `error=`, so this seeds the store the way a web same-page redirect
 // leaves it.
@@ -41,7 +42,7 @@ OidcUserManager _manager(OidcMemoryStore store) {
 
 void main() {
   test(
-    'init() throws once on a stored error response, then succeeds',
+    'a stored error response is reported by one start, and init() succeeds',
     () async {
       final store = OidcMemoryStore();
       const state = 'state-507';
@@ -75,12 +76,17 @@ void main() {
       );
 
       final reloaded = _manager(store);
-      await expectLater(reloaded.init(), throwsA(isA<OidcException>()));
+      await reloaded.init();
+      expect(reloaded.currentUser, isNull);
+      final failure = reloaded.failedRedirectSignIn;
+      expect(failure?.oauthErrorCode, 'temporarily_unavailable');
+      expect(failure?.isTemporary, isTrue);
       await reloaded.dispose();
 
       final next = _manager(store);
       await next.init();
       expect(next.currentUser, isNull);
+      expect(next.failedRedirectSignIn, isNull);
       await next.dispose();
     },
   );

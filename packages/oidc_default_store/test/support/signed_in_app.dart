@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -5,25 +6,38 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:jose_plus/jose.dart';
 import 'package:oidc_core/oidc_core.dart';
-import 'package:oidc_default_store/oidc_default_store.dart';
 
-/// A manager over the default store, from one start of the app to the next, and
-/// its provider.
+/// A manager over a store, from one start of the app to the next, and its
+/// provider.
 class SignedInApp {
   SignedInApp(
     this.mode, {
     required this.registersClient,
     required this.newStore,
+    this.hasUserInfo = false,
   });
 
-  final OidcInitMode mode;
+  OidcInitMode mode;
 
   /// Whether the client is registered dynamically: `client-1` first, then
   /// `client-2`.
   final bool registersClient;
 
   /// Creates the store at each start.
-  final OidcDefaultStore Function() newStore;
+  final OidcStore Function() newStore;
+
+  /// Whether the provider has a UserInfo endpoint.
+  final bool hasUserInfo;
+
+  /// Who signs in next.
+  String subject = 'user';
+
+  /// Whether the provider can't be reached.
+  bool isOffline = false;
+
+  /// While set, a request for the user info of [slowSubject] waits for it.
+  Completer<void>? userInfoGate;
+  String? slowSubject;
 
   late TestManager manager;
 
@@ -44,6 +58,11 @@ class SignedInApp {
   final redirects = <String, Uri>{};
   final events = <OidcEvent>[];
 
+  final _arrivals = StreamController<void>.broadcast();
+
+  /// Tells the running app that [redirects] has another one.
+  void announceRedirect() => _arrivals.add(null);
+
   Future<void> start() async {
     manager = TestManager(
       this,
@@ -52,6 +71,8 @@ class SignedInApp {
         'authorization_endpoint': '$_issuer/authorize',
         'token_endpoint': '$_issuer/token',
         'registration_endpoint': '$_issuer/register',
+        'device_authorization_endpoint': '$_issuer/device',
+        if (hasUserInfo) 'userinfo_endpoint': '$_issuer/userinfo',
         'jwks_uri': '$_issuer/jwks',
         'id_token_signing_alg_values_supported': ['ES256'],
       }),
@@ -100,6 +121,7 @@ class SignedInApp {
       : (await manager.restoreSession())?.token.refreshToken;
 
   Future<http.Response> _answer(http.Request request) async {
+    if (isOffline) throw http.ClientException('offline');
     final body = switch (request.url.path) {
       '/jwks' => {
         'keys': [_key.toJson()],
@@ -108,12 +130,28 @@ class SignedInApp {
         'client_id': 'client-${++registrations}',
         'token_endpoint_auth_method': 'none',
       },
+      '/device' => {
+        'device_code': 'device',
+        'user_code': 'code',
+        'verification_uri': '$_issuer/activate',
+        'expires_in': 600,
+        'interval': 0,
+      },
+      // Whose access token it is, whoever has signed in since.
+      '/userinfo' => await _userInfo(
+        request.headers['authorization']!.split(' at-').last,
+      ),
       '/token' => {
-        'access_token': 'at',
+        'access_token': 'at-$subject',
         'token_type': 'Bearer',
         'expires_in': 3600,
         'refresh_token': 'rt-${++_signIns}',
-        'id_token': _idToken(request.bodyFields['client_id']!),
+        'id_token': _idToken(
+          request.bodyFields['client_id']!,
+          nonce: request.bodyFields['grant_type'] == 'authorization_code'
+              ? nonce
+              : null,
+        ),
       },
       final path => throw StateError('Unexpected request to $path'),
     };
@@ -124,16 +162,21 @@ class SignedInApp {
     );
   }
 
-  String _idToken(String client) {
+  Future<Map<String, dynamic>> _userInfo(String subject) async {
+    if (subject == slowSubject) await userInfoGate?.future;
+    return {'sub': subject};
+  }
+
+  String _idToken(String client, {String? nonce}) {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final builder = JsonWebSignatureBuilder()
       ..jsonContent = {
         'iss': _issuer,
-        'sub': 'user',
+        'sub': subject,
         'aud': client,
         'exp': now + 3600,
         'iat': now,
-        'nonce': nonce,
+        'nonce': ?nonce,
       }
       ..addRecipient(_key, algorithm: 'ES256');
     return builder.build().toCompactSerialization();
@@ -186,6 +229,9 @@ class TestManager extends OidcUserManagerBase {
     for (final state in states)
       if (app.redirects.remove(state) != null) state,
   };
+
+  @override
+  Stream<void> interruptedRedirectArrivals() => app._arrivals.stream;
 
   @override
   Future<OidcEndSessionResponse?> getEndSessionResponse(

@@ -56,6 +56,9 @@ Future<void> main() async {
 
   try {
     await manager.init();
+    if (manager.failedRedirectSignIn case final failure?) {
+      showError(failure.error);
+    }
   } on Object catch (e) {
     showError(e);
   }

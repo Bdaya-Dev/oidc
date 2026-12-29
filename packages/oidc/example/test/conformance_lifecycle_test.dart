@@ -720,6 +720,7 @@ void main() {
       const interrupted = [
         LifecycleScenario.interruptedInit,
         LifecycleScenario.interruptedAfterInit,
+        LifecycleScenario.interruptedFailed,
       ];
       for (final platform in lifecyclePlatforms) {
         final expected = lifecycleExpectedFor(platform)!;

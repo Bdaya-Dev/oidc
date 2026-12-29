@@ -252,7 +252,7 @@ void main() {
       expect(manager.currentUser, isNull);
       expect(tokenRequests, 0);
       expect(await store.getStatesWithResponses(), isEmpty);
-      expect(events.whereType<OidcInterruptedSignInFailedEvent>(), isEmpty);
+      expect(events.whereType<OidcRedirectSignInFailedEvent>(), isEmpty);
       expect(host.lists, greaterThan(lists), reason: 'init asks the platform');
     }
 

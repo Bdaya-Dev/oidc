@@ -19,6 +19,7 @@ Future<void> atEveryMoment(
   body, {
   Scenario Function()? scenario,
   bool locks = true,
+  OidcInitMode mode = OidcInitMode.blockingValidate,
 }) async {
   for (var ms = 2; ms <= 500; ms += 5) {
     await withTwoTabs(scenario ?? () => Scenario(storedKeys: true), (
@@ -28,7 +29,7 @@ Future<void> atEveryMoment(
     ) async {
       tabs.locks.exist = locks;
       await body(tabs, a, b, Duration(milliseconds: ms));
-    });
+    }, mode: mode);
   }
 }
 
@@ -506,38 +507,96 @@ void main() {
     });
   });
 
-  test('a store that takes a second for everything', () async {
-    for (final signsOut in [true, false]) {
-      for (var ms = 0; ms <= 6000; ms += 250) {
-        await withTwoTabs(() => Scenario(storedKeys: true), (
-          tabs,
-          a,
-          b,
-        ) async {
-          await start([a, b]);
-          if (!signsOut) a.manager.dropUser();
-          tabs.store.takes = const Duration(seconds: 1);
-          final refresh = b.manager
-              .getAccessToken(forceRefresh: true)
-              .then((_) {}, onError: (_) {});
-          await wait(Duration(milliseconds: ms));
-          if (signsOut) {
-            await a.manager.forgetUser();
-          } else {
-            await a.signInAsOther();
-          }
-          await refresh;
-          await wait(const Duration(seconds: 10));
-          expect(
-            await b.storedRefreshToken(),
-            signsOut ? null : a.manager.currentUser!.token.refreshToken,
-            reason: 'signsOut=$signsOut after $ms ms',
+  // A tab has the store to itself for three seconds. A sign-in of somebody else
+  // reads once and writes the token, and with user info on both sides that is
+  // blanked before and written after it. So the store may take less time then:
+  // the order is what keeps two people's values apart if the app ends meanwhile.
+  for (final (userInfo, takes) in [(UserInfo.off, 1000), (UserInfo.ok, 700)]) {
+    test('a store that takes $takes ms for everything, '
+        'user info: ${userInfo.name}', () async {
+      for (final signsOut in [true, false]) {
+        for (var ms = 0; ms <= 6000; ms += 250) {
+          await withTwoTabs(
+            () => Scenario(storedKeys: true, userInfo: userInfo),
+            (
+              tabs,
+              a,
+              b,
+            ) async {
+              await start([a, b]);
+              final info = await tabs.store.get(
+                OidcStoreNamespace.secureTokens,
+                key: OidcConstants_Store.currentUserInfo,
+              );
+              final hasInfo = userInfo == UserInfo.ok;
+              expect((info ?? '{}') != '{}', hasInfo);
+              if (!signsOut) a.manager.dropUser();
+              tabs.store.takes = Duration(milliseconds: takes);
+              final refresh = b.manager
+                  .getAccessToken(forceRefresh: true)
+                  .then((_) {}, onError: (_) {});
+              await wait(Duration(milliseconds: ms));
+              if (signsOut) {
+                await a.manager.forgetUser();
+              } else {
+                final user = await a.signInAsOther();
+                expect(user!.userInfo.isNotEmpty, hasInfo);
+              }
+              await refresh;
+              await wait(const Duration(seconds: 10));
+              expect(
+                await b.storedRefreshToken(),
+                signsOut ? null : a.manager.currentUser!.token.refreshToken,
+                reason: 'signsOut=$signsOut after $ms ms',
+              );
+              expect(tabs.locks.takeOvers, 0);
+            },
           );
-          expect(tabs.locks.takeOvers, 0);
-        });
+        }
       }
-    }
-  });
+    });
+  }
+
+  for (final (mode, stalls) in [
+    for (final mode in OidcInitMode.values) ...[(mode, false), (mode, true)],
+  ]) {
+    test('a sign-out that comes back stays, whenever another tab starts, '
+        '${mode.name}${stalls ? ', and the first one stalls' : ''}', () async {
+      final lost = <Duration>[];
+      await atEveryMoment(mode: mode, (tabs, a, b, moment) async {
+        final signOut = OidcEndSessionState(
+          postLogoutRedirectUri: Uri.parse('app://cb'),
+          originalUri: null,
+          options: null,
+          managerId: a.manager.id,
+        );
+        await tabs.store.setStateData(
+          state: signOut.id,
+          stateData: signOut.toStorageString(),
+        );
+        await tabs.store.setStateResponseData(
+          state: signOut.id,
+          stateData: 'app://cb?state=${signOut.id}',
+        );
+        if (stalls) {
+          // Longer than it may keep the session to itself.
+          tabs.store.beforeChange = ({required isWrite}) async {
+            if (isWrite) return;
+            tabs.store.beforeChange = null;
+            await wait(const Duration(seconds: 4));
+          };
+        }
+        final first = a.manager.init();
+        await wait(moment);
+        await b.manager.init();
+        await first;
+        await wait(const Duration(seconds: 2));
+        if (a.signedIn || b.signedIn || await a.sessionKept) lost.add(moment);
+        expect(await tabs.store.getAllKeys(OidcStoreNamespace.state), isEmpty);
+      });
+      expect(lost, isEmpty);
+    });
+  }
 
   group('the others go on at once when a tab', () {
     /// Lets [b] fail with its first write as [fail] says, and signs out in [a].

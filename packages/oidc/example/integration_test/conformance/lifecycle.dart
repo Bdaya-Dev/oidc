@@ -105,10 +105,14 @@ abstract final class LifecycleScenario {
   static const cancelBeforeSheet = 'cancel before the sheet waits for it';
   static const unseenSheet = 'a flow that ends with its sheet unseen';
 
-  /// Only Android runs these two: nowhere else does a redirect outlive the app.
+  /// Only Android runs these three: nowhere else does a redirect outlive the
+  /// app. The web's counterpart of [interruptedFailed], a failed return in the
+  /// same tab, needs a page load, which ends the test; tool/web_same_tab has it.
   static const interruptedInit = 'an interrupted sign-in is finished by init()';
   static const interruptedAfterInit =
       'an interrupted sign-in is finished when its redirect comes after init()';
+  static const interruptedFailed =
+      'an interrupted sign-in that fails leaves the earlier session';
 
   /// Only Android has a tab that covers part of the app.
   static const closePartialTab = 'closing a partial Custom Tab ends the call';
@@ -182,6 +186,7 @@ lifecycleExpectedFor(
             LifecycleScenario.interruptedInit,
             LifecycleScenario.interruptedAfterInit,
             LifecycleScenario.closePartialTab,
+            LifecycleScenario.interruptedFailed,
           ],
         ],
         allowedSkips: const {

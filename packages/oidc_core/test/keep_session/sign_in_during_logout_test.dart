@@ -191,7 +191,8 @@ void main() {
             ..overrideRunsLast = true
             ..inOverride = () async => throw StateError('the app failed');
           await expectLater(h.signInAsOther(), throwsStateError);
-          expect(await h.storedRefreshToken(), 'rt-pw');
+          // The logout ends the earlier session, which is back.
+          expect(await h.storedRefreshToken(), 'rt');
           h.manager.endSessionGate!.complete();
           await loggedOut;
           await h.settle();

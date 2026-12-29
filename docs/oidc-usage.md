@@ -395,7 +395,7 @@ After constructing the manager with the proper settings, you need to call `manag
 2. It initializes the store you passed (`OidcStore.init()`).
 3. It retrieves the discovery document, if you used the lazy constructor.
 4. It takes the `jwks_uri` from the discovery document, if there is one. The keys are loaded from there when a signature has to be checked.
-5. It loads pending logout requests and state results (from `samePage` redirects, or from a sign-in during which Android closed the app). If there are none, it tries to load cached tokens.
+5. It loads pending logout requests and state results (from `samePage` redirects, or from a sign-in during which Android closed the app). If there are none, or [the sign-in failed](#sign-ins-that-failed-after-a-redirect), it tries to load cached tokens.
 6. If the loaded ID token or access token has expired, it refreshes them when a refresh token exists. Without one, it removes the session from the store when the ID token has expired. With `supportOfflineAuth` on, it keeps the session.
 7. It starts listening for incoming front-channel logout requests.
 8. It starts listening for token expiry events, to refresh the token automatically.
@@ -512,16 +512,37 @@ manager.events().listen((event) {
 
 If Android closes the app while the user is in the browser, the manager finishes the sign-in when the app runs again: during `init()` if the redirect is already there, or later, when the user returns from the browser. In the second case `currentUser` is still `null` after `init()`, so listen to `userChanges()`.
 
-When the sign-in can't be finished, for example because the authorization code expired, `init()` doesn't throw. The manager emits an `OidcInterruptedSignInFailedEvent` with the `error`. A session from before is loaded and checked as on any other start, so its user stays signed in unless that check ends the session. Subscribe before you call `init()`:
+#### Sign-ins that failed after a redirect
+
+With `samePage` navigation on the web, or when Android closed the app meanwhile, the user comes back to an app that has just started. No login call is waiting there any more, so `init()` finishes the sign-in. When that fails, for example because the user cancelled or the authorization code expired, `init()` doesn't throw. It loads and checks the session from before as on any other start. Read the failure from `failedRedirectSignIn`:
 
 ```dart
-manager.events().listen((event) {
-  if (event is OidcInterruptedSignInFailedEvent) {
-    // Tell the user that signing in didn't finish.
-  }
-});
 await manager.init();
+if (manager.failedRedirectSignIn case final failure?) {
+  if (failure.isTemporary) {
+    // The network or the provider had a problem. Offer "Try again", which
+    // starts a new sign-in.
+  } else {
+    // `failure.error` says why. `failure.oauthErrorCode` is the error code of
+    // the provider, if it sent one.
+  }
+}
 ```
+
+If a user was signed in and tried to switch to another account, the earlier user is signed in again after such a failure. So check `failedRedirectSignIn` before you treat `currentUser` as the result of the new sign-in.
+
+`access_denied` can mean that the user cancelled, or that the provider doesn't let them in.
+
+You can log `failure.toString()`: it has no tokens, codes or complete redirect URLs. Other fields of `failure.error`, such as `rawRequest`, can have them.
+
+`events()` emits the same object as an `OidcRedirectSignInFailedEvent`. Listen for it on Android, where the user can come back after `init()`. To get the one from `init()` too, subscribe before you call it.
+
+`init()` still throws in these cases:
+
+- The configuration is wrong.
+- The discovery document can't be loaded and no copy of it is stored.
+- You use dynamic client registration, no usable registration is stored, and the provider refuses a new one or can't be reached.
+- The store can't be opened, or it can't read something other than the session or a sign-in, for example its list of the answers that came back.
 
 #### Confirming logout at the OP (session management)
 

@@ -22,10 +22,18 @@ class InterruptedPlatform extends OidcPlatform {
   /// How many redirects are still kept.
   int get kept => _pending.length;
 
-  /// Hands the [captured] redirect over to the managers.
-  Future<void> release() async {
+  /// Hands the [captured] redirect over to the managers. If [cancelled], it
+  /// says that the user cancelled: it has an error instead of the code.
+  Future<void> release({bool cancelled = false}) async {
     final (state, redirect) = await _captured.future;
-    _pending[state] = redirect;
+    _pending[state] = cancelled
+        ? redirect.replace(
+            queryParameters: {
+              ...redirect.queryParameters,
+              'error': 'access_denied',
+            }..remove('code'),
+          )
+        : redirect;
     _arrivals.add(null);
   }
 

@@ -129,6 +129,12 @@ session is kept. `currentUser` is null for a session that never signed anybody i
 Occurs when a stored session couldn't be used at start-up, or by `restoreSession()`, and was kept with nobody signed in.
 `keptSession` holds the same value.
 
+### OidcRedirectSignInFailedEvent
+
+Occurs when a sign-in came back by redirect and failed, and no call is waiting for it: a sign-in in the same tab on the
+web, or one during which Android closed the app. `init()` doesn't throw for it, and the earlier session is restored.
+`failedRedirectSignIn` holds the same value until somebody signs in or out.
+
 ### OidcEndSessionConfirmationEvent
 
 Occurs after an RP-initiated `logout()` when session management is enabled, the OP advertises a `check_session_iframe` and the ended session had a `session_state`. It carries what the OP's `check_session_iframe` answered for the ended session (OpenID Connect Session Management 1.0 §3.1): `outcome` is `changed` (the expected answer after a successful logout, but not proof of it: blocked third-party cookies can make the iframe answer `changed` for every call, §5.1, and unrelated sessions can cause false positives, §3.2), `unchanged` (the OP session is still alive, so the OP-side logout did not take; the only reliable signal), `error`, or `timedOut` (see `OidcSessionManagementSettings.endSessionConfirmationTimeout`). Logout does not wait for it, and the manager does not act on it. On a resumed web `samePage` logout it is emitted during `init()`, so subscribe to `events()` before calling `init()`.
