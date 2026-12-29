@@ -1,6 +1,6 @@
 name: crypto_keys_plus
 description: A library for doing cryptographic signing/verifying and encrypting/decrypting.
-version: 1.0.0
+version: 2.0.0
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/crypto_keys_plus
 issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
 documentation: https://github.com/Bdaya-Dev/oidc/blob/main/packages/crypto_keys_plus/README.md
@@ -16,7 +16,7 @@ environment:
 dependencies:
   # Maintained, wasm-ready fork of pointycastle 4.0.0 that lives in this
   # workspace (packages/pointycastle_plus). Same API, renamed imports.
-  pointycastle_plus: ^4.0.1
+  pointycastle_plus: ^4.0.2
   collection: ^1.14.13
   # Ed25519 (EdDSA). Pure Dart TweetNaCl port with no dependencies; works on
   # the VM, dart2js and dart2wasm (it replaced ed25519_edwards, whose

@@ -3,6 +3,368 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-29
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - [`crypto_keys_plus` - `v2.0.0`](#crypto_keys_plus---v200)
+ - [`jose_plus` - `v2.0.0`](#jose_plus---v200)
+ - [`oidc` - `v6.0.0`](#oidc---v600)
+ - [`oidc_android` - `v4.0.0`](#oidc_android---v400)
+ - [`oidc_cli` - `v2.0.0`](#oidc_cli---v200)
+ - [`oidc_core` - `v5.0.0`](#oidc_core---v500)
+ - [`oidc_darwin` - `v2.0.0`](#oidc_darwin---v200)
+ - [`oidc_default_store` - `v3.0.0`](#oidc_default_store---v300)
+ - [`oidc_desktop` - `v2.0.0`](#oidc_desktop---v200)
+ - [`oidc_linux` - `v2.0.0`](#oidc_linux---v200)
+ - [`oidc_loopback_listener` - `v2.0.0`](#oidc_loopback_listener---v200)
+ - [`oidc_platform_interface` - `v2.0.0`](#oidc_platform_interface---v200)
+ - [`oidc_web` - `v2.0.0`](#oidc_web---v200)
+ - [`oidc_web_core` - `v2.0.0`](#oidc_web_core---v200)
+ - [`oidc_windows` - `v2.0.0`](#oidc_windows---v200)
+
+Packages with other changes:
+
+ - [`pointycastle_plus` - `v4.0.2`](#pointycastle_plus---v402)
+ - [`x509_plus` - `v1.0.1`](#x509_plus---v101)
+
+---
+
+#### `crypto_keys_plus` - `v2.0.0`
+
+ - **DOCS**: add the changelogs of the 1.0.1, 4.0.1 and 1.1.2 releases ([#695](https://github.com/Bdaya-Dev/oidc/issues/695)). ([e06fe7d8](https://github.com/Bdaya-Dev/oidc/commit/e06fe7d8aff6da40320241d4b0aef3e3322d0518))
+ - **DOCS**: fix final-review findings (WASM claims, popup mode, fork metadata). ([824943de](https://github.com/Bdaya-Dev/oidc/commit/824943de353e22b3864367bd2133f5112c66f431))
+ - **DOCS**(jose_plus,crypto_keys_plus,x509_plus): rewrite READMEs as maintained forks. ([6de8ca1e](https://github.com/Bdaya-Dev/oidc/commit/6de8ca1ed35e8d3060f0718884b9467acf98a351))
+ - **BREAKING** **REFACTOR**(oidc_core,crypto_keys_plus,oidc_default_store): clean up the public API for 6.0 ([#708](https://github.com/Bdaya-Dev/oidc/issues/708)). ([adfcdeae](https://github.com/Bdaya-Dev/oidc/commit/adfcdeae70227e17371de6e74f233a98bd83939c))
+ - **BREAKING** **FEAT**(crypto_keys_plus): make the oidc packages WASM-ready ([#516](https://github.com/Bdaya-Dev/oidc/issues/516)). ([dc0ef808](https://github.com/Bdaya-Dev/oidc/commit/dc0ef8088842b8672ea2595bd44d8c553fea8d9b))
+
+#### `jose_plus` - `v2.0.0`
+
+ - **FIX**(jose_plus,oidc_core): a JWKS fetch that returns an HTTP error no longer replaces the cached keys. ([fac7aefc](https://github.com/Bdaya-Dev/oidc/commit/fac7aefcfe9ed347203820ca488b1bd28273fabe))
+ - **DOCS**: fix final-review findings (WASM claims, popup mode, fork metadata). ([824943de](https://github.com/Bdaya-Dev/oidc/commit/824943de353e22b3864367bd2133f5112c66f431))
+ - **DOCS**(jose_plus): add a sign, verify and decode example for pub.dev. ([67766262](https://github.com/Bdaya-Dev/oidc/commit/67766262f6e33e279f1de90c9837b14ebd99b824))
+ - **DOCS**(jose_plus,crypto_keys_plus,x509_plus): rewrite READMEs as maintained forks. ([6de8ca1e](https://github.com/Bdaya-Dev/oidc/commit/6de8ca1ed35e8d3060f0718884b9467acf98a351))
+ - **BREAKING** **FIX**(oidc_core,jose_plus): error messages name a claim without its value ([#712](https://github.com/Bdaya-Dev/oidc/issues/712)). ([cea9a9dd](https://github.com/Bdaya-Dev/oidc/commit/cea9a9ddf938193264920d9dc7a8f13f083b32c1))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_web_core,oidc_core,oidc_android,oidc_platform_interface,oidc_cli,oidc_default_store,jose_plus): log lines and error messages keep less detail ([#694](https://github.com/Bdaya-Dev/oidc/issues/694)). ([52e0346b](https://github.com/Bdaya-Dev/oidc/commit/52e0346b1828180780eec7e3fc65c8f0ad16f360))
+ - **BREAKING** **FEAT**(jose_plus,oidc_core): require https for jwks_uri and limit how long and how large a key set fetch can be ([#635](https://github.com/Bdaya-Dev/oidc/issues/635)). ([5bf56973](https://github.com/Bdaya-Dev/oidc/commit/5bf569738ae965d09a243171a745e5185650842e))
+
+#### `oidc` - `v6.0.0`
+
+ - **FIX**(oidc_example): lifecycle dead-flow scenarios init the manager before stopping its instance; desktop shared-port test registers no skipped tests. ([332efa25](https://github.com/Bdaya-Dev/oidc/commit/332efa25f62290ddf85b95d769bc705dfe1e73cd))
+ - **FIX**(oidc_android): end the call when a partial Custom Tab is closed ([#749](https://github.com/Bdaya-Dev/oidc/issues/749)). ([fd63f08b](https://github.com/Bdaya-Dev/oidc/commit/fd63f08bd38e48076430ee44bb7be19a930aa3f7))
+ - **FIX**(oidc_core): send a refresh request with every retry in offline mode ([#746](https://github.com/Bdaya-Dev/oidc/issues/746)). ([418a3aa5](https://github.com/Bdaya-Dev/oidc/commit/418a3aa5564512ceed0988b1357bd04809421f76))
+ - **FIX**(oidc): never retry POST or PUT conformance requests on connection errors. ([dff57454](https://github.com/Bdaya-Dev/oidc/commit/dff5745458236b8be0af2a2e95361dcf73ac29f8))
+ - **FIX**(oidc_core): stop deprecating the implicit and hybrid response fields. ([740c260f](https://github.com/Bdaya-Dev/oidc/commit/740c260f53a92487339d51566cd42740e49bb76f))
+ - **FIX**(oidc_darwin): on iOS, wait for the sheet before cancelling a flow that has not shown it yet ([#648](https://github.com/Bdaya-Dev/oidc/issues/648)). ([6c6b98f9](https://github.com/Bdaya-Dev/oidc/commit/6c6b98f95c203db5bff999b3d618434dd1939e9c))
+ - **FIX**(oidc_web_core,oidc): redirect.html prefers a JARM JWT's state, as lookupState does. ([e216fdfc](https://github.com/Bdaya-Dev/oidc/commit/e216fdfcf2816c6716f01e0a1111029e2f4958e2))
+ - **FIX**(oidc_web_core,oidc): JARM sign-in works on web. ([dff8e321](https://github.com/Bdaya-Dev/oidc/commit/dff8e321c8e8170cfb99a009f382c388ce484931))
+ - **FIX**(oidc_darwin): iOS: resolve a flow only after its sheet is dismissed, and start the next only once it is gone ([#503](https://github.com/Bdaya-Dev/oidc/issues/503)) ([#504](https://github.com/Bdaya-Dev/oidc/issues/504)). ([52033987](https://github.com/Bdaya-Dev/oidc/commit/52033987c6499e198cbf5cf156f0e04dfb6bd3d0))
+ - **FIX**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): return the raw redirect so JARM responses verify. ([b8466533](https://github.com/Bdaya-Dev/oidc/commit/b8466533fa0bf09e87857ce35745b5d41af86d8b))
+ - **FIX**(oidc): let the poll helper own retries for conformance poll reads. ([cc161138](https://github.com/Bdaya-Dev/oidc/commit/cc16113866b40c8096e046141e6cc91fe8e5155e))
+ - **FIX**(oidc_example): keep lifting old pod targets for Flutter 3.41. ([21bbb0ce](https://github.com/Bdaya-Dev/oidc/commit/21bbb0ce8346402fe0870cb7355e0bad6803686a))
+ - **FIX**(oidc_example): leave pod targets and MinimumOSVersion to Flutter. ([7545c67a](https://github.com/Bdaya-Dev/oidc/commit/7545c67afe386738fda054e30968ba4f72cf659b))
+ - **FIX**(oidc_example): raise the example to macOS 12.0 and iOS 15.0. ([a3f6ba36](https://github.com/Bdaya-Dev/oidc/commit/a3f6ba36a80e72891202fb8f7a7e5f59b93abd53))
+ - **FIX**(oidc_loopback_listener): a redirect with a wrong or missing state goes to the sole waiting flow. ([7e3eef32](https://github.com/Bdaya-Dev/oidc/commit/7e3eef32277634d10ce1dccb09a30063ad3464f5))
+ - **FIX**(oidc_example): the lifecycle next-manager logs out so its logout module finishes; web skips the stopped-instance timeout scenario. ([7a9afcb1](https://github.com/Bdaya-Dev/oidc/commit/7a9afcb1314d343e9cb7b4bf1b0dbd1e333fa543))
+ - **FEAT**(oidc): per-manager native browser events and interactive flow cancel. ([e5199e35](https://github.com/Bdaya-Dev/oidc/commit/e5199e35ff91b7b8041511cdf2435fcf1eb26150))
+ - **FEAT**(oidc_loopback_listener): a same-owner flow replaces the owner's earlier flow on port 0 too. ([d622b0a1](https://github.com/Bdaya-Dev/oidc/commit/d622b0a18e62b5689d56c73db79ba4c06f231eb0))
+ - **FEAT**(oidc_android,oidc_core): a sign-in that Android interrupts is finished on the next start ([#726](https://github.com/Bdaya-Dev/oidc/issues/726)). ([3fe9f032](https://github.com/Bdaya-Dev/oidc/commit/3fe9f0325c1b019c7f00b7ba1a9842dd13938787))
+ - **FEAT**(oidc_android): cancel() dismisses the Custom Tab or Auth Tab so a queued flow starts. ([8981a539](https://github.com/Bdaya-Dev/oidc/commit/8981a539ae7706426baeccfbce6418f87c106560))
+ - **FEAT**(oidc_web_core): cancelInteraction() and dispose() end the manager's open web flow with null. ([3f35c04e](https://github.com/Bdaya-Dev/oidc/commit/3f35c04e8b8fd82bd3e8adf13ecf2fdbadf22b56))
+ - **FEAT**(oidc_example): multiple managers page. ([32a6a086](https://github.com/Bdaya-Dev/oidc/commit/32a6a0864218ea401384dbfbd9cc553cb13c0184))
+ - **DOCS**: add migration guides, package examples and the conformance comparison ([#530](https://github.com/Bdaya-Dev/oidc/issues/530)). ([573e1326](https://github.com/Bdaya-Dev/oidc/commit/573e1326e24b13d982d368249a007ff6ef5ed98d))
+ - **DOCS**: load the OpenID certification badge over https. ([0fbb2364](https://github.com/Bdaya-Dev/oidc/commit/0fbb2364f30cafb05f5382e808b029c8157f5508))
+ - **DOCS**(oidc,oidc_core): document the user manager and add examples to the main entry points ([#598](https://github.com/Bdaya-Dev/oidc/issues/598)). ([9c087ef2](https://github.com/Bdaya-Dev/oidc/commit/9c087ef2a7e8ec32be5a7a25baa4f2b06b60f999))
+ - **DOCS**(oidc): add screenshots, "Not supported" and "Help and contributing" ([#753](https://github.com/Bdaya-Dev/oidc/issues/753)). ([cd4d8a57](https://github.com/Bdaya-Dev/oidc/commit/cd4d8a57cd83e68469668be17eaf9b5429855fd5))
+ - **DOCS**(oidc): rewrite README for pub.dev readers. ([e2cb6db3](https://github.com/Bdaya-Dev/oidc/commit/e2cb6db35e47169da54f1c5252ce7ff0f78488b6))
+ - **DOCS**: stop claiming tokens are encrypted without secure storage. ([a5f62910](https://github.com/Bdaya-Dev/oidc/commit/a5f629108fccc4c1cad5b41acbe506143f100074))
+ - **DOCS**: fix final-review findings (WASM claims, popup mode, fork metadata). ([824943de](https://github.com/Bdaya-Dev/oidc/commit/824943de353e22b3864367bd2133f5112c66f431))
+ - **DOCS**(oidc_core): document the public API and require API docs ([#594](https://github.com/Bdaya-Dev/oidc/issues/594)). ([4d93aac2](https://github.com/Bdaya-Dev/oidc/commit/4d93aac23543c24029c0de9946e2c522b50f90eb))
+ - **DOCS**: fix default-store token claims, web redirect snippet and advisories. ([5e1adc2a](https://github.com/Bdaya-Dev/oidc/commit/5e1adc2ab6a6e56e1edcc7f646586843051c5b4b))
+ - **DOCS**: native flow queue, flow timeouts and native signInSilent. ([0e81dba7](https://github.com/Bdaya-Dev/oidc/commit/0e81dba758435965fe5e43aa4beb1e8b5a18b0f2))
+ - **DOCS**(oidc): add example/example.md, a copy-paste quick start for the Example tab. ([6e1c05db](https://github.com/Bdaya-Dev/oidc/commit/6e1c05db003b2fa25aa45953a0b965da891e2471))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_web_core,oidc_core,oidc_android,oidc_platform_interface,oidc_cli,oidc_default_store,jose_plus): log lines and error messages keep less detail ([#694](https://github.com/Bdaya-Dev/oidc/issues/694)). ([52e0346b](https://github.com/Bdaya-Dev/oidc/commit/52e0346b1828180780eec7e3fc65c8f0ad16f360))
+ - **BREAKING** **FIX**(oidc,oidc_web_core,oidc_core): redirect.html returns only to addresses of the same site ([#718](https://github.com/Bdaya-Dev/oidc/issues/718)). ([19cf8456](https://github.com/Bdaya-Dev/oidc/commit/19cf84563775532a7637610486169d5435e7c1f5))
+ - **BREAKING** **FEAT**(oidc_core): only invalid_grant ends a running session, and one tab refreshes at a time ([#732](https://github.com/Bdaya-Dev/oidc/issues/732)). ([f134d5ff](https://github.com/Bdaya-Dev/oidc/commit/f134d5ff80dab9260bf627c745312982fde6ae3b))
+ - **BREAKING** **FEAT**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): sign-in goes through getAuthorizationRedirect, so JARM responses are verified. ([a6d0d47b](https://github.com/Bdaya-Dev/oidc/commit/a6d0d47b51c64c33ee3e73aaa0d0dd158302ff7a))
+ - **BREAKING** **FEAT**(jose_plus,oidc_core): require https for jwks_uri and limit how long and how large a key set fetch can be ([#635](https://github.com/Bdaya-Dev/oidc/issues/635)). ([5bf56973](https://github.com/Bdaya-Dev/oidc/commit/5bf569738ae965d09a243171a745e5185650842e))
+ - **BREAKING** **FEAT**(oidc_default_store): keep tokens in secure storage by default, encrypted on web, and add OidcDefaultStore.insecure() ([#524](https://github.com/Bdaya-Dev/oidc/issues/524)). ([b44e61c3](https://github.com/Bdaya-Dev/oidc/commit/b44e61c341b3d8e66a0cae2884a3786647952e12))
+ - **BREAKING** **FEAT**(crypto_keys_plus): make the oidc packages WASM-ready ([#516](https://github.com/Bdaya-Dev/oidc/issues/516)). ([dc0ef808](https://github.com/Bdaya-Dev/oidc/commit/dc0ef8088842b8672ea2595bd44d8c553fea8d9b))
+
+#### `oidc_android` - `v4.0.0`
+
+ - **FIX**(oidc_android): end the call when a partial Custom Tab is closed ([#749](https://github.com/Bdaya-Dev/oidc/issues/749)). ([fd63f08b](https://github.com/Bdaya-Dev/oidc/commit/fd63f08bd38e48076430ee44bb7be19a930aa3f7))
+ - **FIX**(oidc_android): Auth Tab results always reach the sign-in that opened them ([#615](https://github.com/Bdaya-Dev/oidc/issues/615)). ([14eae143](https://github.com/Bdaya-Dev/oidc/commit/14eae14310b0189df9b80b3cf7c370524c924de5))
+ - **FIX**(oidc_android): end a pending sign-in when the engine detaches, tie Custom Tab reports to their flow. ([b5595720](https://github.com/Bdaya-Dev/oidc/commit/b55957203d85b64648ac49de35351eeb2b3fcbca))
+ - **FIX**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): return the raw redirect so JARM responses verify. ([b8466533](https://github.com/Bdaya-Dev/oidc/commit/b8466533fa0bf09e87857ce35745b5d41af86d8b))
+ - **FIX**(oidc_android): tie the minimize grace check and bind hook to their own launch. ([3b04cfc9](https://github.com/Bdaya-Dev/oidc/commit/3b04cfc98bc694ec23545e30b45dc2877408e065))
+ - **FIX**(oidc_android): keep the minimize handling on the main thread and fail launches cleanly. ([ed9afb5b](https://github.com/Bdaya-Dev/oidc/commit/ed9afb5b0a6f58dda1eff72fbd4125296de6e9f2))
+ - **FIX**(oidc_android): wait for the minimize report after the host resumes. ([379405ce](https://github.com/Bdaya-Dev/oidc/commit/379405ce2d9ee148b9b9f482a5176fa047141478))
+ - **FIX**(oidc_android): a minimized Custom Tab keeps the flow alive. ([39af39a3](https://github.com/Bdaya-Dev/oidc/commit/39af39a3ccdd9f329d61e857f6face554c274c57))
+ - **FIX**(oidc_android): a failed Auth Tab launch ends the flow with START_FAILED; the relaunch is recognised by onNewIntent, not a clock. ([a3ee0e09](https://github.com/Bdaya-Dev/oidc/commit/a3ee0e09bde5d4dadbb7b577e4e224847ab9c770))
+ - **FIX**(oidc_android): ignore a dismissed Auth Tab's late result; keep hostLeft until the relaunch lands. ([37030911](https://github.com/Bdaya-Dev/oidc/commit/370309119d96492407560adecc2052f20ffe1e1c))
+ - **FIX**(oidc_android): end a flow whose host resumes without a redirect or result ([#506](https://github.com/Bdaya-Dev/oidc/issues/506)) ([#508](https://github.com/Bdaya-Dev/oidc/issues/508)). ([72ee1f62](https://github.com/Bdaya-Dev/oidc/commit/72ee1f62310381a0477ce9d9785c0e93c1918c0b))
+ - **FIX**(oidc_android): share one native-events stream across managers. ([ce9adae5](https://github.com/Bdaya-Dev/oidc/commit/ce9adae510dd91bd5258d0bc956655e2c7c52c55))
+ - **FEAT**(oidc_android,oidc_core): a sign-in that Android interrupts is finished on the next start ([#726](https://github.com/Bdaya-Dev/oidc/issues/726)). ([3fe9f032](https://github.com/Bdaya-Dev/oidc/commit/3fe9f0325c1b019c7f00b7ba1a9842dd13938787))
+ - **FEAT**(oidc_platform_interface,oidc_android): ignored Auth Tab options reach apps as warnings with a details map ([#612](https://github.com/Bdaya-Dev/oidc/issues/612)). ([9ca4a93c](https://github.com/Bdaya-Dev/oidc/commit/9ca4a93cb992a1e6ece80f18cb97790ef80bfa18))
+ - **FEAT**(oidc_android): cancel() dismisses the Custom Tab or Auth Tab so a queued flow starts. ([8981a539](https://github.com/Bdaya-Dev/oidc/commit/8981a539ae7706426baeccfbce6418f87c106560))
+ - **DOCS**: add migration guides, package examples and the conformance comparison ([#530](https://github.com/Bdaya-Dev/oidc/issues/530)). ([573e1326](https://github.com/Bdaya-Dev/oidc/commit/573e1326e24b13d982d368249a007ff6ef5ed98d))
+ - **DOCS**(oidc_android,oidc_darwin,oidc_desktop): Behaviour change: OidcUserManager calls getAuthorizationRedirect, so a subclass's getAuthorizationResponse override no longer runs; override getAuthorizationRedirect instead. ([2072e406](https://github.com/Bdaya-Dev/oidc/commit/2072e4062a1151874abfe9d24b024c1d130313c2))
+ - **DOCS**: fix front-channel logout, web core id, loopback page and Android description. ([51143037](https://github.com/Bdaya-Dev/oidc/commit/511430373c46585c5d965f250f428b1fb3857f40))
+ - **DOCS**: rewrite federated implementation READMEs for pub.dev readers. ([3c475164](https://github.com/Bdaya-Dev/oidc/commit/3c4751642424fe6fe9888599e75526efe1b3ce36))
+ - **DOCS**: lengthen short pubspec descriptions for pub.dev. ([b37ff60d](https://github.com/Bdaya-Dev/oidc/commit/b37ff60d7bfd2211d10cd2a043fcd93a0e52c242))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_web_core,oidc_core,oidc_android,oidc_platform_interface,oidc_cli,oidc_default_store,jose_plus): log lines and error messages keep less detail ([#694](https://github.com/Bdaya-Dev/oidc/issues/694)). ([52e0346b](https://github.com/Bdaya-Dev/oidc/commit/52e0346b1828180780eec7e3fc65c8f0ad16f360))
+ - **BREAKING** **FEAT**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): sign-in goes through getAuthorizationRedirect, so JARM responses are verified. ([a6d0d47b](https://github.com/Bdaya-Dev/oidc/commit/a6d0d47b51c64c33ee3e73aaa0d0dd158302ff7a))
+ - **BREAKING** **FEAT**(oidc_android): queue native browser flows across managers; distinct TIMEOUT and SUPERSEDED results. ([0210de63](https://github.com/Bdaya-Dev/oidc/commit/0210de6372c27c1628d1a9d4f265f6d0c1db3dc5))
+
+#### `oidc_cli` - `v2.0.0`
+
+ - **FIX**(oidc_cli): output for scripts, one-line errors with exit codes, current dependencies ([#707](https://github.com/Bdaya-Dev/oidc/issues/707)). ([35cd6261](https://github.com/Bdaya-Dev/oidc/commit/35cd6261dc5c9fbd275d03dfcb61b882e2203715))
+ - **FIX**(oidc_cli): hide un-upgraded named entries from the default listing. ([90378d45](https://github.com/Bdaya-Dev/oidc/commit/90378d45cd2372f255511d7f7790fb317a156aee))
+ - **FIX**(oidc_cli): upgrade a named manager's old entries only by its own id. ([d591e335](https://github.com/Bdaya-Dev/oidc/commit/d591e3356079bbe9f6951c5008ee867574eebc77))
+ - **FIX**(oidc_cli): the default manager no longer sees other managers' stored keys. ([d51b45f9](https://github.com/Bdaya-Dev/oidc/commit/d51b45f9f03d27718045bd25ba20f6b6e599332b))
+ - **FIX**(oidc_loopback_listener): serve localhost redirects on both 127.0.0.1 and ::1 ([#534](https://github.com/Bdaya-Dev/oidc/issues/534)). ([5d06f9f7](https://github.com/Bdaya-Dev/oidc/commit/5d06f9f7ca4228fdc61558a4169128b6581a8ba8))
+ - **FIX**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): return the raw redirect so JARM responses verify. ([b8466533](https://github.com/Bdaya-Dev/oidc/commit/b8466533fa0bf09e87857ce35745b5d41af86d8b))
+ - **FEAT**(oidc_desktop,oidc_darwin,oidc_cli): flow timeout throws OidcFlowTimeoutException; loopback flows are owner-aware and cancellable. ([471ac283](https://github.com/Bdaya-Dev/oidc/commit/471ac28320e1ef5d2d2107aa450cc7336e835068))
+ - **DOCS**: add migration guides, package examples and the conformance comparison ([#530](https://github.com/Bdaya-Dev/oidc/issues/530)). ([573e1326](https://github.com/Bdaya-Dev/oidc/commit/573e1326e24b13d982d368249a007ff6ef5ed98d))
+ - **DOCS**: rewrite library package READMEs and docs pages (batch F). ([9669b240](https://github.com/Bdaya-Dev/oidc/commit/9669b240a9429768e394964dd8e9b5f4845d81c9))
+ - **BREAKING** **REFACTOR**(oidc_core,crypto_keys_plus,oidc_default_store): clean up the public API for 6.0 ([#708](https://github.com/Bdaya-Dev/oidc/issues/708)). ([adfcdeae](https://github.com/Bdaya-Dev/oidc/commit/adfcdeae70227e17371de6e74f233a98bd83939c))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_web_core,oidc_core,oidc_android,oidc_platform_interface,oidc_cli,oidc_default_store,jose_plus): log lines and error messages keep less detail ([#694](https://github.com/Bdaya-Dev/oidc/issues/694)). ([52e0346b](https://github.com/Bdaya-Dev/oidc/commit/52e0346b1828180780eec7e3fc65c8f0ad16f360))
+ - **BREAKING** **FEAT**(oidc_default_store): keep tokens in secure storage by default, encrypted on web, and add OidcDefaultStore.insecure() ([#524](https://github.com/Bdaya-Dev/oidc/issues/524)). ([b44e61c3](https://github.com/Bdaya-Dev/oidc/commit/b44e61c341b3d8e66a0cae2884a3786647952e12))
+ - **BREAKING** **FEAT**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): sign-in goes through getAuthorizationRedirect, so JARM responses are verified. ([a6d0d47b](https://github.com/Bdaya-Dev/oidc/commit/a6d0d47b51c64c33ee3e73aaa0d0dd158302ff7a))
+
+#### `oidc_core` - `v5.0.0`
+
+ - **REFACTOR**(oidc_core): drop the unreachable generation guard from the token events timers. ([7c5b7f69](https://github.com/Bdaya-Dev/oidc/commit/7c5b7f6996bd952529ff2a61b05fd90883d4747f))
+ - **REFACTOR**(oidc_core): generate the OIDC nonce in-house and drop package:nonce ([#607](https://github.com/Bdaya-Dev/oidc/issues/607)). ([cb20eebf](https://github.com/Bdaya-Dev/oidc/commit/cb20eebf1a691eaf62bee6a0d17e23cc42b5788f))
+ - **FIX**(oidc_core): keep the original error when [#507](https://github.com/Bdaya-Dev/oidc/issues/507) redirect cleanup fails. ([4634c460](https://github.com/Bdaya-Dev/oidc/commit/4634c460112b55669cb5a25543ec836a00f0c054))
+ - **FIX**(oidc_core): the signature of a newly received ID token is always checked ([#697](https://github.com/Bdaya-Dev/oidc/issues/697)). ([d92ad9d2](https://github.com/Bdaya-Dev/oidc/commit/d92ad9d27625c9a2da54965013c58fa6dad1ddef))
+ - **FIX**(oidc_core): fetch JARM and signed UserInfo JWKS through the configured httpClient. ([ac92a8ae](https://github.com/Bdaya-Dev/oidc/commit/ac92a8ae4074cb3fbd58ebcc8f70bc557416a496))
+ - **FIX**(oidc_core): keep invalid values and duplicate extra out of the cause. ([743e0747](https://github.com/Bdaya-Dev/oidc/commit/743e0747949af234a02c39387c816183c4e87adb))
+ - **FIX**(oidc_example): lifecycle dead-flow scenarios init the manager before stopping its instance; desktop shared-port test registers no skipped tests. ([332efa25](https://github.com/Bdaya-Dev/oidc/commit/332efa25f62290ddf85b95d769bc705dfe1e73cd))
+ - **FIX**(oidc_core): refuse a non-JARM redirect when the request asked for JARM. ([64dc52a4](https://github.com/Bdaya-Dev/oidc/commit/64dc52a458303f8b46c5a20c2134abfa65c47d02))
+ - **FIX**(oidc_core): consume a stored error authorization response once in init(). ([68325561](https://github.com/Bdaya-Dev/oidc/commit/68325561a6d0ffb8cf717e1cd2fb6a67412da23a))
+ - **FIX**(oidc_core): apply the RFC 9207 iss check only to authorization error responses. ([7f906f7a](https://github.com/Bdaya-Dev/oidc/commit/7f906f7a0b6985142096437a8d05630bcd6db680))
+ - **FIX**(oidc_loopback_listener): serve localhost redirects on both 127.0.0.1 and ::1 ([#534](https://github.com/Bdaya-Dev/oidc/issues/534)). ([5d06f9f7](https://github.com/Bdaya-Dev/oidc/commit/5d06f9f7ca4228fdc61558a4169128b6581a8ba8))
+ - **FIX**(oidc_android): wait for the minimize report after the host resumes. ([379405ce](https://github.com/Bdaya-Dev/oidc/commit/379405ce2d9ee148b9b9f482a5176fa047141478))
+ - **FIX**(oidc_core): only forget the user for authorization-endpoint errors in reAuthorizeUser. ([6c8d8e47](https://github.com/Bdaya-Dev/oidc/commit/6c8d8e4702baa7e354adce64848485d5313de876))
+ - **FIX**(oidc_core): delete the state key last in the authorization-code cleanup. ([10c6cecd](https://github.com/Bdaya-Dev/oidc/commit/10c6cecdeab935b6fd326590f10d1bc93a3a5043))
+ - **FIX**(oidc_core): on the web, a token that lasts longer than about 24 days no longer causes a refresh loop or signs the user out ([#701](https://github.com/Bdaya-Dev/oidc/issues/701)). ([f76e0948](https://github.com/Bdaya-Dev/oidc/commit/f76e09489c32317bb288e60220d3b0c61a496b68))
+ - **FIX**(oidc_core): warn about front-channel tokens for space-delimited response types. ([ac324a8b](https://github.com/Bdaya-Dev/oidc/commit/ac324a8b5ee01d2ecdd67ab8e4f8d2de40fa5c31))
+ - **FIX**(oidc_core): stop deprecating the implicit and hybrid response fields. ([740c260f](https://github.com/Bdaya-Dev/oidc/commit/740c260f53a92487339d51566cd42740e49bb76f))
+ - **FIX**(oidc_loopback_listener): sign-in tokens no longer end up in the browser's URL, Referer or cache ([#570](https://github.com/Bdaya-Dev/oidc/issues/570)). ([26123318](https://github.com/Bdaya-Dev/oidc/commit/26123318cc078bc73fc19e1d1c2903737a173a2d))
+ - **FIX**(oidc_core): log cleanup errors after a successful login, match sessions by sub and sid, observe background futures. ([1fcdfe3d](https://github.com/Bdaya-Dev/oidc/commit/1fcdfe3d4fc05496705079fa53d06fd232a54df4))
+ - **FIX**(oidc_android): end the call when a partial Custom Tab is closed ([#749](https://github.com/Bdaya-Dev/oidc/issues/749)). ([fd63f08b](https://github.com/Bdaya-Dev/oidc/commit/fd63f08bd38e48076430ee44bb7be19a930aa3f7))
+ - **FIX**(oidc_core): chain stale-state deletes so a failed delete is retried by the next sweep. ([0f8ae7fc](https://github.com/Bdaya-Dev/oidc/commit/0f8ae7fc71687f6c8bd7a744b18fce0625433235))
+ - **FIX**(oidc_core): name the cause in OidcException.toString(). ([df12f060](https://github.com/Bdaya-Dev/oidc/commit/df12f0601f465cd834929541dbdae340bb8a358f))
+ - **FIX**(oidc_core): send a refresh request with every retry in offline mode ([#746](https://github.com/Bdaya-Dev/oidc/issues/746)). ([418a3aa5](https://github.com/Bdaya-Dev/oidc/commit/418a3aa5564512ceed0988b1357bd04809421f76))
+ - **FIX**(jose_plus,oidc_core): a JWKS fetch that returns an HTTP error no longer replaces the cached keys. ([fac7aefc](https://github.com/Bdaya-Dev/oidc/commit/fac7aefcfe9ed347203820ca488b1bd28273fabe))
+ - **FIX**(oidc_core): a refreshed token without an expiry no longer leaves the old token's expiry timers running. ([a93694bd](https://github.com/Bdaya-Dev/oidc/commit/a93694bd89686e250a28466e0bd7c9a290533062))
+ - **FIX**(oidc_core): start the stale-state sweep without blocking init. ([ef58158d](https://github.com/Bdaya-Dev/oidc/commit/ef58158d6e34efe437afe5bcd8858897245a19eb))
+ - **FIX**(oidc_core): a hung store delete no longer stalls init() while cleaning old states. ([d4e02e75](https://github.com/Bdaya-Dev/oidc/commit/d4e02e758d3416ccc31ba047b15864c070575536))
+ - **FIX**(oidc_core): a corrupt stored state no longer makes init() throw. ([30afc70d](https://github.com/Bdaya-Dev/oidc/commit/30afc70dfd07e3409c77c01bcbd38d2937421163))
+ - **FIX**(oidc_core): log UserInfo claim names, not the response body. ([0fb510f5](https://github.com/Bdaya-Dev/oidc/commit/0fb510f57c32714a3c50b74f1cc0a0642432232c))
+ - **FIX**(oidc_core): an old stored error redirect no longer makes init() throw. ([01881b27](https://github.com/Bdaya-Dev/oidc/commit/01881b27b28efc0b1f370a4e2b3b1b4ed2f45127))
+ - **FIX**(oidc_core): hold a JARM request to the parameters the parse actually reads. ([a687a986](https://github.com/Bdaya-Dev/oidc/commit/a687a986e737bd4de711f2196d786109df9be8b3))
+ - **FIX**(oidc_core): keep the expired-token throttle open after a clock jump. ([092fa0f2](https://github.com/Bdaya-Dev/oidc/commit/092fa0f29441b42ab91e1798c3d1958f6f893f62))
+ - **FIX**(oidc_core): refresh an expired token within 30s once the server is back. ([9b97e0a6](https://github.com/Bdaya-Dev/oidc/commit/9b97e0a63d2455e407e932af659589caed4870e3))
+ - **FIX**(oidc_core): check the expected state before surfacing an error response. ([96e2beb3](https://github.com/Bdaya-Dev/oidc/commit/96e2beb37eef5c7db6312f291ab020be547b4c4b))
+ - **FIX**(oidc_core): stop offline refresh retries from flooding the token endpoint. ([3e2f467e](https://github.com/Bdaya-Dev/oidc/commit/3e2f467ee4854ac33cfc338676d91cfe7164ebff))
+ - **FIX**(oidc_core): resolveAuthorizeResponseParameters accepts the JARM response modes. ([eecfeca9](https://github.com/Bdaya-Dev/oidc/commit/eecfeca9f246a6001c5d0458b09c1fe2a399fa79))
+ - **FIX**(oidc_desktop,oidc_darwin,oidc_core): sign-in fails right away and frees the port when the browser can't be opened. ([a5d271bc](https://github.com/Bdaya-Dev/oidc/commit/a5d271bcda28a8dc812c1a270dc48c83addcd0f8))
+ - **FEAT**(oidc_core): add an opt-in httpRetry setting that retries the discovery and JWKS GETs after a timeout or a failed connection ([#628](https://github.com/Bdaya-Dev/oidc/issues/628)). ([71839771](https://github.com/Bdaya-Dev/oidc/commit/71839771fe5f89eb7d72a7b4aec6176dae7ac5fa))
+ - **FEAT**(oidc_android): cancel() dismisses the Custom Tab or Auth Tab so a queued flow starts. ([8981a539](https://github.com/Bdaya-Dev/oidc/commit/8981a539ae7706426baeccfbce6418f87c106560))
+ - **FEAT**(oidc_core): verify JARM responses on interactive sign-ins in the user manager. ([8498428d](https://github.com/Bdaya-Dev/oidc/commit/8498428dadf7976a334a923822df94dfca5f9b99))
+ - **FEAT**(oidc_android,oidc_core): a sign-in that Android interrupts is finished on the next start ([#726](https://github.com/Bdaya-Dev/oidc/issues/726)). ([3fe9f032](https://github.com/Bdaya-Dev/oidc/commit/3fe9f0325c1b019c7f00b7ba1a9842dd13938787))
+ - **FEAT**(oidc_core): share a running refresh between all callers ([#743](https://github.com/Bdaya-Dev/oidc/issues/743)). ([2762c5f6](https://github.com/Bdaya-Dev/oidc/commit/2762c5f6638f90aaea33ebb6fe4d26ae752a74b8))
+ - **FEAT**(oidc_core): match a JARM redirect to its flow by the JWT state, then require the verified state to equal it. ([5fb0dff3](https://github.com/Bdaya-Dev/oidc/commit/5fb0dff3aa6e741474c62db39571281f9356f9c3))
+ - **FEAT**(oidc_core): add an optional httpTimeout setting for manager requests. ([738484fa](https://github.com/Bdaya-Dev/oidc/commit/738484fa12581a172d4605d87d10fd5e26aac057))
+ - **DOCS**(oidc,oidc_core): document the user manager and add examples to the main entry points ([#598](https://github.com/Bdaya-Dev/oidc/issues/598)). ([9c087ef2](https://github.com/Bdaya-Dev/oidc/commit/9c087ef2a7e8ec32be5a7a25baa4f2b06b60f999))
+ - **DOCS**: add the changelogs of the 1.0.1, 4.0.1 and 1.1.2 releases ([#695](https://github.com/Bdaya-Dev/oidc/issues/695)). ([e06fe7d8](https://github.com/Bdaya-Dev/oidc/commit/e06fe7d8aff6da40320241d4b0aef3e3322d0518))
+ - **DOCS**: add migration guides, package examples and the conformance comparison ([#530](https://github.com/Bdaya-Dev/oidc/issues/530)). ([573e1326](https://github.com/Bdaya-Dev/oidc/commit/573e1326e24b13d982d368249a007ff6ef5ed98d))
+ - **DOCS**(oidc_core): document the public API and require API docs ([#594](https://github.com/Bdaya-Dev/oidc/issues/594)). ([4d93aac2](https://github.com/Bdaya-Dev/oidc/commit/4d93aac23543c24029c0de9946e2c522b50f90eb))
+ - **DOCS**: native flow queue, flow timeouts and native signInSilent. ([0e81dba7](https://github.com/Bdaya-Dev/oidc/commit/0e81dba758435965fe5e43aa4beb1e8b5a18b0f2))
+ - **DOCS**: rewrite library package READMEs and docs pages (batch F). ([9669b240](https://github.com/Bdaya-Dev/oidc/commit/9669b240a9429768e394964dd8e9b5f4845d81c9))
+ - **BREAKING** **REFACTOR**(oidc_core,crypto_keys_plus,oidc_default_store): clean up the public API for 6.0 ([#708](https://github.com/Bdaya-Dev/oidc/issues/708)). ([adfcdeae](https://github.com/Bdaya-Dev/oidc/commit/adfcdeae70227e17371de6e74f233a98bd83939c))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_core,oidc_loopback_listener): a browser that can't be opened fails sign-in at once. ([e0086bcd](https://github.com/Bdaya-Dev/oidc/commit/e0086bcdc57025507ecd25e344903a6d258f1a37))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_web_core,oidc_core,oidc_android,oidc_platform_interface,oidc_cli,oidc_default_store,jose_plus): log lines and error messages keep less detail ([#694](https://github.com/Bdaya-Dev/oidc/issues/694)). ([52e0346b](https://github.com/Bdaya-Dev/oidc/commit/52e0346b1828180780eec7e3fc65c8f0ad16f360))
+ - **BREAKING** **FIX**(oidc_core): toString() of a response gives its type and field names ([#709](https://github.com/Bdaya-Dev/oidc/issues/709)). ([bfd10d4c](https://github.com/Bdaya-Dev/oidc/commit/bfd10d4cdb28d8f5b926bdfa70dd1f748cf59630))
+ - **BREAKING** **FIX**(oidc,oidc_web_core,oidc_core): redirect.html returns only to addresses of the same site ([#718](https://github.com/Bdaya-Dev/oidc/issues/718)). ([19cf8456](https://github.com/Bdaya-Dev/oidc/commit/19cf84563775532a7637610486169d5435e7c1f5))
+ - **BREAKING** **FIX**(oidc_core,jose_plus): error messages name a claim without its value ([#712](https://github.com/Bdaya-Dev/oidc/issues/712)). ([cea9a9dd](https://github.com/Bdaya-Dev/oidc/commit/cea9a9ddf938193264920d9dc7a8f13f083b32c1))
+ - **BREAKING** **FEAT**(oidc_default_store): keep tokens in secure storage by default, encrypted on web, and add OidcDefaultStore.insecure() ([#524](https://github.com/Bdaya-Dev/oidc/issues/524)). ([b44e61c3](https://github.com/Bdaya-Dev/oidc/commit/b44e61c341b3d8e66a0cae2884a3786647952e12))
+ - **BREAKING** **FEAT**(oidc_core): a stored session is kept when start-up can't check it ([#710](https://github.com/Bdaya-Dev/oidc/issues/710)). ([d0ffa74e](https://github.com/Bdaya-Dev/oidc/commit/d0ffa74e312b2ecd999cd9a515a8dd027054ed71))
+ - **BREAKING** **FEAT**(oidc_core): only invalid_grant ends a running session, and one tab refreshes at a time ([#732](https://github.com/Bdaya-Dev/oidc/issues/732)). ([f134d5ff](https://github.com/Bdaya-Dev/oidc/commit/f134d5ff80dab9260bf627c745312982fde6ae3b))
+ - **BREAKING** **FEAT**(oidc_core): interactive flow owner context, cancelInteraction, typed flow exceptions, no native prompt=none by default. ([fd50e999](https://github.com/Bdaya-Dev/oidc/commit/fd50e999a4fe310105fb0088354f8f588ca47350))
+ - **BREAKING** **FEAT**(jose_plus,oidc_core): require https for jwks_uri and limit how long and how large a key set fetch can be ([#635](https://github.com/Bdaya-Dev/oidc/issues/635)). ([5bf56973](https://github.com/Bdaya-Dev/oidc/commit/5bf569738ae965d09a243171a745e5185650842e))
+
+#### `oidc_darwin` - `v2.0.0`
+
+ - **FIX**: require window_to_front 1.0.0 and asn1lib 1.5.0 (oidc_desktop now needs Flutter 3.41) ([#603](https://github.com/Bdaya-Dev/oidc/issues/603)). ([e2ef4f43](https://github.com/Bdaya-Dev/oidc/commit/e2ef4f43886cbbeecd1fe6a120f8dbe2dffba63c))
+ - **FIX**(oidc_loopback_listener): sign-in tokens no longer end up in the browser's URL, Referer or cache ([#570](https://github.com/Bdaya-Dev/oidc/issues/570)). ([26123318](https://github.com/Bdaya-Dev/oidc/commit/26123318cc078bc73fc19e1d1c2903737a173a2d))
+ - **FIX**(oidc_darwin): on iOS, wait for the sheet before cancelling a flow that has not shown it yet ([#648](https://github.com/Bdaya-Dev/oidc/issues/648)). ([6c6b98f9](https://github.com/Bdaya-Dev/oidc/commit/6c6b98f95c203db5bff999b3d618434dd1939e9c))
+ - **FIX**(oidc_desktop,oidc_darwin,oidc_loopback_listener): a failed browser launch closes only its own flow. ([6efb465e](https://github.com/Bdaya-Dev/oidc/commit/6efb465e6077c87be68fa762ab3d58d31e81398c))
+ - **FIX**(oidc_desktop,oidc_darwin,oidc_core): sign-in fails right away and frees the port when the browser can't be opened. ([a5d271bc](https://github.com/Bdaya-Dev/oidc/commit/a5d271bcda28a8dc812c1a270dc48c83addcd0f8))
+ - **FIX**(oidc_loopback_listener): serve localhost redirects on both 127.0.0.1 and ::1 ([#534](https://github.com/Bdaya-Dev/oidc/issues/534)). ([5d06f9f7](https://github.com/Bdaya-Dev/oidc/commit/5d06f9f7ca4228fdc61558a4169128b6581a8ba8))
+ - **FIX**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): return the raw redirect so JARM responses verify. ([b8466533](https://github.com/Bdaya-Dev/oidc/commit/b8466533fa0bf09e87857ce35745b5d41af86d8b))
+ - **FIX**(oidc_darwin): capture fragment responses in the macOS loopback mode. ([786cd325](https://github.com/Bdaya-Dev/oidc/commit/786cd3259ea5a9b36761f8bd37d3341dff997652))
+ - **FIX**(oidc_loopback_listener): a redirect with a wrong or missing state goes to the sole waiting flow. ([7e3eef32](https://github.com/Bdaya-Dev/oidc/commit/7e3eef32277634d10ce1dccb09a30063ad3464f5))
+ - **FIX**(oidc_loopback_listener): the port is released before a settled flow returns; format and lint touch-ups. ([87fb9f7a](https://github.com/Bdaya-Dev/oidc/commit/87fb9f7a88cdf1dac99247d8a2f6fa2a92781023))
+ - **FIX**(oidc_darwin): iOS: resolve a flow only after its sheet is dismissed, and start the next only once it is gone ([#503](https://github.com/Bdaya-Dev/oidc/issues/503)) ([#504](https://github.com/Bdaya-Dev/oidc/issues/504)). ([52033987](https://github.com/Bdaya-Dev/oidc/commit/52033987c6499e198cbf5cf156f0e04dfb6bd3d0))
+ - **FIX**(oidc_loopback_listener): fail serverCompleter when the loopback bind fails. ([adcd1045](https://github.com/Bdaya-Dev/oidc/commit/adcd1045941e3bc20564ffc830b9c63bcbfce0f9))
+ - **FIX**(oidc_darwin): share one native-events stream across managers. ([6e55d480](https://github.com/Bdaya-Dev/oidc/commit/6e55d4800c97041294fa88942fabfe724150b382))
+ - **FIX**(oidc_android): share one native-events stream across managers. ([ce9adae5](https://github.com/Bdaya-Dev/oidc/commit/ce9adae510dd91bd5258d0bc956655e2c7c52c55))
+ - **FEAT**(oidc_android,oidc_core): a sign-in that Android interrupts is finished on the next start ([#726](https://github.com/Bdaya-Dev/oidc/issues/726)). ([3fe9f032](https://github.com/Bdaya-Dev/oidc/commit/3fe9f0325c1b019c7f00b7ba1a9842dd13938787))
+ - **FEAT**(oidc_loopback_listener): a same-owner flow replaces the owner's earlier flow on port 0 too. ([d622b0a1](https://github.com/Bdaya-Dev/oidc/commit/d622b0a18e62b5689d56c73db79ba4c06f231eb0))
+ - **FEAT**(oidc_desktop,oidc_darwin,oidc_cli): flow timeout throws OidcFlowTimeoutException; loopback flows are owner-aware and cancellable. ([471ac283](https://github.com/Bdaya-Dev/oidc/commit/471ac28320e1ef5d2d2107aa450cc7336e835068))
+ - **FEAT**(oidc_loopback_listener): route redirects on a shared port by state. ([06d2d6c7](https://github.com/Bdaya-Dev/oidc/commit/06d2d6c719d678176d40bc9a3981194be7514d16))
+ - **DOCS**: add migration guides, package examples and the conformance comparison ([#530](https://github.com/Bdaya-Dev/oidc/issues/530)). ([573e1326](https://github.com/Bdaya-Dev/oidc/commit/573e1326e24b13d982d368249a007ff6ef5ed98d))
+ - **DOCS**(oidc_android,oidc_darwin,oidc_desktop): Behaviour change: OidcUserManager calls getAuthorizationRedirect, so a subclass's getAuthorizationResponse override no longer runs; override getAuthorizationRedirect instead. ([2072e406](https://github.com/Bdaya-Dev/oidc/commit/2072e4062a1151874abfe9d24b024c1d130313c2))
+ - **DOCS**: fix final-review findings (WASM claims, popup mode, fork metadata). ([824943de](https://github.com/Bdaya-Dev/oidc/commit/824943de353e22b3864367bd2133f5112c66f431))
+ - **DOCS**: fix front-channel logout, web core id, loopback page and Android description. ([51143037](https://github.com/Bdaya-Dev/oidc/commit/511430373c46585c5d965f250f428b1fb3857f40))
+ - **DOCS**: rewrite federated implementation READMEs for pub.dev readers. ([3c475164](https://github.com/Bdaya-Dev/oidc/commit/3c4751642424fe6fe9888599e75526efe1b3ce36))
+ - **DOCS**: lengthen short pubspec descriptions for pub.dev. ([b37ff60d](https://github.com/Bdaya-Dev/oidc/commit/b37ff60d7bfd2211d10cd2a043fcd93a0e52c242))
+ - **BREAKING** **REFACTOR**(oidc_core,crypto_keys_plus,oidc_default_store): clean up the public API for 6.0 ([#708](https://github.com/Bdaya-Dev/oidc/issues/708)). ([adfcdeae](https://github.com/Bdaya-Dev/oidc/commit/adfcdeae70227e17371de6e74f233a98bd83939c))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_web_core,oidc_core,oidc_android,oidc_platform_interface,oidc_cli,oidc_default_store,jose_plus): log lines and error messages keep less detail ([#694](https://github.com/Bdaya-Dev/oidc/issues/694)). ([52e0346b](https://github.com/Bdaya-Dev/oidc/commit/52e0346b1828180780eec7e3fc65c8f0ad16f360))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_core,oidc_loopback_listener): a browser that can't be opened fails sign-in at once. ([e0086bcd](https://github.com/Bdaya-Dev/oidc/commit/e0086bcdc57025507ecd25e344903a6d258f1a37))
+ - **BREAKING** **FEAT**(oidc_default_store): keep tokens in secure storage by default, encrypted on web, and add OidcDefaultStore.insecure() ([#524](https://github.com/Bdaya-Dev/oidc/issues/524)). ([b44e61c3](https://github.com/Bdaya-Dev/oidc/commit/b44e61c341b3d8e66a0cae2884a3786647952e12))
+ - **BREAKING** **FEAT**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): sign-in goes through getAuthorizationRedirect, so JARM responses are verified. ([a6d0d47b](https://github.com/Bdaya-Dev/oidc/commit/a6d0d47b51c64c33ee3e73aaa0d0dd158302ff7a))
+ - **BREAKING** **FEAT**(oidc_darwin): queue ASWebAuthenticationSession flows across managers; distinct TIMEOUT and SUPERSEDED results. ([0eff6fff](https://github.com/Bdaya-Dev/oidc/commit/0eff6fff6ee02ae1a6ea9e55804f9e9346e29ce3))
+
+#### `oidc_default_store` - `v3.0.0`
+
+ - **FIX**(oidc_default_store): keep the web session key index in sessionStorage. ([894bcf96](https://github.com/Bdaya-Dev/oidc/commit/894bcf96acadff1bf184324e91459698caa75269))
+ - **DOCS**(oidc_core): document the public API and require API docs ([#594](https://github.com/Bdaya-Dev/oidc/issues/594)). ([4d93aac2](https://github.com/Bdaya-Dev/oidc/commit/4d93aac23543c24029c0de9946e2c522b50f90eb))
+ - **DOCS**: add migration guides, package examples and the conformance comparison ([#530](https://github.com/Bdaya-Dev/oidc/issues/530)). ([573e1326](https://github.com/Bdaya-Dev/oidc/commit/573e1326e24b13d982d368249a007ff6ef5ed98d))
+ - **DOCS**: fix default-store token claims, web redirect snippet and advisories. ([5e1adc2a](https://github.com/Bdaya-Dev/oidc/commit/5e1adc2ab6a6e56e1edcc7f646586843051c5b4b))
+ - **DOCS**: rewrite library package READMEs and docs pages (batch F). ([9669b240](https://github.com/Bdaya-Dev/oidc/commit/9669b240a9429768e394964dd8e9b5f4845d81c9))
+ - **DOCS**: lengthen short pubspec descriptions for pub.dev. ([b37ff60d](https://github.com/Bdaya-Dev/oidc/commit/b37ff60d7bfd2211d10cd2a043fcd93a0e52c242))
+ - **BREAKING** **REFACTOR**(oidc_core,crypto_keys_plus,oidc_default_store): clean up the public API for 6.0 ([#708](https://github.com/Bdaya-Dev/oidc/issues/708)). ([adfcdeae](https://github.com/Bdaya-Dev/oidc/commit/adfcdeae70227e17371de6e74f233a98bd83939c))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_web_core,oidc_core,oidc_android,oidc_platform_interface,oidc_cli,oidc_default_store,jose_plus): log lines and error messages keep less detail ([#694](https://github.com/Bdaya-Dev/oidc/issues/694)). ([52e0346b](https://github.com/Bdaya-Dev/oidc/commit/52e0346b1828180780eec7e3fc65c8f0ad16f360))
+ - **BREAKING** **FEAT**(oidc_default_store): keep tokens in secure storage by default, encrypted on web, and add OidcDefaultStore.insecure() ([#524](https://github.com/Bdaya-Dev/oidc/issues/524)). ([b44e61c3](https://github.com/Bdaya-Dev/oidc/commit/b44e61c341b3d8e66a0cae2884a3786647952e12))
+ - **BREAKING** **FEAT**(crypto_keys_plus): make the oidc packages WASM-ready ([#516](https://github.com/Bdaya-Dev/oidc/issues/516)). ([dc0ef808](https://github.com/Bdaya-Dev/oidc/commit/dc0ef8088842b8672ea2595bd44d8c553fea8d9b))
+
+#### `oidc_desktop` - `v2.0.0`
+
+ - **FIX**(oidc_loopback_listener): signed (JARM) sign-ins finish when several wait on one port ([#725](https://github.com/Bdaya-Dev/oidc/issues/725)). ([7b2d380e](https://github.com/Bdaya-Dev/oidc/commit/7b2d380ebad1b327ac119f837cd314e72a0e7132))
+ - **FIX**: require window_to_front 1.0.0 and asn1lib 1.5.0 (oidc_desktop now needs Flutter 3.41) ([#603](https://github.com/Bdaya-Dev/oidc/issues/603)). ([e2ef4f43](https://github.com/Bdaya-Dev/oidc/commit/e2ef4f43886cbbeecd1fe6a120f8dbe2dffba63c))
+ - **FIX**(oidc_loopback_listener): sign-in tokens no longer end up in the browser's URL, Referer or cache ([#570](https://github.com/Bdaya-Dev/oidc/issues/570)). ([26123318](https://github.com/Bdaya-Dev/oidc/commit/26123318cc078bc73fc19e1d1c2903737a173a2d))
+ - **FIX**(oidc_desktop,oidc_darwin,oidc_loopback_listener): a failed browser launch closes only its own flow. ([6efb465e](https://github.com/Bdaya-Dev/oidc/commit/6efb465e6077c87be68fa762ab3d58d31e81398c))
+ - **FIX**(oidc_desktop,oidc_darwin,oidc_core): sign-in fails right away and frees the port when the browser can't be opened. ([a5d271bc](https://github.com/Bdaya-Dev/oidc/commit/a5d271bcda28a8dc812c1a270dc48c83addcd0f8))
+ - **FIX**(oidc_loopback_listener): serve localhost redirects on both 127.0.0.1 and ::1 ([#534](https://github.com/Bdaya-Dev/oidc/issues/534)). ([5d06f9f7](https://github.com/Bdaya-Dev/oidc/commit/5d06f9f7ca4228fdc61558a4169128b6581a8ba8))
+ - **FIX**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): return the raw redirect so JARM responses verify. ([b8466533](https://github.com/Bdaya-Dev/oidc/commit/b8466533fa0bf09e87857ce35745b5d41af86d8b))
+ - **FIX**(oidc_loopback_listener): a redirect with a wrong or missing state goes to the sole waiting flow. ([7e3eef32](https://github.com/Bdaya-Dev/oidc/commit/7e3eef32277634d10ce1dccb09a30063ad3464f5))
+ - **FIX**(oidc_loopback_listener): the port is released before a settled flow returns; format and lint touch-ups. ([87fb9f7a](https://github.com/Bdaya-Dev/oidc/commit/87fb9f7a88cdf1dac99247d8a2f6fa2a92781023))
+ - **FIX**(oidc_loopback_listener): fail serverCompleter when the loopback bind fails. ([adcd1045](https://github.com/Bdaya-Dev/oidc/commit/adcd1045941e3bc20564ffc830b9c63bcbfce0f9))
+ - **FEAT**(oidc_loopback_listener): a same-owner flow replaces the owner's earlier flow on port 0 too. ([d622b0a1](https://github.com/Bdaya-Dev/oidc/commit/d622b0a18e62b5689d56c73db79ba4c06f231eb0))
+ - **FEAT**(oidc_desktop,oidc_darwin,oidc_cli): flow timeout throws OidcFlowTimeoutException; loopback flows are owner-aware and cancellable. ([471ac283](https://github.com/Bdaya-Dev/oidc/commit/471ac28320e1ef5d2d2107aa450cc7336e835068))
+ - **FEAT**(oidc_loopback_listener): route redirects on a shared port by state. ([06d2d6c7](https://github.com/Bdaya-Dev/oidc/commit/06d2d6c719d678176d40bc9a3981194be7514d16))
+ - **DOCS**: add migration guides, package examples and the conformance comparison ([#530](https://github.com/Bdaya-Dev/oidc/issues/530)). ([573e1326](https://github.com/Bdaya-Dev/oidc/commit/573e1326e24b13d982d368249a007ff6ef5ed98d))
+ - **DOCS**: add the changelogs of the 1.0.1, 4.0.1 and 1.1.2 releases ([#695](https://github.com/Bdaya-Dev/oidc/issues/695)). ([e06fe7d8](https://github.com/Bdaya-Dev/oidc/commit/e06fe7d8aff6da40320241d4b0aef3e3322d0518))
+ - **DOCS**(oidc_android,oidc_darwin,oidc_desktop): Behaviour change: OidcUserManager calls getAuthorizationRedirect, so a subclass's getAuthorizationResponse override no longer runs; override getAuthorizationRedirect instead. ([2072e406](https://github.com/Bdaya-Dev/oidc/commit/2072e4062a1151874abfe9d24b024c1d130313c2))
+ - **DOCS**: rewrite federated implementation READMEs for pub.dev readers. ([3c475164](https://github.com/Bdaya-Dev/oidc/commit/3c4751642424fe6fe9888599e75526efe1b3ce36))
+ - **BREAKING** **REFACTOR**(oidc_core,crypto_keys_plus,oidc_default_store): clean up the public API for 6.0 ([#708](https://github.com/Bdaya-Dev/oidc/issues/708)). ([adfcdeae](https://github.com/Bdaya-Dev/oidc/commit/adfcdeae70227e17371de6e74f233a98bd83939c))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_web_core,oidc_core,oidc_android,oidc_platform_interface,oidc_cli,oidc_default_store,jose_plus): log lines and error messages keep less detail ([#694](https://github.com/Bdaya-Dev/oidc/issues/694)). ([52e0346b](https://github.com/Bdaya-Dev/oidc/commit/52e0346b1828180780eec7e3fc65c8f0ad16f360))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_core,oidc_loopback_listener): a browser that can't be opened fails sign-in at once. ([e0086bcd](https://github.com/Bdaya-Dev/oidc/commit/e0086bcdc57025507ecd25e344903a6d258f1a37))
+ - **BREAKING** **FEAT**(oidc_default_store): keep tokens in secure storage by default, encrypted on web, and add OidcDefaultStore.insecure() ([#524](https://github.com/Bdaya-Dev/oidc/issues/524)). ([b44e61c3](https://github.com/Bdaya-Dev/oidc/commit/b44e61c341b3d8e66a0cae2884a3786647952e12))
+ - **BREAKING** **FEAT**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): sign-in goes through getAuthorizationRedirect, so JARM responses are verified. ([a6d0d47b](https://github.com/Bdaya-Dev/oidc/commit/a6d0d47b51c64c33ee3e73aaa0d0dd158302ff7a))
+
+#### `oidc_linux` - `v2.0.0`
+
+ - **FIX**(oidc_loopback_listener): serve localhost redirects on both 127.0.0.1 and ::1 ([#534](https://github.com/Bdaya-Dev/oidc/issues/534)). ([5d06f9f7](https://github.com/Bdaya-Dev/oidc/commit/5d06f9f7ca4228fdc61558a4169128b6581a8ba8))
+ - **DOCS**: add migration guides, package examples and the conformance comparison ([#530](https://github.com/Bdaya-Dev/oidc/issues/530)). ([573e1326](https://github.com/Bdaya-Dev/oidc/commit/573e1326e24b13d982d368249a007ff6ef5ed98d))
+ - **DOCS**: rewrite federated implementation READMEs for pub.dev readers. ([3c475164](https://github.com/Bdaya-Dev/oidc/commit/3c4751642424fe6fe9888599e75526efe1b3ce36))
+ - **DOCS**: lengthen short pubspec descriptions for pub.dev. ([b37ff60d](https://github.com/Bdaya-Dev/oidc/commit/b37ff60d7bfd2211d10cd2a043fcd93a0e52c242))
+ - **BREAKING** **FEAT**(oidc_linux,oidc_windows): sign-in goes through getAuthorizationRedirect. ([a5bfe0d0](https://github.com/Bdaya-Dev/oidc/commit/a5bfe0d0748e292a798023d47a1928059210b245))
+
+#### `oidc_loopback_listener` - `v2.0.0`
+
+ - **FIX**(oidc_loopback_listener): signed (JARM) sign-ins finish when several wait on one port ([#725](https://github.com/Bdaya-Dev/oidc/issues/725)). ([7b2d380e](https://github.com/Bdaya-Dev/oidc/commit/7b2d380ebad1b327ac119f837cd314e72a0e7132))
+ - **FIX**(oidc_loopback_listener): sign-in tokens no longer end up in the browser's URL, Referer or cache ([#570](https://github.com/Bdaya-Dev/oidc/issues/570)). ([26123318](https://github.com/Bdaya-Dev/oidc/commit/26123318cc078bc73fc19e1d1c2903737a173a2d))
+ - **FIX**(oidc_desktop,oidc_darwin,oidc_loopback_listener): a failed browser launch closes only its own flow. ([6efb465e](https://github.com/Bdaya-Dev/oidc/commit/6efb465e6077c87be68fa762ab3d58d31e81398c))
+ - **FIX**(oidc_loopback_listener): serve localhost redirects on both 127.0.0.1 and ::1 ([#534](https://github.com/Bdaya-Dev/oidc/issues/534)). ([5d06f9f7](https://github.com/Bdaya-Dev/oidc/commit/5d06f9f7ca4228fdc61558a4169128b6581a8ba8))
+ - **FIX**(oidc_loopback_listener): a redirect with a wrong or missing state goes to the sole waiting flow. ([7e3eef32](https://github.com/Bdaya-Dev/oidc/commit/7e3eef32277634d10ce1dccb09a30063ad3464f5))
+ - **FIX**(oidc_loopback_listener): the port is released before a settled flow returns; format and lint touch-ups. ([87fb9f7a](https://github.com/Bdaya-Dev/oidc/commit/87fb9f7a88cdf1dac99247d8a2f6fa2a92781023))
+ - **FIX**(oidc_loopback_listener): fail serverCompleter when the loopback bind fails. ([adcd1045](https://github.com/Bdaya-Dev/oidc/commit/adcd1045941e3bc20564ffc830b9c63bcbfce0f9))
+ - **FIX**(oidc_loopback_listener): queue flows that share a fixed loopback port. ([9858fd90](https://github.com/Bdaya-Dev/oidc/commit/9858fd90534d9b9e98e8c664282ab8bf84c80f22))
+ - **FEAT**(oidc_loopback_listener): a same-owner flow replaces the owner's earlier flow on port 0 too. ([d622b0a1](https://github.com/Bdaya-Dev/oidc/commit/d622b0a18e62b5689d56c73db79ba4c06f231eb0))
+ - **FEAT**(oidc_desktop,oidc_darwin,oidc_cli): flow timeout throws OidcFlowTimeoutException; loopback flows are owner-aware and cancellable. ([471ac283](https://github.com/Bdaya-Dev/oidc/commit/471ac28320e1ef5d2d2107aa450cc7336e835068))
+ - **FEAT**(oidc_loopback_listener): route redirects on a shared port by state. ([06d2d6c7](https://github.com/Bdaya-Dev/oidc/commit/06d2d6c719d678176d40bc9a3981194be7514d16))
+ - **DOCS**: rewrite library package READMEs and docs pages (batch F). ([9669b240](https://github.com/Bdaya-Dev/oidc/commit/9669b240a9429768e394964dd8e9b5f4845d81c9))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_core,oidc_loopback_listener): a browser that can't be opened fails sign-in at once. ([e0086bcd](https://github.com/Bdaya-Dev/oidc/commit/e0086bcdc57025507ecd25e344903a6d258f1a37))
+
+#### `oidc_platform_interface` - `v2.0.0`
+
+ - **FEAT**(oidc_android,oidc_core): a sign-in that Android interrupts is finished on the next start ([#726](https://github.com/Bdaya-Dev/oidc/issues/726)). ([3fe9f032](https://github.com/Bdaya-Dev/oidc/commit/3fe9f0325c1b019c7f00b7ba1a9842dd13938787))
+ - **FEAT**(oidc_platform_interface,oidc_android): ignored Auth Tab options reach apps as warnings with a details map ([#612](https://github.com/Bdaya-Dev/oidc/issues/612)). ([9ca4a93c](https://github.com/Bdaya-Dev/oidc/commit/9ca4a93cb992a1e6ece80f18cb97790ef80bfa18))
+ - **FEAT**(oidc_platform_interface): add getAuthorizationRedirect, defaulting to getAuthorizationResponse. ([8e133a67](https://github.com/Bdaya-Dev/oidc/commit/8e133a6763d50290f4687b4bb22d3cf101554036))
+ - **FEAT**(oidc_platform_interface): OidcInteractiveFlowCoordinator, owner-tagged native events, TIMEOUT/SUPERSEDED codes. ([46e1f8cd](https://github.com/Bdaya-Dev/oidc/commit/46e1f8cdcd85485aa91411bf1d00cf46abfcd09a))
+ - **DOCS**(oidc_core): document the public API and require API docs ([#594](https://github.com/Bdaya-Dev/oidc/issues/594)). ([4d93aac2](https://github.com/Bdaya-Dev/oidc/commit/4d93aac23543c24029c0de9946e2c522b50f90eb))
+ - **DOCS**: add migration guides, package examples and the conformance comparison ([#530](https://github.com/Bdaya-Dev/oidc/issues/530)). ([573e1326](https://github.com/Bdaya-Dev/oidc/commit/573e1326e24b13d982d368249a007ff6ef5ed98d))
+ - **DOCS**: rewrite federated implementation READMEs for pub.dev readers. ([3c475164](https://github.com/Bdaya-Dev/oidc/commit/3c4751642424fe6fe9888599e75526efe1b3ce36))
+ - **DOCS**: lengthen short pubspec descriptions for pub.dev. ([b37ff60d](https://github.com/Bdaya-Dev/oidc/commit/b37ff60d7bfd2211d10cd2a043fcd93a0e52c242))
+ - **BREAKING** **REFACTOR**(oidc_core,crypto_keys_plus,oidc_default_store): clean up the public API for 6.0 ([#708](https://github.com/Bdaya-Dev/oidc/issues/708)). ([adfcdeae](https://github.com/Bdaya-Dev/oidc/commit/adfcdeae70227e17371de6e74f233a98bd83939c))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_web_core,oidc_core,oidc_android,oidc_platform_interface,oidc_cli,oidc_default_store,jose_plus): log lines and error messages keep less detail ([#694](https://github.com/Bdaya-Dev/oidc/issues/694)). ([52e0346b](https://github.com/Bdaya-Dev/oidc/commit/52e0346b1828180780eec7e3fc65c8f0ad16f360))
+ - **BREAKING** **FEAT**(oidc_platform_interface): remove OidcNativeChannels and check lowest dependency versions in CI ([#747](https://github.com/Bdaya-Dev/oidc/issues/747)). ([04f02d46](https://github.com/Bdaya-Dev/oidc/commit/04f02d46e07844256906cc9441ff019237096eb3))
+ - **BREAKING** **FEAT**(oidc_core): only invalid_grant ends a running session, and one tab refreshes at a time ([#732](https://github.com/Bdaya-Dev/oidc/issues/732)). ([f134d5ff](https://github.com/Bdaya-Dev/oidc/commit/f134d5ff80dab9260bf627c745312982fde6ae3b))
+
+#### `oidc_web` - `v2.0.0`
+
+ - **FIX**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): return the raw redirect so JARM responses verify. ([b8466533](https://github.com/Bdaya-Dev/oidc/commit/b8466533fa0bf09e87857ce35745b5d41af86d8b))
+ - **FEAT**(oidc_web_core): cancelInteraction() and dispose() end the manager's open web flow with null. ([3f35c04e](https://github.com/Bdaya-Dev/oidc/commit/3f35c04e8b8fd82bd3e8adf13ecf2fdbadf22b56))
+ - **DOCS**: add migration guides, package examples and the conformance comparison ([#530](https://github.com/Bdaya-Dev/oidc/issues/530)). ([573e1326](https://github.com/Bdaya-Dev/oidc/commit/573e1326e24b13d982d368249a007ff6ef5ed98d))
+ - **DOCS**: rewrite federated implementation READMEs for pub.dev readers. ([3c475164](https://github.com/Bdaya-Dev/oidc/commit/3c4751642424fe6fe9888599e75526efe1b3ce36))
+ - **DOCS**: lengthen short pubspec descriptions for pub.dev. ([b37ff60d](https://github.com/Bdaya-Dev/oidc/commit/b37ff60d7bfd2211d10cd2a043fcd93a0e52c242))
+ - **BREAKING** **FEAT**(oidc_core): only invalid_grant ends a running session, and one tab refreshes at a time ([#732](https://github.com/Bdaya-Dev/oidc/issues/732)). ([f134d5ff](https://github.com/Bdaya-Dev/oidc/commit/f134d5ff80dab9260bf627c745312982fde6ae3b))
+ - **BREAKING** **FEAT**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): sign-in goes through getAuthorizationRedirect, so JARM responses are verified. ([a6d0d47b](https://github.com/Bdaya-Dev/oidc/commit/a6d0d47b51c64c33ee3e73aaa0d0dd158302ff7a))
+
+#### `oidc_web_core` - `v2.0.0`
+
+ - **FIX**(oidc_web_core,oidc): redirect.html prefers a JARM JWT's state, as lookupState does. ([e216fdfc](https://github.com/Bdaya-Dev/oidc/commit/e216fdfcf2816c6716f01e0a1111029e2f4958e2))
+ - **FIX**(oidc_web_core,oidc): JARM sign-in works on web. ([dff8e321](https://github.com/Bdaya-Dev/oidc/commit/dff8e321c8e8170cfb99a009f382c388ce484931))
+ - **FIX**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): return the raw redirect so JARM responses verify. ([b8466533](https://github.com/Bdaya-Dev/oidc/commit/b8466533fa0bf09e87857ce35745b5d41af86d8b))
+ - **FIX**(oidc_default_store): keep the web session key index in sessionStorage. ([894bcf96](https://github.com/Bdaya-Dev/oidc/commit/894bcf96acadff1bf184324e91459698caa75269))
+ - **FIX**(oidc_core): stop deprecating the implicit and hybrid response fields. ([740c260f](https://github.com/Bdaya-Dev/oidc/commit/740c260f53a92487339d51566cd42740e49bb76f))
+ - **FIX**(oidc_web_core): isolate popup and silent-renew iframe per flow. ([694cf1f9](https://github.com/Bdaya-Dev/oidc/commit/694cf1f98032b88dc73b58d97359c6bbfab15ea5))
+ - **FEAT**(oidc_web_core): cancelInteraction() and dispose() end the manager's open web flow with null. ([3f35c04e](https://github.com/Bdaya-Dev/oidc/commit/3f35c04e8b8fd82bd3e8adf13ecf2fdbadf22b56))
+ - **FEAT**(oidc_web_core): a popup flowTimeoutSeconds expiry throws OidcFlowTimeoutException. ([2d1fab59](https://github.com/Bdaya-Dev/oidc/commit/2d1fab59a1e688fca71c6783f4238d35e43d61c2))
+ - **DOCS**: add migration guides, package examples and the conformance comparison ([#530](https://github.com/Bdaya-Dev/oidc/issues/530)). ([573e1326](https://github.com/Bdaya-Dev/oidc/commit/573e1326e24b13d982d368249a007ff6ef5ed98d))
+ - **DOCS**: fix final-review findings (WASM claims, popup mode, fork metadata). ([824943de](https://github.com/Bdaya-Dev/oidc/commit/824943de353e22b3864367bd2133f5112c66f431))
+ - **DOCS**: rewrite library package READMEs and docs pages (batch F). ([9669b240](https://github.com/Bdaya-Dev/oidc/commit/9669b240a9429768e394964dd8e9b5f4845d81c9))
+ - **DOCS**: lengthen short pubspec descriptions for pub.dev. ([b37ff60d](https://github.com/Bdaya-Dev/oidc/commit/b37ff60d7bfd2211d10cd2a043fcd93a0e52c242))
+ - **BREAKING** **REFACTOR**(oidc_core,crypto_keys_plus,oidc_default_store): clean up the public API for 6.0 ([#708](https://github.com/Bdaya-Dev/oidc/issues/708)). ([adfcdeae](https://github.com/Bdaya-Dev/oidc/commit/adfcdeae70227e17371de6e74f233a98bd83939c))
+ - **BREAKING** **FIX**(oidc,oidc_web_core,oidc_core): redirect.html returns only to addresses of the same site ([#718](https://github.com/Bdaya-Dev/oidc/issues/718)). ([19cf8456](https://github.com/Bdaya-Dev/oidc/commit/19cf84563775532a7637610486169d5435e7c1f5))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_web_core,oidc_core,oidc_android,oidc_platform_interface,oidc_cli,oidc_default_store,jose_plus): log lines and error messages keep less detail ([#694](https://github.com/Bdaya-Dev/oidc/issues/694)). ([52e0346b](https://github.com/Bdaya-Dev/oidc/commit/52e0346b1828180780eec7e3fc65c8f0ad16f360))
+ - **BREAKING** **FEAT**(oidc_default_store): keep tokens in secure storage by default, encrypted on web, and add OidcDefaultStore.insecure() ([#524](https://github.com/Bdaya-Dev/oidc/issues/524)). ([b44e61c3](https://github.com/Bdaya-Dev/oidc/commit/b44e61c341b3d8e66a0cae2884a3786647952e12))
+ - **BREAKING** **FEAT**(oidc_core): only invalid_grant ends a running session, and one tab refreshes at a time ([#732](https://github.com/Bdaya-Dev/oidc/issues/732)). ([f134d5ff](https://github.com/Bdaya-Dev/oidc/commit/f134d5ff80dab9260bf627c745312982fde6ae3b))
+ - **BREAKING** **FEAT**(oidc,oidc_android,oidc_darwin,oidc_desktop,oidc_cli,oidc_web_core,oidc_web): sign-in goes through getAuthorizationRedirect, so JARM responses are verified. ([a6d0d47b](https://github.com/Bdaya-Dev/oidc/commit/a6d0d47b51c64c33ee3e73aaa0d0dd158302ff7a))
+ - **BREAKING** **FEAT**(crypto_keys_plus): make the oidc packages WASM-ready ([#516](https://github.com/Bdaya-Dev/oidc/issues/516)). ([dc0ef808](https://github.com/Bdaya-Dev/oidc/commit/dc0ef8088842b8672ea2595bd44d8c553fea8d9b))
+
+#### `oidc_windows` - `v2.0.0`
+
+ - **FIX**(oidc_loopback_listener): serve localhost redirects on both 127.0.0.1 and ::1 ([#534](https://github.com/Bdaya-Dev/oidc/issues/534)). ([5d06f9f7](https://github.com/Bdaya-Dev/oidc/commit/5d06f9f7ca4228fdc61558a4169128b6581a8ba8))
+ - **DOCS**: add migration guides, package examples and the conformance comparison ([#530](https://github.com/Bdaya-Dev/oidc/issues/530)). ([573e1326](https://github.com/Bdaya-Dev/oidc/commit/573e1326e24b13d982d368249a007ff6ef5ed98d))
+ - **DOCS**: rewrite federated implementation READMEs for pub.dev readers. ([3c475164](https://github.com/Bdaya-Dev/oidc/commit/3c4751642424fe6fe9888599e75526efe1b3ce36))
+ - **DOCS**: lengthen short pubspec descriptions for pub.dev. ([b37ff60d](https://github.com/Bdaya-Dev/oidc/commit/b37ff60d7bfd2211d10cd2a043fcd93a0e52c242))
+ - **BREAKING** **FEAT**(oidc_default_store): keep tokens in secure storage by default, encrypted on web, and add OidcDefaultStore.insecure() ([#524](https://github.com/Bdaya-Dev/oidc/issues/524)). ([b44e61c3](https://github.com/Bdaya-Dev/oidc/commit/b44e61c341b3d8e66a0cae2884a3786647952e12))
+ - **BREAKING** **FEAT**(oidc_linux,oidc_windows): sign-in goes through getAuthorizationRedirect. ([a5bfe0d0](https://github.com/Bdaya-Dev/oidc/commit/a5bfe0d0748e292a798023d47a1928059210b245))
+
+#### `pointycastle_plus` - `v4.0.2`
+
+ - **DOCS**: add migration guides, package examples and the conformance comparison ([#530](https://github.com/Bdaya-Dev/oidc/issues/530)). ([573e1326](https://github.com/Bdaya-Dev/oidc/commit/573e1326e24b13d982d368249a007ff6ef5ed98d))
+ - **DOCS**: fix final-review findings (WASM claims, popup mode, fork metadata). ([824943de](https://github.com/Bdaya-Dev/oidc/commit/824943de353e22b3864367bd2133f5112c66f431))
+
+#### `x509_plus` - `v1.0.1`
+
+ - **FIX**: require window_to_front 1.0.0 and asn1lib 1.5.0 (oidc_desktop now needs Flutter 3.41) ([#603](https://github.com/Bdaya-Dev/oidc/issues/603)). ([e2ef4f43](https://github.com/Bdaya-Dev/oidc/commit/e2ef4f43886cbbeecd1fe6a120f8dbe2dffba63c))
+ - **FIX**(ci): repair the three jobs failing on main ([#505](https://github.com/Bdaya-Dev/oidc/issues/505)). ([f924ad0b](https://github.com/Bdaya-Dev/oidc/commit/f924ad0b50d389f276cbd0719c635cc648c4d891))
+ - **DOCS**: fix final-review findings (WASM claims, popup mode, fork metadata). ([824943de](https://github.com/Bdaya-Dev/oidc/commit/824943de353e22b3864367bd2133f5112c66f431))
+ - **DOCS**(jose_plus,crypto_keys_plus,x509_plus): rewrite READMEs as maintained forks. ([6de8ca1e](https://github.com/Bdaya-Dev/oidc/commit/6de8ca1ed35e8d3060f0718884b9467acf98a351))
+
+
 ## 2026-12-27
 
 ### Changes
