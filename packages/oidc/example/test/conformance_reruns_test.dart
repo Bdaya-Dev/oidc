@@ -42,6 +42,30 @@ String _planDone(int reruns, {String planId = 'plan-1'}) => _line({
 String _smokeDone() =>
     _line({'type': 'conformance_smoke_done', 'platform': 'linux'});
 
+/// The record of a sign-out that timed out (signOutTimeoutRecord,
+/// sign_out_repeat.dart).
+String _signOutTimeout(String instance, {String? reason = 'page-reloaded'}) =>
+    _line({
+      'type': 'sign_out_timeout',
+      'scenario': 'two managers back to back',
+      'platform': 'ios',
+      'instance': instance,
+      'attempt': 1,
+      'repeat_reason': reason,
+      'opened_at_ms': 1000,
+      'gave_up_at_ms': 95490,
+      'suite_status': 'INTERRUPTED',
+      'suite_log_read': true,
+      'end_session_requests_ms': reason == 'no-request' ? [] : [8000, 39200],
+    });
+
+/// The lifecycle suite's own count (lifecycleRecords, lifecycle.dart).
+String _lifecycleCheck(int signOutRepeats) => _line({
+  'type': 'lifecycle_check',
+  'platform': 'ios',
+  'sign_out_repeats': signOutRepeats,
+});
+
 List<Map<String, dynamic>> _reruns(List<Map<String, dynamic>> events) =>
     events.where((e) => e['type'] == 'conformance_rerun').toList();
 
@@ -108,25 +132,35 @@ void main() {
   });
 
   group('RerunPolicy.parse', () {
-    test('reads the per-job cap', () {
+    test('reads the per-job caps', () {
       final policy = RerunPolicy.parse({
         'schema': 'oidc.conformance_rerun_policy/1',
         'max_reruns_per_job': 2,
+        'max_sign_out_repeats_per_job': 1,
       });
       expect(policy.maxRerunsPerJob, 2);
+      expect(policy.maxSignOutRepeatsPerJob, 1);
     });
 
     test('rejects a document that does not fit', () {
+      final fits = {
+        'schema': 'oidc.conformance_rerun_policy/1',
+        'max_reruns_per_job': 2,
+        'max_sign_out_repeats_per_job': 1,
+      };
       for (final json in <Object?>[
-        {'schema': 'other', 'max_reruns_per_job': 2},
-        {'schema': 'oidc.conformance_rerun_policy/1'},
-        {'schema': 'oidc.conformance_rerun_policy/1', 'max_reruns_per_job': -1},
-        {
-          'schema': 'oidc.conformance_rerun_policy/1',
-          'max_reruns_per_job': '2',
-        },
+        {...fits, 'schema': 'other'},
+        for (final cap in [
+          'max_reruns_per_job',
+          'max_sign_out_repeats_per_job',
+        ])
+          for (final bad in [null, -1, '2']) {...fits, cap: bad},
       ]) {
-        expect(() => RerunPolicy.parse(json), throwsFormatException);
+        expect(
+          () => RerunPolicy.parse(json),
+          throwsFormatException,
+          reason: '$json',
+        );
       }
     });
 
@@ -137,11 +171,12 @@ void main() {
         ),
       );
       expect(policy.maxRerunsPerJob, 2);
+      expect(policy.maxSignOutRepeatsPerJob, 1);
     });
   });
 
   group('checkConformanceReruns', () {
-    final policy = RerunPolicy(maxRerunsPerJob: 2);
+    final policy = RerunPolicy(maxRerunsPerJob: 2, maxSignOutRepeatsPerJob: 1);
     Map<String, dynamic> check(List<String> lines) =>
         checkConformanceReruns(extractE2eEvents([lines.join('\n')]), policy);
 
@@ -189,6 +224,75 @@ void main() {
       expect(report['result'], 'count_mismatch');
     });
 
+    test('passes a job with one sign-out repeat, beside its reruns', () {
+      final report = check([
+        _rerun('a'),
+        _rerun('b'),
+        _planDone(2),
+        _signOutTimeout('i1'),
+        _lifecycleCheck(1),
+      ]);
+      expect(report['result'], 'passed');
+      expect(report['reruns'], 2);
+      expect(report['sign_out_repeats'], 1);
+      expect(report['max_sign_out_repeats_per_job'], 1);
+      expect(
+        (report['sign_out_timeouts'] as List).single,
+        containsPair('repeat_reason', 'page-reloaded'),
+      );
+    });
+
+    test('fails a job with two sign-out repeats', () {
+      final report = check([
+        _planDone(0),
+        _signOutTimeout('i1'),
+        _signOutTimeout('i2', reason: 'no-request'),
+        _lifecycleCheck(2),
+      ]);
+      expect(report['result'], 'sign_out_repeat_budget_exceeded');
+      expect(report['sign_out_repeats'], 2);
+    });
+
+    test('fails when the suite and the log disagree on sign-out repeats', () {
+      for (final lines in [
+        [_lifecycleCheck(1)],
+        [_signOutTimeout('i1'), _lifecycleCheck(0)],
+        [_signOutTimeout('i1')],
+      ]) {
+        final report = check([_planDone(0), ...lines]);
+        expect(report['result'], 'sign_out_count_mismatch', reason: '$lines');
+      }
+    });
+
+    test('reports a sign-out timeout that was not repeated, uncounted', () {
+      final report = check([
+        _planDone(0),
+        _signOutTimeout('i1', reason: null),
+        _lifecycleCheck(0),
+      ]);
+      expect(report['result'], 'passed');
+      expect(report['sign_out_repeats'], 0);
+      final timeouts = (report['sign_out_timeouts'] as List)
+          .cast<Map<String, dynamic>>();
+      expect(timeouts, hasLength(1));
+      expect(signOutRepeatAnnotations(timeouts), isEmpty);
+    });
+
+    test('annotates each sign-out repeat with its reason and requests', () {
+      List<String> annotate(String line) =>
+          signOutRepeatAnnotations(extractE2eEvents([line]));
+      final reloaded = annotate(_signOutTimeout('i1')).single;
+      expect(reloaded, startsWith('::warning title=sign-out-repeat (ios)::'));
+      expect(reloaded, contains('two managers back to back'));
+      expect(reloaded, contains('page-reloaded'));
+      expect(reloaded, contains('+7.00s and +38.20s'));
+      expect(reloaded, contains('+94.49s'));
+      expect(
+        annotate(_signOutTimeout('i1', reason: 'no-request')).single,
+        contains('no end-session request reached the suite'),
+      );
+    });
+
     test('a no-request rerun says no request arrived', () {
       final event =
           jsonDecode(
@@ -229,6 +333,7 @@ void main() {
           jsonEncode({
             'schema': 'oidc.conformance_rerun_policy/1',
             'max_reruns_per_job': 1,
+            'max_sign_out_repeats_per_job': 1,
           }),
         );
       final out = '${tmp.path}/reruns.json';
@@ -258,6 +363,31 @@ void main() {
       expect(json?['reruns'], 2);
       expect(out, contains('::warning title=conformance-rerun'));
       expect(out, contains('::error::'));
+    });
+
+    test('fails over the sign-out budget, and says so in the JSON', () async {
+      final plain = File('${tmp.path}/a.log')
+        ..writeAsStringSync(
+          [
+            _planDone(0),
+            _signOutTimeout('i1'),
+            _signOutTimeout('i2'),
+            _lifecycleCheck(2),
+          ].join('\n'),
+        );
+      final (code, out, json) = await run([plain.path]);
+      expect(code, 1, reason: out);
+      expect(json?['result'], 'sign_out_repeat_budget_exceeded');
+      expect(out, contains('::warning title=sign-out-repeat'));
+      expect(out, contains('::error::'));
+    });
+
+    test('a sign-out count that does not fit fails the job', () async {
+      final plain = File('${tmp.path}/a.log')
+        ..writeAsStringSync('${_planDone(0)}\n${_lifecycleCheck(1)}');
+      final (code, out, json) = await run([plain.path]);
+      expect(code, 1, reason: out);
+      expect(json?['result'], 'sign_out_count_mismatch');
     });
 
     test('passes a log with a plan and no reruns', () async {

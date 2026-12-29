@@ -546,5 +546,57 @@ void main() {
       // One error log for each read.
       verify(() => logger.err(any())).called(2);
     });
+
+    group('a store file that is not what we wrote', () {
+      const notObjects = ['[]', 'null', '5', '"secret-value"'];
+
+      for (final content in notObjects) {
+        test('$content reads as empty at every start', () async {
+          storeFile.writeAsStringSync(content);
+
+          for (var start = 1; start <= 2; start++) {
+            final next = FileOidcStore(file: storeFile, logger: logger);
+            expect(await next.getConfig(), isEmpty);
+            expect(
+              await next.getAllKeys(OidcStoreNamespace.secureTokens),
+              isEmpty,
+            );
+          }
+        });
+
+        test('$content is replaced by the next write', () async {
+          storeFile.writeAsStringSync(content);
+
+          await store.setConfig({'issuer': 'https://example.com'});
+
+          final next = FileOidcStore(file: storeFile, logger: logger);
+          expect(await next.getConfig(), {'issuer': 'https://example.com'});
+        });
+      }
+
+      test('a config that is not an object reads as empty', () async {
+        storeFile.writeAsStringSync('{"config": "secret-value"}');
+
+        for (var start = 1; start <= 2; start++) {
+          final next = FileOidcStore(file: storeFile, logger: logger);
+          expect(await next.getConfig(), isEmpty);
+        }
+      });
+
+      test('the content of an unreadable file is not logged', () async {
+        for (final content in [
+          '{"k": "secret-value',
+          '"secret-value"',
+          '{"config": "secret-value"}',
+        ]) {
+          storeFile.writeAsStringSync(content);
+          await store.getConfig();
+        }
+
+        final logged = verify(() => logger.err(captureAny())).captured;
+        expect(logged, hasLength(3));
+        expect(logged.join('\n'), isNot(contains('secret-value')));
+      });
+    });
   });
 }

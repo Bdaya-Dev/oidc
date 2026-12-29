@@ -19,6 +19,12 @@ final _logger = Logger('Oidc.WebStore.Crypto');
 /// `oidcenc.<version>.<iv-b64url>.<ciphertext-b64url>`.
 const oidcWebCryptoEnvelopePrefixV1 = 'oidcenc.v1.';
 
+/// The scheme prefix shared by every envelope version.
+///
+/// Any value that starts with it is an envelope, including versions this
+/// build can't decrypt, so it is never mistaken for plaintext.
+const oidcWebCryptoEnvelopeScheme = 'oidcenc.';
+
 const _dbName = 'oidc_web_core';
 const _cryptoKeysStoreName = 'crypto_keys';
 const _algorithmName = 'AES-GCM';
@@ -98,6 +104,9 @@ class OidcWebCrypto {
 
   static final Set<String> _warnedRecordKeys = {};
 
+  /// The record keys whose failed key load has been logged as a warning.
+  static final Set<String> _loggedKeyFailures = {};
+
   /// Clears all memoized keys/flags. Call from `setUp`/`tearDown` between
   /// tests that exercise [debugForceUnavailable] or rely on a fresh
   /// warn-once state, so one test can't leak state into the next.
@@ -105,19 +114,26 @@ class OidcWebCrypto {
   static void debugReset() {
     _keyFutures.clear();
     _warnedRecordKeys.clear();
+    _loggedKeyFailures.clear();
     debugForceUnavailable = false;
   }
 
-  /// True if [raw] looks like an [oidcWebCryptoEnvelopePrefixV1] envelope
-  /// produced by [encrypt], as opposed to a legacy (or fallback-written)
-  /// plaintext value.
+  /// True if [raw] is an envelope of any version
+  /// ([oidcWebCryptoEnvelopeScheme]), as opposed to a legacy (or
+  /// fallback-written) plaintext value.
+  ///
+  /// This matches versions newer than [oidcWebCryptoEnvelopePrefixV1] too.
+  /// A build that is rolled back must treat a newer envelope as a miss and
+  /// leave it in place; reading it as plaintext would hand the envelope
+  /// string out as a token, and re-encrypting that string would destroy the
+  /// real ciphertext.
   ///
   /// A real token/JSON value can never collide with this prefix (JWTs start
   /// with `eyJ`, JSON starts with `{`), and even a false positive is safe:
   /// [decryptEnvelope] treats anything it can't decrypt as a miss rather
   /// than throwing or returning corrupted data.
   static bool isEncryptedEnvelope(String raw) =>
-      raw.startsWith(oidcWebCryptoEnvelopePrefixV1);
+      raw.startsWith(oidcWebCryptoEnvelopeScheme);
 
   /// Best-effort warm-up of the encryption key for [recordKey] (normally the
   /// store's `storagePrefix`), so the first real `getMany`/`setMany` call
@@ -166,11 +182,16 @@ class OidcWebCrypto {
 
   /// Decrypts an [envelope] (an [isEncryptedEnvelope]-true string) under the
   /// key for [recordKey]. Returns `null` (a miss, never a throw) if the
-  /// envelope is malformed, the key is unavailable, or decryption fails
-  /// (wrong/rotated key, corrupted data -- the GCM auth tag mismatches).
+  /// envelope is malformed or of a version other than
+  /// [oidcWebCryptoEnvelopePrefixV1], or decryption fails (wrong/rotated key,
+  /// corrupted data -- the GCM auth tag mismatches).
+  ///
+  /// If the key can't be loaded, the value may well be fine. With [requireKey]
+  /// that throws an [OidcException], otherwise it is a miss too.
   static Future<String?> decryptEnvelope(
     String envelope, {
     required String recordKey,
+    bool requireKey = false,
   }) async {
     final decoded = _tryDecodeEnvelope(envelope);
     if (decoded == null) {
@@ -178,6 +199,14 @@ class OidcWebCrypto {
     }
     final key = await _ensureKey(recordKey);
     if (key == null) {
+      if (requireKey) {
+        throw OidcException(
+          'OidcWebStore: secureTokens encryption is required '
+          '(OidcWebStoreEncryption.required), but the key for storagePrefix '
+          '"$recordKey" could not be loaded because WebCrypto/IndexedDB are '
+          'unavailable. The stored values are unchanged.',
+        );
+      }
       return null;
     }
     try {
@@ -204,8 +233,8 @@ class OidcWebCrypto {
   }
 
   /// Logs (once per [recordKey]) that `secureTokens` is being persisted
-  /// UNENCRYPTED because WebCrypto/IndexedDB were unavailable, mirroring
-  /// `OidcDefaultStore`'s `_warnInsecureSecureTokensFallback`.
+  /// UNENCRYPTED because WebCrypto/IndexedDB were unavailable, like the
+  /// one-time note `OidcDefaultStore.insecure()` logs.
   static void warnInsecureFallbackOnce(String recordKey) {
     if (!_warnedRecordKeys.add(recordKey)) {
       return;
@@ -230,10 +259,15 @@ class OidcWebCrypto {
     // suggested mirror of `OidcDefaultStore`) -- `package:async` isn't a
     // dependency of `oidc_web_core`, and the proposal explicitly promises no
     // new dependencies for this feature.
-    return _keyFutures.putIfAbsent(
-      recordKey,
-      () => _loadOrCreateKey(recordKey),
-    );
+    return _keyFutures.putIfAbsent(recordKey, () async {
+      final key = await _loadOrCreateKey(recordKey);
+      if (key == null) {
+        // IndexedDB can work again a moment later, so the next call tries
+        // again instead of failing until the page is reloaded.
+        unawaited(_keyFutures.remove(recordKey));
+      }
+      return key;
+    });
   }
 
   static Future<web.CryptoKey?> _loadOrCreateKey(String recordKey) async {
@@ -260,16 +294,17 @@ class OidcWebCrypto {
           return existing as web.CryptoKey;
         }
         final generated = await _generateKey();
-        final writeStore = db
-            .transaction(_cryptoKeysStoreName.toJS, 'readwrite')
-            .objectStore(_cryptoKeysStoreName);
+        final write = db.transaction(_cryptoKeysStoreName.toJS, 'readwrite');
         try {
           // `add` (not `put`): fails with ConstraintError if another
           // same-origin context (tab, iframe) won the generate race between
           // our read and this write. Overwriting with `put` would leave the
           // two contexts encrypting under DIFFERENT keys, each unable to
           // decrypt the other's values on the next load.
-          await _requestResult(writeStore.add(generated, recordKey.toJS));
+          write
+              .objectStore(_cryptoKeysStoreName)
+              .add(generated, recordKey.toJS);
+          await _completion(write);
         } catch (_) {
           final rereadStore = db
               .transaction(_cryptoKeysStoreName.toJS, 'readonly')
@@ -287,7 +322,8 @@ class OidcWebCrypto {
         db.close();
       }
     } catch (e, st) {
-      _logger.warning(
+      _logger.log(
+        _loggedKeyFailures.add(recordKey) ? Level.WARNING : Level.FINE,
         'OidcWebStore: WebCrypto/IndexedDB are unavailable while acquiring '
         'the secureTokens encryption key for storagePrefix "$recordKey".',
         // ignore: invalid_use_of_internal_member
@@ -343,6 +379,22 @@ class OidcWebCrypto {
       ..onerror = ((web.Event _) {
         completer.completeError(
           request.error ?? StateError('IndexedDB request failed'),
+        );
+      }).toJS;
+    return completer.future;
+  }
+
+  /// Waits until [transaction] is stored. Its requests succeed before that, and
+  /// the browser can still abort it, for example when the disk is full.
+  static Future<void> _completion(web.IDBTransaction transaction) {
+    final completer = Completer<void>();
+    transaction
+      ..oncomplete = ((web.Event _) {
+        completer.complete();
+      }).toJS
+      ..onabort = ((web.Event _) {
+        completer.completeError(
+          transaction.error ?? StateError('IndexedDB transaction aborted'),
         );
       }).toJS;
     return completer.future;

@@ -5,6 +5,7 @@
 @TestOn('vm')
 library;
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
@@ -76,6 +77,7 @@ void main() {
       'an app that passed the removed `sharedPreferences` parameter keeps its '
       'signed-in user after upgrading to the default constructor',
       (tester) async {
+        FlutterSecureStorage.setMockInitialValues({});
         // What the removed parameter wrote: everything, tokens included when no
         // secure storage was passed, went straight into the legacy instance.
         final legacy = await SharedPreferences.getInstance();
@@ -87,9 +89,15 @@ void main() {
         final store = OidcDefaultStore();
         await store.init();
 
+        // init() copies the keys into the async store, and the first read
+        // moves the token from there into secure storage.
         expect(
           await store.get(OidcStoreNamespace.secureTokens, key: 'token'),
           'saved-token',
+        );
+        expect(
+          await SharedPreferencesAsync().getString('oidc.secureTokens.token'),
+          isNull,
         );
         expect(
           await store.getAllKeys(

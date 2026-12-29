@@ -24,9 +24,7 @@ import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 ///   clientCredentials: const OidcClientAuthentication.none(
 ///     clientId: 'my_client_id',
 ///   ),
-///   store: OidcDefaultStore(
-///     secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-///   ),
+///   store: OidcDefaultStore(),
 ///   settings: OidcUserManagerSettings(
 ///     redirectUri: Uri.parse('com.my.app://oauth2redirect'),
 ///     postLogoutRedirectUri: Uri.parse('com.my.app://logout'),

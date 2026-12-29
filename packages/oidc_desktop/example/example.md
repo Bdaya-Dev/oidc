@@ -27,9 +27,7 @@ final manager = OidcUserManager.lazy(
   clientCredentials: const OidcClientAuthentication.none(
     clientId: 'interactive.public',
   ),
-  store: OidcDefaultStore(
-    secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-  ),
+  store: OidcDefaultStore(),
   settings: OidcUserManagerSettings(
     // Port 0 binds a free port and writes it into the request.
     redirectUri: Uri.parse('http://127.0.0.1:0/callback'),
