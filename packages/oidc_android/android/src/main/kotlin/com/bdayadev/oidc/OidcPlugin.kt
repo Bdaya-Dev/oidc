@@ -121,8 +121,7 @@ class OidcPlugin :
     // does not forward them), where [relaunchSeen] is never set.
     // [dismissBrowser] opens it on such a host only; the first resume within
     // [RELAUNCH_WINDOW_MS] and before the host stops again counts as our own
-    // relaunch. On those hosts a relaunch the system blocks therefore hides a
-    // tab that the user closes within that time.
+    // relaunch.
     // [relaunchWindowStop] is null while no window is open.
     private var relaunchWindowStop: Int? = null
     private var relaunchWindowDeadline = 0L
@@ -180,10 +179,16 @@ class OidcPlugin :
     // cannot report its minimize; the resume then has nothing to wait for.
     private var tabHasSession = false
 
-    // Whether the tab of the flow in flight was asked to leave the host visible,
-    // see [asksForPartialTab]. Android then only pauses the host and never stops
-    // it, so [hostLeft] says nothing; see [hostWatch].
-    private var tabIsPartial = false
+    // Whether the Custom Tab of the flow in flight was opened. An Auth Tab does
+    // not count: it reports its own end.
+    private var customTabOpen = false
+
+    // Whether [hostLeft] says nothing about the tab of the flow in flight, so
+    // that any resume of the host can mean that it was closed; see [hostWatch].
+    // Android never stops the host behind a tab that leaves it visible
+    // ([asksForPartialTab]). A tab that opened before our relaunch landed may
+    // cover a host that was stopped already.
+    private var anyResumeCanBeClose = false
 
     // Whether anything covers the host, if only partly.
     private var hostPaused = false
@@ -475,12 +480,18 @@ class OidcPlugin :
      * waits [MINIMIZE_GRACE_MS] for that tab's minimize report and is dropped
      * if it arrives; a tab without a session cancels at once.
      *
-     * A partial tab ([tabIsPartial]) pauses the host without stopping it, so any
-     * resume can mean that it was closed. It does not have to: Android takes a
-     * covered activity that it recreates through `onResume` to `onPause` in one
-     * step (TransactionExecutorHelper.getLifecyclePath), with the tab still open.
-     * So the cancel always waits here, and is dropped if the host is paused by
-     * then. The next resume decides.
+     * A partial tab pauses the host without stopping it, so any resume can mean
+     * that it was closed. It does not have to: Android takes a covered activity
+     * that it recreates through `onResume` to `onPause` in one step
+     * (TransactionExecutorHelper.getLifecyclePath), with the tab still open. So
+     * the cancel always waits here, and is dropped if the host is paused by then.
+     * The next resume decides.
+     *
+     * The same goes for a Custom Tab that opened before our own relaunch landed.
+     * Android hands an intent to a stopped activity only just before that
+     * activity resumes (ActivityRecord.deliverNewIntentLocked). So the relaunch
+     * lands either in passing, before the tab covers the host, or not until the
+     * user closes the tab.
      */
     private val hostWatch = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityStopped(a: Activity) {
@@ -500,21 +511,21 @@ class OidcPlugin :
             val ownRelaunch = relaunchSeen || relaunchWindowOpen()
             relaunchSeen = false
             closeRelaunchWindow()
-            // A partial tab opened since the relaunch was sent covers the host
-            // without stopping it. The relaunch then causes no resume, or one
-            // that a pause follows, so it can't explain a resume that lasts.
-            if (ownRelaunch && !tabIsPartial) {
+            if (ownRelaunch && !customTabOpen) {
                 // Our own relaunch landed: the browser is gone and nothing
                 // was cancelled by the user.
                 hostLeft = false
                 return
             }
-            if (!hostLeft && !tabIsPartial) return
+            // With a tab opened since, the relaunch can't explain a resume that
+            // lasts.
+            if (ownRelaunch) anyResumeCanBeClose = true
+            if (!hostLeft && !anyResumeCanBeClose) return
             hostLeft = false
             // A minimized tab is still open, floating over the host: the user
             // has not closed it, so the flow stays alive for its redirect.
             if (tabMinimized) return
-            if (!tabHasSession && !tabIsPartial) {
+            if (!tabHasSession && !anyResumeCanBeClose) {
                 // No session on this tab means no minimize report can ever arrive.
                 finishWithCancel()
                 return
@@ -527,7 +538,7 @@ class OidcPlugin :
             postOwned(MINIMIZE_GRACE_MS) {
                 if (pendingCallback != null && flowId == expected &&
                     generation == resumeGeneration && !tabMinimized && !hostLeft &&
-                    !(tabIsPartial && hostPaused)
+                    !(anyResumeCanBeClose && hostPaused)
                 ) {
                     finishWithCancel()
                 }
@@ -1066,7 +1077,8 @@ class OidcPlugin :
             val intent = builder.build()
             applyRawIntentExtras(intent.intent, options)
             intent.launchUrl(host, Uri.parse(url))
-            tabIsPartial = asksForPartialTab(intent.intent)
+            customTabOpen = true
+            anyResumeCanBeClose = asksForPartialTab(intent.intent)
         } catch (e: RuntimeException) {
             // A builder rejecting an option, or no browser to start. This can
             // run from a posted task, where a throw would crash the app.
@@ -1458,7 +1470,8 @@ class OidcPlugin :
 
     private fun cleanup() {
         tabMinimized = false
-        tabIsPartial = false
+        customTabOpen = false
+        anyResumeCanBeClose = false
         pendingCallback = null
         listedKey = null
         expectedRedirect = null
