@@ -4,7 +4,8 @@
 // suite (e2e-gap-audit section (c)): several managers at once, overlapping
 // logins and logouts, flowTimeoutSeconds, signInSilent on native,
 // cancelInteraction()/dispose() while a flow is open, a start-up whose
-// provider names a key URL that is refused, and closing a partial Custom Tab.
+// provider names a key URL that is refused, closing a partial Custom Tab, and
+// closing the tab of a sign-in that started right after a cancel.
 //
 // The conformance plans certify one RP doing one flow at a time. Every
 // scenario here instead runs one or more managers, each against its OWN
@@ -23,6 +24,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
@@ -53,13 +55,17 @@ const lifecycleTimeoutSeconds = 8;
 /// the device's Chrome opens a partial tab when asked to.
 typedef ClosedCustomTab = ({double top, bool canBePartial});
 
+/// Closes the Custom Tab on screen with its close button. It calls [beforeTap]
+/// once the button is there, right before it taps it.
+typedef CloseCustomTab =
+    Future<ClosedCustomTab> Function({required void Function() beforeTap});
+
 /// Runs every scenario of this platform.
 ///
-/// [closeCustomTab] closes the Custom Tab on screen with its close button.
-/// Android needs it.
+/// Android needs [closeCustomTab].
 Future<void> runLifecycleConformanceTest(
   LaunchApp launchApp, {
-  Future<ClosedCustomTab> Function()? closeCustomTab,
+  CloseCustomTab? closeCustomTab,
 }) async {
   await launchApp();
   final dio = createConformanceDio();
@@ -1093,10 +1099,42 @@ Future<void> runLifecycleConformanceTest(
           : LifecycleOutcome.failed(name, problems.join('; '));
     });
 
-    // L13: a Custom Tab that covers only the lower part of the app. Android
-    // pauses the app behind it and never stops it, so the plugin learns of a
-    // closed tab in another way than with a full one.
     if (platform == 'android') {
+      // Closes the tab on screen as a user does, and checks that this, and
+      // nothing before it, ends [login] with null. Patrol's tap can take seconds
+      // to return, so the end is timed where it happens.
+      Future<({ClosedCustomTab tab, int endedAfterMs})> closeTabOf(
+        Future<OidcUser?> login,
+        List<String> problems,
+      ) async {
+        final sinceTap = Stopwatch();
+        var ended = false;
+        final end = login.whenComplete(() {
+          ended = true;
+          sinceTap.stop();
+        });
+        unawaited(end.then<void>((_) {}, onError: (_) {}));
+        final tab = await closeCustomTab!(
+          beforeTap: () {
+            if (ended) {
+              problems.add('the sign-in ended with its tab still open');
+            }
+            sinceTap.start();
+          },
+        );
+        try {
+          if (await end.timeout(_promptBound) != null) {
+            problems.add('the closed tab signed in');
+          }
+        } on Object catch (e) {
+          problems.add('the closed tab threw $e instead of returning null');
+        }
+        return (tab: tab, endedAfterMs: sinceTap.elapsedMilliseconds);
+      }
+
+      // L13: a Custom Tab that covers only the lower part of the app. Android
+      // pauses the app behind it and never stops it, so the plugin learns of a
+      // closed tab in another way than with a full one.
       await scenario(LifecycleScenario.closePartialTab, () async {
         const name = LifecycleScenario.closePartialTab;
         if (closeCustomTab == null) {
@@ -1143,29 +1181,85 @@ Future<void> runLifecycleConformanceTest(
           'lifecycle-partial-tab-closed',
           options: options,
         );
-        final closed = b.loginAuthorizationCodeFlow();
-        unawaited(closed.then<void>((_) {}, onError: (_) {}));
-        final (:top, :canBePartial) = await closeCustomTab();
-        final stopwatch = Stopwatch()..start();
+        final (tab: (:top, :canBePartial), :endedAfterMs) = await closeTabOf(
+          b.loginAuthorizationCodeFlow(),
+          problems,
+        );
         final partial = top > screen * 0.2;
         if (canBePartial && !partial) {
           problems.add(
             'the tab was not partial: its top was at $top of $screen',
           );
         }
+        return problems.isEmpty
+            ? LifecycleOutcome.passed(
+                name,
+                '${partial ? 'partial' : 'full'} tab, the sign-in ended '
+                '${endedAfterMs}ms after the tap, top at $top of $screen',
+              )
+            : LifecycleOutcome.failed(name, problems.join('; '));
+      });
+
+      // L14: the app cancels a sign-in and starts the next one at once. The
+      // cancel makes Android bring the app back to the front. When the second tab
+      // opens before that, the app gets there only once the user closes that tab.
+      // Which of the two comes first is up to the device; both must pass.
+      await scenario(LifecycleScenario.closeRestartedTab, () async {
+        const name = LifecycleScenario.closeRestartedTab;
+        if (closeCustomTab == null) {
+          return const LifecycleOutcome.skipped(
+            name,
+            'only Patrol can close a tab',
+          );
+        }
+        final m = await deadManager(
+          'lifecycle-restarted-tab',
+          options: const OidcPlatformSpecificOptions(
+            android: OidcNativeOptionsAndroid(
+              // An Auth Tab reports its own end.
+              useAuthTab: OidcAuthTabMode.never,
+              flowTimeoutSeconds: 120,
+            ),
+          ),
+        );
+        final problems = <String>[];
+        // Completes once the next tab has had time to cover the app.
+        Future<void> tabCoversApp() async {
+          await m
+              .events()
+              .firstWhere((e) => e is OidcBrowserOpenedEvent)
+              .timeout(const Duration(seconds: 60));
+          await Future<void>.delayed(const Duration(seconds: 5));
+        }
+
+        var covered = tabCoversApp();
+        final first = m.loginAuthorizationCodeFlow();
+        unawaited(first.then<void>((_) {}, onError: (_) {}));
+        await covered;
+
+        var resumes = 0;
+        final lifecycle = AppLifecycleListener(onResume: () => resumes++);
+        final int endedAfterMs;
+        final int resumesBetween;
         try {
-          if (await closed.timeout(_promptBound) != null) {
-            problems.add('the closed tab signed in');
+          await m.cancelInteraction();
+          if (await first.timeout(_promptBound) != null) {
+            problems.add('the cancelled sign-in signed in');
           }
-        } on Object catch (e) {
-          problems.add('the closed tab threw $e instead of returning null');
+          covered = tabCoversApp();
+          final second = m.loginAuthorizationCodeFlow();
+          unawaited(second.then<void>((_) {}, onError: (_) {}));
+          await covered;
+          resumesBetween = resumes;
+          (tab: _, :endedAfterMs) = await closeTabOf(second, problems);
+        } finally {
+          lifecycle.dispose();
         }
         return problems.isEmpty
             ? LifecycleOutcome.passed(
                 name,
-                '${partial ? 'partial' : 'full'} tab ended '
-                '${stopwatch.elapsedMilliseconds}ms after the close, '
-                'top at $top of $screen',
+                'the second sign-in ended ${endedAfterMs}ms after the tap, and '
+                'the app was in front $resumesBetween times between the tabs',
               )
             : LifecycleOutcome.failed(name, problems.join('; '));
       });
