@@ -126,6 +126,8 @@ Future<void> runLifecycleConformanceTest(
   // first attempt's id would start with the session that attempt left stored.
   var idSuffix = '';
 
+  // An instance takes one token request with client_secret_basic, so one
+  // finished sign-in; at the second request the suite ends the instance.
   Future<SuiteInstance> readyInstance() async {
     final instance = await createTestModuleInstance(
       dio: dio,
