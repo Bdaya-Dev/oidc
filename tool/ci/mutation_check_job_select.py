@@ -65,6 +65,7 @@ MUTANTS = [
     ("a member's test/ selects its groups",
      '    if top == "test":\n        return NONE, f"{name} unit tests"',
      '    if top == "test":\n        return groups, f"{name} unit tests"'),
+    ("a member's testing/windows/ is not known", '    if rel.startswith("testing/windows/"):', "    if False:"),
     ("example unit tests select everything", 'return NONE, "example unit tests"',
      'return ALL, "example unit tests"'),
     ("example platform runners select everything",
