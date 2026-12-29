@@ -47,7 +47,18 @@ const _promptBound = Duration(seconds: 20);
 /// The short flowTimeoutSeconds the timeout scenario uses.
 const lifecycleTimeoutSeconds = 8;
 
-Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
+/// The top edge of a closed tab's close button in physical pixels, and whether
+/// the device's Chrome opens a partial tab when asked to.
+typedef ClosedCustomTab = ({double top, bool canBePartial});
+
+/// Runs every scenario of this platform.
+///
+/// [closeCustomTab] closes the Custom Tab on screen with its close button.
+/// Android needs it.
+Future<void> runLifecycleConformanceTest(
+  LaunchApp launchApp, {
+  Future<ClosedCustomTab> Function()? closeCustomTab,
+}) async {
   await launchApp();
   final dio = createConformanceDio();
   final platform = getPlatformName();
@@ -1006,6 +1017,84 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           OidcPlatform.instance = real;
           await interrupted.close();
         }
+      });
+    }
+
+    // L12: a Custom Tab that covers only the lower part of the app. Android
+    // pauses the app behind it and never stops it, so the plugin learns of a
+    // closed tab in another way than with a full one.
+    if (platform == 'android') {
+      await scenario(LifecycleScenario.closePartialTab, () async {
+        const name = LifecycleScenario.closePartialTab;
+        if (closeCustomTab == null) {
+          return const LifecycleOutcome.skipped(
+            name,
+            'only Patrol can close a tab',
+          );
+        }
+        final screen =
+            PlatformDispatcher.instance.views.first.physicalSize.height;
+        final options = OidcPlatformSpecificOptions(
+          android: OidcNativeOptionsAndroid(
+            // An Auth Tab is never partial.
+            useAuthTab: OidcAuthTabMode.never,
+            partialCustomTabs: OidcPartialCustomTabs(
+              initialHeightPx: (screen * 0.6).round(),
+            ),
+            flowTimeoutSeconds: 120,
+          ),
+        );
+        final problems = <String>[];
+
+        // A sign-in and a sign-out that finish. They also connect the plugin to
+        // Chrome, which opens a partial tab only for a connected app.
+        final live = await readyInstance();
+        final a = await newManager(
+          'lifecycle-partial-tab',
+          live.issuer,
+          options: options,
+        );
+        final user = await a.loginAuthorizationCodeFlow().timeout(_flowBound);
+        if (user == null) {
+          problems
+            ..add('the sign-in got no user')
+            ..add(await suiteNote(live.id));
+        } else if (plan.logsOut) {
+          await a.logout().timeout(_flowBound);
+          if (a.currentUser != null) problems.add('still signed in');
+        }
+        final v = await verdictOf(live.id);
+        if (!accepted(v)) problems.add('instance verdict $v');
+
+        final b = await deadManager(
+          'lifecycle-partial-tab-closed',
+          options: options,
+        );
+        final closed = b.loginAuthorizationCodeFlow();
+        unawaited(closed.then<void>((_) {}, onError: (_) {}));
+        final (:top, :canBePartial) = await closeCustomTab();
+        final stopwatch = Stopwatch()..start();
+        final partial = top > screen * 0.2;
+        if (canBePartial && !partial) {
+          problems.add(
+            'the tab was not partial: its top was at $top of $screen',
+          );
+        }
+        try {
+          if (await closed.timeout(_promptBound) != null) {
+            problems.add('the closed tab signed in');
+          }
+        } on Object catch (e) {
+          problems.add('the closed tab threw $e instead of returning null');
+        }
+        return problems.isEmpty
+            ? LifecycleOutcome.passed(
+                name,
+                '${partial ? 'partial' : 'full'} tab ended '
+                '${stopwatch.elapsedMilliseconds}ms after the close, '
+                'top at $top of $screen',
+              )
+            : LifecycleOutcome.failed(name, problems.join('; '));
       });
     }
   } finally {

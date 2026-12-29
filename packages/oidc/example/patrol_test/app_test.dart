@@ -71,6 +71,26 @@ Future<void> _launch(PatrolIntegrationTester $) async {
   );
 }
 
+/// Taps the close button of the Custom Tab on screen, as a user does. Android
+/// only. See [ClosedCustomTab] for what it returns.
+Future<ClosedCustomTab> _closeCustomTab(PatrolIntegrationTester $) async {
+  const button = AndroidSelector(
+    resourceName: 'com.android.chrome:id/close_button',
+  );
+  final android = $.platform.android;
+  await android.waitUntilVisible(button, timeout: const Duration(seconds: 60));
+  final top = (await android.getNativeViews(
+    button,
+  )).roots.first.visibleBounds.minY;
+  await android.tap(button);
+  return (
+    top: top,
+    // The API 35 image has Chrome 124. The API 33 image has Chrome 109, which
+    // opens full tabs until it has been restarted once.
+    canBePartial: await $.platform.mobile.getOsVersion() >= 35,
+  );
+}
+
 /// The raw value of `--dart-define=CONFORMANCE_SHARD=<tag>[,<tag>...]`. See
 /// the file doc comment above for why this exists and its syntax.
 const String _requestedShard = String.fromEnvironment(
@@ -162,7 +182,10 @@ void main() {
     // signInSilent, cancelInteraction()/dispose() mid-flow). See
     // shared_lifecycle_e2e.dart. In the 'basic' shard, which is the shortest.
     _registerPlan('basic', 'OIDC Lifecycle: multiple managers', ($) async {
-      await runLifecycleConformanceTest(() => _launch($));
+      await runLifecycleConformanceTest(
+        () => _launch($),
+        closeCustomTab: () => _closeCustomTab($),
+      );
     });
 
     // Config RP exercises the OP configuration the README lists as implemented

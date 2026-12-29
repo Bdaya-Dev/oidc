@@ -732,6 +732,19 @@ void main() {
       }
     });
 
+    test('only Android closes a partial Custom Tab, and may not skip it', () {
+      const name = LifecycleScenario.closePartialTab;
+      for (final platform in lifecyclePlatforms) {
+        final expected = lifecycleExpectedFor(platform)!;
+        expect(
+          expected.scenarios.contains(name),
+          platform == 'android',
+          reason: platform,
+        );
+        expect(expected.allowedSkips.keys, isNot(contains(name)));
+      }
+    });
+
     test('passes a run of exactly the expected scenarios', () {
       for (final platform in lifecyclePlatforms) {
         expect(
