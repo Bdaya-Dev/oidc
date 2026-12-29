@@ -105,10 +105,14 @@ abstract final class LifecycleScenario {
   static const cancelBeforeSheet = 'cancel before the sheet waits for it';
   static const unseenSheet = 'a flow that ends with its sheet unseen';
 
-  /// Only Android runs these two: nowhere else does a redirect outlive the app.
+  /// Only Android runs these three: nowhere else does a redirect outlive the
+  /// app. The web's counterpart of [interruptedFailed], a failed return in the
+  /// same tab, needs a page load, which ends the test; tool/web_same_tab has it.
   static const interruptedInit = 'an interrupted sign-in is finished by init()';
   static const interruptedAfterInit =
       'an interrupted sign-in is finished when its redirect comes after init()';
+  static const interruptedFailed =
+      'an interrupted sign-in that fails leaves the earlier session';
 
   /// Only Android has a tab that covers part of the app.
   static const closePartialTab = 'closing a partial Custom Tab ends the call';
@@ -185,8 +189,9 @@ lifecycleExpectedFor(
           if (platform == 'android') ...[
             LifecycleScenario.interruptedInit,
             LifecycleScenario.interruptedAfterInit,
-            LifecycleScenario.closePartialTab,
             LifecycleScenario.closeRestartedTab,
+            LifecycleScenario.closePartialTab,
+            LifecycleScenario.interruptedFailed,
           ],
         ],
         allowedSkips: const {
@@ -263,10 +268,13 @@ List<String> lifecycleOutcomeProblems(
 /// `lifecycle_check` record with the verdict of [lifecycleOutcomeProblems].
 /// The problem texts stay out of the records, so each printed line stays
 /// short: platform logs cut long lines, and a cut marker line fails the job.
-/// The check record names [browser] as `native` or `devtools`.
+/// The check record names [browser] as `native` or `devtools`, and says how
+/// many scenarios ran again after a stalled sign-out ([signOutRepeats]);
+/// tool/conformance_reruns.dart holds that against the records of the repeats.
 List<Map<String, Object?>> lifecycleRecords(
   String platform,
   List<LifecycleOutcome> outcomes, {
+  int signOutRepeats = 0,
   ConformanceBrowser browser = ConformanceBrowser.native,
 }) {
   final expected = lifecycleExpectedFor(platform, browser: browser);
@@ -297,6 +305,7 @@ List<Map<String, Object?>> lifecycleRecords(
         outcomes,
         browser: browser,
       ).length,
+      'sign_out_repeats': signOutRepeats,
       'stale_allowed_skips': [
         for (final o in outcomes)
           if (!o.skipped &&

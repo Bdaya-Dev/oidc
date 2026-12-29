@@ -752,6 +752,7 @@ void main() {
       const interrupted = [
         LifecycleScenario.interruptedInit,
         LifecycleScenario.interruptedAfterInit,
+        LifecycleScenario.interruptedFailed,
       ];
       for (final platform in lifecyclePlatforms) {
         final expected = lifecycleExpectedFor(platform)!;
@@ -766,8 +767,8 @@ void main() {
 
     test('only Android closes a Custom Tab, and may not skip it', () {
       const closed = [
-        LifecycleScenario.closePartialTab,
         LifecycleScenario.closeRestartedTab,
+        LifecycleScenario.closePartialTab,
       ];
       for (final platform in lifecyclePlatforms) {
         final expected = lifecycleExpectedFor(platform)!;
@@ -851,6 +852,7 @@ void main() {
       final records = lifecycleRecords(
         'ios',
         outcomes.where((o) => o.name != LifecycleScenario.handOver).toList(),
+        signOutRepeats: 1,
       );
       expect(records, hasLength(11));
       for (final r in records) {
@@ -880,6 +882,7 @@ void main() {
         'expected': 11,
         'ran': 10,
         'problems': 1,
+        'sign_out_repeats': 1,
         'stale_allowed_skips': <String>[],
       });
     });
