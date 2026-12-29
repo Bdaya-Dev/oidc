@@ -4,7 +4,7 @@
 //
 //   dart run tool/screenshot_idp.dart --port 8765 \
 //     [--issuer http://127.0.0.1:8765] [--capture-shell /bin/bash --capture-script tool/capture_screenshot.sh]
-//     [--failure-file <path>]
+//     [--failure-file <path>] [--capture-timeout <seconds>]
 //
 // What it does beyond a plain provider, so every platform's capture works the
 // same way:
@@ -41,6 +41,7 @@ const _claims = <String, Object>{
   'email_verified': true,
 };
 
+late Duration _captureTimeout;
 late final JsonWebKey _key;
 late final String _issuer;
 late final List<String> _captureCommand;
@@ -67,6 +68,9 @@ Future<void> main(List<String> args) async {
       ? const []
       : [arg('capture-shell') ?? 'bash', script];
   _failureFile = arg('failure-file');
+  _captureTimeout = Duration(
+    seconds: int.parse(arg('capture-timeout') ?? '90'),
+  );
 
   final generated = JsonWebKey.generate('RS256');
   _key = JsonWebKey.fromJson({
@@ -165,14 +169,25 @@ Future<bool> _capture(String name) async {
     stdout.writeln('capture "$name": no --capture-script, skipped');
     return true;
   }
-  final result = await Process.run(_captureCommand.first, [
+  final process = await Process.start(_captureCommand.first, [
     ..._captureCommand.skip(1),
     name,
   ]);
-  stdout.writeln(
-    'capture "$name": exit ${result.exitCode} ${result.stdout} ${result.stderr}',
-  );
-  if (result.exitCode == 0) return true;
+  final out = StringBuffer();
+  for (final stream in [process.stdout, process.stderr]) {
+    stream.transform(utf8.decoder).listen(out.write);
+  }
+  // The provider's page signs in only once this has answered, so a command
+  // that hangs must not hold it for ever.
+  var exitCode = -1;
+  try {
+    exitCode = await process.exitCode.timeout(_captureTimeout);
+    stdout.writeln('capture "$name": exit $exitCode $out');
+  } on TimeoutException {
+    process.kill();
+    stdout.writeln('capture "$name": no end after $_captureTimeout $out');
+  }
+  if (exitCode == 0) return true;
   final failureFile = _failureFile;
   if (failureFile != null) {
     File(

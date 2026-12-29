@@ -13,6 +13,11 @@ name: Screenshots
 
 on:
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: Platforms to capture (comma-separated, no spaces)
+        type: string
+        default: web,linux,windows,android,ios
 
 permissions:
   contents: read
@@ -28,6 +33,7 @@ env:
 
 jobs:
   web:
+    if: contains(format(',{0},', inputs.platforms), ',web,')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -64,6 +70,7 @@ jobs:
           if-no-files-found: error
 
   linux:
+    if: contains(format(',{0},', inputs.platforms), ',linux,')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     defaults:
@@ -133,6 +140,7 @@ jobs:
           if-no-files-found: error
 
   windows:
+    if: contains(format(',{0},', inputs.platforms), ',windows,')
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
@@ -169,6 +177,7 @@ jobs:
           if-no-files-found: error
 
   android:
+    if: contains(format(',{0},', inputs.platforms), ',android,')
     runs-on: ubuntu-latest
     timeout-minutes: 55
     defaults:
@@ -240,6 +249,7 @@ jobs:
           if-no-files-found: error
 
   ios:
+    if: contains(format(',{0},', inputs.platforms), ',ios,')
     # Hosted macOS only: this never runs on the owner's own Mac.
     runs-on: macos-26
     timeout-minutes: 50
@@ -265,6 +275,11 @@ jobs:
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
           echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
+          # A clean status bar, as on Android.
+          xcrun simctl status_bar "$UDID" override --time 9:41 \
+            --dataNetwork wifi --wifiMode active --wifiBars 3 \
+            --cellularMode active --cellularBars 4 \
+            --batteryState charged --batteryLevel 100
       - run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
         run: dart pub global activate patrol_cli_plus 6.0.0

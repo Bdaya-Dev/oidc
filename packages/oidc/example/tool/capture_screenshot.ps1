@@ -42,17 +42,19 @@ function Get-ShotBounds($handle) {
 }
 
 $window = Find-ShotWindow
-Set-ShotWindow $window
-$bounds = Get-ShotBounds $window
-$bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
-$g = [System.Drawing.Graphics]::FromImage($bitmap)
+$bitmap = $null
+$g = $null
 try {
+    Set-ShotWindow $window
+    $bounds = Get-ShotBounds $window
+    $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+    $g = [System.Drawing.Graphics]::FromImage($bitmap)
     $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
     $bitmap.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
 }
 finally {
-    $g.Dispose()
-    $bitmap.Dispose()
+    if ($g) { $g.Dispose() }
+    if ($bitmap) { $bitmap.Dispose() }
     # Not on top any more, or it would cover the next window to photograph.
     if ('Shot.Native' -as [type]) {
         [void][Shot.Native]::SetWindowPos($window, [IntPtr]-2, 0, 0, 0, 0, 0x3)

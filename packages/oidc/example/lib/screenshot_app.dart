@@ -6,6 +6,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:go_router/go_router.dart';
+import 'package:oidc/oidc.dart';
 import 'package:oidc_example/app_state.dart' as app_state;
 import 'package:oidc_example/main.dart' show buildExampleApp;
 
@@ -42,7 +43,16 @@ class _SignInScreen extends StatelessWidget {
     return Center(
       child: FilledButton.icon(
         onPressed: () async {
-          await app_state.currentManagerRx.$.loginAuthorizationCodeFlow();
+          // The screenshot workflow sets this on iOS: an ephemeral session
+          // shows no consent alert, which nothing in the test would tap.
+          const ephemeral = bool.fromEnvironment('OIDC_PREFERS_EPHEMERAL');
+          await app_state.currentManagerRx.$.loginAuthorizationCodeFlow(
+            options: const OidcPlatformSpecificOptions(
+              ios: OidcNativeOptionsApple(
+                prefersEphemeralWebBrowserSession: ephemeral,
+              ),
+            ),
+          );
         },
         icon: const Icon(Icons.login),
         label: const Text('Sign in'),

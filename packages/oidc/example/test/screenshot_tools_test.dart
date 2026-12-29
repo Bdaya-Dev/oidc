@@ -34,7 +34,10 @@ void main() {
   String ps1(Map<String, String> lines) {
     var script = File('tool/capture_screenshot.ps1').readAsStringSync();
     for (final MapEntry(key: start, value: with_) in lines.entries) {
-      final line = RegExp('^${RegExp.escape(start)}[^\r\n]*', multiLine: true);
+      final line = RegExp(
+        '^[ \t]*${RegExp.escape(start)}[^\r\n]*',
+        multiLine: true,
+      );
       expect(line.allMatches(script), hasLength(1), reason: start);
       script = script.replaceFirst(line, with_);
     }
@@ -75,12 +78,12 @@ void main() {
       'Add-Type -Path': '',
       r'$window = ': r'$window = 1',
       'Set-ShotWindow ': '',
-      r'$bounds = ': r'$bounds = @{ Width = 1; Height = 1 }',
-      r'$bitmap = ':
+      r'$bounds = Get-': r'$bounds = @{ Width = 1; Height = 1 }',
+      r'$bitmap = New-':
           r'$bitmap = [pscustomobject]@{} | '
           r'Add-Member -PassThru ScriptMethod Save { Set-Content $args[0] x } | '
           'Add-Member -PassThru ScriptMethod Dispose {}',
-      r'$g = ':
+      r'$g = [':
           r'$g = [pscustomobject]@{} | '
           "Add-Member -PassThru ScriptMethod CopyFromScreen { throw 'no' } | "
           'Add-Member -PassThru ScriptMethod Dispose {}',
@@ -233,11 +236,12 @@ esac''',
     });
   });
 
-  test('the provider records a failed provider-page capture', () async {
+  // One provider for both cases: its settings are set once per process.
+  test('the provider records a capture that fails or never ends', () async {
     final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final port = socket.port;
     await socket.close();
-    write('fail.sh', 'exit 3\n');
+    write('fail.sh', 'if [ "\$1" = hangs ]; then exec sleep 60; fi\nexit 3\n');
     unawaited(
       idp.main([
         '--port',
@@ -248,6 +252,8 @@ esac''',
         path('fail.sh'),
         '--failure-file',
         path('failed'),
+        '--capture-timeout',
+        '2',
       ]),
     );
     final client = HttpClient();
@@ -278,5 +284,9 @@ esac''',
     final (status, _) = await get('/capture/provider-page');
     expect(status, 500);
     expect(File(path('failed')).readAsStringSync(), 'provider-page ');
+
+    final (hung, _) = await get('/capture/hangs');
+    expect(hung, 500);
+    expect(File(path('failed')).readAsStringSync(), 'provider-page hangs ');
   });
 }
