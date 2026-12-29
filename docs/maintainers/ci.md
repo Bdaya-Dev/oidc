@@ -174,16 +174,22 @@ So a merge group keeps `macos` hosted when it changes a path in
 `NATIVE_MACOS_PATHS` (`tool/ci/apple_runner.py`): `oidc_darwin`,
 `oidc_platform_interface`, the platform options in `oidc_core`, the example's
 `macos` project, `app_state.dart` and `pages/auth.dart`, the conformance harness
-and test helpers, or `macos_integration.yaml`. In those folders, a
-`pubspec.yaml`, a `*.md`, a `LICENSE` and a package's `test/` or `example/`
-don't count (not the `oidc` example's): the sheet isn't built from them, and a
-broken pubspec shows in the loopback run. Add to that list any new code the
+and test helpers, or `macos_integration.yaml`. In those folders, a `*.md`, a
+`LICENSE` and a package's `test/` or `example/` don't count (not the `oidc`
+example's): the sheet isn't built from them. A `pubspec.yaml`, `Package.swift`,
+a podspec and lock files do count. Add to that list any new code the
 native sheet depends on. `test_apple_runner.py` fails when a Dart file names
 something macOS-specific and is neither listed nor excluded there with a
 reason. A labelled PR runs loopback whatever it changes;
-the merge queue still runs the native sheet before it merges.
+when the change counts as above, the merge queue still runs the native sheet
+before it merges.
 
 The `ios` job uses the native sheet on the simulator on either runner.
+
+A nightly Apple job that no hosted Mac took is run again by the nightly report
+(`tool/ci/nightly_issue.py`), up to 5 tries of the run. A job that ran and failed
+is not. After the last try the tracking issue says "macOS not tested: no
+machine".
 
 `tool/ci/apple_runner.py` is as sensitive as the workflows: an edit to it can
 send a run to the Mac. Check it before approving a fork's workflow run or adding

@@ -1,5 +1,6 @@
 export 'end_session_confirmation_event.dart';
 export 'event.dart';
+export 'interrupted_sign_in_failed_event.dart';
 export 'offline_auth_warning_event.dart';
 export 'offline_mode_entered_event.dart';
 export 'offline_mode_exited_event.dart';

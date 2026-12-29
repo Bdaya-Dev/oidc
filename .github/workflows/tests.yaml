@@ -519,7 +519,7 @@ jobs:
         # Each file by name: tool/ci/dart_tokens is its own package, with its own
         # dependencies and its tests run from there, and job_select.py finds what
         # a CI script's test covers by its file name.
-        run: dart test tool/ci/firebase_channel_deploy_test.dart tool/ci/lcov_guard_test.dart tool/ci/pana_gate_test.dart
+        run: dart test tool/ci/firebase_channel_delete_test.dart tool/ci/firebase_channel_deploy_test.dart tool/ci/lcov_guard_test.dart tool/ci/pana_gate_test.dart
       # A plain loop with a per-package `timeout`, not `melos exec`: a package
       # whose `dart test` never exits used to hold the whole step until its
       # bound, hiding the other results. The script records every package's exit code and fails at the

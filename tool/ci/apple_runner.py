@@ -85,12 +85,13 @@ def merge_group(env, subjects, pull):
 def cannot_change_the_sheet(path):
     """Files under a listed directory that the native sign-in sheet ignores.
 
-    A broken pubspec shows in the loopback run, which still builds the plugin
-    on the Mac, and the nightly runs the sheet. Keeping such a change hosted
+    A pubspec is not one of them: a dependency or SDK change can break the
+    sheet while the loopback run stays green. Nor are Package.swift, the
+    podspec or a lock file. Keeping a change that can't reach the sheet hosted
     only makes the group, and every group behind it, wait for a hosted Mac.
     """
     parts = path.split("/")
-    if parts[-1] in ("pubspec.yaml", "LICENSE") or parts[-1].endswith(".md"):
+    if parts[-1] == "LICENSE" or parts[-1].endswith(".md"):
         return True
     # A package's own test/ and example/. The example app of `oidc` is what
     # runs the sheet, so its files are judged by the list alone.

@@ -104,6 +104,11 @@ abstract final class LifecycleScenario {
   static const cancelBeforeSheet = 'cancel before the sheet waits for it';
   static const unseenSheet = 'a flow that ends with its sheet unseen';
 
+  /// Only Android runs these two: nowhere else does a redirect outlive the app.
+  static const interruptedInit = 'an interrupted sign-in is finished by init()';
+  static const interruptedAfterInit =
+      'an interrupted sign-in is finished when its redirect comes after init()';
+
   /// The web runs [cancelMidFlow] and [disposeMidFlow] again in a popup.
   static String popup(String name) => '$name (popup)';
 }
@@ -165,7 +170,14 @@ lifecycleExpectedFor(
       return (scenarios: const [...common, ...tail], allowedSkips: const {});
     case 'android' || 'macos':
       return (
-        scenarios: const [...common, ...tail],
+        scenarios: [
+          ...common,
+          ...tail,
+          if (platform == 'android') ...[
+            LifecycleScenario.interruptedInit,
+            LifecycleScenario.interruptedAfterInit,
+          ],
+        ],
         allowedSkips: const {
           LifecycleScenario.cancelBeforeSheet: sheetsOnlyIos,
           LifecycleScenario.unseenSheet: sheetsOnlyIos,
