@@ -126,6 +126,8 @@ Future<void> runLifecycleConformanceTest(
   // first attempt's id would start with the session that attempt left stored.
   var idSuffix = '';
 
+  // An instance takes one token request with client_secret_basic, so one
+  // finished sign-in; at the second request the suite ends the instance.
   Future<SuiteInstance> readyInstance() async {
     final instance = await createTestModuleInstance(
       dio: dio,
@@ -162,8 +164,6 @@ Future<void> runLifecycleConformanceTest(
     String id,
     String issuer, {
     OidcPlatformSpecificOptions? options,
-    Duration? expiryTolerance,
-    bool sendUserInfoRequest = true,
   }) => startManager(
     conformanceManager(
       issuer,
@@ -174,8 +174,6 @@ Future<void> runLifecycleConformanceTest(
       postLogoutRedirectUri: redirectUri,
       frontChannelLogoutUri: Uri(path: 'redirect.html'),
       options: options,
-      expiryTolerance: expiryTolerance,
-      sendUserInfoRequest: sendUserInfoRequest,
     ),
   );
 
@@ -1371,32 +1369,22 @@ Future<void> runLifecycleConformanceTest(
     }
 
     // L14: a user who is signed in starts another sign-in, the app is ended,
-    // and that sign-in turns out to be a failed one. The app starts, with the
-    // earlier session and with the failure to show.
+    // and the user cancels that sign-in. The app starts, with the earlier
+    // session and with the failure to show.
     //
-    // The suite has no module that refuses one sign-in and accepts another. It
-    // does send the real time of the sign-in as auth_time, so a sign-in with a
-    // max_age that is finished too late is refused for the reason a real
-    // provider would cause.
+    // The suite can't refuse a sign-in, so the redirect it sent is changed into
+    // the one of a cancelled sign-in. Letting the exchange of the code fail
+    // instead doesn't work: the suite takes one token request per instance, and
+    // ends the instance at the second one.
     if (platform == 'android') {
       await scenario(LifecycleScenario.interruptedFailed, () async {
         const name = LifecycleScenario.interruptedFailed;
         const id = 'lifecycle-interrupted-failed';
-        const maxAge = Duration(seconds: 1);
-        const tolerance = Duration(seconds: 5);
         final real = OidcPlatform.instance;
         final interrupted = InterruptedPlatform(real);
         try {
           final live = await readyInstance();
-          // Without user info: the suite knows the newest access token only,
-          // and a request with the earlier session's would end the instance.
-          Future<OidcUserManager> start() => newManager(
-            id,
-            live.issuer,
-            expiryTolerance: tolerance,
-            sendUserInfoRequest: false,
-          );
-          final first = await start();
+          final first = await newManager(id, live.issuer);
           final earlier = await first.loginAuthorizationCodeFlow().timeout(
             _flowBound,
           );
@@ -1408,24 +1396,20 @@ Future<void> runLifecycleConformanceTest(
           }
           OidcPlatform.instance = interrupted;
           unawaited(
-            first
-                .loginAuthorizationCodeFlow(maxAgeOverride: maxAge)
-                .then<void>((_) {}, onError: (_) {}),
+            first.loginAuthorizationCodeFlow().then<void>(
+              (_) {},
+              onError: (_) {},
+            ),
           );
           await interrupted.captured.timeout(_flowBound);
           await disposeManager(first);
-          // The rest of the wait is room for an emulator clock that is behind
-          // the suite's.
-          await Future<void>.delayed(
-            maxAge + tolerance + const Duration(seconds: 15),
-          );
 
-          await interrupted.release();
-          final next = await start();
+          await interrupted.release(cancelled: true);
+          final next = await newManager(id, live.issuer);
           final failure = next.failedRedirectSignIn;
           final problems = [
             if (failure == null) 'the failure is not shown',
-            if (failure != null && !'${failure.error}'.contains('max_age'))
+            if (failure != null && failure.oauthErrorCode != 'access_denied')
               'failed for another reason: ${failure.error}',
             if (failure?.isTemporary ?? false)
               'the failure is called temporary',
@@ -1434,7 +1418,11 @@ Future<void> runLifecycleConformanceTest(
             if (interrupted.kept != 0) 'the redirect is still kept',
           ];
           if (plan.logsOut && next.currentUser != null) {
-            await next.logout().timeout(_flowBound);
+            await signOut(
+              next,
+              live,
+              otherChecks: () => problems,
+            ).timeout(_flowBound);
           }
           final v = await verdictOf(live.id);
           if (!accepted(v)) problems.add('instance verdict $v');

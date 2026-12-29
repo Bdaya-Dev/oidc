@@ -56,7 +56,6 @@ OidcUserManager conformanceManager(
   // once, so each needs its own id, and some need a short flowTimeoutSeconds.
   String? id,
   OidcPlatformSpecificOptions? options,
-  Duration? expiryTolerance,
 }) => OidcUserManager.lazy(
   id: id,
   discoveryDocumentUri: OidcUtils.getOpenIdConfigWellKnownUri(
@@ -80,7 +79,6 @@ OidcUserManager conformanceManager(
     postLogoutRedirectUri: postLogoutRedirectUri,
     frontChannelLogoutUri: frontChannelLogoutUri,
     options: options ?? conformancePlatformOptions,
-    expiryTolerance: expiryTolerance ?? const Duration(minutes: 1),
     scope: const [
       OidcConstants_Scopes.openid,
       OidcConstants_Scopes.profile,
