@@ -240,6 +240,38 @@ void main() {
       }
     });
 
+    test('a search for a Custom Tab says whether it needed the panel', () {
+      expect(
+        customTabSearchRecord(
+          found: true,
+          windowsBeforePanel: null,
+          searchTime: const Duration(seconds: 1),
+        ),
+        {
+          'schema': 'oidc.e2e_event/1',
+          'type': 'custom_tab_search',
+          'found': true,
+          'volume_panels': 0,
+          'search_ms': 1000,
+        },
+      );
+      expect(
+        customTabSearchRecord(
+          found: true,
+          windowsBeforePanel: [for (var i = 1; i <= 7; i++) 'window $i'],
+          searchTime: const Duration(seconds: 16),
+        ),
+        {
+          'schema': 'oidc.e2e_event/1',
+          'type': 'custom_tab_search',
+          'found': true,
+          'volume_panels': 1,
+          'windows_before_panel': [for (var i = 1; i <= 6; i++) 'window $i'],
+          'search_ms': 16000,
+        },
+      );
+    });
+
     test('opened records the session type', () {
       final json = decode(
         lifecycleNativeEventLine(
