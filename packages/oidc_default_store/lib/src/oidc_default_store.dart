@@ -1517,7 +1517,7 @@ class OidcDefaultStore implements OidcStore {
         await _removePlaintextBestEffort(namespace, session, managerId);
       } else if (current == null) {
         for (final key in session) {
-          // Another copy of the app can have saved a newer one.
+          // A different one is the older session's, or newer than this call.
           if (await stored(key) == values[key]) {
             await _callSecure(
               storage,
