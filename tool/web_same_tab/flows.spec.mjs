@@ -179,6 +179,36 @@ test('a cancelled second sign-in keeps the earlier session', async ({
   await expect(body(page)).not.toHaveAttribute('data-error');
 });
 
+test.describe('with a revocation endpoint', () => {
+  test.use({ providerOptions: { revocation: true } });
+
+  test('signing in to another account replaces the user', async ({
+    page,
+    app,
+    provider,
+  }) => {
+    await signIn(page, app);
+    const [accessToken, refreshToken, idToken] = provider.seen.tokens;
+    await page.click('#login');
+    provider.person.subject = 'another-person';
+    await page.click('#approve');
+    await expect(page).toHaveURL(startPage(app));
+    await expectApp(page, 'another-person');
+    await expect(body(page)).not.toHaveAttribute('data-error');
+    await expect
+      .poll(() => provider.seen.revoked)
+      .toEqual([refreshToken, accessToken]);
+
+    await page.reload();
+    await expectApp(page, 'another-person');
+    const stored = JSON.stringify(await storage(page));
+    for (const secret of [accessToken, refreshToken, idToken, subject]) {
+      expect(stored.includes(secret)).toBe(false);
+    }
+    expect(provider.seen).toMatchObject({ authorize: 2, token: 2 });
+  });
+});
+
 test("an answer with a state the app didn't issue signs nobody in", async ({
   page,
   app,

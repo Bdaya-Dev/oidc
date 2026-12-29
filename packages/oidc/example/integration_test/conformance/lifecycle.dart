@@ -127,10 +127,17 @@ abstract final class LifecycleScenario {
   static const loggedOutWhileClosed =
       'a logout by the provider while the app is closed ends the session';
 
+  /// Only [accountSwitchPlatforms] run this one.
+  static const accountSwitch = 'signing in to another account';
+
   /// The web runs [cancelMidFlow], [disposeMidFlow] and [cancelledAtProvider]
   /// again in a popup.
   static String popup(String name) => '$name (popup)';
 }
+
+/// The platforms that run [LifecycleScenario.accountSwitch]: one for each way
+/// to sign in and to store the session. The switch itself is in oidc_core.
+const accountSwitchPlatforms = {'android', 'linux', 'Web'};
 
 /// The platforms that run the lifecycle test, as `getPlatformName` names
 /// them.
@@ -177,7 +184,12 @@ lifecycleExpectedFor(
   ];
   if (usesLoopbackRedirect(platform, browser: browser)) {
     return (
-      scenarios: const [...common, ...tail],
+      scenarios: [
+        ...common,
+        ...tail,
+        if (accountSwitchPlatforms.contains(platform))
+          LifecycleScenario.accountSwitch,
+      ],
       allowedSkips: const {
         LifecycleScenario.handOver: noQueue,
         LifecycleScenario.cancelBeforeSheet: sheetsOnlyIos,
@@ -198,6 +210,7 @@ lifecycleExpectedFor(
             LifecycleScenario.interruptedAfterInit,
             LifecycleScenario.closePartialTab,
             LifecycleScenario.interruptedFailed,
+            LifecycleScenario.accountSwitch,
           ],
         ],
         allowedSkips: const {
@@ -216,6 +229,7 @@ lifecycleExpectedFor(
           LifecycleScenario.popup(LifecycleScenario.cancelledAtProvider),
           LifecycleScenario.newerSignIn,
           LifecycleScenario.loggedOutWhileClosed,
+          LifecycleScenario.accountSwitch,
         ],
         allowedSkips: const {
           LifecycleScenario.silentNoRefresh:

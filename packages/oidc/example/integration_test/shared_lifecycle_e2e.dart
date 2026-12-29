@@ -163,11 +163,13 @@ Future<void> runLifecycleConformanceTest(
   Future<OidcUserManager> newManager(
     String id,
     String issuer, {
+    JsonWebKeyStore? keyStore,
     OidcPlatformSpecificOptions? options,
     Uri? frontChannelLogoutUri,
   }) => startManager(
     conformanceManager(
       issuer,
+      keyStore: keyStore,
       id: '$id$idSuffix',
       clientId: _clientId,
       clientSecret: _clientSecret,
@@ -1676,6 +1678,88 @@ Future<void> runLifecycleConformanceTest(
         }
         final v = await verdictOf(other.id);
         if (!accepted(v)) problems.add('instance verdict $v');
+        return problems.isEmpty
+            ? LifecycleOutcome.passed(name, v)
+            : LifecycleOutcome.failed(name, problems.join('; '));
+      });
+    }
+
+    // L18: somebody else signs in while a user is signed in. The suite has one
+    // subject only, so the other person is the one of a second instance, which
+    // is another issuer with keys of its own. Each instance gets one token
+    // request, the only one it takes.
+    if (accountSwitchPlatforms.contains(platform)) {
+      await scenario(LifecycleScenario.accountSwitch, () async {
+        const name = LifecycleScenario.accountSwitch;
+        const id = 'lifecycle-account-switch';
+        final ia = await readyInstance();
+        final ib = await readyInstance();
+        // Reads the other instance's discovery document, and nothing else.
+        final reader = await newManager('$id-document', ib.issuer);
+        final other = reader.discoveryDocument;
+        // discoveryDocumentOverride doesn't bring the keys of that issuer.
+        final first = await newManager(
+          id,
+          ia.issuer,
+          keyStore: JsonWebKeyStore()..addKeySetUrl(other.jwksUri!),
+        );
+        final earlier = await first.loginAuthorizationCodeFlow().timeout(
+          _flowBound,
+        );
+        if (earlier == null) {
+          return LifecycleOutcome.failed(
+            name,
+            'the first sign-in got no user; ${await suiteNote(ia.id)}',
+          );
+        }
+
+        // What the app is told, in this order.
+        final told = <String>[];
+        eventSubs.add(
+          first.events().listen((e) {
+            if (e is OidcPreLogoutEvent) {
+              told.add('leaves ${e.currentUser?.claims.issuer}');
+            }
+          }),
+        );
+        final changes = first
+            .userChanges()
+            .skip(1)
+            .listen((u) => told.add('user ${u?.claims.issuer}'));
+        final user = await first
+            .loginAuthorizationCodeFlow(discoveryDocumentOverride: other)
+            .timeout(_flowBound);
+        await Future<void>.delayed(Duration.zero);
+        await changes.cancel();
+        final expected = [
+          'leaves ${earlier.claims.issuer}',
+          'user ${other.issuer}',
+        ];
+        final problems = [
+          if (user == null)
+            'the second sign-in got no user; ${await suiteNote(ib.id)}',
+          if (!listEquals(told, expected)) 'expected $expected, got $told',
+        ];
+        await disposeManager(first);
+
+        // Only the second user is stored.
+        final next = await newManager(id, ib.issuer);
+        await next.getAccessToken().timeout(_flowBound);
+        if (next.currentUser?.token.idToken != user?.token.idToken) {
+          problems.add('the next start did not sign the second user in');
+        }
+        if (plan.logsOut && next.currentUser != null) {
+          await signOut(
+            next,
+            ib,
+            otherChecks: () => problems,
+          ).timeout(_flowBound);
+        }
+        final v = await verdictOf(ib.id);
+        if (!accepted(v)) problems.add('instance verdict $v');
+        // The first user is never logged out there. A browser can't stop an
+        // instance.
+        if (!kIsWeb) await cancelTest(dio: dio, instanceId: ia.id);
         return problems.isEmpty
             ? LifecycleOutcome.passed(name, v)
             : LifecycleOutcome.failed(name, problems.join('; '));

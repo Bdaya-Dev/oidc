@@ -604,7 +604,11 @@ void _signInBeingSaved() {
       expect(h.manager.currentUser?.uid, 'user-2');
       expect(h.kept, isEmpty);
       expect(h.events.whereType<OidcTokenRefreshFailedEvent>(), isEmpty);
-      expect(h.events.whereType<OidcPreLogoutEvent>(), isEmpty);
+      final replaced = h.events.whereType<OidcPreLogoutEvent>().single;
+      expect(
+        replaced.currentUser?.uid ?? replaced.unverifiedSubject,
+        'user-1',
+      );
     }
 
     test('the refresh works, the sign-in $outcome', () async {
@@ -614,8 +618,8 @@ void _signInBeingSaved() {
           if (saved) {
             expectOther(h);
             expect(await h.storedRefreshToken(), 'rt-pw');
-            // The refresh got a token that no session holds.
-            expect(h.revoked, ['rt-2']);
+            // Those of the earlier user, and those that the refresh got.
+            expect(h.revoked, unorderedEquals(['rt', 'at', 'rt-2', 'at-2']));
           } else {
             h.expectSignedIn();
             expect(await h.storedRefreshToken(), 'rt-2');
@@ -667,7 +671,7 @@ void _signInBeingSaved() {
             if (saved) {
               expectOther(h);
               expect(await h.storedRefreshToken(), 'rt-pw');
-              expect(h.revoked, ['rt-2']);
+              expect(h.revoked, unorderedEquals(['rt', 'at', 'rt-2', 'at-2']));
             } else {
               expect(h.signedIn, isFalse);
               expect(h.kept, [OidcStoredSessionKeptReason.keysNotCurrent]);
@@ -829,7 +833,7 @@ void _signInBeingSaved() {
       expect(h.kept, isEmpty);
       expect(h.events.whereType<OidcTokenRefreshFailedEvent>(), isEmpty);
       expect(await h.storedRefreshToken(), 'rt-pw');
-      expect(h.revoked, ['rt-2']);
+      expect(h.revoked, unorderedEquals(['at', 'rt-2', 'at-2']));
       await h.manager.dispose();
     });
   });

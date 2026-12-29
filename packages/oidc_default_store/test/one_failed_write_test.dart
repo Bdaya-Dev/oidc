@@ -1,6 +1,6 @@
-// Somebody else signs in, and one write to the store fails: for the user info
-// or for the attributes. The earlier session stays as it was, and at no moment
-// are values of both users stored.
+// Somebody else signs in, and one write to the store fails: for the token, the
+// user info or the attributes. The earlier session stays as it was, and at no
+// moment are values of both users stored.
 @TestOn('vm')
 library;
 
@@ -32,7 +32,8 @@ const _session = {_token, _userInfo, _attributes};
 class _Faults {
   bool readsFail = false;
 
-  /// The key whose next write fails once, before or after a token is written.
+  /// The key whose next write fails once, before a token is written or from then
+  /// on.
   ({String key, bool afterToken})? next;
 
   int failures = 0;
@@ -221,11 +222,15 @@ void main() {
         : 'the default store on ${platform.name}';
     for (final earlier in _Earlier.values) {
       for (final signIn in _SignIn.values) {
-        for (final key in [_userInfo, _attributes]) {
-          for (final afterToken in [false, true]) {
+        for (final key in _session) {
+          for (final afterToken in [if (key != _token) false, true]) {
             test(
               '$store: the earlier session ${earlier.text}, a ${signIn.name} '
-              'sign-in, $key fails ${afterToken ? 'after' : 'before'} the token',
+              'sign-in, $key fails${key == _token
+                  ? ''
+                  : afterToken
+                  ? ' after the token'
+                  : ' before the token'}',
               () async {
                 debugDefaultTargetPlatformOverride = platform;
                 final plain = _PlainStore(faults);
@@ -259,18 +264,12 @@ void main() {
                     ..userInfoGate = check;
                 }
                 final signingIn = run(app, earlier, signIn);
-                // A running app takes nobody else.
-                final isRefused =
-                    earlier == _Earlier.signedIn && signIn != _SignIn.redirect;
                 if (signIn == _SignIn.redirect) {
                   await signingIn;
                 } else {
-                  await expectLater(
-                    signingIn,
-                    isRefused ? throwsA(isA<OidcException>()) : throwsException,
-                  );
+                  await expectLater(signingIn, throwsException);
                 }
-                expect(faults.failures, isRefused ? 0 : 1);
+                expect(faults.failures, 1);
                 faults.next = null;
                 expect(faults.mixed, isEmpty);
                 expect(await stored(), before);

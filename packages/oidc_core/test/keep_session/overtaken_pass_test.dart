@@ -89,9 +89,19 @@ void main() {
           expect(h.manager.currentUser?.uid, 'user-2');
           expect(await h.storedRefreshToken(), 'rt-pw');
           expect(h.manager.keptSession, isNull);
-          expect(h.events.whereType<OidcPreLogoutEvent>(), isEmpty);
-          // The rotated token of the dropped pass is nobody's.
-          expect(h.revoked, refresh == Refresh.ok ? ['rt-2'] : isEmpty);
+          expect(
+            h.events.whereType<OidcPreLogoutEvent>().single.currentUser?.uid,
+            'user-1',
+          );
+          // The tokens of the dropped pass are nobody's.
+          expect(
+            h.revoked,
+            unorderedEquals([
+              'rt',
+              'at',
+              if (refresh == Refresh.ok) ...['rt-2', 'at-2'],
+            ]),
+          );
           await h.manager.dispose();
         });
       });

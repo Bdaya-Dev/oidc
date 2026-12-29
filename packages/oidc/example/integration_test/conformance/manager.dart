@@ -52,6 +52,8 @@ OidcUserManager conformanceManager(
   // the check_session_iframe traffic it waits for. True only for that
   // module's manager; every other module is unaffected.
   bool sessionManagementEnabled = false,
+  // Keys besides those of the issuer, for a sign-in at another one.
+  JsonWebKeyStore? keyStore,
   // The lifecycle suite (shared_lifecycle_e2e.dart) runs several managers at
   // once, so each needs its own id, and some need a short flowTimeoutSeconds.
   String? id,
@@ -66,6 +68,7 @@ OidcUserManager conformanceManager(
     clientSecret: clientSecret,
   ),
   store: createExampleStore(),
+  keyStore: keyStore,
   // Bounds every request the manager makes (see conformanceRequestTimeout)
   // and sends a GET again on a new connection while attempts fail in
   // transport. On hosted macOS runners a fresh connection to the suite now and

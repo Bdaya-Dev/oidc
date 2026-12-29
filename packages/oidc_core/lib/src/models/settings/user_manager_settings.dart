@@ -526,6 +526,13 @@ class OidcUserManagerSettings {
   /// the user signed out before the refresh was over, with
   /// [OidcUserManagerBase.logout] or [OidcUserManagerBase.forgetUser].
   ///
+  /// When somebody else signs in while a user is signed in, it decides whether
+  /// the earlier user's tokens are revoked. That happens once the new session is
+  /// saved, and nothing waits for it. Some providers end more than this session:
+  /// with Google, the earlier user's access ends for all apps of your project,
+  /// on every device. Nothing is revoked when the same user signs in again, or
+  /// when the new user comes from another issuer.
+  ///
   /// Revocation is best-effort: it is a no-op when the provider advertises no
   /// `revocation_endpoint`, and a revocation failure never blocks logout (it is
   /// logged and swallowed). A provider that doesn't answer holds a logout up for

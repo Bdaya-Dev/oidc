@@ -129,7 +129,10 @@ void main() {
         expect(await h.storedRefreshToken(), 'rt-pw');
         expect(h.manager.keptSession, isNull);
         expect(h.users.map((u) => u?.uid), isNot(contains('user-1')));
-        expect(h.events.whereType<OidcPreLogoutEvent>(), isEmpty);
+        // The session of the earlier user is gone, who never was signed in.
+        final replaced = h.events.whereType<OidcPreLogoutEvent>().single;
+        expect(replaced.currentUser, isNull);
+        expect(replaced.unverifiedSubject, 'user-1');
         await h.manager.dispose();
       });
     });

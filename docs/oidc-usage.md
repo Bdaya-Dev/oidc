@@ -439,6 +439,16 @@ and any combination of them.
 
 Pass the `username` and `password`. You can also pass `scopeOverride` to override `settings.scope`.
 
+#### Switching to another account
+
+A user doesn't have to sign out before signing in to another account. Pass `promptOverride: ['select_account']` if your provider supports it, so that it asks which account to use:
+
+```dart
+await manager.loginAuthorizationCodeFlow(promptOverride: ['select_account']);
+```
+
+If somebody else signs in, they replace the current user. Your app gets an [OidcPreLogoutEvent](#listening-to-events) for the earlier user, and then `userChanges()` reports the new one. Nothing of the earlier user is carried over, and their tokens are revoked unless `revokeTokensOnLogout` is off. If the sign-in fails, or the user picks the same account, the current user stays signed in.
+
 ### Logout
 
 The word "Logout" can have different behaviors depending on the context:
@@ -505,7 +515,7 @@ If `init()` fails, `userChangesAfterInit()` emits the error and closes. If the m
 
 Events are an advanced form of user changes, since they occur in more places than the `currentUser` stream, and help the developer hook into every flow.
 
-For example, to make an API call before the user is logged out:
+For example, to make an API call before the user is logged out, or replaced by [another account](#switching-to-another-account):
 
 ```dart
 manager.events().listen((event) {

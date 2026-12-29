@@ -288,7 +288,8 @@ Returning `true` deletes the session. Returning `false` keeps it, and the event 
 ## `OidcPreLogoutEvent` means the session is being deleted
 
 It is raised right before a stored session is deleted, and never when the session is kept. `forgetUser()` raises it
-before deleting, and also for a session that never signed anybody in. That is why `currentUser` is now nullable.
+before deleting, and also for a session that never signed anybody in. That is why `currentUser` is now nullable. It also
+comes when [somebody else has signed in](#signing-in-to-another-account-replaces-the-user).
 
 To know whose local data to remove, record the id of the last user you saw on `userChanges()`. For a session stored
 before your app started recording it, the event has `unverifiedSubject` and `unverifiedIssuer` when `currentUser` is
@@ -305,6 +306,39 @@ manager.events().listen((event) {
   }
 });
 ```
+
+## Signing in to another account replaces the user
+
+When somebody else signs in while a user is signed in, the new user now replaces the earlier one. Before, the sign-in
+failed, and the app had to call `forgetUser()` or `logout()` first. Nothing is carried over: no tokens, no UserInfo and no
+attributes.
+
+- The new session is saved first. Then you get an `OidcPreLogoutEvent` for the earlier user, and after that
+  `userChanges()` reports the new one, without a `null` in between. If your app clears its data only when `userChanges()`
+  reports `null`, compare `uid` as well.
+- If the sign-in fails, the earlier user stays signed in and there is no event.
+- With `revokeTokensOnLogout` on, the default, the earlier user's tokens are revoked once the new session is saved.
+  Nothing waits for that. Some providers end more than this session: with Google, the earlier user's access ends for all
+  apps of your project, on every device. Nothing is revoked if the two users come from different issuers, or if your
+  `getIdToken` makes two users out of one account at the provider.
+- Refreshes and `signInSilent()` still don't accept another user. With nobody signed in, `signInSilent()` now throws too
+  if it brings somebody else than the owner of a stored session that was kept. Start a normal sign-in then.
+- A sign-in whose answer has no ID token now fails while a user is signed in, as it already did with nobody signed in.
+  Nothing in such an answer says who has signed in. An app that supplies the ID token with `getIdToken` isn't affected,
+  and the answer to a refresh may still come without one.
+- Signing in again as the user who is signed in works as before: the attributes stay, there is no event, and nothing is
+  revoked.
+- A sign-in that comes back after the app has started again also replaces the user of the stored session. Nobody is
+  signed in yet then, so the event has `unverifiedSubject` and `unverifiedIssuer` instead of `currentUser`. It is raised
+  during `init()`, so listen to `events()` before you call that.
+- If your own manager class calls `saveUser()` or `validateAndSaveUser()` with a user who is signed in, the call works for
+  that user's session. It saves nothing, and `validateAndSaveUser()` returns `null`, once somebody has signed in or out
+  before it is done.
+
+To keep users from switching, override `validateUser()` in your own manager class. Compare the new user with the last one
+you saw on `userChanges()`, and add an error if they differ. The sign-in then returns `null`, and the earlier user stays
+signed in. `currentUser` isn't enough for this: it is still `null` when a sign-in comes back after the app has started
+again.
 
 ## `refreshToken()` waits for the start-up check
 

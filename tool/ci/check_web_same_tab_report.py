@@ -19,6 +19,7 @@ SAME_TAB = (
     "a logout by another provider changes nothing",
     "an error from the provider reaches the app",
     "a cancelled second sign-in keeps the earlier session",
+    "signing in to another account replaces the user",
     "an answer with a state the app didn't issue signs nobody in",
     "coming back without finishing leaves nobody signed in",
     "going back after a Cancel and finishing signs in",

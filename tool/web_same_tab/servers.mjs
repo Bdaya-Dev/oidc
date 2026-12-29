@@ -90,6 +90,8 @@ export async function startProvider({
   // The session of each refresh token.
   const sessions = new Map();
   const used = new Set();
+  // Who signs in. A test can change it.
+  const person = { subject };
   // What the app asked for, so a test can tell a restored session from a new
   // sign-in, and look for the tokens in the browser's storage.
   const seen = {
@@ -117,7 +119,7 @@ export async function startProvider({
       {
         iss: origin,
         aud: clientId,
-        sub: subject,
+        sub: person.subject,
         iat: now,
         exp: now + 3600,
         nonce,
@@ -294,5 +296,5 @@ export async function startProvider({
     }
   });
   origin = server.origin;
-  return { ...server, seen, hooks };
+  return { ...server, seen, hooks, person };
 }

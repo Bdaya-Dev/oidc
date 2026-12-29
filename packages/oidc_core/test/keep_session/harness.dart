@@ -164,6 +164,19 @@ class TestManager extends OidcUserManagerBase {
   /// the user cancels.
   Exception? endSessionError;
 
+  /// The user that an app's own [validateUser] doesn't accept.
+  String? refusedSubject;
+
+  @override
+  List<Exception> validateUser({
+    required OidcUser user,
+    required OidcProviderMetadata metadata,
+    OidcIdTokenValidationContext context = const OidcIdTokenValidationContext(),
+  }) => [
+    ...super.validateUser(user: user, metadata: metadata, context: context),
+    if (user.uid == refusedSubject) const OidcException('refused by the app'),
+  ];
+
   /// Whether an app's own [validateAndSaveUser] turns refreshed users away.
   bool turnsRefreshedAway = false;
 
@@ -207,8 +220,12 @@ class TestManager extends OidcUserManagerBase {
     await run?.call();
   }
 
+  /// Whom an app's own [saveUser] was called for.
+  final List<String?> saves = [];
+
   @override
   Future<void> saveUser(OidcUser user) async {
+    saves.add(user.uid);
     if (!overrideRunsLast) await _runInOverride();
     for (var i = 0; i < overrideSaves; i++) {
       await super.saveUser(user);

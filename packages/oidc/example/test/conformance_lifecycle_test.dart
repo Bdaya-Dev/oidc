@@ -715,7 +715,7 @@ void main() {
         ]),
       );
       expect(lifecycleExpectedFor('ios')!.scenarios, hasLength(11));
-      expect(web.scenarios, hasLength(17));
+      expect(web.scenarios, hasLength(18));
     });
 
     test('only the web runs those with a page of the app itself, and may not '
@@ -734,6 +734,22 @@ void main() {
           reason: platform,
         );
         expect(expected.allowedSkips.keys.where(own.contains), isEmpty);
+      }
+    });
+
+    test('an account switch runs on Android, Linux and the web, and may not '
+        'be skipped', () {
+      for (final platform in lifecyclePlatforms) {
+        final expected = lifecycleExpectedFor(platform)!;
+        expect(
+          expected.scenarios.contains(LifecycleScenario.accountSwitch),
+          const {'android', 'linux', 'Web'}.contains(platform),
+          reason: platform,
+        );
+        expect(
+          expected.allowedSkips.keys,
+          isNot(contains(LifecycleScenario.accountSwitch)),
+        );
       }
     });
 
