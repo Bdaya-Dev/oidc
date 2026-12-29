@@ -12,6 +12,7 @@
 
 import 'dart:convert';
 
+import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
 
 import 'api.dart';
@@ -24,7 +25,8 @@ const maxSignOutRepeats = 1;
 
 /// The proof that lets a scenario run again. See [signOutRepeatReason].
 enum SignOutRepeatReason {
-  /// No end-session request reached the suite, although the sheet was up.
+  /// No end-session request reached the suite, although the sheet was up and
+  /// iOS had been given the right address.
   noRequest('no-request'),
 
   /// The browser loaded the suite's logout page a second time by itself.
@@ -116,7 +118,9 @@ List<Map<String, dynamic>> suiteEndSessionRequests(
 /// Then one of two proofs:
 ///   * [SignOutRepeatReason.noRequest]: no end-session request arrived, and
 ///     the instance still waits for one ([suiteStatus] WAITING) with no
-///     failure in its log;
+///     failure in its log. A sheet opened with a wrong address looks the same
+///     to the suite, so iOS must have been given this sign-out's own address
+///     ([ownAddress], from [handedOverOwnAddress]);
 ///   * [SignOutRepeatReason.pageReloaded]: the same request arrived twice, and
 ///     the first failure in the log is the suite refusing the second one
 ///     because the first had already ended the session. The suite can't show
@@ -130,6 +134,7 @@ SignOutRepeatReason? signOutRepeatReason({
   required Object error,
   required TimedOutSignOut? flow,
   required List<String> otherProblems,
+  required bool ownAddress,
   required String? suiteStatus,
   required List<Map<String, dynamic>> suiteLog,
 }) {
@@ -145,7 +150,7 @@ SignOutRepeatReason? signOutRepeatReason({
   final failure = suiteLog.indexWhere((e) => e['result'] == 'FAILURE');
   switch (suiteEndSessionRequests(suiteLog)) {
     case []:
-      return suiteStatus == 'WAITING' && failure == -1
+      return ownAddress && suiteStatus == 'WAITING' && failure == -1
           ? SignOutRepeatReason.noRequest
           : null;
     case [final first, final second]:
@@ -175,11 +180,16 @@ bool _isSameRequest(Map<String, dynamic> a, Map<String, dynamic> b) {
   return contents(a) != null && contents(a) == contents(b);
 }
 
-/// A sign-out that failed. `firstEvent` is how many native browser events the
+/// An instance of the suite's module and the address it answers at.
+typedef SuiteInstance = ({String id, String issuer});
+
+/// A sign-out that failed. `user` is who was signed in when it began,
+/// `firstEvent` is how many native browser events the
 /// scenario had seen when it began; for `otherChecks` see [AttemptSignOuts].
 typedef FailedSignOut = ({
   OidcUserManager manager,
-  String instanceId,
+  SuiteInstance instance,
+  OidcUser? user,
   Object error,
   int firstEvent,
   List<String> Function() otherChecks,
@@ -191,19 +201,20 @@ typedef FailedSignOut = ({
 /// its own checks. So each sign-out names them, and [otherProblems] asks those
 /// of the failed one: a repeat can't hide what they would have found.
 class AttemptSignOuts {
-  final _signedOut = <({OidcUserManager manager, String instanceId})>[];
+  final _signedOut = <({OidcUserManager manager, SuiteInstance instance})>[];
   final _failed = <FailedSignOut>[];
   final _problems = <String>[];
 
-  /// Signs [manager] out at the suite's [instanceId]. [otherChecks] returns
+  /// Signs [manager] out at the suite's [instance]. [otherChecks] returns
   /// what the scenario's own checks find wrong if this sign-out is its end.
   Future<void> signOut(
     OidcUserManager manager,
-    String instanceId, {
+    SuiteInstance instance, {
     required int firstEvent,
     required List<String> Function() otherChecks,
   }) async {
-    if (manager.currentUser == null) {
+    final user = manager.currentUser;
+    if (user == null) {
       _problems.add('${manager.id} had no user to sign out');
     }
     try {
@@ -211,14 +222,15 @@ class AttemptSignOuts {
     } on Object catch (error) {
       _failed.add((
         manager: manager,
-        instanceId: instanceId,
+        instance: instance,
+        user: user,
         error: error,
         firstEvent: firstEvent,
         otherChecks: otherChecks,
       ));
       rethrow;
     }
-    _signedOut.add((manager: manager, instanceId: instanceId));
+    _signedOut.add((manager: manager, instance: instance));
   }
 
   /// The sign-out that ended in this very [error], if one did.
@@ -233,12 +245,68 @@ class AttemptSignOuts {
     ..._problems,
     if (_failed.length > 1) '${_failed.length} failed sign-outs',
     for (final f in _failed) ...f.otherChecks(),
-    for (final (:manager, :instanceId) in _signedOut) ...[
+    for (final (:manager, :instance) in _signedOut) ...[
       if (manager.currentUser != null) '${manager.id} still signed in',
-      if (await verdictOf(instanceId) case final v when !accepted(v))
-        'instance $instanceId verdict $v',
+      if (await verdictOf(instance.id) case final v when !accepted(v))
+        'instance ${instance.id} verdict $v',
     ],
   ];
+}
+
+/// The channel on which the plugin hands iOS or macOS an end-session address.
+const endSessionChannel =
+    'dev.flutter.pigeon.oidc_platform_interface.OidcAppleHostApi.'
+    'endSessionApple';
+
+/// Calls [onAddress] with the address of every end-session call that goes to
+/// iOS or macOS, as the plugin sends it, and lets the call through. Null stops
+/// it.
+void watchEndSessionAddresses(void Function(Uri address)? onAddress) {
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMessageHandler(
+    endSessionChannel,
+    onAddress == null
+        ? null
+        : (message) {
+            final arguments =
+                OidcAppleHostApi.pigeonChannelCodec.decodeMessage(message)!
+                    as List<Object?>;
+            onAddress(Uri.parse(arguments.first! as String));
+            return messenger.delegate.send(endSessionChannel, message);
+          },
+  );
+}
+
+/// Whether exactly one of [addresses] is that of the [failed] sign-out: the
+/// `end_session_endpoint` of its own instance, with the ID token which that
+/// instance issued to its user, and with a `state` that its manager stored for
+/// a sign-out.
+Future<bool> handedOverOwnAddress(
+  FailedSignOut failed,
+  Iterable<Uri> addresses,
+) async {
+  String bare(Object? uri) => '$uri'.replaceFirst(RegExp(r'/$'), '');
+
+  final (:manager, :instance, :user, error: _, firstEvent: _, otherChecks: _) =
+      failed;
+  final issuer = bare(instance.issuer);
+  if (user == null || bare(user.parsedIdToken.claims.issuer) != issuer) {
+    return false;
+  }
+  var own = 0;
+  for (final address in addresses) {
+    final state = address.queryParameters['state'];
+    if ('$address'.split('?').first != '$issuer/end_session_endpoint' ||
+        address.queryParameters['id_token_hint'] != user.idToken ||
+        state == null) {
+      continue;
+    }
+    final stored = await manager.store.getStateData(state);
+    final parsed = stored == null ? null : OidcState.fromStorageString(stored);
+    if (parsed is OidcEndSessionState && parsed.managerId == manager.id) own++;
+  }
+  return own == 1;
 }
 
 /// The `OIDC_E2E_EVENT` record of a sign-out that timed out: what the suite
@@ -252,6 +320,7 @@ Map<String, Object?> signOutTimeoutRecord({
   required int attempt,
   required SignOutRepeatReason? reason,
   required TimedOutSignOut? flow,
+  required bool ownAddress,
   required String? suiteStatus,
   required List<Map<String, dynamic>> suiteLog,
 }) => {
@@ -264,6 +333,8 @@ Map<String, Object?> signOutTimeoutRecord({
   'repeat_reason': reason?.id,
   'opened_at_ms': flow?.openedAtMs,
   'gave_up_at_ms': flow?.gaveUpAtMs,
+  // Never the address: it carries an ID token.
+  'own_address': ownAddress,
   'suite_status': suiteStatus,
   'suite_log_read': suiteLog.isNotEmpty,
   // The first few: a platform log cuts a long line.

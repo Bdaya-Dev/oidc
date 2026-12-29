@@ -111,7 +111,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
   // first attempt's id would start with the session that attempt left stored.
   var idSuffix = '';
 
-  Future<({String id, String issuer})> readyInstance() async {
+  Future<SuiteInstance> readyInstance() async {
     final instance = await createTestModuleInstance(
       dio: dio,
       planId: planId,
@@ -244,13 +244,15 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
   // can be looked up in the suite's log of its instance. `otherChecks` is what
   // the scenario checks besides the sign-out: see AttemptSignOuts.
   var signOuts = AttemptSignOuts();
+  final endSessionAddresses = <Uri>[];
+  if (platform == 'ios') watchEndSessionAddresses(endSessionAddresses.add);
   Future<void> signOut(
     OidcUserManager manager,
-    String instanceId, {
+    SuiteInstance instance, {
     required List<String> Function() otherChecks,
   }) => signOuts.signOut(
     manager,
-    instanceId,
+    instance,
     firstEvent: scenarioEvents.length,
     otherChecks: otherChecks,
   );
@@ -273,34 +275,37 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     try {
       final summary = await getTestSummary(
         dio: dio,
-        instanceId: failed.instanceId,
+        instanceId: failed.instance.id,
       );
       status = summary['status'] as String?;
     } on Object catch (e) {
-      print('[lifecycle] could not read ${failed.instanceId}: $e');
+      print('[lifecycle] could not read ${failed.instance.id}: $e');
     }
-    final log = await fetchTestLogs(dio: dio, instanceId: failed.instanceId);
+    final log = await fetchTestLogs(dio: dio, instanceId: failed.instance.id);
     final flow = timedOutSignOut(
       scenarioEvents.skip(failed.firstEvent),
       ownerId: failed.manager.id,
       flowTimeout: flowTimeoutFor(failed.manager.settings.options, platform),
     );
+    final ownAddress = await handedOverOwnAddress(failed, endSessionAddresses);
     final reason = signOutRepeatReason(
       platform: platform,
       attempt: attempt,
       error: error,
       flow: flow,
       otherProblems: problems,
+      ownAddress: ownAddress,
       suiteStatus: status,
       suiteLog: log,
     );
     final record = signOutTimeoutRecord(
       scenario: currentScenario,
       platform: platform,
-      instanceId: failed.instanceId,
+      instanceId: failed.instance.id,
       attempt: attempt,
       reason: reason,
       flow: flow,
+      ownAddress: ownAddress,
       suiteStatus: status,
       suiteLog: log,
     );
@@ -333,6 +338,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
         scenarioEvents.clear();
         keepEvents = false;
         signOuts = AttemptSignOuts();
+        endSessionAddresses.clear();
         if (attempt == 1) return;
         idSuffix = '-repeat';
         for (final id in oldInstances) {
@@ -419,7 +425,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       if (plan.logsOut) {
         await signOut(
           a,
-          ia.id,
+          ia,
           otherChecks: () => [
             // If the scenario ends here, b never opened a browser.
             if (flowIdsOf[b]!.isNotEmpty) eventsDetail(a, b),
@@ -430,7 +436,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       if (plan.logsOut) {
         await signOut(
           b,
-          ib.id,
+          ib,
           otherChecks: () => eventProblems(a, b),
         ).timeout(_flowBound);
       }
@@ -468,8 +474,8 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       ]).timeout(_flowBound * 2);
       if (plan.logsOut) {
         await Future.wait([
-          signOut(c, ic.id, otherChecks: () => eventProblems(c, d)),
-          signOut(d, id.id, otherChecks: () => eventProblems(c, d)),
+          signOut(c, ic, otherChecks: () => eventProblems(c, d)),
+          signOut(d, id, otherChecks: () => eventProblems(c, d)),
         ]).timeout(_flowBound * 2);
       }
       final vc = await verdictOf(ic.id);
@@ -512,7 +518,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       }
       await Future.wait([
         for (var i = 0; i < 3; i++)
-          signOut(ms[i], instances[i].id, otherChecks: () => const []),
+          signOut(ms[i], instances[i], otherChecks: () => const []),
       ]).timeout(_flowBound * 3);
       final verdicts = [for (final i in instances) await verdictOf(i.id)];
       final problems = [
@@ -684,7 +690,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           if (plan.logsOut && nextUser != null) {
             await signOut(
               n,
-              next.id,
+              next,
               otherChecks: () => problems,
             ).timeout(_flowBound);
           }
@@ -750,11 +756,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           ..add(await suiteNote(live.id));
       }
       if (plan.logsOut && bUser != null) {
-        await signOut(
-          b,
-          live.id,
-          otherChecks: () => problems,
-        ).timeout(_flowBound);
+        await signOut(b, live, otherChecks: () => problems).timeout(_flowBound);
       }
       final v = await verdictOf(live.id);
       if (!accepted(v)) problems.add('B instance verdict $v');
@@ -1142,7 +1144,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           if (plan.logsOut && next.currentUser != null) {
             await signOut(
               next,
-              live.id,
+              live,
               otherChecks: () => problems,
             ).timeout(_flowBound);
           }
@@ -1219,7 +1221,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       if (plan.logsOut && next.currentUser != null) {
         await signOut(
           next,
-          live.id,
+          live,
           otherChecks: () => problems,
         ).timeout(_flowBound);
       }
@@ -1230,6 +1232,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           : LifecycleOutcome.failed(name, problems.join('; '));
     });
   } finally {
+    if (platform == 'ios') watchEndSessionAddresses(null);
     for (final sub in eventSubs) {
       await sub.cancel();
     }

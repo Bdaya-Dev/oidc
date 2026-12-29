@@ -3,6 +3,7 @@ library;
 
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
 
@@ -47,6 +48,7 @@ class _Run {
   List<Map<String, dynamic>> log;
   String platform = 'ios';
   List<String> problems = [];
+  bool ownAddress = true;
   Object error = const OidcFlowTimeoutException();
   Duration? flowTimeout = const Duration(seconds: 90);
 
@@ -59,6 +61,7 @@ class _Run {
     error: error,
     flow: flow,
     otherProblems: problems,
+    ownAddress: ownAddress,
     suiteStatus: status,
     suiteLog: log,
   );
@@ -114,19 +117,33 @@ Never _raise(Object error) =>
 const _opened741 = 1798535973418;
 const _opened744 = 1798531454960;
 
-class _User extends Fake implements OidcUser {}
+const _suite = 'https://suite.example/test';
+
+/// The instance [id], whose address the suite gives without a slash at the end.
+SuiteInstance _instance(String id) => (id: id, issuer: '$_suite/$id');
+
+/// A user whose ID token the instance [id] issued.
+Future<OidcUser> _userOf(String id) {
+  String part(Map<String, Object?> json) =>
+      base64Url.encode(utf8.encode(jsonEncode(json))).replaceAll('=', '');
+  return OidcUser.fromIdToken(
+    token: OidcToken(
+      creationTime: DateTime.utc(2026),
+      idToken:
+          '${part({'alg': 'RS256'})}.'
+          '${part({'iss': '$_suite/$id/', 'sub': 'user'})}.c2ln',
+    ),
+  );
+}
 
 /// Signed in until logout() is through, which first does [onLogout].
 class _Manager implements OidcUserManager {
-  _Manager(
-    this.id, {
-    bool signedIn = true,
-    this.onLogout,
-    this.keepsUser = false,
-  }) : currentUser = signedIn ? _User() : null;
+  _Manager(this.id, this.currentUser, {this.onLogout, this.keepsUser = false});
 
   @override
   final String id;
+  @override
+  final OidcStore store = OidcMemoryStore();
   final void Function()? onLogout;
   final bool keepsUser;
   @override
@@ -236,6 +253,14 @@ void main() {
       test('does not hide another problem of the attempt', () {
         final r = run()..problems = ['lifecycle-b had no user to sign out'];
         expect(r.reason(), isNull);
+      });
+
+      // Twice the same request at this instance shows its address by itself.
+      test('needs the right address where the suite saw no request', () {
+        expect(
+          (run()..ownAddress = false).reason(),
+          proof == SignOutRepeatReason.noRequest ? isNull : proof,
+        );
       });
 
       test('needs a readable log with the sign-in in it', () {
@@ -437,7 +462,11 @@ void main() {
   group('AttemptSignOuts', () {
     const timeout = OidcFlowTimeoutException();
     late AttemptSignOuts signOuts;
-    setUp(() => signOuts = AttemptSignOuts());
+    late OidcUser user;
+    setUp(() async {
+      signOuts = AttemptSignOuts();
+      user = await _userOf('a');
+    });
 
     Future<Object?> signOut(
       _Manager manager, {
@@ -447,7 +476,7 @@ void main() {
       try {
         await signOuts.signOut(
           manager,
-          'instance-${manager.id}',
+          _instance('instance-${manager.id}'),
           firstEvent: firstEvent,
           otherChecks: otherChecks ?? () => const [],
         );
@@ -458,7 +487,7 @@ void main() {
     }
 
     _Manager timesOut(String id, {bool signedIn = true}) =>
-        _Manager(id, signedIn: signedIn, onLogout: () => _raise(timeout));
+        _Manager(id, signedIn ? user : null, onLogout: () => _raise(timeout));
 
     Future<List<String>> problems({String verdict = 'FINISHED/PASSED'}) =>
         signOuts.otherProblems(
@@ -467,11 +496,12 @@ void main() {
         );
 
     test('a timeout on its own is the only thing wrong', () async {
-      expect(await signOut(_Manager('a')), isNull);
+      expect(await signOut(_Manager('a', user)), isNull);
       expect(await signOut(timesOut('b'), firstEvent: 7), same(timeout));
       final failed = signOuts.endedIn(timeout)!;
       expect(failed.manager.id, 'b');
-      expect(failed.instanceId, 'instance-b');
+      expect(failed.instance.id, 'instance-b');
+      expect(failed.user, same(user));
       expect(failed.firstEvent, 7);
       expect(await problems(), isEmpty);
     });
@@ -484,7 +514,7 @@ void main() {
     test("asks the failed sign-out's checks, at the time of asking", () async {
       final found = <String>[];
       // What held for a when it signed out need not hold once b signed in.
-      await signOut(_Manager('a'), otherChecks: () => ['b saw events']);
+      await signOut(_Manager('a', user), otherChecks: () => ['b saw events']);
       await signOut(timesOut('b'), otherChecks: () => found);
       expect(await problems(), isEmpty);
       found.add('signed in without the redirect');
@@ -497,13 +527,13 @@ void main() {
     });
 
     test('reports a sign-out that left its user signed in', () async {
-      await signOut(_Manager('a', keepsUser: true));
+      await signOut(_Manager('a', user, keepsUser: true));
       await signOut(timesOut('b'));
       expect(await problems(), ['a still signed in']);
     });
 
     test('reports a sign-out that the suite did not accept', () async {
-      await signOut(_Manager('a'));
+      await signOut(_Manager('a', user));
       await signOut(timesOut('b'));
       expect(await problems(verdict: 'FINISHED/FAILED'), [
         'instance instance-a verdict FINISHED/FAILED',
@@ -515,6 +545,159 @@ void main() {
       await signOut(timesOut('b'));
       expect(await problems(), ['2 failed sign-outs']);
     });
+  });
+
+  group('handedOverOwnAddress', () {
+    late FailedSignOut failed;
+    late Uri own;
+
+    Uri address({
+      String instance = 'own',
+      String path = 'end_session_endpoint',
+      String? hint,
+      String? state = 'signs-out',
+    }) => Uri.parse('$_suite/$instance/$path').replace(
+      queryParameters: {
+        'client_id': 'client',
+        'id_token_hint': hint ?? failed.user!.idToken,
+        'state': ?state,
+      },
+    );
+
+    Future<bool> judge(
+      List<Uri> addresses, {
+      String? instance,
+      OidcUser? user,
+    }) => handedOverOwnAddress((
+      manager: failed.manager,
+      instance: instance == null ? failed.instance : _instance(instance),
+      user: user ?? failed.user,
+      error: failed.error,
+      firstEvent: 0,
+      otherChecks: failed.otherChecks,
+    ), addresses);
+
+    setUp(() async {
+      final manager = _Manager('m', await _userOf('own'));
+      Future<void> store(OidcState state) => manager.store.setStateData(
+        state: state.id,
+        stateData: state.toStorageString(),
+      );
+      OidcEndSessionState signsOut(String id, String? managerId) =>
+          OidcEndSessionState(
+            id: id,
+            postLogoutRedirectUri: Uri.parse('app://example.com/redirect'),
+            originalUri: null,
+            options: null,
+            managerId: managerId,
+          );
+      await store(signsOut('signs-out', 'm'));
+      await store(signsOut('other-manager', 'n'));
+      await store(signsOut('no-manager', null));
+      await store(
+        OidcAuthorizeState(
+          id: 'signs-in',
+          redirectUri: Uri.parse('app://example.com/redirect'),
+          clientId: 'client',
+          codeChallenge: null,
+          nonce: 'n',
+          originalUri: null,
+          extraTokenParams: null,
+          extraTokenHeaders: null,
+          options: null,
+          managerId: 'm',
+        ),
+      );
+      failed = (
+        manager: manager,
+        instance: _instance('own'),
+        user: manager.currentUser,
+        error: const OidcFlowTimeoutException(),
+        firstEvent: 0,
+        otherChecks: () => const [],
+      );
+      own = address();
+    });
+
+    test('accepts the one right address, among those of others', () async {
+      expect(await judge([own]), isTrue);
+      expect(await judge([address(instance: 'x', state: 'x'), own]), isTrue);
+    });
+
+    test('needs an address, and only one', () async {
+      expect(await judge([]), isFalse);
+      expect(await judge([own, own]), isFalse);
+    });
+
+    test('refuses another endpoint', () async {
+      for (final wrong in [
+        address(instance: 'x'),
+        address(path: 'authorize'),
+        address(path: 'end_session_endpoint/x'),
+        Uri.parse('$own'.replaceFirst('suite.example', 'other.example')),
+        Uri.parse('$own'.replaceFirst('https:', 'http:')),
+      ]) {
+        expect(await judge([wrong]), isFalse, reason: '$wrong');
+      }
+    });
+
+    test('refuses another ID token', () async {
+      final other = await _userOf('x');
+      for (final hint in ['', other.idToken]) {
+        expect(await judge([address(hint: hint)]), isFalse, reason: hint);
+      }
+      // The manager's own token, but from another instance.
+      expect(await judge([address(hint: other.idToken)], user: other), isFalse);
+    });
+
+    test('refuses a state that is not of this sign-out', () async {
+      for (final state in [
+        null,
+        '',
+        'unknown',
+        'other-manager',
+        'no-manager',
+        'signs-in',
+      ]) {
+        expect(await judge([address(state: state)]), isFalse, reason: state);
+      }
+    });
+
+    test('refuses a sign-out that nobody was signed in for', () async {
+      final nobody = (
+        manager: failed.manager,
+        instance: failed.instance,
+        user: null,
+        error: failed.error,
+        firstEvent: 0,
+        otherChecks: failed.otherChecks,
+      );
+      expect(await handedOverOwnAddress(nobody, [own]), isFalse);
+    });
+  });
+
+  // Uses the plugins' own class for the call, so a renamed channel shows here.
+  test('watchEndSessionAddresses sees the call and lets it through', () async {
+    final messenger =
+        TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+    final addresses = <Uri>[];
+    Future<void> call(String url) => expectLater(
+      OidcAppleHostApi().endSessionApple(url, null, null, true, {}),
+      // Nothing answers in a unit test: the call got past the watcher.
+      throwsA(
+        isA<PlatformException>().having((e) => e.code, 'code', 'channel-error'),
+      ),
+    );
+
+    watchEndSessionAddresses(addresses.add);
+    await call('$_suite/own/end_session_endpoint?state=1');
+    expect(addresses, [Uri.parse('$_suite/own/end_session_endpoint?state=1')]);
+
+    watchEndSessionAddresses(null);
+    await call('$_suite/own/end_session_endpoint?state=2');
+    expect(addresses, hasLength(1));
+    // Nothing stands between the app and the platform any more.
+    expect(messenger.checkMockMessageHandler(endSessionChannel, null), isTrue);
   });
 
   group('runLifecycleScenario', () {
@@ -645,6 +828,7 @@ void main() {
       attempt: 1,
       reason: r.reason(),
       flow: r.flow,
+      ownAddress: r.ownAddress,
       suiteStatus: r.status,
       suiteLog: r.log,
     );
@@ -660,6 +844,7 @@ void main() {
         'repeat_reason': 'page-reloaded',
         'opened_at_ms': _opened741,
         'gave_up_at_ms': 1798536067911,
+        'own_address': true,
         'suite_status': 'INTERRUPTED',
         'suite_log_read': true,
         'end_session_requests_ms': [_opened741 + 7000, _opened741 + 38200],
