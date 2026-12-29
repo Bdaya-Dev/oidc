@@ -67,6 +67,10 @@ class TestManager extends OidcUserManagerBase {
   /// Publishes [user] as an app may do that has changed its attributes.
   void publish(OidcUser user) => userSubject.add(user);
 
+  /// Ends offline mode, as a subclass may that knows the provider is back.
+  void leaveOfflineMode() =>
+      exitOfflineMode(networkRestored: true, newToken: null);
+
   /// Who was signed in when each [OidcStoredSessionKeptEvent] was raised.
   final List<OidcUser?> signedInWhenKept = [];
 
@@ -375,6 +379,7 @@ class Scenario {
     this.refreshOnlyAtExpiry = false,
     this.revokeTokensOnLogout = true,
     this.httpTimeout = const Duration(seconds: 5),
+    this.retryDelay = defaultOfflineRefreshRetryDelay,
     Map<String, dynamic> refreshClaims = const {},
     this.refreshIdToken,
     this.refreshOmits = const {},
@@ -438,6 +443,9 @@ class Scenario {
 
   /// How long a request may take; null, as by default, sets no limit.
   final Duration? httpTimeout;
+
+  /// How long offline mode waits before each retry.
+  final OidcOfflineRefreshRetryDelayCallback retryDelay;
 
   /// What a refresh answers as its id_token, in place of a signed one.
   String? refreshIdToken;
@@ -875,6 +883,7 @@ class Harness {
         supportOfflineAuth: scenario.offlineAuth,
         revokeTokensOnLogout: scenario.revokeTokensOnLogout,
         httpTimeout: scenario.httpTimeout,
+        offlineRefreshRetryDelay: scenario.retryDelay,
         isLoadedTokenAcceptable: scenario.isLoadedTokenAcceptable,
         shouldRemoveInvalidToken: scenario.shouldRemoveInvalidToken,
         hooks: scenario.hooks,
@@ -935,6 +944,10 @@ Future<void> inFakeTime(Future<void> Function() body, {int seconds = 600}) =>
       turns: 100,
     );
 
+/// Lets the clock of [inFakeTime] go on while no timer runs, as when the device
+/// sleeps.
+late void Function(Duration duration) sleepDevice;
+
 /// Runs [body] in fake time, one [step] at a time. Cancelling a key stream
 /// completes on a root-zone future, so after each step the real microtask queue
 /// gets up to [turns] turns. It waits for no real timer: browsers delay those,
@@ -969,6 +982,7 @@ Future<void> inSteps(
       return parent.runBinary(zone, f, a, b);
     },
   );
+  sleepDevice = fake.elapseBlocking;
   fake.run(
     (_) => runZoned(
       () => unawaited(

@@ -283,8 +283,20 @@ Set `httpTimeout`, which has no default. Without it, a call that has joined a re
 answer. A call that sends its own request goes ahead after 30 seconds. If that request is refused, it may wait for the
 earlier one for another 30 seconds.
 
-With `supportOfflineAuth`, a `refreshToken()` call that fails now schedules the usual retry if an automatic refresh,
-`getAccessToken()` or `signInSilent()` has joined it. `willRetry` of the `OidcTokenRefreshFailedEvent` is `true` then.
+## Retries in offline mode always send a request
+
+With `supportOfflineAuth`, a retry now sends a refresh request even if the access token is still valid or its lifetime is
+unknown. The first one that works ends offline mode, so you don't need to call `getAccessToken(forceRefresh: true)` for
+that.
+
+A `refreshToken()` call and the refresh at start-up now schedule that retry too when they fail for a temporary reason, and
+`willRetry` of the `OidcTokenRefreshFailedEvent` is `true` for them. While the retry waits, `getAccessToken()` returns the
+cached token as long as that is valid. When a call throws the error, nothing is retried and `willRetry` is `false`.
+
+A failed refresh no longer starts offline mode when there is nothing to retry: nobody is signed in, the session has no
+refresh token, or `refreshToken()` was called with the discovery document of another provider.
+
+See [Tune refresh timing](oidc-offline-auth.md#tune-refresh-timing).
 
 ## Offline mode ends once the new user is saved
 

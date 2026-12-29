@@ -79,7 +79,10 @@ Future<void> _start(
       h.scenario.keys = Keys.connectionError;
     }
   };
-  await h.start(mode);
+  await h.prepare(mode);
+  await h.manager.init();
+  // The first retry of offline mode comes after 30 seconds.
+  await Future<void>.delayed(const Duration(seconds: 29));
   await check(h);
   await h.manager.dispose();
 }
@@ -96,8 +99,7 @@ Future<Map<String, Object?>> _outcome(Harness h) async => {
   ],
   'failed refreshes': {
     for (final e in h.events.whereType<OidcTokenRefreshFailedEvent>())
-      // Once the user is signed in, the timer of an expired access token
-      // refreshes too.
+      // Once the user is signed in, offline mode retries.
       if (e.source != OidcTokenRefreshSource.autoExpiry)
         (e.kind, e.source, e.willRetry, e.oauthErrorCode),
   },
