@@ -1162,9 +1162,10 @@ jobs:
             report="build/test-reports/wasm-$(basename "$f" .dart).json"
             dart test "$f" --file-reporter "json:$report" --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"} || rc=$?
             echo "::endgroup::"
-            # dart test exits 79 when every test in the file is excluded by
-            # tag, which happens for the files tagged slow-web-crypto on PRs.
-            if [ "$rc" -eq 79 ] && [ -n "$WEB_EXCLUDE_TAGS" ]; then
+            # dart test exits 79 when no test in the file ran. On PRs that is
+            # expected for the files tagged slow-web-crypto, and an error for
+            # every other file: the merge queue would stop at it.
+            if [ "$rc" -eq 79 ] && [ -n "$WEB_EXCLUDE_TAGS" ] && grep -q "^@Tags(.*'$WEB_EXCLUDE_TAGS'" "$f"; then
               echo "$f: every test is tagged $WEB_EXCLUDE_TAGS; skipped on this event"
               rm -f "$report"
             elif [ "$rc" -ne 0 ]; then

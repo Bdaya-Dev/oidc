@@ -1,14 +1,18 @@
-"""Tests for check_test_reports.py."""
+"""Tests for check_test_reports.py, and that no browser job is given a test file
+without a test for the browser."""
 
 import json
 import os
 import pathlib
+import re
 import shutil
 import sys
 import tempfile
 import textwrap
 import unittest
 from unittest import mock
+
+import yaml
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -251,6 +255,67 @@ class MelosPackages(Base):
         self.assertNotIn("oidc/example", flutter)
         self.assertEqual(
             checker.melos_packages(REPO, "test:oidc_web:chrome:ci"), ["oidc_web"])
+
+
+def run_file_by_file(workflow):
+    """The packages whose browser steps run every test/*_test.dart on its own."""
+    packages = set()
+    for job in yaml.safe_load(workflow)["jobs"].values():
+        default = job.get("defaults", {}).get("run", {}).get("working-directory")
+        for step in job.get("steps", []):
+            if re.search(r"(?<![\w/])test/\*_test\.dart", str(step.get("run"))):
+                packages.add(step.get("working-directory", default))
+    return packages
+
+
+def without_browser_tests(root, packages):
+    """A problem for each file directly in test/ that @TestOn keeps from a browser."""
+    problems = []
+    for package in sorted(packages):
+        files = sorted((pathlib.Path(root) / package / "test").glob("*_test.dart"))
+        if not files:
+            problems.append(f"{package}/test: no *_test.dart file")
+        for file in files:
+            found = re.search(r"^@(?:\w+\.)?TestOn\(\s*(['\"])(.*?)\1",
+                              file.read_text(encoding="utf-8"), re.MULTILINE)
+            if found and found[2].strip() != "browser":
+                problems.append(
+                    f"{package}/test/{file.name} is @TestOn('{found[2]}'). The browser "
+                    "jobs run every file in this folder on its own, and dart test exits "
+                    f"with 79 when a file has no test to run. Move it to "
+                    f"{package}/test/vm/, where the VM jobs still find it.")
+    return problems
+
+
+class RunFileByFile(Base):
+    """Most of these browser jobs run only in the merge queue. This runs before it."""
+
+    def test_every_file_has_tests_for_a_browser(self):
+        packages = run_file_by_file(
+            (REPO / ".github/workflows/tests.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(packages, {"packages/jose_plus", "packages/oidc_web_core"})
+        problems = without_browser_tests(REPO, packages)
+        if problems:
+            self.fail("\n".join(problems))
+
+    def test_vm_only_file_is_a_problem_only_directly_in_test(self):
+        self.write("a/test/everywhere_test.dart", "// @TestOn('vm')\nvoid main() {}\n")
+        self.write("a/test/browser_test.dart", "@TestOn('browser')\nlibrary;\n")
+        self.write("a/test/vm/server_test.dart", "@TestOn('vm')\nlibrary;\n")
+        self.assertEqual(without_browser_tests(self.root, ["a"]), [])
+        annotations = {"vm": "@TestOn('vm')", "not_js": '@t.TestOn(\n  "!js")'}
+        for name, annotation in annotations.items():
+            with self.subTest(annotation):
+                self.write(f"a/test/{name}_test.dart", f"// Header.\n{annotation}\nlibrary;\n")
+                problems = without_browser_tests(self.root, ["a"])
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"a/test/{name}_test.dart is @TestOn", problems[0])
+                self.assertIn("Move it to a/test/vm/", problems[0])
+                (self.root / f"a/test/{name}_test.dart").unlink()
+
+    def test_package_without_test_files_is_a_problem(self):
+        self.assertEqual(without_browser_tests(self.root, ["a"]),
+                         ["a/test: no *_test.dart file"])
 
 
 class Main(Base):
