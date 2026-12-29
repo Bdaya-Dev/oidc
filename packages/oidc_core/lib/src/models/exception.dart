@@ -545,6 +545,12 @@ class OidcJarmResponseMissingException extends OidcException {
 /// that is not a key set) and no stored copy could be used. It says nothing
 /// about the token, so a session restored during `init()` is kept in the store.
 ///
+/// It needs a store for the key sets, which the user manager always has.
+/// Without a `cacheStore`, [OidcUser.fromIdToken] throws the error the fetch
+/// failed with, and [OidcEndpoints.validateLogoutToken] throws an
+/// [OidcException] with that error as its [internalException]. The same goes for
+/// [OidcKeySetUrlRefusedException].
+///
 /// The message shows the URL without its query, fragment or user info; [uri]
 /// keeps the full URL. [internalException] is the error the fetch failed with.
 /// [kind] is [OidcTokenRefreshFailureKind.transient].
@@ -567,4 +573,25 @@ class OidcKeySetUnavailableException extends OidcException {
 
   /// The key set URL that was requested.
   final Uri uri;
+}
+
+/// Thrown when a key set URL is not requested at all, because it uses `http`
+/// and its host is not loopback (`localhost`, `127.0.0.0/8` or `::1`).
+///
+/// Trying again doesn't help: the key set has to be served over `https`. A
+/// redirect to such a URL is a failed fetch instead, which is reported as an
+/// [OidcKeySetUnavailableException]. So is a failed fetch of another key set
+/// that was needed as well.
+///
+/// {@category Errors}
+class OidcKeySetUrlRefusedException extends OidcKeySetUnavailableException {
+  /// Wraps [cause], which says why [uri] was refused.
+  OidcKeySetUrlRefusedException({
+    required super.uri,
+    required super.cause,
+    super.causeStackTrace,
+  });
+
+  @override
+  String get _label => 'OidcKeySetUrlRefusedException';
 }

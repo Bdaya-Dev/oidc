@@ -1167,9 +1167,10 @@ jobs:
             report="build/test-reports/wasm-$(basename "$f" .dart).json"
             dart test "$f" --file-reporter "json:$report" --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"} || rc=$?
             echo "::endgroup::"
-            # dart test exits 79 when every test in the file is excluded by
-            # tag, which happens for the files tagged slow-web-crypto on PRs.
-            if [ "$rc" -eq 79 ] && [ -n "$WEB_EXCLUDE_TAGS" ]; then
+            # dart test exits 79 when no test in the file ran. On PRs that is
+            # expected for the files tagged slow-web-crypto, and an error for
+            # every other file: the merge queue would stop at it.
+            if [ "$rc" -eq 79 ] && [ -n "$WEB_EXCLUDE_TAGS" ] && grep -q "^@Tags(.*['\"]$WEB_EXCLUDE_TAGS['\"]" "$f"; then
               echo "$f: every test is tagged $WEB_EXCLUDE_TAGS; skipped on this event"
               rm -f "$report"
             elif [ "$rc" -ne 0 ]; then
@@ -1848,7 +1849,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 6.0.0
+        run: dart pub global activate patrol_cli_plus 6.1.0
       - name: Prepare Android integration script
         run: |
           cat <<'EOF' > android_emulator_ci.sh
@@ -2157,8 +2158,13 @@ jobs:
           # with the 3 offline tests would meet a plain floor of 4 with no
           # conformance plan at all. Every shard registers at least one
           # app_test plan (app_test.dart fails a shard that selects none).
+          # A test that skipped itself is a <skipped> case there, and the leg in
+          # tool/patrol_expected_tests.json names the ones it allows.
+          EXPECTED_LEG="android-${CONFORMANCE_SHARD}"
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG=android-no-token; fi
           TALLY_RC=0
           python3 "$GITHUB_WORKSPACE/tool/ci/junit_tally.py" \
+            --expectations tool/patrol_expected_tests.json --leg "$EXPECTED_LEG" \
             --min-tests 4 \
             --min-file app_test=1 \
             --min-file offline_mode_test=3 \
@@ -2572,7 +2578,7 @@ jobs:
         # supplied certificate in its own Dart-side readiness probe
         # (Bdaya-Dev/patrol#44). All three are needed to serve the RP at the
         # conformant origin the step below builds; 5.4.1 has none of them.
-        run: dart pub global activate patrol_cli_plus 6.0.0
+        run: dart pub global activate patrol_cli_plus 6.1.0
       # ubuntu-latest is 24.04, which restricts unprivileged user namespaces via
       # AppArmor; re-allow them so Playwright's Chromium sandbox can initialize.
       # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
@@ -2666,51 +2672,11 @@ jobs:
           # conformance flow timeouts fit inside it (48 hybrid modules x 10s +
           # setup < 600s). Inheriting a number a pub package can change would
           # let that arithmetic silently stop holding.
-          set +e
-          patrol_plus test \
-            --target patrol_test/app_test.dart \
-            --web-port 22433 \
-            --web-hostname rp.oidc.test \
-            --web-tls-cert-path "$PWD/.ci/tls/rp.pem" \
-            --web-tls-cert-key-path "$PWD/.ci/tls/rp.key" \
-            --web-browser-args '["--ignore-certificate-errors"]' \
-            --coverage \
-            --coverage-ignore="**/*.g.dart" \
-            --coverage-package oidc \
-            -d chrome \
-            --web-headless true \
-            --web-workers 1 \
-            --web-timeout 900000 \
-            --show-flutter-logs \
-            --verbose \
-            --dart-define=CI=true \
-            --dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN \
-            2>&1 | tee patrol-web.log
-          PATROL_RC=${PIPESTATUS[0]}
-          set -e
-          echo "patrol exit status: $PATROL_RC"
-
-          # Best-effort: web V8->lcov path differs from native; don't fail the
-          # job if the file isn't produced.
-          cp coverage/patrol_lcov.info coverage/web-coverage.info || \
-            echo "No web lcov produced (V8 coverage may be unavailable)."
-
-          # A test that starts and never reports is counted in patrol's `Total`
-          # and in NONE of successful/failed/skipped, because an unclosed entry
-          # keeps `start` status and no counter matches it
-          # (patrol_single_test_entry.dart:33). That is how this job printed
-          # "Total: 13, Successful: 11, Failed: 0, Skipped: 0" and exited 1
-          # without naming either lost profile, and why the terminal message was
-          # the misleading "Playwright process exited unexpectedly with code 1"
-          # rather than "Some tests failed." (web_test_backend.dart:649-654
-          # keys on failedTestsCount > 0).
-          #
-          # Nothing in patrol asserts successful + failed + skipped == total.
-          # Do it here, over patrol's own output, so a vanished test is a NAMED
-          # failure. It also holds the run to its leg in
-          # tool/patrol_expected_tests.json: the exact test count, and no skip
-          # the leg doesn't allow. Which leg depends on which path the harness
-          # took:
+          # tool/run_tallied.sh tees the output to patrol-web.log and fails the
+          # step unless the file patrol wrote with --results-json holds exactly
+          # the leg's number of tests, none failed or unfinished, and no skip
+          # tool/patrol_expected_tests.json doesn't allow for the leg, even if
+          # patrol exits 0. Which leg depends on which path the harness took:
           #   * token present  -> web: every conformance plan.
           #   * token absent   -> web-no-token: the harness runs its smoke path
           #     ("Running smoke test path (no OIDC token supplied)"). This is
@@ -2724,17 +2690,35 @@ jobs:
             echo "::notice::OIDC_CONFORMANCE_TOKEN is not available in this trigger context (e.g. a dependabot PR). Live conformance did not run; the harness ran its smoke path and the tally checks leg $EXPECTED_LEG."
           fi
           set +e
-          dart run tool/patrol_tally.dart patrol-web.log \
-            --expectations tool/patrol_expected_tests.json --leg "$EXPECTED_LEG"
-          TALLY_RC=$?
+          bash tool/run_tallied.sh patrol "$EXPECTED_LEG" patrol-web.log \
+            --expectations tool/patrol_expected_tests.json -- \
+            patrol_plus test \
+              --target patrol_test/app_test.dart \
+              --web-port 22433 \
+              --web-hostname rp.oidc.test \
+              --web-tls-cert-path "$PWD/.ci/tls/rp.pem" \
+              --web-tls-cert-key-path "$PWD/.ci/tls/rp.key" \
+              --web-browser-args '["--ignore-certificate-errors"]' \
+              --coverage \
+              --coverage-ignore="**/*.g.dart" \
+              --coverage-package oidc \
+              -d chrome \
+              --web-headless true \
+              --web-workers 1 \
+              --web-timeout 900000 \
+              --show-flutter-logs \
+              --verbose \
+              --dart-define=CI=true \
+              --dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN
+          RUN_RC=$?
           set -e
+          echo "patrol run exit status: $RUN_RC"
 
-          # Deferred so the tally always runs and always names what it found.
-          if [ "$PATROL_RC" -ne 0 ]; then
-            echo "::error::patrol reported failure (exit $PATROL_RC); see the test output above."
-            exit "$PATROL_RC"
-          fi
-          exit "$TALLY_RC"
+          # Best-effort: web V8->lcov path differs from native; don't fail the
+          # job if the file isn't produced.
+          cp coverage/patrol_lcov.info coverage/web-coverage.info || \
+            echo "No web lcov produced (V8 coverage may be unavailable)."
+          exit "$RUN_RC"
         shell: bash
 
       # A manager's GET that stalls is sent again (ConformanceHttpClient); this
@@ -2952,7 +2936,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 6.0.0
+        run: dart pub global activate patrol_cli_plus 6.1.0
       - name: Integration Tests (Patrol)
         id: integration
         working-directory: packages/oidc/example
@@ -3163,7 +3147,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 6.0.0
+        run: dart pub global activate patrol_cli_plus 6.1.0
       - name: Integration Tests (Patrol)
         id: integration
         working-directory: packages/oidc/example

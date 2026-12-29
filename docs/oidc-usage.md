@@ -192,16 +192,16 @@ Settings that control the behavior of the instance.
 
 - `Duration? Function(OidcTokenResponse tokenResponse)? getExpiresIn`: a function that overrides a token's `expires_in` value. Use it when your provider doesn't send one but you know how long its access tokens live, or in tests.
 
-- `Duration? httpTimeout`: the longest the manager waits for one HTTP request, from sending it to the end of the response body. It covers every request the manager makes: discovery, JWKS, token, UserInfo, revocation, pushed authorization requests, dynamic client registration and the other back-channel calls. A request that takes longer is cancelled and fails with `OidcHttpTimeoutException`, which names the method and the URL. When a wrapping call fails because of it (for example `init()` failing to fetch the discovery document), that exception is the cause. The default is `null`, which means no timeout. See [httpClient](#httpclient) for how it works with your own client.
+- `Duration? httpTimeout`: the longest the manager waits for one HTTP request, from sending it to the end of the response body. It covers every request the manager makes: discovery, JWKS, token, UserInfo, revocation, pushed authorization requests, dynamic client registration and the other back-channel calls. A request that takes longer is cancelled and fails with `OidcHttpTimeoutException`, which names the method and the URL. When a wrapping call fails because of it (for example `init()` failing to fetch the discovery document), that exception is the cause. The default is `null`, which means no timeout, except for JWKS requests, which are given 10 seconds. See [httpClient](#httpclient) for how it works with your own client.
 
     !!! Warning "Keep it generous"
         A timeout only stops the manager waiting; the server may still have processed the request. If a refresh-token request times out after the server already rotated the refresh token, the manager keeps the old one, the next refresh fails with `invalid_grant`, and the user has to sign in again. Use tens of seconds, not a few.
 
-- `OidcHttpRetrySettings? httpRetry`: sends the discovery and JWKS fetches again when they fail before a response arrives. The default is `null`, which sends every request once.
+- `OidcHttpRetrySettings? httpRetry`: sends the discovery and JWKS fetches again when they fail before the whole response has arrived. The default is `null`, which sends every request once.
 
     Only those two requests are retried. Both are `GET`s, which are safe to repeat (RFC 9110, section 9.2.2). The token request, revocation and every other `POST` are sent once. So is every other `GET`, UserInfo included.
 
-    A request is retried after a timeout from `httpTimeout`, a `TimeoutException`, a `SocketException`, or a package:http `ClientException` (how the package:http clients report a failed connection). An aborted request (`RequestAbortedException`) is not retried. An HTTP response is never retried, whatever its status, 5xx included, because the provider was reached and answered.
+    A request is retried after a timeout from `httpTimeout`, a `TimeoutException`, a `SocketException`, or a package:http `ClientException` (how the package:http clients report a failed connection). An aborted request (`RequestAbortedException`) is not retried. A complete HTTP response is never retried, whatever its status, 5xx included, because the provider was reached and answered. A response that breaks off partway, or that a timeout cuts off, counts as a failed request and is retried. The one exception is a discovery fetch through your own `httpClient` without `httpTimeout`: if its response breaks off, it fails at once.
 
     Whether a TLS failure, such as a rejected certificate, is retried depends on the client, because the retry only sees the error type:
 
@@ -234,7 +234,7 @@ Settings that control the behavior of the instance.
     The constructor throws an `ArgumentError` if `maxAttempts` is below 1, `initialDelay` is negative or `maxDelay` is not positive.
 
     !!! Note "Set httpTimeout too"
-        Each attempt gets its own `httpTimeout`. Without a timeout, a request that stalls never ends, so it is never retried; only failed connections are. The longest one fetch can take is `maxAttempts` times `httpTimeout`, plus the waits in between. Retries also delay the fallbacks that run after a failed fetch: a cached discovery document, and a stored JWKS within `jwksCacheMaxAge`.
+        Each attempt gets its own `httpTimeout`. Without one, a JWKS request is still cut off after 10 seconds and retried, but a discovery request that stalls never ends, so it is never retried; only failed connections are. The longest one fetch can take is `maxAttempts` times `httpTimeout`, plus the waits in between. Outside a browser, each redirect of a JWKS fetch (up to 5) is a request of its own with the same limit, so the whole fetch can take six times as long. In a browser, a request and its redirects share one `httpTimeout`. Retries also delay the fallbacks that run after a failed fetch: a cached discovery document, and a stored JWKS within `jwksCacheMaxAge`.
 
     With your own [httpClient](#httpclient), every attempt goes through it. Without one, each attempt uses a new client and so a new connection, which is what gets past a connection that stalled.
 
@@ -385,6 +385,7 @@ If you set `settings.httpTimeout`, it applies to your client too. The manager se
 
 A custom keystore from [![package:jose_plus][jose_plus_image]][jose_plus_link], if you want to maintain your own store.
 this is used for validating the JWT signature.
+The provider's keys are used as well, but the manager doesn't add them to your store. Use `manager.keyStore` to look up both.
 
 ### Initialization
 
@@ -393,7 +394,7 @@ After constructing the manager with the proper settings, you need to call `manag
 1. If `init()` has already run (the `hasInit` flag), it returns immediately.
 2. It initializes the store you passed (`OidcStore.init()`).
 3. It retrieves the discovery document, if you used the lazy constructor.
-4. It adds the discovery document's `jwks_uri`, if there is one, to the keystore.
+4. It takes the `jwks_uri` from the discovery document, if there is one. The keys are loaded from there when a signature has to be checked.
 5. It loads pending logout requests and state results (from `samePage` redirects, or from a sign-in during which Android closed the app). If there are none, it tries to load cached tokens.
 6. If the loaded ID token or access token has expired, it refreshes them when a refresh token exists. Without one, it removes the session from the store when the ID token has expired. With `supportOfflineAuth` on, it keeps the session.
 7. It starts listening for incoming front-channel logout requests.

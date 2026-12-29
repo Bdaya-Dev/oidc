@@ -94,6 +94,7 @@ class _OidcClientSecretKeyStore extends JsonWebKeyStore {
   _OidcClientSecretKeyStore({
     required this.inner,
     required this.currentClientSecret,
+    required this.discoveryJwksUri,
   });
 
   /// The store the app supplied (or the manager's own). Every mutation is
@@ -101,6 +102,13 @@ class _OidcClientSecretKeyStore extends JsonWebKeyStore {
   final JsonWebKeyStore inner;
 
   final String? Function() currentClientSecret;
+
+  /// The `jwks_uri` of the discovery document in use.
+  ///
+  /// It is looked up here and never added to [inner], which cannot remove a
+  /// source: a `jwks_uri` the provider has retired would stay, and its errors
+  /// would stop verification before the current one was tried.
+  final Uri? Function() discoveryJwksUri;
 
   String? _derivedFrom;
   JsonWebKeyStore? _derived;
@@ -120,12 +128,41 @@ class _OidcClientSecretKeyStore extends JsonWebKeyStore {
     String operation,
   ) async* {
     final secret = currentClientSecret();
-    // `alg: none` resolves to a single `null` candidate; letting both stores
+    final jwksUri = discoveryJwksUri();
+    final signed = header.algorithm != 'none';
+    // `alg: none` resolves to a single `null` candidate; letting every source
     // answer it would merely duplicate that candidate.
-    if (secret != null && header.algorithm != 'none') {
-      yield* _keyStoreFor(secret).findJsonWebKeys(header, operation);
+    final sources = [
+      if (secret != null && signed) _keyStoreFor(secret),
+      inner,
+      if (jwksUri != null && signed) JsonWebKeyStore()..addKeySetUrl(jwksUri),
+    ];
+    // A source that can't be loaded must not hide the keys of the others. Its
+    // error is raised only after them: a caller that found no matching key then
+    // sees a failed load, as the missing source may hold the key.
+    Object? failure;
+    StackTrace? failureStackTrace;
+    for (final source in sources) {
+      try {
+        await for (final key in source.findJsonWebKeys(header, operation)) {
+          yield key;
+        }
+      } on Object catch (e, st) {
+        final name = identical(source, inner)
+            ? 'your keyStore'
+            : 'the jwks_uri ${OidcInternalUtilities.redactUriForLog(jwksUri!)}';
+        _logger.warning(
+          'A key source could not be loaded: $name.',
+          OidcInternalUtilities.errorForLog(e),
+          st,
+        );
+        failure ??= e;
+        failureStackTrace ??= st;
+      }
     }
-    yield* inner.findJsonWebKeys(header, operation);
+    if (failure != null) {
+      Error.throwWithStackTrace(failure, failureStackTrace!);
+    }
   }
 
   JsonWebKeyStore _keyStoreFor(String secret) {
@@ -323,7 +360,11 @@ abstract class OidcUserManagerBase {
   late final JsonWebKeyStore keyStore = _OidcClientSecretKeyStore(
     inner: _keyStore ??= JsonWebKeyStore(),
     currentClientSecret: () => clientCredentials.clientSecret,
+    discoveryJwksUri: () => _discoveryJwksUri,
   );
+
+  /// Set by [setupKeyStore].
+  Uri? _discoveryJwksUri;
 
   OidcDPoPManager? _dpopManager;
 
@@ -1641,6 +1682,8 @@ abstract class OidcUserManagerBase {
     final OidcStoredSessionKeptReason reason;
     if (oidcIsMarked(_sessionWriteErrors, error)) {
       reason = OidcStoredSessionKeptReason.storeWriteFailed;
+    } else if (error is OidcKeySetUrlRefusedException) {
+      reason = OidcStoredSessionKeptReason.keyUrlRefused;
     } else if (error is OidcKeySetUnavailableException ||
         oidcIsMarked(oidcNoKeys, error)) {
       reason = OidcStoredSessionKeptReason.keysUnavailable;
@@ -4326,6 +4369,10 @@ abstract class OidcUserManagerBase {
   /// The user of the stored session [token], unchecked, when [error] says that
   /// the provider doesn't publish the key that signed its id_token and there is
   /// a refresh token to try. Otherwise null.
+  ///
+  /// Also null when the key set URL of the provider was refused, or any when the
+  /// provider names none. A new id_token couldn't be checked either, so a refresh
+  /// would only use up the token.
   Future<OidcUser?> _userWithLostKey(
     Object error,
     StackTrace stackTrace, {
@@ -4335,6 +4382,12 @@ abstract class OidcUserManagerBase {
   }) async {
     final idToken = oidcUnknownSignerOf(error);
     if (idToken == null || token.refreshToken == null) {
+      return null;
+    }
+    final refused = oidcMarkOf(oidcRefusedKeyUrls, error);
+    final providerUrl = _discoveryJwksUri;
+    if (refused != null &&
+        (providerUrl == null || refused.contains(providerUrl))) {
       return null;
     }
     // Keys that may be out of date mean that no forced refetch was allowed yet.
@@ -10895,7 +10948,9 @@ abstract class OidcUserManagerBase {
         useMtlsAliases: settings.useMtlsEndpointAliases,
       );
 
-  /// Registers the current [discoveryDocument]'s `jwks_uri` with [keyStore].
+  /// Makes [keyStore] read keys from the current [discoveryDocument]'s
+  /// `jwks_uri`, in place of any earlier one. The URL is not added to the key
+  /// store the app passed to the constructor.
   ///
   /// The symmetric HS* key (RFC 7518 §3.2, the `client_secret` octets) is
   /// deliberately NOT added here: [keyStore] derives it from the CURRENT
@@ -10904,10 +10959,7 @@ abstract class OidcUserManagerBase {
   /// manager's whole life, since [JsonWebKeyStore] cannot remove a key.
   @protected
   void setupKeyStore() {
-    final jwksUri = currentDiscoveryDocument?.jwksUri;
-    if (jwksUri != null) {
-      keyStore.addKeySetUrl(jwksUri);
-    }
+    _discoveryJwksUri = currentDiscoveryDocument?.jwksUri;
   }
 
   /// Attaches the manager's lifecycle stream subscriptions (front-channel

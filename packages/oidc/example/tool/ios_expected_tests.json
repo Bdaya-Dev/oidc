@@ -13,7 +13,16 @@
         "RunnerUITests/chain_503_test+ephemeral:+a+sign-in+that+never+redirects+times+out+with+a+failed+event+(#520)",
         "RunnerUITests/chain_503_test+non-ephemeral:+consent+alert+is+never+cancelled+by+the+plugin+(#503)"
       ],
-      "allowed_skips": {},
+      "allowed_skips": {
+        "RunnerUITests/app_test+OIDC+Conformance:+Front-Channel+Logout": "package:oidc handles front-channel logout on the web only.",
+        "RunnerUITests/app_test+OIDC+Conformance:+Back-Channel+Logout": "The OP posts the logout token to the RP, and a CI runner on loopback can't be reached.",
+        "RunnerUITests/app_test+OIDC+Conformance:+Session+Management": "package:oidc monitors the session status on the web only.",
+        "RunnerUITests/app_test+OIDC+Conformance:+Form+Post+Basic+RP": "A custom-scheme redirect can't receive a form POST.",
+        "RunnerUITests/app_test+OIDC+Conformance:+Form+Post+Hybrid+RP": "A custom-scheme redirect can't receive a form POST.",
+        "RunnerUITests/app_test+OIDC+Conformance:+Form+Post+Implicit+RP": "A custom-scheme redirect can't receive a form POST.",
+        "RunnerUITests/app_test+OIDC+Conformance:+3rd+Party-Init+Login+RP": "The example app has no initiate_login_uri route, so the module waits for a login that never begins.",
+        "RunnerUITests/app_test+OIDC+Conformance:+Dynamic+RP": "The plan needs the RP to host a request object at a public https URL, which a CI runner can't."
+      },
       "allowed_expected_failures": {}
     },
     "heavy": {
