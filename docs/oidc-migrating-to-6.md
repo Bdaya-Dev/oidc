@@ -10,7 +10,7 @@ whether it is deleted. If it is kept, nobody is signed in, the session stays in 
 |---|---|---|---|
 | The provider's keys can't be loaded, its discovery document has no `jwks_uri`, or its key set is empty | kept | `keysUnavailable` | yes |
 | The keys at hand may be out of date | kept | `keysNotCurrent` | yes |
-| No key fits the stored ID token, and the provider's `jwks_uri` or a key URL in your own `keyStore` is an `http` URL that [isn't accepted any more](#the-providers-keys-need-https) | kept | `keyUrlRefused` | no |
+| No key fits the stored ID token, and the provider's `jwks_uri` or a key URL in your own `keyStore` is an `http` URL that [isn't accepted any more](#the-providers-keys-need-https). If the other keys are missing or may be out of date, the reason is one of the two above | kept | `keyUrlRefused` | no |
 | The refresh fails on the network, times out, gets a 5xx, 408 or 429, an OAuth error such as `temporarily_unavailable`, or a 2xx answer that isn't a token response | kept | `refreshUnavailable` | yes |
 | The refresh is refused with an OAuth error other than `invalid_grant`, or gets any other 4xx answer, such as a 403 with an HTML page | kept | `refreshRefused` | no |
 | The refresh brings an ID token that isn't accepted: a wrong signature or claim, or already expired | kept, with the new refresh token | `newIdTokenRejected` | yes |
@@ -202,7 +202,8 @@ The manager sends no request to it and doesn't use keys it stored from there ear
 
 Sessions that users already have with such a provider stay in the store, but nobody is signed in with them. After the
 provider names an `https` URL in its discovery document, the first start that fetches the document signs the user in. A
-start does that when the stored document is older than `discoveryDocumentMaxAge`, which is one day by default.
+start does that when the stored document is older than `discoveryDocumentMaxAge`, which is one day by default. If your app
+passes its own `discoveryDocument` to the manager, change the URL there.
 
 The same rule applies to key URLs that you add to your own `keyStore`. Tokens signed with any other key still work.
 

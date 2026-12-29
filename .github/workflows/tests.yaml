@@ -1165,7 +1165,7 @@ jobs:
             # dart test exits 79 when no test in the file ran. On PRs that is
             # expected for the files tagged slow-web-crypto, and an error for
             # every other file: the merge queue would stop at it.
-            if [ "$rc" -eq 79 ] && [ -n "$WEB_EXCLUDE_TAGS" ] && grep -q "^@Tags(.*'$WEB_EXCLUDE_TAGS'" "$f"; then
+            if [ "$rc" -eq 79 ] && [ -n "$WEB_EXCLUDE_TAGS" ] && grep -q "^@Tags(.*['\"]$WEB_EXCLUDE_TAGS['\"]" "$f"; then
               echo "$f: every test is tagged $WEB_EXCLUDE_TAGS; skipped on this event"
               rm -f "$report"
             elif [ "$rc" -ne 0 ]; then

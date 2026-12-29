@@ -545,6 +545,12 @@ class OidcJarmResponseMissingException extends OidcException {
 /// that is not a key set) and no stored copy could be used. It says nothing
 /// about the token, so a session restored during `init()` is kept in the store.
 ///
+/// It needs a store for the key sets, which the user manager always has.
+/// Without a `cacheStore`, [OidcUser.fromIdToken] throws the error the fetch
+/// failed with, and [OidcEndpoints.validateLogoutToken] throws an
+/// [OidcException] with that error as its [internalException]. The same goes for
+/// [OidcKeySetUrlRefusedException].
+///
 /// The message shows the URL without its query, fragment or user info; [uri]
 /// keeps the full URL. [internalException] is the error the fetch failed with.
 /// [kind] is [OidcTokenRefreshFailureKind.transient].

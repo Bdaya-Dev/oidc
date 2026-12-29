@@ -269,7 +269,7 @@ def run_file_by_file(workflow):
 
 
 def without_browser_tests(root, packages):
-    """A problem for each file directly in test/ that @TestOn keeps from a browser."""
+    """A problem for each file directly in test/ with another @TestOn than 'browser'."""
     problems = []
     for package in sorted(packages):
         files = sorted((pathlib.Path(root) / package / "test").glob("*_test.dart"))
@@ -282,7 +282,8 @@ def without_browser_tests(root, packages):
                 problems.append(
                     f"{package}/test/{file.name} is @TestOn('{found[2]}'). The browser "
                     "jobs run every file in this folder on its own, and dart test exits "
-                    f"with 79 when a file has no test to run. Move it to "
+                    "with 79 when a file has no test to run. Only @TestOn('browser') or "
+                    "none at all is allowed here. A file for the VM belongs in "
                     f"{package}/test/vm/, where the VM jobs still find it.")
     return problems
 
@@ -310,7 +311,7 @@ class RunFileByFile(Base):
                 problems = without_browser_tests(self.root, ["a"])
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn(f"a/test/{name}_test.dart is @TestOn", problems[0])
-                self.assertIn("Move it to a/test/vm/", problems[0])
+                self.assertIn("belongs in a/test/vm/", problems[0])
                 (self.root / f"a/test/{name}_test.dart").unlink()
 
     def test_package_without_test_files_is_a_problem(self):
