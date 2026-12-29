@@ -2972,8 +2972,13 @@ jobs:
           # does not exist at path /org/freedesktop/secrets/collection/login").
           # So seed an unencrypted login keyring and mark it the default before
           # the daemon starts; the daemon then loads it and needs no prompt.
+          #
+          # The script's first argument is the shard. run_tallied.sh appends
+          # --results-json to its command, so the rest has to reach patrol.
           cat > "$RUNNER_TEMP/run_patrol_in_keyring.sh" <<'KEYRING_EOF'
           set -eo pipefail
+          shard="$1"
+          shift
           mkdir -p ~/.local/share/keyrings
           chmod 700 ~/.local/share/keyrings
           printf '[keyring]\ndisplay-name=login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' > ~/.local/share/keyrings/login.keyring
@@ -2991,8 +2996,9 @@ jobs:
             -d linux \
             --verbose \
             --dart-define=CI=true \
-            --dart-define=CONFORMANCE_SHARD="$1" \
-            --dart-define=OIDC_CONFORMANCE_TOKEN="$OIDC_CONFORMANCE_TOKEN"
+            --dart-define=CONFORMANCE_SHARD="$shard" \
+            --dart-define=OIDC_CONFORMANCE_TOKEN="$OIDC_CONFORMANCE_TOKEN" \
+            "$@"
           KEYRING_EOF
           # run_tallied.sh: see the ios job. The leg in
           # tool/patrol_expected_tests.json is <os>-<shard>, or <os>-no-token

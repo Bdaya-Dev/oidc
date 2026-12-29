@@ -25,8 +25,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
-import 'package:oidc_default_store/oidc_default_store.dart';
 import 'package:oidc_example/app_state.dart' as app_state;
+import 'package:oidc_example/example_store.dart';
 
 import 'conformance/api.dart';
 import 'conformance/browser.dart' show conformanceBrowser;
@@ -1017,7 +1017,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     // L12: a start-up whose discovery document names an http key URL. The
     // suite serves its keys over https, so the second manager gets the live
     // document with only the jwks_uri changed. `.invalid` never resolves (RFC
-    // 6761). All three managers use the platform's own store.
+    // 6761). All three managers use the example's store.
     await scenario(LifecycleScenario.refusedKeyUrl, () async {
       const name = LifecycleScenario.refusedKeyUrl;
       const id = 'lifecycle-refused-key-url';
@@ -1042,7 +1042,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
           'jwks_uri': 'http://keys.invalid/jwks',
         }),
         clientCredentials: first.clientCredentials,
-        store: OidcDefaultStore(),
+        store: createExampleStore(),
         httpClient: first.httpClient,
         settings: first.settings,
       );
