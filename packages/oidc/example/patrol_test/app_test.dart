@@ -44,6 +44,7 @@
 
 import 'package:bdaya_shared_value/bdaya_shared_value.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:patrol_plus/patrol.dart';
@@ -68,6 +69,17 @@ Future<void> _launch(PatrolIntegrationTester $) async {
       ),
     ),
   );
+  // Under Patrol's default policy, one frame that no test pumped (every change
+  // of managersRx asks for one) makes the binding draw at the display's full
+  // rate until the next pump. Nothing looks at this screen, so draw only what
+  // is pumped. Set here because patrolTest applies its `framePolicy` argument
+  // when a test is registered, so the last one registered decides for all.
+  final binding = $.tester.binding;
+  if (binding is LiveTestWidgetsFlutterBinding) {
+    final previous = binding.framePolicy;
+    addTearDown(() => binding.framePolicy = previous);
+    binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.onlyPumps;
+  }
 }
 
 /// The raw value of `--dart-define=CONFORMANCE_SHARD=<tag>[,<tag>...]`. See
