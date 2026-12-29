@@ -79,7 +79,10 @@ Future<void> _start(
       h.scenario.keys = Keys.connectionError;
     }
   };
-  await h.start(mode);
+  await h.prepare(mode);
+  await h.manager.init();
+  // The first retry of offline mode comes after 30 seconds.
+  await Future<void>.delayed(const Duration(seconds: 29));
   await check(h);
   await h.manager.dispose();
 }
@@ -96,8 +99,7 @@ Future<Map<String, Object?>> _outcome(Harness h) async => {
   ],
   'failed refreshes': {
     for (final e in h.events.whereType<OidcTokenRefreshFailedEvent>())
-      // Once the user is signed in, the timer of an expired access token
-      // refreshes too.
+      // Once the user is signed in, offline mode retries.
       if (e.source != OidcTokenRefreshSource.autoExpiry)
         (e.kind, e.source, e.willRetry, e.oauthErrorCode),
   },
@@ -142,8 +144,7 @@ void main() {
                 });
               }
               expect(offline[_Because.expired]!['left'], 0);
-              // With an expired token it refreshes twice, and an answer whose
-              // keys can't be loaded does the same.
+              // An answer whose keys can't be loaded makes it refresh twice.
               if (!answer.keysFail) {
                 expect(offline[_Because.userInfo401], offline[_Because.both]);
                 expect(
@@ -277,8 +278,13 @@ void main() {
       test('getAccessToken() asks for a new token', () async {
         await inFakeTime(seconds: 3000, () async {
           await both((h) async {
+            // The first retry has failed too. The next one is a minute later.
+            await Future<void>.delayed(const Duration(seconds: 3));
+            expect(h.sentRefreshTokens, ['rt', 'rt']);
             h.scenario.refresh = Refresh.ok;
-            await Future<void>.delayed(const Duration(seconds: 1));
+            expect(await h.manager.getAccessToken(), 'at');
+            await Future<void>.delayed(const Duration(seconds: 30));
+            expect(h.sentRefreshTokens, ['rt', 'rt']);
             expect(await h.manager.getAccessToken(), 'at-2');
             return h.manager.isInOfflineMode;
           });

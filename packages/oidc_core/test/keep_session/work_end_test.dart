@@ -408,7 +408,9 @@ void main() {
             h.scenario.refresh = Refresh.ok;
           },
           check: (h) async {
-            await h.settle();
+            await wait(_second * 28);
+            expect(h.sentRefreshTokens, ['rt']);
+            await wait(_second * 3);
             expect(h.sentRefreshTokens, ['rt', 'rt']);
             expect(h.manager.currentUser?.token.accessToken, 'at-2');
             expect(h.manager.isInOfflineMode, isFalse);

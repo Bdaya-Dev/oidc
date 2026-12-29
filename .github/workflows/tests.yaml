@@ -2183,7 +2183,7 @@ jobs:
           # The floors are what make a green job mean the tests ran, since a
           # run that executes nothing also exits 0. They are per file, because
           # desktop_shared_port_test's placeholder passes on every shard and
-          # with the 3 offline tests would meet a plain floor of 4 with no
+          # with the 4 offline tests would meet a plain floor of 5 with no
           # conformance plan at all. Every shard registers at least one
           # app_test plan (app_test.dart fails a shard that selects none).
           # A test that skipped itself is a <skipped> case there, and the leg in
@@ -2193,9 +2193,9 @@ jobs:
           TALLY_RC=0
           python3 "$GITHUB_WORKSPACE/tool/ci/junit_tally.py" \
             --expectations tool/patrol_expected_tests.json --leg "$EXPECTED_LEG" \
-            --min-tests 4 \
+            --min-tests 5 \
             --min-file app_test=1 \
-            --min-file offline_mode_test=3 \
+            --min-file offline_mode_test=4 \
             --json junit-tally.json \
             build/app/outputs/androidTest-results || TALLY_RC=$?
 

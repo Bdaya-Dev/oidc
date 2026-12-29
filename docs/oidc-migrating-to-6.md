@@ -317,8 +317,32 @@ Set `httpTimeout`, which has no default. Without it, a call that has joined a re
 answer. A call that sends its own request goes ahead after 30 seconds. If that request is refused, it may wait for the
 earlier one for another 30 seconds.
 
-With `supportOfflineAuth`, a `refreshToken()` call that fails now schedules the usual retry if an automatic refresh,
-`getAccessToken()` or `signInSilent()` has joined it. `willRetry` of the `OidcTokenRefreshFailedEvent` is `true` then.
+## Retries in offline mode always send a request
+
+With `supportOfflineAuth`, a retry now sends a refresh request even if the access token is still valid or its lifetime is
+unknown. The first one that works ends offline mode, so you don't need to call `getAccessToken(forceRefresh: true)` for
+that.
+
+A `refreshToken()` call and the refresh at start-up now schedule that retry too when they fail for a temporary reason, and
+`willRetry` of the `OidcTokenRefreshFailedEvent` is `true` for them. While the retry waits, `getAccessToken()` returns the
+cached token as long as that is valid. When a call throws the error, nothing is retried and `willRetry` is `false`.
+
+The `repeatRefreshFailure` warning now also comes when an automatic refresh or a retry fails. By default that is from the
+third failure in a row on. `offlineRepeatFailureWarningThreshold` changes the number.
+
+A failure no longer starts offline mode when there is nothing to retry: nobody is signed in, the session has no refresh
+token, or `refreshToken()` was called with the discovery document of another provider. When the UserInfo request at a
+sign-in or at start-up fails and offline mode starts, the retry is a refresh, which asks the UserInfo endpoint again.
+
+A UserInfo request that fails after a refresh in a running app no longer starts offline mode either, because the refresh
+itself has worked. Only the `staleUserInfo` warning comes then, as it does for a session without a refresh token. That
+warning now also comes when the UserInfo endpoint answers with a server error, such as a 503.
+
+Offline mode now also ends when nobody is signed in any more. `networkRestored` of the `OidcOfflineModeExitedEvent` is
+`false` then, because nothing is known about the connection. So don't take the event itself for a sign that the network is
+back.
+
+See [Tune refresh timing](oidc-offline-auth.md#tune-refresh-timing).
 
 ## Offline mode ends once the new user is saved
 

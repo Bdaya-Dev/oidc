@@ -41,6 +41,10 @@ void main() {
       await runOfflineExitsAfterSuccess(() => launch(tester), tester.pump);
     });
 
+    testWidgets('retries by itself and exits offline mode', (tester) async {
+      await runOfflineRetriesByItself(() => launch(tester), tester.pump);
+    });
+
     testWidgets('emits warning after repeated refresh failures', (
       tester,
     ) async {
