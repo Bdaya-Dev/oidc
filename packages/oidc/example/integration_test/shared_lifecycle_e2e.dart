@@ -1021,6 +1021,14 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
     await scenario(LifecycleScenario.refusedKeyUrl, () async {
       const name = LifecycleScenario.refusedKeyUrl;
       const id = 'lifecycle-refused-key-url';
+      // init() shows the stored user before the session is checked, and
+      // getAccessToken() waits for that check.
+      Future<void> sessionChecked(OidcUserManager manager) async {
+        await manager.getAccessToken().timeout(_flowBound);
+        // The events of the check arrive one step later.
+        await Future<void>.delayed(Duration.zero);
+      }
+
       final live = await readyInstance();
       final first = await newManager(id, live.issuer);
       final user = await first.loginAuthorizationCodeFlow().timeout(_flowBound);
@@ -1046,6 +1054,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
         }),
       );
       await startManager(refused);
+      await sessionChecked(refused);
       final kept = refused.keptSession?.reason;
       final problems = [
         if (user == null) 'the sign-in got no user',
@@ -1057,6 +1066,7 @@ Future<void> runLifecycleConformanceTest(LaunchApp launchApp) async {
       await disposeManager(refused);
 
       final next = await newManager(id, live.issuer);
+      await sessionChecked(next);
       if (next.currentUser == null || next.currentUser?.uid != user?.uid) {
         problems.add(
           'the https key URL did not sign the user in: ${next.keptSession}',
