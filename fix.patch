@@ -71,7 +71,7 @@ index 1f8fd71a..8ab7bbed 100644
  ### When the Android Keystore fails
 diff --git a/packages/oidc/example/integration_test/keyring_restart_app.dart b/packages/oidc/example/integration_test/keyring_restart_app.dart
 new file mode 100644
-index 00000000..6e7a4e34
+index 00000000..ac7210a0
 --- /dev/null
 +++ b/packages/oidc/example/integration_test/keyring_restart_app.dart
 @@ -0,0 +1,39 @@
@@ -82,17 +82,17 @@ index 00000000..6e7a4e34
 +import 'package:oidc_core/oidc_core.dart';
 +import 'package:oidc_default_store/oidc_default_store.dart';
 +
-+/// One start of an app, for `tool/keyring_restart.py`. The arguments are an
-+/// action and a JSON file with values:
++/// One start of an app, for `tool/keyring_restart.py`. The environment has an
++/// `ACTION` and the path of a JSON file with `VALUES`:
 +///
 +/// - `save` stores the values with [OidcDefaultStore.new].
 +/// - `save-plaintext` stores them where 2.x kept them.
 +/// - `read` replaces each value in the file with the stored one.
-+Future<void> main(List<String> args) async {
++Future<void> main() async {
 +  WidgetsFlutterBinding.ensureInitialized();
 +  runApp(const SizedBox());
-+  final [action, path] = args;
-+  final file = File(path);
++  final action = Platform.environment['ACTION'];
++  final file = File(Platform.environment['VALUES']!);
 +  final values = (jsonDecode(file.readAsStringSync()) as Map)
 +      .cast<String, String>();
 +
@@ -116,10 +116,10 @@ index 00000000..6e7a4e34
 +}
 diff --git a/packages/oidc/example/tool/keyring_restart.py b/packages/oidc/example/tool/keyring_restart.py
 new file mode 100644
-index 00000000..bd1a67f9
+index 00000000..b9c3064e
 --- /dev/null
 +++ b/packages/oidc/example/tool/keyring_restart.py
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,156 @@
 +"""Checks that a session is still there after GNOME Keyring was restarted.
 +
 +    xvfb-run --auto-servernum /usr/bin/python3 tool/keyring_restart.py <app>
@@ -230,8 +230,10 @@ index 00000000..bd1a67f9
 +        def start_app(action: str) -> dict[str, str]:
 +            with open(path, "w", encoding="utf-8") as file:
 +                json.dump(SESSION, file)
-+            # A daemon that asks for a password never answers.
-+            subprocess.run([app, action, path], check=True, timeout=60)
++            # The example takes arguments for files to open. A daemon that asks
++            # for a password never answers.
++            env = {**os.environ, "ACTION": action, "VALUES": path}
++            subprocess.run([app], check=True, timeout=60, env=env)
 +            with open(path, encoding="utf-8") as file:
 +                return json.load(file)
 +
