@@ -167,8 +167,20 @@ class _FailingStore extends OidcMemoryStore {
     if (locked && namespace == OidcStoreNamespace.secureTokens) {
       throw StateError('locked');
     }
+    if (stateFailsAfterVerifier) {
+      if (namespace == OidcStoreNamespace.state && _verifierRead) {
+        _verifierRead = false;
+        throw StateError('state');
+      }
+      _verifierRead = keys.any((key) => key.startsWith('code_verifier'));
+    }
     return super.getMany(namespace, keys: keys, managerId: managerId);
   }
+
+  /// Whether the state can't be read after the code verifier, which is right
+  /// before the code is used.
+  bool stateFailsAfterVerifier = false;
+  bool _verifierRead = false;
 
   @override
   Future<void> removeMany(
@@ -197,6 +209,9 @@ class _Platform {
   Completer<void>? listAnswer;
   Future<void> Function()? onForget;
 
+  /// Holds back the answer to the next call to forget sign-ins, once set.
+  Completer<void>? forgetAnswer;
+
   /// The state of the sign-in that [redirect] answers.
   static String stateOf(Uri redirect) => OidcAuthorizeRedirect.lookupState(
     OidcEndpoints.resolveAuthorizeResponseParameters(
@@ -218,6 +233,9 @@ class _Platform {
     forgotten.addAll(states);
     final had = redirects.map(stateOf).toSet().intersection(states);
     redirects.removeWhere((redirect) => had.contains(stateOf(redirect)));
+    final answer = forgetAnswer;
+    forgetAnswer = null;
+    await answer?.future;
     return had;
   }
 
@@ -515,7 +533,7 @@ void main() {
 
       expect(next.currentUser?.uid, 'user-1');
       expect(op.tokenRequests, isEmpty);
-      expect(failures.whereType<OidcInterruptedSignInFailedEvent>(), isEmpty);
+      expect(failures.whereType<OidcRedirectSignInFailedEvent>(), isEmpty);
     });
 
     test('carries a JARM response through signature verification', () async {
@@ -563,7 +581,7 @@ void main() {
       await pumpEventQueue();
 
       expect(manager.currentUser, isNull);
-      expect(failures.whereType<OidcInterruptedSignInFailedEvent>(), isEmpty);
+      expect(failures.whereType<OidcRedirectSignInFailedEvent>(), isEmpty);
       expect(op.tokenRequests, hasLength(1));
     });
 
@@ -669,7 +687,7 @@ void main() {
           final failures = <OidcEvent>[];
           for (final manager in both) {
             manager.events().listen((event) {
-              if (event is OidcInterruptedSignInFailedEvent) {
+              if (event is OidcRedirectSignInFailedEvent) {
                 failures.add(event);
               }
             });
@@ -723,7 +741,7 @@ void main() {
       expect((await signedIn)?.uid, 'user-1');
       await pumpEventQueue();
       expect(op.tokenRequests, hasLength(1));
-      expect(failures.whereType<OidcInterruptedSignInFailedEvent>(), isEmpty);
+      expect(failures.whereType<OidcRedirectSignInFailedEvent>(), isEmpty);
     });
 
     test('is finished once when its arrival is announced twice', () async {
@@ -742,7 +760,7 @@ void main() {
       expect((await signedIn)?.uid, 'user-1');
       await pumpEventQueue();
       expect(op.tokenRequests, hasLength(1));
-      expect(failures.whereType<OidcInterruptedSignInFailedEvent>(), isEmpty);
+      expect(failures.whereType<OidcRedirectSignInFailedEvent>(), isEmpty);
     });
 
     test('is left to the platform when the manager is disposed', () async {
@@ -888,7 +906,7 @@ void main() {
       manager = newManager(initMode: mode);
       failures = [];
       manager.events().listen((event) {
-        if (event is OidcInterruptedSignInFailedEvent) {
+        if (event is OidcRedirectSignInFailedEvent) {
           failures.add(event);
         }
       });
@@ -991,6 +1009,95 @@ void main() {
     });
   });
 
+  test(
+    'one that arrives leaves a newer one that is open in the browser',
+    () async {
+      await seedSession();
+      final request = await interruptSignIn();
+      op.issue('code-1', request, subject: 'user-0');
+      final manager = newManager();
+      await manager.init();
+      await nextMoment();
+      final signIn = manager.loginAuthorizationCodeFlow();
+      final newer = await manager.browser.future;
+      await nextMoment();
+      op.issue('code-2', newer, subject: 'user-0');
+      platform.capture(answer(request));
+      await pumpEventQueue();
+      expect(op.tokenRequests, hasLength(1));
+      expect(platform.forgotten, isNot(contains(newer.state)));
+      expect(await store.getStateData(newer.state!), isNotNull);
+
+      manager.browserAnswer.complete(
+        OidcAuthorizeResponse.fromJson({
+          'code': 'code-2',
+          'state': newer.state,
+          'iss': _issuer,
+        }),
+      );
+      expect(await signIn, isNotNull);
+      expect(op.tokenRequests, hasLength(2));
+    },
+  );
+
+  test(
+    'one whose redirect is being taken uses no code when a newer one works',
+    () async {
+      await seedSession();
+      final request = await interruptSignIn();
+      op.issue('code-1', request, subject: 'user-0');
+      final manager = newManager();
+      await manager.init();
+      await nextMoment();
+      final signIn = manager.loginAuthorizationCodeFlow();
+      final newer = await manager.browser.future;
+      op.issue('code-2', newer, subject: 'user-0');
+      final taken = platform.forgetAnswer = Completer<void>();
+      platform.capture(answer(request));
+      await pumpEventQueue();
+      expect(platform.forgotten, contains(request.state));
+      manager.browserAnswer.complete(
+        OidcAuthorizeResponse.fromJson({
+          'code': 'code-2',
+          'state': newer.state,
+          'iss': _issuer,
+        }),
+      );
+      expect(await signIn, isNotNull);
+      taken.complete();
+      await pumpEventQueue();
+      expect(op.tokenRequests.map((it) => it.bodyFields['code']), ['code-2']);
+    },
+  );
+
+  test('a newer sign-in ends one that is still open in the browser', () async {
+    await seedSession();
+    final request = await interruptSignIn();
+    op.issue('code-1', request);
+    final manager = newManager();
+    await manager.init();
+    await nextMoment();
+    final signIn = manager.loginAuthorizationCodeFlow();
+    final newer = await manager.browser.future;
+    op.issue('code-2', newer, subject: 'user-0');
+    manager.browserAnswer.complete(
+      OidcAuthorizeResponse.fromJson({
+        'code': 'code-2',
+        'state': newer.state,
+        'iss': _issuer,
+      }),
+    );
+    expect(await signIn, isNotNull);
+    await pumpEventQueue();
+    expect(platform.forgotten, contains(request.state));
+    await expectNothingStored(request);
+
+    platform.capture(answer(request));
+    await pumpEventQueue();
+    expect(op.tokenRequests, hasLength(1));
+    expect(manager.currentUser?.uid, 'user-0');
+  });
+
   group('a revocation that is still under way', () {
     late OidcAuthorizeRequest request;
     late _Manager manager;
@@ -999,8 +1106,8 @@ void main() {
 
     /// Leaves user-0 signed in, with another sign-in open in the browser that an
     /// earlier run of the app has started, and calls for the revocation.
-    Future<void> begin() async {
-      await seedSession();
+    Future<void> begin({bool seeds = true}) async {
+      if (seeds) await seedSession();
       request = await interruptSignIn();
       op
         ..issue('code-1', request, subject: 'user-0')
@@ -1008,7 +1115,7 @@ void main() {
       manager = newManager();
       failures = [];
       manager.events().listen((event) {
-        if (event is OidcInterruptedSignInFailedEvent) {
+        if (event is OidcRedirectSignInFailedEvent) {
           failures.add(event);
         }
       });
@@ -1062,9 +1169,10 @@ void main() {
 
     test('ends every sign-in that waits, also while the first one is being '
         'finished', () async {
+      await seedSession();
       final other = await interruptSignIn();
       op.issue('code-2', other, subject: 'user-0');
-      await begin();
+      await begin(seeds: false);
       op.codeAnswer = Completer();
       platform.redirects.add(answer(other, code: 'code-2'));
       platform.capture(answer(request));
@@ -1167,9 +1275,9 @@ void main() {
         platform.capture(answer(request));
       }
       final next = newManager(id: id);
-      final failures = <OidcInterruptedSignInFailedEvent>[];
+      final failures = <OidcRedirectSignInFailedEvent>[];
       next.events().listen((event) {
-        if (event is OidcInterruptedSignInFailedEvent) {
+        if (event is OidcRedirectSignInFailedEvent) {
           failures.add(event);
         }
       });
@@ -1300,7 +1408,7 @@ void main() {
 
         expect(manager.currentUser, isNull);
         expect(op.tokenRequests, isEmpty);
-        expect(failures.whereType<OidcInterruptedSignInFailedEvent>(), isEmpty);
+        expect(failures.whereType<OidcRedirectSignInFailedEvent>(), isEmpty);
       });
 
       test('when the clock was set back after the sign-in began'
@@ -1333,11 +1441,7 @@ void main() {
             await nextMoment();
             op.issue('code-1', request);
             await signOut(manager);
-            // On the web the redirect page needs it to answer the call.
-            expect(
-              await store.getStateData(request.state!),
-              isWeb ? isNotNull : isNull,
-            );
+            expect(await store.getStateData(request.state!), isNull);
             manager.browserAnswer.complete(
               OidcAuthorizeResponse.fromJson({
                 'code': 'code-1',
@@ -1417,11 +1521,11 @@ void main() {
   });
 
   group('a sign-in that cannot be finished', () {
-    Future<(_Manager, List<OidcInterruptedSignInFailedEvent>)> start() async {
+    Future<(_Manager, List<OidcRedirectSignInFailedEvent>)> start() async {
       final manager = newManager();
-      final failures = <OidcInterruptedSignInFailedEvent>[];
+      final failures = <OidcRedirectSignInFailedEvent>[];
       manager.events().listen((event) {
-        if (event is OidcInterruptedSignInFailedEvent) {
+        if (event is OidcRedirectSignInFailedEvent) {
           failures.add(event);
         }
       });
@@ -1439,6 +1543,7 @@ void main() {
       final (manager, failures) = await start();
 
       expect(manager.currentUser?.uid, 'user-0');
+      expect(manager.failedRedirectSignIn, same(failures.single));
       final error = failures.single.error;
       expect(error, isA<OidcException>());
       expect((error as OidcException).errorResponse?.error, 'invalid_grant');
@@ -1481,20 +1586,133 @@ void main() {
       expect(error.internalException, isNotNull);
     });
 
-    test('does not hide another one that can', () async {
-      final failing = await interruptSignIn();
-      final good = await interruptSignIn();
-      op.issue('code-2', good);
-      platform.redirects.addAll([
-        answer(failing),
-        answer(good, code: 'code-2'),
-      ]);
+    for (final again in ['restoreSession()', 'the next start']) {
+      test('because the store cannot be read waits for $again', () async {
+        final locking = store = _FailingStore();
+        await seedSession();
+        final request = await interruptSignIn();
+        op.issue('code-1', request);
+        platform.redirects.add(answer(request));
 
-      final (manager, failures) = await start();
+        locking.locked = true;
+        var (manager, failures) = await start();
+        expect(manager.currentUser, isNull);
+        expect(manager.keptSession, isNotNull);
+        expect(platform.redirects, hasLength(1));
+        expect(await store.getStateData(request.state!), isNotNull);
+        // Nor does the retry use it up.
+        expect(await manager.restoreSession(), isNull);
+        expect(platform.redirects, hasLength(1));
+        expect(op.tokenRequests, isEmpty);
+        expect(failures, isEmpty);
+        expect(manager.failedRedirectSignIn, isNull);
 
+        locking.locked = false;
+        if (again == 'restoreSession()') {
+          expect((await manager.restoreSession())?.uid, 'user-1');
+        } else {
+          await kill(manager);
+          (manager, failures) = await start();
+          expect(manager.currentUser?.uid, 'user-1');
+        }
+        expect(manager.keptSession, isNull);
+        expect(platform.redirects, isEmpty);
+        expect(
+          op.tokenRequests.single.bodyFields['code_verifier'],
+          isNotEmpty,
+        );
+        expect(failures, isEmpty);
+      });
+    }
+
+    test('because its state cannot be read waits for the next start', () async {
+      final locking = store = _FailingStore();
+      await seedSession();
+      final request = await interruptSignIn();
+      op.issue('code-1', request);
+      platform.redirects.add(answer(request));
+      locking.stateFailsAfterVerifier = true;
+
+      var (manager, failures) = await start();
+      expect(manager.currentUser?.uid, 'user-0');
+      expect(platform.redirects, hasLength(1));
+      expect(op.tokenRequests, isEmpty);
+      expect(failures, isEmpty);
+
+      locking.stateFailsAfterVerifier = false;
+      await kill(manager);
+      (manager, failures) = await start();
       expect(manager.currentUser?.uid, 'user-1');
-      expect(failures, hasLength(1));
+      expect(failures, isEmpty);
     });
+
+    for (final locks in [false, true]) {
+      group(
+        'next to an older one, ${locks ? 'the store locked' : 'at once'}',
+        () {
+          /// Both came back. With [locks], the store can't be read at that start.
+          Future<(_Manager, List<OidcRedirectSignInFailedEvent>)> startWithTwo({
+            required bool newerWorks,
+            required bool olderWorks,
+          }) async {
+            final locking = store = _FailingStore();
+            await seedSession();
+            final older = await interruptSignIn();
+            final newer = await interruptSignIn();
+            if (olderWorks) op.issue('code-old', older, subject: 'user-old');
+            if (newerWorks) op.issue('code-new', newer, subject: 'user-new');
+            platform.redirects.addAll([
+              answer(older, code: 'code-old'),
+              answer(newer, code: 'code-new'),
+            ]);
+            locking.locked = locks;
+            final (manager, failures) = await start();
+            if (locks) {
+              expect(manager.currentUser, isNull);
+              expect(failures, isEmpty);
+              expect(platform.redirects, hasLength(2));
+              locking.locked = false;
+              await manager.restoreSession();
+              await pumpEventQueue();
+            }
+            expect(platform.redirects, isEmpty);
+            for (final request in [older, newer]) {
+              expect(await store.getStateData(request.state!), isNull);
+              expect(await store.getStateCodeVerifier(request.state!), isNull);
+            }
+            return (manager, failures);
+          }
+
+          test('is the one that counts', () async {
+            final (manager, failures) = await startWithTwo(
+              newerWorks: true,
+              olderWorks: true,
+            );
+            expect(manager.currentUser?.uid, 'user-new');
+            expect(op.tokenRequests, hasLength(1));
+            expect(failures, isEmpty);
+          });
+
+          test('leaves it to the older one, and is reported', () async {
+            final (manager, failures) = await startWithTwo(
+              newerWorks: false,
+              olderWorks: true,
+            );
+            expect(manager.currentUser?.uid, 'user-old');
+            expect(failures, hasLength(1));
+          });
+
+          test('is reported, as is the older one', () async {
+            final (manager, failures) = await startWithTwo(
+              newerWorks: false,
+              olderWorks: false,
+            );
+            expect(manager.currentUser?.uid, 'user-0');
+            expect(failures, hasLength(2));
+          });
+        },
+      );
+    }
   });
 
   group('a redirect', () {
@@ -1901,9 +2119,9 @@ void main() {
     platform.redirects.add(answer(request));
     op.codeError = const FormatException('secret-text', 'secret-source');
     final manager = newManager();
-    final failures = <OidcInterruptedSignInFailedEvent>[];
+    final failures = <OidcRedirectSignInFailedEvent>[];
     manager.events().listen((event) {
-      if (event is OidcInterruptedSignInFailedEvent) {
+      if (event is OidcRedirectSignInFailedEvent) {
         failures.add(event);
       }
     });
@@ -1912,7 +2130,7 @@ void main() {
       await pumpEventQueue();
     });
     expect('${failures.single.error}', contains('secret-text'));
-    expect(log, contains('An interrupted sign-in could not be finished'));
+    expect(log, contains('A sign-in that came back failed (FormatException).'));
     expect(log, isNot(contains('secret-')));
   });
 }

@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import 'package:logging/logging.dart';
 import 'package:oidc/oidc.dart';
 import 'package:oidc_example/app_state.dart' as app_state;
+import 'package:oidc_example/failed_sign_in_notice.dart';
 import 'package:oidc_example/pages/add_manager_dialog.dart';
 import 'package:oidc_example/pages/auth.dart';
 import 'package:oidc_example/pages/home.dart';
@@ -161,7 +162,12 @@ Widget buildExampleApp({
                       ),
                     ),
                     body: asyncSnapshot.connectionState == ConnectionState.done
-                        ? child
+                        ? Column(
+                            children: [
+                              FailedSignInNotice(manager: selectedManager),
+                              Expanded(child: child),
+                            ],
+                          )
                         : null,
                   );
                 },

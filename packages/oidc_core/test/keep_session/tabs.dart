@@ -224,8 +224,11 @@ class Tabs {
     )..rotating = true;
     tab.onRequest = (request) async {
       await beforeRequest?.call(tab, request);
-      if (request.bodyFields['refresh_token'] case final token?
-          when request.url.path == '/token') {
+      // A GET has no fields.
+      final fields = request.url.path == '/token'
+          ? request.bodyFields
+          : const <String, String>{};
+      if (fields['refresh_token'] case final token?) {
         if (sent.contains(token) || (reused.isNotEmpty && !toleratesReuse)) {
           reused.add(token);
           tab.spend(token);

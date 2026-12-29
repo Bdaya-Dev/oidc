@@ -740,9 +740,10 @@ void main() {
 
       test('refuses a plain response and removes it with its state', () async {
         final (m, state) = await stored('jwt', plain);
-        await expectLater(
-          m.init(),
-          throwsA(isA<OidcJarmResponseMissingException>()),
+        await m.init();
+        expect(
+          m.failedRedirectSignIn?.error,
+          isA<OidcJarmResponseMissingException>(),
         );
         expect(op.tokenRequests, isEmpty);
         expect(await store.getStateResponseData(state), isNull);
@@ -824,7 +825,8 @@ void main() {
             onRedirect: (_) async => null,
           );
           addTearDown(second.dispose);
-          await expectLater(second.init(), throwsA(isA<OidcException>()));
+          await second.init();
+          expect(second.failedRedirectSignIn?.error, isA<OidcException>());
           expect(op.tokenRequests, isEmpty);
           expect(await store.getStateResponseData(state), isNull);
         });
@@ -1082,13 +1084,12 @@ void main() {
         onRedirect: (_) async => null,
       );
       addTearDown(second.dispose);
-      await expectLater(
-        second.init(),
-        throwsA(
-          isA<OidcException>()
-              .having((e) => e.errorResponse, 'errorResponse', isNull)
-              .having((e) => e.message, 'message', contains('does not match')),
-        ),
+      await second.init();
+      expect(
+        second.failedRedirectSignIn?.error,
+        isA<OidcException>()
+            .having((e) => e.errorResponse, 'errorResponse', isNull)
+            .having((e) => e.message, 'message', contains('does not match')),
       );
       expect(await store.getStateResponseData(a), isNull);
       expect(await store.getStateData(b), isNotNull);
@@ -1124,14 +1125,13 @@ void main() {
         onRedirect: (_) async => null,
       );
       addTearDown(second.dispose);
-      await expectLater(
-        second.init(),
-        throwsA(
-          isA<OidcException>().having(
-            (e) => e.message,
-            'message',
-            contains('does not match'),
-          ),
+      await second.init();
+      expect(
+        second.failedRedirectSignIn?.error,
+        isA<OidcException>().having(
+          (e) => e.message,
+          'message',
+          contains('does not match'),
         ),
       );
       expect(op.tokenRequests, isEmpty);

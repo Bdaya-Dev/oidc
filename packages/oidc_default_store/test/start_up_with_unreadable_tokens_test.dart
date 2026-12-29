@@ -125,8 +125,8 @@ void main() {
         await app.manager.dispose();
       });
 
-      test('an interrupted sign-in whose secrets cannot be read costs no '
-          'session, $variant', () async {
+      test('an interrupted sign-in whose secrets cannot be read waits for the '
+          'next start, $variant', () async {
         final app = await startUnreadable((p) => p.openFailures = 1 << 30);
         app.plugin.openFailures = 0;
         await app.restart();
@@ -141,16 +141,12 @@ void main() {
           OidcStoredSessionKeptReason.storeUnavailable,
         );
         expect(app.stored, before);
-        // Without a client there is nothing to finish it with, so it waits.
-        expect(
-          app.events.whereType<OidcInterruptedSignInFailedEvent>(),
-          hasLength(registersClient ? 0 : 1),
-        );
-        expect(app.redirects, hasLength(registersClient ? 1 : 0));
+        expect(app.events.whereType<OidcRedirectSignInFailedEvent>(), isEmpty);
+        expect(app.redirects, hasLength(1));
 
         app.plugin.openFailures = 0;
         await app.restart();
-        expect(await app.signedInWith(), registersClient ? 'rt-2' : 'rt-1');
+        expect(await app.signedInWith(), 'rt-2');
         await app.manager.dispose();
       });
     }

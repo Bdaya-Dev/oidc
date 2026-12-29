@@ -21,6 +21,9 @@ class _BreakableStore extends OidcMemoryStore {
   void Function(int read)? onRead;
   int reads = 0;
 
+  /// Runs before a secure write and may throw. The write changes nothing then.
+  void Function(Map<String, String> values)? onWrite;
+
   /// The keys of every secure write and removal.
   final List<String> changes = [];
 
@@ -49,6 +52,7 @@ class _BreakableStore extends OidcMemoryStore {
     String? managerId,
   }) async {
     if (namespace == _secure) {
+      onWrite?.call(values);
       changes.addAll(values.keys);
       if (broken) {
         broken = false;
@@ -678,6 +682,53 @@ void main() {
       expect(s.h.registrations, 1);
       await s.dispose();
     });
+
+    for (final tokenIsRefused in [false, true]) {
+      _test(
+        'a sign-in whose last read fails loses no client, '
+        '${tokenIsRefused ? 'nor when the token cannot be stored' : 'stored'}',
+        (mode) async {
+          final s = _Setup(mode, registersClient: true);
+          await s.h.start(mode);
+          s.forgetHistory();
+          s.h.signInSubject = 'user-1';
+          s.h.onRequest = (request) async {
+            if (request.url.path == '/token') {
+              s.store.onRead = (_) {
+                s.store
+                  ..onRead = null
+                  ..broken = true;
+              };
+            }
+          };
+          if (tokenIsRefused) {
+            s.store.onWrite = (values) {
+              if (values.containsKey(OidcConstants_Store.currentToken)) {
+                throw StateError('no space left');
+              }
+            };
+          }
+          final signIn = s.manager.loginPassword(username: 'u', password: 'p');
+          if (tokenIsRefused) {
+            await expectLater(signIn, throwsStateError);
+          } else {
+            await signIn;
+          }
+          expect(s.store.startedOver, 1);
+
+          s.h.onRequest = null;
+          s.store.onWrite = null;
+          await s.restart();
+          expect(
+            s.manager.currentUser?.token.refreshToken,
+            tokenIsRefused ? null : 'rt-pw',
+          );
+          expect(s.manager.clientCredentials.clientId, 'client-1');
+          expect(s.h.registrations, 1);
+          await s.dispose();
+        },
+      );
+    }
 
     test('a refresh with a token of the app waits for the store', () async {
       await inFakeTime(() async {

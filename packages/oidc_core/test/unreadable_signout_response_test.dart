@@ -75,13 +75,18 @@ class _Manager extends OidcUserManagerBase {
     Map<String, dynamic> preparationResult,
   ) async => null;
 
+  /// Whether the provider answers a `logout()` in the running app.
+  bool answersLogout = false;
+
   @override
   Future<OidcEndSessionResponse?> getEndSessionResponse(
     OidcProviderMetadata metadata,
     OidcEndSessionRequest request,
     OidcPlatformSpecificOptions options,
     Map<String, dynamic> preparationResult,
-  ) async => null;
+  ) async => answersLogout
+      ? OidcEndSessionResponse.fromJson({'state': request.state})
+      : null;
 
   @override
   Map<String, dynamic> prepareForRedirectFlow(
@@ -166,14 +171,21 @@ class _KeyListStore extends OidcMemoryStore {
   }
 }
 
-/// A store whose removal of a stored response never finishes.
+/// A store whose removal of a stored response, or of the session, never finishes.
 class _HangingStore extends OidcMemoryStore {
+  _HangingStore({this.ofSession = false});
+
+  final bool ofSession;
+
   @override
   Future<void> removeMany(
     OidcStoreNamespace namespace, {
     required Set<String> keys,
     String? managerId,
-  }) => namespace == OidcStoreNamespace.stateResponse
+  }) =>
+      (ofSession
+          ? keys.contains(OidcConstants_Store.currentToken)
+          : namespace == OidcStoreNamespace.stateResponse)
       ? Completer<void>().future
       : super.removeMany(namespace, keys: keys, managerId: managerId);
 }
@@ -466,11 +478,10 @@ void main() {
               stateData: 'app://cb?state=state-1',
             );
 
-            await expectLater(
-              _start(store, mode, id: id),
-              throwsA(isA<OidcException>()),
-            );
+            final (manager, _) = await _start(store, mode, id: id);
 
+            expect(manager.currentUser, isNotNull);
+            expect(manager.failedRedirectSignIn?.error, isA<OidcException>());
             expect(await _session(store, id), before);
             await _expectStillSignedIn(store, mode, id: id);
           },
@@ -506,6 +517,51 @@ void main() {
         expect(listed, hasLength(1));
         expect(await store.getStateData(listed.single), isNotNull);
       });
+
+      test('a sign-in that a logout() starts at once stays listed', () async {
+        final store = await _store(
+          _KeyListStore(),
+          managers: [null],
+          session: true,
+        );
+        final (manager, _) = await _start(store, mode);
+        expect(manager.currentUser, isNotNull);
+
+        Future<OidcUser?>? signIn;
+        final users = manager.userChanges().listen((user) {
+          if (user == null) signIn ??= manager.loginAuthorizationCodeFlow();
+        });
+        addTearDown(users.cancel);
+        manager.answersLogout = true;
+        await manager.logout(
+          postLogoutRedirectUriOverride: Uri.parse('app://cb'),
+        );
+        expect(signIn, isNotNull);
+        await signIn;
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+
+        final listed = await store.getAllKeys(OidcStoreNamespace.state);
+        expect(listed, hasLength(1));
+        expect(await store.getStateData(listed.single), contains('nonce'));
+      });
+
+      test(
+        'a session that is never removed does not keep the answer',
+        () async {
+          final store = await _store(
+            _HangingStore(ofSession: true),
+            managers: [null],
+            session: true,
+          );
+          await _seedSignOut(store, null, 'app://cb?state=state-1');
+
+          unawaited(_start(store, mode));
+          await Future<void>.delayed(const Duration(seconds: 7));
+
+          expect(await store.getStateData('state-1'), isNull);
+          expect(await store.getStateResponseData('state-1'), isNull);
+        },
+      );
 
       test('a removal that never finishes does not hold up init()', () async {
         final records = <LogRecord>[];
