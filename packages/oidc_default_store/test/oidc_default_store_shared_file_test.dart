@@ -119,6 +119,9 @@ void main() {
         for (final e in values.entries) {
           await legacy.setString(e.key, e.value);
         }
+        await legacy.setStringList('oidc.keys.secureTokens', [
+          for (final name in values.keys) name.split('.').last,
+        ]);
         SharedPreferences.resetStatic();
       }
 

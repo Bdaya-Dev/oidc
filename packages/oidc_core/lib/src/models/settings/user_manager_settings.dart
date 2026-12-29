@@ -9,9 +9,17 @@ Duration? defaultRefreshBefore(OidcToken token) {
 }
 
 /// The callback used by [OidcUserManagerSettings.isLoadedTokenAcceptable] to
-/// decide, when tokens are restored from the [OidcStore] during `init()`,
-/// whether the loaded token should be treated as acceptable despite (or in the
-/// absence of) validation errors.
+/// decide, when tokens are loaded from the [OidcStore], whether the loaded token
+/// should be treated as acceptable despite (or in the absence of) validation
+/// errors.
+///
+/// It is asked during `init()` and `restoreSession()`, and also while the app
+/// runs, before the manager uses a session that another tab of a web app has
+/// saved.
+///
+/// When the provider no longer publishes the key that signed the stored
+/// id_token, that one can't be checked. The manager then refreshes first and
+/// asks about the user of the answer, before that user is signed in.
 ///
 /// [validationErrors] is the exact list produced by the manager's internal
 /// `validateUser` for the loaded id_token (empty when the token validated
@@ -21,9 +29,14 @@ Duration? defaultRefreshBefore(OidcToken token) {
 /// - `true`  → accept the loaded token as-is and surface the user immediately,
 ///   skipping the refresh / userinfo round-trips.
 /// - `false` → reject the loaded token (proceed to the discard branch, see
-///   [OidcShouldRemoveInvalidTokenCallback]).
+///   [OidcShouldRemoveInvalidTokenCallback]). The user of a running app is
+///   signed out. All tabs share the stored session, so removing it removes it
+///   for the other tabs too.
 /// - `null`  → apply the default policy (the current, unchanged behavior:
 ///   refresh when expired, then re-validate).
+///
+/// When it throws, nobody is signed in and the session is kept, with the reason
+/// [OidcStoredSessionKeptReason.checkFailed].
 typedef OidcIsLoadedTokenAcceptableCallback =
     bool? Function(OidcUser user, List<Exception> validationErrors);
 
@@ -35,9 +48,22 @@ typedef OidcIsLoadedTokenAcceptableCallback =
 ///
 /// Return:
 /// - `true`  → remove the cached tokens from the store.
-/// - `false` → keep the cached tokens (e.g. for a bespoke offline policy).
-/// - `null`  → apply the default policy, which removes the tokens unless
-///   [OidcUserManagerSettings.supportOfflineAuth] is enabled.
+/// - `false` → keep the cached tokens without signing anybody in. The session
+///   is reported as kept, with the reason of the failure:
+///   [OidcStoredSessionKeptReason.sessionRejected] when it was refused for good.
+/// - `null`  → apply the default policy. It removes the tokens after
+///   `invalid_grant`, and when the stored session fails a check for good, unless
+///   [OidcUserManagerSettings.supportOfflineAuth] is enabled. It keeps them after
+///   a failure that may pass, for example an unreachable provider, and when the
+///   provider's new ID token isn't accepted.
+///
+/// It is not invoked when the provider's keys could not be checked, when the
+/// session could not be saved to the store, when no user could be built from the
+/// stored session, or when another tab of the app has saved a newer session
+/// that is used instead of a refused one.
+///
+/// When it throws, nobody is signed in and the session is kept, with the reason
+/// [OidcStoredSessionKeptReason.checkFailed].
 typedef OidcShouldRemoveInvalidTokenCallback =
     bool? Function(OidcUser user, List<Exception> validationErrors);
 
@@ -45,6 +71,8 @@ typedef OidcShouldRemoveInvalidTokenCallback =
 ///
 /// **This changes the DEFAULT `init()` semantics** (see [OidcInitMode.cacheFirst]
 /// vs [OidcInitMode.blockingValidate]).
+///
+/// {@category Configuration}
 enum OidcInitMode {
   /// **The new default.** `init()` restores the cached user by a PURE local
   /// deserialize (no network) and completes immediately, then revalidates in
@@ -121,6 +149,8 @@ Duration defaultOfflineRefreshRetryDelay(int consecutiveFailures) {
 /// so parameters added by the `authorization` hook do NOT reach the server.
 /// Supply such parameters via `extraAuthenticationParameters` instead — those
 /// are part of the pushed request body.
+///
+/// {@category Configuration}
 enum OidcPushedAuthorizationRequestsMode {
   /// Use PAR only when the authorization server requires it via discovery
   /// metadata (`require_pushed_authorization_requests` == true). Servers that
@@ -155,6 +185,9 @@ enum OidcPushedAuthorizationRequestsMode {
 ///   httpTimeout: const Duration(seconds: 30),
 /// );
 /// ```
+///
+/// {@category Get started}
+/// {@category Configuration}
 class OidcUserManagerSettings {
   /// Creates the settings. See the fields of this class for what each option
   /// does.
@@ -488,15 +521,22 @@ class OidcUserManagerSettings {
   /// tokens at the provider's `revocation_endpoint` (RFC 7009) before ending
   /// the session. Defaults to `true`.
   ///
+  /// It also decides whether the new access token of a refresh is revoked when
+  /// the user signed out before the refresh was over, with
+  /// [OidcUserManagerBase.logout] or [OidcUserManagerBase.forgetUser].
+  ///
   /// Revocation is best-effort: it is a no-op when the provider advertises no
   /// `revocation_endpoint`, and a revocation failure never blocks logout (it is
-  /// logged and swallowed). Set to `false` to keep logout purely front-channel.
+  /// logged and swallowed). A provider that doesn't answer holds a logout up for
+  /// at most ten seconds. Set to `false` to keep logout purely front-channel.
   final bool revokeTokensOnLogout;
 
   /// Whether to support offline authentication or not.
   ///
-  /// When this option is enabled, expired tokens will NOT be removed if the
-  /// server can't be contacted
+  /// When this option is enabled, the user stays signed in with expired tokens
+  /// while the server can't be contacted, and the refresh is retried. When the
+  /// provider refuses the refresh token with `invalid_grant`, the user is signed
+  /// out all the same.
   ///
   /// This parameter is disabled by default due to security concerns.
   final bool supportOfflineAuth;
@@ -519,7 +559,14 @@ class OidcUserManagerSettings {
   /// delay shorter than 1 second to 1 second. While the retry waits,
   /// [OidcUserManagerBase.getAccessToken] returns the cached token without a
   /// request until it expires, and after that tries the server at most once
-  /// every 30 seconds. A custom callback may be called with large failure
+  /// every 30 seconds.
+  ///
+  /// When the provider asks for a longer wait with `Retry-After`, the retry and
+  /// [OidcUserManagerBase.getAccessToken] wait that long, up to a year. A
+  /// browser hides the header from the app unless the provider lists it in
+  /// `Access-Control-Expose-Headers`.
+  ///
+  /// A custom callback may be called with large failure
   /// counts during a long outage, so it should return a capped delay.
   final OidcOfflineRefreshRetryDelayCallback offlineRefreshRetryDelay;
 
@@ -641,9 +688,9 @@ class OidcUserManagerSettings {
   /// in-memory on every load and is never persisted.
   final OidcProviderMetadata? metadataSeed;
 
-  /// Optional developer control over whether a token restored from the store
-  /// during `init()` is accepted despite (or in the absence of) validation
-  /// errors. See [OidcIsLoadedTokenAcceptableCallback].
+  /// Optional developer control over whether a token loaded from the store is
+  /// accepted despite (or in the absence of) validation errors. See
+  /// [OidcIsLoadedTokenAcceptableCallback].
   ///
   /// Defaults to `null` — the current behavior is preserved exactly.
   final OidcIsLoadedTokenAcceptableCallback? isLoadedTokenAcceptable;
@@ -651,8 +698,7 @@ class OidcUserManagerSettings {
   /// Optional developer control over whether a loaded-but-invalid token is
   /// removed from the store. See [OidcShouldRemoveInvalidTokenCallback].
   ///
-  /// Defaults to `null` — the current behavior is preserved exactly (removed
-  /// unless [supportOfflineAuth] is enabled).
+  /// Defaults to `null`, which applies the default policy described there.
   final OidcShouldRemoveInvalidTokenCallback? shouldRemoveInvalidToken;
 
   /// Settings related to the session management spec.
@@ -668,6 +714,9 @@ class OidcUserManagerSettings {
   final OidcRefreshBeforeCallback? refreshBefore;
 
   /// overrides a token's expires_in value.
+  ///
+  /// When it throws during a refresh, the refresh fails for now: the session is
+  /// kept and the provider's new refresh token is saved.
   final Duration? Function(OidcTokenResponse tokenResponse)? getExpiresIn;
 
   /// pass this function to control how an `id_token` is fetched from a
@@ -675,6 +724,10 @@ class OidcUserManagerSettings {
   ///
   /// This can be used to trick the user manager into using a JWT `access_token`
   /// as an `id_token` for example.
+  ///
+  /// When it throws while the stored session is checked at start-up, nobody is
+  /// signed in and the session is kept, with the reason
+  /// [OidcStoredSessionKeptReason.checkFailed].
   final Future<String?> Function(OidcToken token)? getIdToken;
 
   /// platform-specific options.
@@ -752,6 +805,8 @@ class OidcUserManagerSettings {
 }
 
 ///
+///
+/// {@category Configuration}
 class OidcUserInfoSettings {
   ///
   const OidcUserInfoSettings({
@@ -811,6 +866,8 @@ class OidcUserInfoSettings {
 }
 
 ///
+///
+/// {@category Configuration}
 class OidcSessionManagementSettings {
   ///
   const OidcSessionManagementSettings({

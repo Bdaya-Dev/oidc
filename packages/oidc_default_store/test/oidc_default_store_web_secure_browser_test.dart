@@ -150,6 +150,30 @@ void main() {
       expect(await store.get(tokens, key: 'access_token'), secret);
     });
 
+    test('a plaintext value that the key list does not name belongs to a user '
+        'who signed out, so it is deleted', () async {
+      for (final failsWrite in [false, true]) {
+        // 2.x left this when the app began to pass a storage.
+        web.window.localStorage.setItem(rawKey, secret);
+        web.window.localStorage.setItem('oidc.keys.secureTokens', '[]');
+        final store = secureStore();
+        await store.init();
+
+        if (failsWrite) {
+          // init() has loaded the key, and a loaded key is kept.
+          OidcWebCrypto.debugReset();
+          OidcWebCrypto.debugForceUnavailable = true;
+          await expectLater(
+            store.set(tokens, key: 'access_token', value: 'new'),
+            throwsA(isA<OidcException>()),
+          );
+          OidcWebCrypto.debugForceUnavailable = false;
+        }
+        expect(await store.get(tokens, key: 'access_token'), isNull);
+        expect(web.window.localStorage.getItem(rawKey), isNull);
+      }
+    });
+
     test('a value already encrypted is not re-written on read', () async {
       final store = secureStore();
       await store.init();
@@ -183,8 +207,7 @@ void main() {
     );
 
     test('never writes plaintext when encryption is unavailable', () async {
-      // Before init: OidcWebStore resolves its encryption mode when it is
-      // initialised, so flipping this afterwards would not be seen.
+      // Before init, which loads the key. A loaded key is kept.
       OidcWebCrypto.debugForceUnavailable = true;
       final store = secureStore();
       await store.init();
@@ -213,6 +236,10 @@ void main() {
         'throws and keeps the plaintext', () async {
       // What a 2.x store left in localStorage.
       web.window.localStorage.setItem(rawKey, secret);
+      web.window.localStorage.setItem(
+        'oidc.keys.secureTokens',
+        '["access_token"]',
+      );
       OidcWebCrypto.debugForceUnavailable = true;
       final store = secureStore();
       await store.init();
@@ -223,6 +250,28 @@ void main() {
       );
       // Not deleted, so the user is still signed in once encryption works.
       expect(web.window.localStorage.getItem(rawKey), secret);
+    });
+
+    test('reading an encrypted token while its key cannot be loaded throws and '
+        'keeps the token, and the same store reads it later', () async {
+      final before = secureStore();
+      await before.init();
+      await before.set(tokens, key: 'access_token', value: secret);
+      final envelope = web.window.localStorage.getItem(rawKey);
+
+      // The next page load.
+      OidcWebCrypto.debugReset();
+      OidcWebCrypto.debugForceUnavailable = true;
+      final store = secureStore();
+      await store.init();
+      await expectLater(
+        store.get(tokens, key: 'access_token'),
+        throwsA(isA<OidcException>()),
+      );
+      expect(web.window.localStorage.getItem(rawKey), envelope);
+
+      OidcWebCrypto.debugForceUnavailable = false;
+      expect(await store.get(tokens, key: 'access_token'), secret);
     });
 
     test(

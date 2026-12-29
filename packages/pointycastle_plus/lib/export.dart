@@ -2,7 +2,7 @@
 
 /// This library exports all implementation classes from the entire PointyCastle
 /// project.
-library export;
+library;
 
 export 'package:pointycastle_plus/api.dart';
 export 'package:pointycastle_plus/impl.dart';

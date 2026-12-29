@@ -4,7 +4,15 @@ import 'package:http/http.dart' as http;
 import 'package:json_annotation/json_annotation.dart';
 import 'package:oidc_core/oidc_core.dart';
 
+/// Helpers shared by the request, response and model classes in this package.
+///
+/// They are public so generated code can reference them. They are not meant to
+/// be called from application code.
 class OidcInternalUtilities {
+  /// Sends [request] with [client] and returns the full response.
+  ///
+  /// When [client] is null, a temporary client is created for this call and
+  /// closed afterwards. A client that is passed in is left open.
   static Future<http.Response> sendWithClient({
     required http.Client? client,
     required http.Request request,
@@ -24,6 +32,155 @@ class OidcInternalUtilities {
     }
   }
 
+  /// [url] as it may appear in a log or an exception message: scheme, host,
+  /// port and path. The query and the fragment can carry tokens, `code` or
+  /// `state`, and user info can carry a password, so they are left out.
+  static String redactUriForLog(Uri url) {
+    try {
+      return Uri(
+        scheme: url.scheme,
+        host: url.hasAuthority ? url.host : null,
+        port: url.hasPort ? url.port : null,
+        path: url.path,
+      ).toString();
+    } on Object {
+      return '<unprintable URL>';
+    }
+  }
+
+  // Only whitespace ends a URL: quotes, brackets and the like reach a query
+  // unencoded, so cutting there would leave the rest of it behind.
+  static final _userInfo = RegExp(r'//[^ \t\r\n/?#]+@');
+
+  static final _word = RegExp(r'[^ \t\r\n]+');
+  static final RegExp _queryStart = RegExp('[?#]');
+  static final _scheme = RegExp(r'[a-zA-Z0-9+.\-]:');
+  static final _bareQuery = RegExp(r'[?#][\w.%\-]+=');
+
+  // Cuts [word] at the `?` or `#` that ends a URL (something with a scheme or a
+  // path), and drops a query that stands alone. Written without a single
+  // pattern for the whole URL: that one took quadratic time on long words.
+  static String _withoutQuery(String word) {
+    if (_bareQuery.matchAsPrefix(word) != null) {
+      return '';
+    }
+    var from = 0;
+    for (final mark in _queryStart.allMatches(word)) {
+      final segment = word.substring(from, mark.start);
+      if (segment.contains('/') || _scheme.hasMatch(segment)) {
+        return word.substring(0, mark.start);
+      }
+      from = mark.end;
+    }
+    return word;
+  }
+
+  // What is left of a query that had a raw space in it.
+  static final _laterParameter = RegExp(r'&[\w.%\-]+=[^ \t\r\n]*');
+
+  // Parameters whose value is never printed, wherever they appear. The
+  // patterns use no lookbehind: Safari before 16.4 cannot build one.
+  static final _secretParameter = RegExp(
+    r'(^|[^\w.\-])'
+    '(access_token|actor_token|assertion|auth_req_id|client_assertion|'
+    'client_secret|code_challenge|code_verifier|device_code|device_secret|'
+    'id_token|id_token_hint|login_hint|logout_hint|logout_token|nonce|'
+    'password|refresh_token|registration_access_token|request|request_uri|'
+    'response|session_state|sid|subject_token|token|user_code|username)'
+    r'=[^ \t\r\n]+',
+  );
+
+  // `code` and `state` are ordinary words too, so they are hidden only where
+  // they read as part of a query or a fragment.
+  static final _marked = RegExp(r'([?#&])(code|state)=[^ \t\r\n]+');
+  // The lookahead is optional so that a value is read only once: one that
+  // failed would be retried from every `code=` inside the same word.
+  static final _leading = RegExp(
+    r'(^|[^\w.\-])(code|state)=[^ \t\r\n&]+(?=(&[\w.%\-]+=)?)',
+  );
+
+  // A browser's JSON parse error quotes the text it rejects.
+  static final _browserJsonError = RegExp(r'SyntaxError: [\s\S]*');
+
+  static const int _maxCleanedLength = 16 * 1024;
+
+  /// [text] without the query, fragment and user info of any URL in it, and
+  /// without the value of any parameter known to be secret. It can cut more
+  /// than that, keeps only the start of a very long text, and never throws.
+  static String redactUrlsInText(String text) {
+    try {
+      final clean = text
+          .replaceAll(_browserJsonError, 'SyntaxError (text left out)')
+          .replaceAll(_userInfo, '//')
+          .replaceAllMapped(_word, (match) => _withoutQuery(match[0]!))
+          .replaceAllMapped(
+            _leading,
+            // Hidden only when another parameter follows.
+            (match) => match[3] == null ? match[0]! : _hidden(match),
+          )
+          .replaceAll(_laterParameter, '')
+          .replaceAllMapped(_marked, _hidden)
+          .replaceAllMapped(_secretParameter, _hidden);
+      // Cut only now: cutting first could split a URL so it is not recognised.
+      return clean.length <= _maxCleanedLength
+          ? clean
+          : '${clean.substring(0, _maxCleanedLength)}… (truncated)';
+    } on Object {
+      // A pattern can overflow the stack on a huge text.
+      return '<text that could not be cleaned>';
+    }
+  }
+
+  // The first group is what stands before the name, the second is the name.
+  static String _hidden(Match match) => '${match[1]}${match[2]}=***';
+
+  /// Runs [read], which decodes a JWT. `jose_plus` errors about a malformed one
+  /// can quote the whole token, so they are wrapped in an [OidcException].
+  static Future<T> readingJwt<T>(FutureOr<T> Function() read) async {
+    try {
+      return await read();
+    } on FormatException catch (e, st) {
+      throw _unreadableJwt(e, st);
+      // `jose_plus` reports a malformed token this way.
+      // ignore: avoid_catching_errors
+    } on ArgumentError catch (e, st) {
+      throw _unreadableJwt(e, st);
+    }
+  }
+
+  static OidcException _unreadableJwt(Object error, StackTrace stackTrace) =>
+      OidcException(
+        'A JWT could not be decoded.',
+        internalException: error,
+        internalStackTrace: stackTrace,
+      );
+
+  /// [error] as it may be handed to a logger: the object itself when its text
+  /// is safe to print, otherwise its type and a cleaned message.
+  static Object? errorForLog(Object? error) {
+    switch (error) {
+      case null:
+        return null;
+      // These two print the input they reject, which can be a token.
+      case FormatException(:final source, :final message) when source != null:
+        return 'FormatException: ${redactUrlsInText(message)}';
+      case ArgumentError(:final invalidValue, :final name, :final message)
+          when invalidValue != null:
+        return '${error.runtimeType}'
+            '${name == null ? '' : ' ($name)'}'
+            '${message == null ? '' : ': ${redactUrlsInText('$message')}'}';
+      default:
+        final String text;
+        try {
+          text = error.toString();
+        } on Object {
+          return '${error.runtimeType}';
+        }
+        final clean = redactUrlsInText(text);
+        return clean == text ? error : '${error.runtimeType}: $clean';
+    }
+  }
+
   /// Converts a list of strings into a space-delimited string
   static String? joinSpaceDelimitedList(List<String>? value) {
     if (value == null || value.isEmpty) {
@@ -32,35 +189,49 @@ class OidcInternalUtilities {
     return value.join(' ');
   }
 
-  static Object? readDurationSeconds(Map<dynamic, dynamic> p1, String p2) {
-    final res = p1[p2];
-    if (res == null) {
+  // 100 years. A longer duration overflows `Duration`, or takes a date past
+  // the range of `DateTime`, which throws.
+  static const int _maxDurationSeconds = 36500 * 86400;
+
+  /// [seconds] within 100 years either way.
+  static int capDurationSeconds(int seconds) =>
+      seconds.clamp(-_maxDurationSeconds, _maxDurationSeconds);
+
+  /// Whole seconds from a number or a numeric string, capped by
+  /// [capDurationSeconds]. `null` for anything else.
+  static int? _durationSeconds(Object? value) {
+    final number = value is num ? value : num.tryParse('$value');
+    if (number == null || number.isNaN) {
       return null;
     }
-    if (res is int) {
-      return res;
-    }
-    return int.tryParse(res.toString());
+    return number.clamp(-_maxDurationSeconds, _maxDurationSeconds).toInt();
   }
 
+  /// Reads the entry [p2] of [p1] as a whole number of seconds.
+  ///
+  /// Converts a number or a numeric string as [durationFromJson] does, and
+  /// returns null for anything else, including a missing entry. Use it as a
+  /// `readValue` for json fields such as `expires_in`.
+  static Object? readDurationSeconds(Map<dynamic, dynamic> p1, String p2) =>
+      _durationSeconds(p1[p2]);
+
+  /// Converts a json number of seconds, or a string holding one, to a
+  /// [Duration].
+  ///
+  /// A fraction of a second is dropped, and the result is capped by
+  /// [capDurationSeconds]. Returns null for anything else, including null.
   static Duration? durationFromJson(dynamic json) {
-    if (json == null) {
-      return null;
-    }
-    if (json is int) {
-      return Duration(seconds: json);
-    }
-    final seconds = int.tryParse(json.toString());
-    if (seconds == null) {
-      return null;
-    }
-    return Duration(seconds: seconds);
+    final seconds = _durationSeconds(json);
+    return seconds == null ? null : Duration(seconds: seconds);
   }
 
+  /// Converts [value] to a whole number of seconds, or returns null when
+  /// [value] is null.
   static int? durationToJson(Duration? value) {
     return value?.inSeconds;
   }
 
+  /// Like [splitSpaceDelimitedString], but returns null when [value] is null.
   static List<String>? splitSpaceDelimitedStringNullable(Object? value) {
     if (value == null) {
       return null;
@@ -68,6 +239,10 @@ class OidcInternalUtilities {
     return splitSpaceDelimitedString(value);
   }
 
+  /// Converts a space-delimited string, or a list, to a list of strings.
+  ///
+  /// A null or empty string gives an empty list. A list keeps only its string
+  /// elements. Throws an [ArgumentError] for any other type.
   static List<String> splitSpaceDelimitedString(Object? value) {
     if (value == null) {
       return [];
@@ -88,6 +263,8 @@ class OidcInternalUtilities {
     );
   }
 
+  /// Converts [value] to an ISO 8601 string, or returns null when [value] is
+  /// null.
   static String? dateTimeToJson(DateTime? value) {
     if (value == null) {
       return null;
@@ -95,6 +272,11 @@ class OidcInternalUtilities {
     return value.toIso8601String();
   }
 
+  /// Converts [rawValue] to a [DateTime].
+  ///
+  /// A string is parsed as ISO 8601. An integer is read as milliseconds since
+  /// the epoch, in UTC. A [DateTime] is returned as it is. Throws an
+  /// [ArgumentError] for any other type.
   static DateTime dateTimeFromJsonRequired(dynamic rawValue) {
     if (rawValue is String) {
       return DateTime.parse(rawValue);
@@ -109,6 +291,7 @@ class OidcInternalUtilities {
     throw ArgumentError.value(rawValue, "Value can't be converted to DateTime");
   }
 
+  /// Like [dateTimeFromJsonRequired], but returns null when [rawValue] is null.
   static DateTime? dateTimeFromJson(dynamic rawValue) {
     if (rawValue == null) {
       return null;
@@ -132,11 +315,19 @@ class OidcInternalUtilities {
     return Uri.tryParse(value); // never throws; null where Uri.parse would fail
   }
 
+  /// The json converters that generated code applies to the request,
+  /// response, state and error models: [OidcNumericDateConverter] and
+  /// [OidcDurationSecondsConverter].
   static const commonConverters = <JsonConverter<dynamic, dynamic>>[
     OidcNumericDateConverter(),
     OidcDurationSecondsConverter(),
   ];
 
+  /// Converts [input] to values that can be used as the query parameters of a
+  /// [Uri].
+  ///
+  /// Entries with a null value are dropped. An [Iterable] becomes a list of
+  /// strings, and any other value becomes its string form.
   static Map<String, Object> serializeQueryParameters(
     Map<String, Object?> input,
   ) {
@@ -157,8 +348,13 @@ class OidcInternalUtilities {
   }
 }
 
+/// Conversions between [DateTime] and whole seconds since the epoch.
 extension OidcDateTime on DateTime {
+  /// The number of whole seconds since the epoch, with any fraction of a second
+  /// cut off.
   int get secondsSinceEpoch => millisecondsSinceEpoch ~/ 1000;
+
+  /// Creates a [DateTime] in the local time zone from [seconds] since the epoch.
   static DateTime fromSecondsSinceEpoch(int seconds) {
     return DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
   }
@@ -258,7 +454,8 @@ class OidcUtils {
       return Uri.parse(resource);
     } on FormatException catch (e, st) {
       throw OidcException(
-        'The normalized WebFinger resource is not a valid URI: $resource',
+        'The normalized WebFinger resource is not a valid URI: '
+        '${OidcInternalUtilities.redactUrlsInText(resource)}',
         internalException: e,
         internalStackTrace: st,
       );
@@ -298,7 +495,7 @@ class OidcUtils {
     throw OidcException(
       'The WebFinger host "$host" is internationalized, and this library does '
       'not implement IDNA. Convert it to its punycode A-label first (RFC '
-      '5891, e.g. "xn--mnchen-3ya.de"). Resource: $parsed',
+      '5891, e.g. "xn--mnchen-3ya.de"). Resource: ${OidcInternalUtilities.redactUriForLog(parsed)}',
     );
   }
 
@@ -306,7 +503,7 @@ class OidcUtils {
     if (parsed.hasAuthority) {
       if (parsed.host.isEmpty) {
         throw OidcException(
-          'No WebFinger Host could be derived from the resource: $parsed',
+          'No WebFinger Host could be derived from the resource: ${OidcInternalUtilities.redactUriForLog(parsed)}',
         );
       }
       // RFC 3986 §6.2.2.1: the host is case-insensitive, so it is case-folded
@@ -328,7 +525,7 @@ class OidcUtils {
     final at = path.lastIndexOf('@');
     if (at < 0) {
       throw OidcException(
-        'No WebFinger Host could be derived from the resource: $parsed',
+        'No WebFinger Host could be derived from the resource: ${OidcInternalUtilities.redactUriForLog(parsed)}',
       );
     }
     var host = path.substring(at + 1);
@@ -338,7 +535,7 @@ class OidcUtils {
     }
     if (host.isEmpty) {
       throw OidcException(
-        'No WebFinger Host could be derived from the resource: $parsed',
+        'No WebFinger Host could be derived from the resource: ${OidcInternalUtilities.redactUriForLog(parsed)}',
       );
     }
     return _requireAsciiWebFingerHost(host.toLowerCase(), parsed);
@@ -378,7 +575,8 @@ class OidcUtils {
     if (_xriGlobalContextSymbols.contains(input[0])) {
       throw OidcException(
         'XRI identifiers (starting with "=", "@" or "!") are RESERVED and '
-        'out of scope for OpenID Connect Discovery: $input',
+        'out of scope for OpenID Connect Discovery: '
+        '${OidcInternalUtilities.redactUrlsInText(input)}',
       );
     }
 
@@ -692,5 +890,52 @@ class OidcUtils {
         .replace(scheme: u.scheme.toLowerCase(), host: u.host.toLowerCase())
         .toString();
     return norm(expected) == norm(actual);
+  }
+
+  /// Whether the authorization response to a request with
+  /// [requestParameters] arrives in the redirect URI's fragment rather than
+  /// its query string or a POST body.
+  ///
+  /// A loopback redirect listener needs this: the browser never sends a
+  /// fragment to the server, so a fragment response is lost unless the
+  /// listener serves a page that relays it.
+  ///
+  /// - An explicit `response_mode` decides: `fragment` and `fragment.jwt`
+  ///   use the fragment; `query`, `form_post`, their `.jwt` forms and any
+  ///   other mode do not.
+  /// - `jwt` (JARM, section 2.3.4) and a missing `response_mode` follow the
+  ///   response type's default (OAuth 2.0 Multiple Response Type Encoding
+  ///   Practices, sections 2.1, 4 and 5): `code` and `none` use the query,
+  ///   every other type uses the fragment.
+  ///
+  /// `response_type` may be a space-delimited string or a list.
+  static bool responseArrivesInFragment(
+    Map<String, dynamic> requestParameters,
+  ) {
+    final mode = requestParameters[OidcConstants_AuthParameters.responseMode];
+    if (mode is String &&
+        mode.isNotEmpty &&
+        mode != OidcConstants_AuthorizeRequest_ResponseMode.jwt) {
+      return mode == OidcConstants_AuthorizeRequest_ResponseMode.fragment ||
+          mode == OidcConstants_AuthorizeRequest_ResponseMode.fragmentJwt;
+    }
+    final rawType =
+        requestParameters[OidcConstants_AuthParameters.responseType];
+    final types = switch (rawType) {
+      final String s => s.split(RegExp(r'\s+')),
+      final List<dynamic> l => l.map((e) => e.toString()),
+      _ => const <String>[],
+    }.where((e) => e.isNotEmpty).toSet();
+    if (types.isEmpty) {
+      return false;
+    }
+    // `code` alone and `none` alone default to the query.
+    return !(types.length == 1 &&
+        (types.contains(
+              OidcConstants_AuthorizationEndpoint_ResponseType.code,
+            ) ||
+            types.contains(
+              OidcConstants_AuthorizationEndpoint_ResponseType.none,
+            )));
   }
 }

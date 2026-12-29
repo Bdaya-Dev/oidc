@@ -5,6 +5,7 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - ".github/workflows/firebase_preview.yaml"
+      - ".github/scripts/firebase_channel_deploy.sh"
       - "firebase.json"
       - ".firebaserc"
       - "docs/**"
@@ -37,17 +38,23 @@ jobs:
         id: filter
         with:
           filters: |
+            # A change to the deploy script deploys both previews, so the
+            # script is exercised against the real firebase-tools before it
+            # merges.
             docs:
               - "docs/**"
               - "mkdocs.yml"
+              - ".github/scripts/firebase_channel_deploy.sh"
             example:
               - "packages/oidc/example/**"
+              - ".github/scripts/firebase_channel_deploy.sh"
 
       - name: Setup Flutter
         if: steps.filter.outputs.example == 'true'
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: "3.50.4"
           cache: false
           pub-cache: "false"
 
@@ -147,7 +154,7 @@ jobs:
           | Example | ${EXAMPLE_URL} |"; fi
           body="${body}
 
-          _Channels expire 7 days after their last deploy._"
+          _Channels are deleted when the PR closes, and expire 7 days after their last deploy._"
           cids="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --paginate \
             --jq ".[] | select(.body | startswith(\"${marker}\")) | .id")"
           cid="$(head -1 <<<"${cids}")"

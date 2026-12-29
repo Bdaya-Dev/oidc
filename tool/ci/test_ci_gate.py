@@ -65,12 +65,49 @@ def skipped(*jobs):
     return {j.replace("-", "_"): "skipped" for j in jobs}
 
 
+# A `gh` that answers from files in $FAKE_GH and logs each call. A missing
+# file is a failed call.
+FAKE_GH = """#!/usr/bin/env bash
+echo "$*" >> "$FAKE_GH/calls"
+case "$*" in
+  "api --paginate repos/o/r/actions/runs/7/attempts/2/jobs?per_page=100")
+    exec cat "$FAKE_GH/jobs" ;;
+  "api repos/o/r/check-runs/"*"/annotations")
+    id=${2#repos/o/r/check-runs/}
+    exec cat "$FAKE_GH/${id%/annotations}" ;;
+esac
+exit 1
+"""
+
+
+def run_gate(payload, event, policy=POLICY, files=None):
+    """ci_gate.sh results with a fake `gh` holding [files] (name -> text).
+    Returns the process and the calls made."""
+    raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+    with tempfile.TemporaryDirectory() as d:
+        gh = os.path.join(d, "gh")
+        with open(gh, "w", newline="\n") as f:
+            f.write(FAKE_GH)
+        os.chmod(gh, 0o755)
+        for name, text in (files or {}).items():
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+        env = {**os.environ, "PATH": d + os.pathsep + os.environ["PATH"],
+               "FAKE_GH": d.replace("\\", "/"), "GITHUB_REPOSITORY": "o/r",
+               "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "2"}
+        r = run(GATE, "results", policy, event, stdin=raw, env=env)
+        calls = os.path.join(d, "calls")
+        if not os.path.exists(calls):
+            return r, []
+        with open(calls) as f:
+            return r, f.read().splitlines()
+
+
 class GateResultsTest(unittest.TestCase):
     """ci_gate.sh results with the real tool/ci/ci_gate_policy.json."""
 
     def gate(self, payload, event="pull_request", policy=POLICY):
-        raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
-        return run(GATE, "results", policy, event, stdin=raw)
+        return run_gate(payload, event, policy)[0]
 
     def assertPasses(self, payload, event="pull_request"):
         r = self.gate(payload, event)
@@ -232,6 +269,150 @@ class GateResultsTest(unittest.TestCase):
             self.assertEqual(r.returncode, 1)
 
 
+NOT_ACQUIRED = ("The job was not acquired by Runner of type hosted even after "
+                "multiple attempts")
+CAPACITY = {"annotation_level": "notice", "message": "Due to capacity constraints"}
+
+
+def failure(message):
+    return {"annotation_level": "failure", "message": message}
+
+
+def record(job_id, name, **changes):
+    """A job record as the API gives it for a job no hosted Mac took."""
+    return {"id": job_id, "name": name, "status": "completed",
+            "conclusion": "cancelled", "runner_id": 0, "runner_name": "",
+            "steps": [], **changes}
+
+
+def passed(job_id, name):
+    return record(job_id, name, conclusion="success", runner_id=5,
+                  runner_name="GitHub Actions 5", steps=[{"name": "Set up job"}])
+
+
+class NoMachineTest(unittest.TestCase):
+    """An Apple job that got no hosted Mac, on a pull request."""
+
+    def check(self, records, event="pull_request", notes=None, ok=False,
+              files=None, **results):
+        """[results] are the needs results; upload-coverage skipped, as GitHub
+        does when an Apple job did not succeed."""
+        results.setdefault("upload_coverage", "skipped")
+        if event == "merge_group":
+            results.setdefault("unit_core", "success")
+        if files is None:
+            files = {"jobs": json.dumps({"jobs": records})}
+            for r in records:
+                files[str(r["id"])] = json.dumps(
+                    (notes or {}).get(r["id"], [failure(NOT_ACQUIRED), CAPACITY]))
+        r, calls = run_gate(needs("true", "true", **results), event, files=files)
+        out = (r.stdout + r.stderr).decode()
+        self.assertEqual(r.returncode, 0 if ok else 1, out)
+        return out, calls
+
+    MACOS = [record(1, "macos / macos"),
+             record(2, "macos / guard", conclusion="skipped")]
+    IOS = [passed(3, "ios (heavy) / ios"), record(4, "ios (light) / ios")]
+
+    def test_passes_with_a_warning_that_names_the_job(self):
+        for result in ["cancelled", "abandoned"]:
+            with self.subTest(result=result):
+                out, calls = self.check(self.MACOS + self.IOS, ok=True,
+                                        macos=result, ios=result)
+                for name in ["macos / macos", "ios (light) / ios"]:
+                    self.assertIn(f"::warning::ci-gate: {name} got no hosted runner", out)
+                self.assertNotIn("ios (heavy) / ios got", out)
+                self.assertNotIn("::error::", out)
+                self.assertEqual(len(calls), 3)
+
+    def test_the_job_list_may_come_in_pages(self):
+        files = {"jobs": "".join(json.dumps({"jobs": [r]}) for r in self.IOS),
+                 "4": json.dumps([failure(NOT_ACQUIRED)])}
+        self.check([], files=files, ok=True, ios="cancelled")
+
+    def test_other_events_fail_as_before_and_read_nothing(self):
+        for event in ["push", "merge_group", "schedule", "workflow_dispatch"]:
+            with self.subTest(event=event):
+                out, calls = self.check(self.MACOS, event, macos="abandoned")
+                self.assertIn("macos ended abandoned", out)
+                self.assertEqual(calls, [])
+
+    def test_only_the_not_acquired_annotation_proves_it(self):
+        for notes in [[failure("The run was canceled by @someone.")],
+                      [failure("Canceling since a higher priority waiting request exists")],
+                      [failure(NOT_ACQUIRED), failure("Process completed with exit code 1.")],
+                      [{"annotation_level": "notice", "message": NOT_ACQUIRED}],
+                      [CAPACITY], [], {}]:
+            with self.subTest(notes=notes):
+                out, _ = self.check(self.MACOS, notes={1: notes}, macos="cancelled")
+                self.assertIn("macos ended cancelled", out)
+
+    def test_a_job_that_had_a_runner_or_a_step_fails(self):
+        for changes in [{"runner_id": 22}, {"runner_name": "bdaya-mac-oidc-1"},
+                        {"steps": [{"name": "Set up job"}]}, {"steps": None},
+                        {"conclusion": "failure"}, {"conclusion": None},
+                        {"status": "in_progress"}]:
+            with self.subTest(changes=changes):
+                out, _ = self.check([record(1, "macos / macos", **changes)],
+                                    macos="cancelled")
+                self.assertIn("macos ended cancelled", out)
+
+    def test_one_failed_leg_fails(self):
+        legs = [record(3, "ios (heavy) / ios", conclusion="failure", runner_id=5,
+                       runner_name="GitHub Actions 5", steps=[{"name": "Test"}]),
+                record(4, "ios (light) / ios")]
+        for result in ["failure", "cancelled", "abandoned"]:
+            with self.subTest(result=result):
+                out, _ = self.check(legs, ios=result)
+                self.assertIn(f"ios ended {result}", out)
+
+    def test_one_cancelled_leg_fails_although_the_other_got_no_runner(self):
+        out, _ = self.check([record(3, "ios (heavy) / ios"), record(4, "ios (light) / ios")],
+                            notes={3: [failure("The run was canceled by @someone.")]},
+                            ios="cancelled")
+        self.assertIn("ios ended cancelled", out)
+
+    def test_a_record_that_cannot_be_read_fails(self):
+        jobs = json.dumps({"jobs": self.MACOS})
+        for files in [{}, {"jobs": "not json"}, {"jobs": "{}"}, {"jobs": jobs},
+                      {"jobs": jobs, "1": "not json"}]:
+            with self.subTest(files=files):
+                out, _ = self.check([], files=files, macos="cancelled")
+                self.assertIn("macos ended cancelled", out)
+
+    def test_a_job_without_a_record_fails(self):
+        # `ios-queue` records are not `ios` records.
+        for records in [[], [record(1, "ios-queue (light)")],
+                        [passed(1, "ios (heavy) / ios")]]:
+            with self.subTest(records=records):
+                out, _ = self.check(records, ios="cancelled")
+                self.assertIn("ios ended cancelled", out)
+
+    def test_only_the_listed_jobs_are_forgiven(self):
+        for job in ["linux", "darwin-coordinator", "unit_core", "upload-coverage"]:
+            with self.subTest(job=job):
+                out, calls = self.check([record(1, job)],
+                                        **{job.replace("-", "_"): "cancelled"})
+                self.assertIn(f"{job} ended cancelled", out)
+                self.assertEqual(calls, [])
+
+    def test_the_rest_of_the_run_still_counts(self):
+        out, _ = self.check(self.MACOS + [record(3, "ios (light) / ios", runner_id=5)],
+                            macos="cancelled", ios="cancelled", linux="failure")
+        self.assertIn("linux ended failure", out)
+        self.assertIn("ios ended cancelled", out)
+        self.assertNotIn("macos ended", out)
+
+    def test_another_unexplained_skip_is_not_forgiven(self):
+        out, _ = self.check(self.MACOS, macos="cancelled", unit_core="skipped")
+        self.assertIn("unit_core was skipped although", out)
+        self.assertNotIn("upload-coverage was skipped", out)
+
+    def test_nothing_forgiven_keeps_the_coverage_upload_required(self):
+        out, _ = self.check(self.MACOS, notes={1: []}, macos="cancelled")
+        self.assertIn("upload-coverage was skipped", out)
+
+
 class GateCoverageTest(unittest.TestCase):
     POLICY = {"outputs": ["code"], "skip_when_false": {"*": ["code"]},
               "allowed_skips": {"pull_request": ["a"]}}
@@ -284,6 +465,8 @@ class GateCoverageTest(unittest.TestCase):
     def test_policy_naming_unknown_job_or_output_fails(self):
         for policy, text in [
             ({**self.POLICY, "allowed_skips": {"pull_request": ["gone"]}}, b"unknown job gone"),
+            ({**self.POLICY, "no_machine": {"jobs": ["gone"]}}, b"unknown job gone"),
+            ({**self.POLICY, "no_machine": {"skips": ["gone"]}}, b"unknown job gone"),
             ({**self.POLICY, "skip_when_false": {"*": ["code"], "gone": ["code"]}}, b"unknown job gone"),
             ({**self.POLICY, "skip_when_false": {"*": ["code"], "a": ["e2e"]}}, b"unknown output e2e"),
         ]:

@@ -43,6 +43,9 @@ class Rules(unittest.TestCase):
         self.assertEqual(problems({"uses": uses, "with": {
             "cache-read-only": "${{ github.ref_name != github.event.repository.default_branch }}",
         }}), [])
+        # A job that never writes is read-only off the default branch too.
+        self.assertEqual(problems({"uses": uses, "with": {"cache-read-only": True}}), [])
+        self.assertTrue(problems({"uses": uses, "with": {"cache-read-only": False}}))
 
     def test_gradle_before_the_ci_init_script_fails(self):
         build = {"run": "flutter build apk --config-only"}

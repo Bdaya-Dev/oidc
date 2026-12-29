@@ -32,6 +32,9 @@ workspace:
   - packages/oidc_windows
 dev_dependencies:
   melos: ^7.1.1
+  # For the self-tests of the repository's CI tools in tool/ci/, run from the
+  # root with `dart test tool/ci`.
+  test: ^1.25.2
 
 dependency_overrides:
   matcher: 0.12.18
@@ -275,11 +278,11 @@ melos:
         # CI step stayed green (issue #353: 27 web test failures hidden).
         set -e
         if [ "$TARGET_DART_SDK" = "min" ]; then
-          dart test --timeout 60m --platform ${TEST_PLATFORM} --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
+          dart test --timeout 60m --platform ${TEST_PLATFORM} --chain-stack-traces --file-reporter=json:build/test-reports/${TEST_PLATFORM}.json ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
         else
-          dart test --timeout 60m --suite-load-timeout 2h --platform ${TEST_PLATFORM} --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
+          dart test --timeout 60m --suite-load-timeout 2h --platform ${TEST_PLATFORM} --chain-stack-traces --file-reporter=json:build/test-reports/${TEST_PLATFORM}.json ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
           if [ "$WITH_WASM" = "true" ]; then
-            dart test --timeout 60m --suite-load-timeout 2h --platform ${TEST_PLATFORM} --chain-stack-traces --compiler=dart2wasm ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
+            dart test --timeout 60m --suite-load-timeout 2h --platform ${TEST_PLATFORM} --chain-stack-traces --compiler=dart2wasm --file-reporter=json:build/test-reports/${TEST_PLATFORM}-wasm.json ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
           fi
         fi
       packageFilters:
@@ -383,12 +386,13 @@ melos:
       # `OidcDefaultStore.secure()` on web encrypts through the real WebCrypto
       # + IndexedDB + localStorage stack, which only exists in a browser, so
       # test/oidc_default_store_web_secure_browser_test.dart cannot run on the
-      # VM (plain `flutter test` never exercises it). Only that file is run
-      # under `--platform chrome`: the package's other suites use dart:io /
-      # VM-only platform plugins and fail when loaded in a browser. See
+      # VM (plain `flutter test` never exercises it). Only that file and
+      # test/unreadable_key_index_test.dart, which damages the key list in the
+      # browser's storage, are run under `--platform chrome`; the whole package
+      # runs in Chrome in the dart2wasm job. See
       # test:oidc_web:chrome above for why `--platform chrome` and why this is
       # Linux-only (it hangs on Windows, flutter/flutter#162798).
-      exec: flutter test --platform chrome test/oidc_default_store_web_secure_browser_test.dart
+      exec: flutter test --platform chrome test/oidc_default_store_web_secure_browser_test.dart test/unreadable_key_index_test.dart
       packageFilters:
         scope:
           - oidc_default_store
@@ -397,7 +401,7 @@ melos:
     test:oidc_default_store:web:chrome:ci:
       name: oidc_default_store browser suite (Chrome, CI, checks the run completed)
       # Same first-suite bound and diagnostics as test:oidc_web:chrome:ci.
-      exec: bash "$MELOS_ROOT_PATH/packages/oidc/example/tool/run_tallied.sh" json 1 build/test-reports/chrome.json --first-suite-timeout 180 --output-log build/test-reports/flutter-verbose.log --stall-snapshot build/test-reports/chrome-processes.txt --stall-pattern chrome -- flutter test --platform chrome -v test/oidc_default_store_web_secure_browser_test.dart
+      exec: bash "$MELOS_ROOT_PATH/packages/oidc/example/tool/run_tallied.sh" json 1 build/test-reports/chrome.json --first-suite-timeout 180 --output-log build/test-reports/flutter-verbose.log --stall-snapshot build/test-reports/chrome-processes.txt --stall-pattern chrome -- flutter test --platform chrome -v test/oidc_default_store_web_secure_browser_test.dart test/unreadable_key_index_test.dart
       packageFilters:
         scope:
           - oidc_default_store

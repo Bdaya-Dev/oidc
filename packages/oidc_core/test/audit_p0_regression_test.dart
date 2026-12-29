@@ -280,7 +280,7 @@ void main() {
   group('refresh failure events (#120 / #123 / #154)', () {
     test(
       't1: auto-refresh invalid_grant emits a TERMINAL failure event '
-      '(source=autoExpiry), KEEPS the user, and enters NO offline mode',
+      '(source=autoExpiry), signs the user out, and enters NO offline mode',
       () async {
         final client = MockClient((req) async {
           if (req.url.path.endsWith('/jwks')) return _jwks();
@@ -301,13 +301,7 @@ void main() {
         expect(failure.oauthErrorCode, 'invalid_grant');
         expect(failure.httpStatusCode, 400);
         expect(failure.willRetry, isFalse);
-        expect(
-          manager.currentUser,
-          isNotNull,
-          reason:
-              'a terminal (invalid_grant) failure retains the user '
-              '(ecosystem-majority default); it does not forget it',
-        );
+        expect(manager.currentUser, isNull);
         expect(
           events.whereType<OidcOfflineModeEnteredEvent>(),
           isEmpty,
@@ -674,6 +668,8 @@ void main() {
         expect(failures.single.kind, OidcTokenRefreshFailureKind.terminal);
         expect(failures.single.oauthErrorCode, 'invalid_grant');
         // Terminal failure => the optimistically-restored user is retracted.
+        // Another tab may save a newer session for up to ten seconds.
+        await manager.userChanges().firstWhere((user) => user == null);
         expect(manager.currentUser, isNull);
         await sub.cancel();
       },
@@ -691,7 +687,8 @@ void main() {
               if (req.url.path.endsWith('/jwks')) return _jwks();
               if (req.url.path.endsWith('/token')) {
                 tokenCalls.add(req);
-                return _tokenOk();
+                // No new id_token: verifying one cannot finish inside fakeAsync.
+                return _tokenOk(withIdToken: false);
               }
               return http.Response('{}', 404);
             });
@@ -954,10 +951,14 @@ http.Response _invalidGrant() => http.Response(
   headers: const {'content-type': 'application/json'},
 );
 
-http.Response _tokenOk() => http.Response(
-  '{"access_token":"new-access","token_type":"Bearer",'
-  '"expires_in":60,"refresh_token":"refresh-token-2",'
-  '"id_token":"${_signIdToken()}"}',
+http.Response _tokenOk({bool withIdToken = true}) => http.Response(
+  jsonEncode({
+    'access_token': 'new-access',
+    'token_type': 'Bearer',
+    'expires_in': 60,
+    'refresh_token': 'refresh-token-2',
+    if (withIdToken) 'id_token': _signIdToken(),
+  }),
   200,
   headers: const {'content-type': 'application/json'},
 );

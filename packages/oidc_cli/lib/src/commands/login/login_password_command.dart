@@ -1,5 +1,6 @@
 import 'package:mason_logger/mason_logger.dart' show ExitCode;
 import 'package:oidc_cli/src/commands/oidc_base_command.dart';
+import 'package:oidc_cli/src/logger_status.dart';
 import 'package:oidc_cli/src/utils/dart_pub.dart';
 
 /// Logs in using the Resource Owner Password Credentials grant.
@@ -62,13 +63,13 @@ class LoginPasswordCommand extends OidcBaseCommand {
     if (username == null || username.trim().isEmpty) {
       logger
         ..err('Error: --username is required.')
-        ..info(argParser.usage);
+        ..status(argParser.usage);
       return ExitCode.usage.code;
     }
     if (password == null || password.isEmpty) {
       logger
         ..err('Error: --password is required.')
-        ..info(argParser.usage);
+        ..status(argParser.usage);
       return ExitCode.usage.code;
     }
 
@@ -87,7 +88,7 @@ class LoginPasswordCommand extends OidcBaseCommand {
         ..err(
           'Error: --issuer and --client-id are required (or must exist in the saved config).',
         )
-        ..info(argParser.usage);
+        ..status(argParser.usage);
       return ExitCode.usage.code;
     }
 

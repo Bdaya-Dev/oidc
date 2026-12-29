@@ -174,10 +174,12 @@ void main() {
           ownerId: 'm1',
         ).listenForSingleResponse(serverCompleter: c1);
         unawaited(first.then<void>((_) {}, onError: (_) {}));
-        final firstPort = (await c1.future).port;
+        final firstServer = await c1.future;
         final second = await _start(0, ownerId: 'm1');
         expect(await first, isNull);
-        expect(await _isListening(firstPort), isFalse);
+        // Asked of the server object, not of its port number: `second` also
+        // binds port 0 and can be given the port `first` has just released.
+        expect(() => firstServer.port, throwsA(isA<HttpException>()));
         OidcLoopbackListener.cancelAll();
         expect(await second, isNull);
       },

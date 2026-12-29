@@ -1,5 +1,6 @@
 // Patrol entrypoint for the #503 chain tests (end-session chained into
-// authorize on real ASWebAuthenticationSession sheets). Runs in the iOS CI job
+// authorize on real ASWebAuthenticationSession sheets) and the checks on
+// their native events. Runs in the iOS CI job
 // only: CHAIN_503=true is passed there. Everywhere else patrol_test/ is run
 // (android, linux, windows, and the iOS heavy shard) the scenarios are NOT
 // registered as skipped: the patrol desktop backend requests each test by name
@@ -18,11 +19,13 @@ import 'dart:io' show Platform;
 import 'package:flutter_test/flutter_test.dart' show Timeout;
 import 'package:patrol_plus/patrol.dart';
 
+import '../integration_test/platform_semantics.dart';
 import '../integration_test/shared_chain_503.dart';
 
 const _enabled = bool.fromEnvironment('CHAIN_503');
 
 void main() {
+  guardPlatformSemantics();
   if (!(_enabled && Platform.isIOS)) {
     patrolTest('#503 chain tests: not run on this platform or shard', (
       $,

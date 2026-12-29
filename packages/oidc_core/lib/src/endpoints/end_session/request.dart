@@ -1,9 +1,13 @@
 import 'package:json_annotation/json_annotation.dart';
 import 'package:oidc_core/oidc_core.dart';
-import 'package:oidc_core/src/models/json_based_object.dart';
 
 part 'request.g.dart';
 
+/// An RP-Initiated Logout request (OpenID Connect RP-Initiated Logout 1.0).
+///
+/// Build the URL to send the user agent to with [generateUri].
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: false,
   createToJson: true,
@@ -12,7 +16,8 @@ part 'request.g.dart';
   converters: OidcInternalUtilities.commonConverters,
 )
 class OidcEndSessionRequest extends JsonBasedRequest {
-  const OidcEndSessionRequest({
+  /// Creates an end session request. Every parameter is optional.
+  OidcEndSessionRequest({
     this.idTokenHint,
     this.logoutHint,
     this.clientId,
@@ -122,6 +127,11 @@ class OidcEndSessionRequest extends JsonBasedRequest {
     ...super.toMap(),
   };
 
+  /// Returns [endpoint] with this request's parameters added to its query.
+  ///
+  /// Query parameters already on [endpoint] are kept, and a parameter of this
+  /// request with the same name replaces them. A parameter that repeats on
+  /// [endpoint] keeps only its last value.
   Uri generateUri(Uri endpoint) => endpoint.replace(
     queryParameters: {
       ...endpoint.queryParameters,

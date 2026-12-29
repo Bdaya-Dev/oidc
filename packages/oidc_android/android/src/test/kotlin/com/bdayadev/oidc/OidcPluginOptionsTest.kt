@@ -8,6 +8,7 @@ import androidx.browser.customtabs.CustomTabsIntent
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.EventChannel
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.mock
@@ -45,6 +46,8 @@ import kotlin.test.assertTrue
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class OidcPluginOptionsTest {
+    @get:Rule
+    val process = FreshProcess()
 
     private lateinit var plugin: OidcPlugin
     private lateinit var activity: Activity
@@ -61,7 +64,7 @@ class OidcPluginOptionsTest {
 
     /** Starts a flow with [options] and returns the Intent handed to the browser. */
     private fun launchWith(options: Map<String, Any?>): android.content.Intent {
-        plugin.authorize(
+        plugin.signIn(
             "https://op.example.com/authorize",
             "com.example.app://callback",
             "com.example.app",
@@ -308,7 +311,7 @@ class OidcPluginOptionsTest {
         `when`(binding.activity).thenReturn(componentActivity)
         componentPlugin.onAttachedToActivity(binding)
 
-        componentPlugin.authorize(
+        componentPlugin.signIn(
             "https://op.example.com/authorize",
             "com.example.app://callback",
             "com.example.app",
@@ -340,7 +343,7 @@ class OidcPluginOptionsTest {
         `when`(binding.activity).thenReturn(componentActivity)
         componentPlugin.onAttachedToActivity(binding)
         val results = mutableListOf<Result<String?>>()
-        componentPlugin.authorize(
+        componentPlugin.signIn(
             "https://op.example.com/authorize",
             "com.example.app://callback",
             "com.example.app",
@@ -370,7 +373,7 @@ class OidcPluginOptionsTest {
         val binding = mock(ActivityPluginBinding::class.java)
         `when`(binding.activity).thenReturn(componentActivity)
         componentPlugin.onAttachedToActivity(binding)
-        fun start(results: MutableList<Result<String?>>) = componentPlugin.authorize(
+        fun start(results: MutableList<Result<String?>>) = componentPlugin.signIn(
             "https://op.example.com/authorize",
             "com.example.app://callback",
             "com.example.app",
@@ -410,7 +413,7 @@ class OidcPluginOptionsTest {
         val binding = mock(ActivityPluginBinding::class.java)
         `when`(binding.activity).thenReturn(failing)
         componentPlugin.onAttachedToActivity(binding)
-        fun start(results: MutableList<Result<String?>>) = componentPlugin.authorize(
+        fun start(results: MutableList<Result<String?>>) = componentPlugin.signIn(
             "https://op.example.com/authorize",
             "com.example.app://callback",
             "com.example.app",
@@ -431,10 +434,10 @@ class OidcPluginOptionsTest {
         failing.activityResultRegistry.dispatchResult(
             requestCode,
             Activity.RESULT_OK,
-            android.content.Intent().setData(Uri.parse("com.example.app://callback?code=c")),
+            android.content.Intent().setData(Uri.parse("com.example.app://callback?code=c&state=s")),
         )
         assertEquals(1, second.size, "the next login's result must not be dropped")
-        assertEquals("com.example.app://callback?code=c", second.single().getOrNull())
+        assertEquals("com.example.app://callback?code=c&state=s", second.single().getOrNull())
     }
 
     @Test

@@ -1,6 +1,10 @@
 import 'package:oidc_core/oidc_core.dart';
 
+import '../key_verdict.dart';
+
 /// Identifies which code path attempted the refresh that failed.
+///
+/// {@category Events}
 enum OidcTokenRefreshSource {
   /// The automatic refresh-on-expiry path (the `expiring` timer fired and the
   /// manager tried to exchange the refresh token in the background).
@@ -19,17 +23,21 @@ enum OidcTokenRefreshSource {
 /// The classification reuses the same categorization that drives offline-mode
 /// handling (see [OidcOfflineAuthErrorHandler.categorizeError]); it is surfaced
 /// here so observers can react without re-implementing the mapping.
+///
+/// {@category Events}
 enum OidcTokenRefreshFailureKind {
   /// The failure is potentially recoverable: the liveness of the refresh token
-  /// is unknown (network unreachable, timeout, TLS error, or a 5xx / temporary
-  /// server error). The cached session should be kept and the refresh retried.
+  /// is unknown (network unreachable, timeout, TLS error, or a 408, 429 or 5xx),
+  /// or the provider accepted it but sent an ID token that isn't accepted. The
+  /// user stays signed in, and a later refresh can work.
   transient,
 
-  /// The failure is definitive: the authorization server rejected the grant
-  /// (e.g. `invalid_grant` per RFC 6749 §5.2 — the refresh token was revoked,
-  /// expired, or already rotated) or otherwise returned a non-recoverable
-  /// client error. Retrying with the same refresh token cannot succeed;
-  /// re-authentication is required.
+  /// The provider refused the refresh, and trying again without a change won't
+  /// help. Only `invalid_grant` (RFC 6749 §5.2) says that the refresh token is
+  /// dead: it was revoked, has expired or was already used. It ends the session.
+  /// After anything else, such as `invalid_client`, the user stays signed in.
+  /// Tell them apart by [OidcTokenRefreshFailedEvent.oauthErrorCode], or listen
+  /// to [OidcUserManagerBase.userChanges], which reports `null` at a sign-out.
   terminal,
 }
 
@@ -49,11 +57,15 @@ enum OidcTokenRefreshFailureKind {
 /// ## Terminal vs. transient (RFC 6749 §5.2)
 ///
 /// * `invalid_grant` means the refresh token is dead — revoked, expired, or
-///   already rotated — so re-authentication is required. This is reported as
-///   [OidcTokenRefreshFailureKind.terminal].
-/// * A network error or a 5xx response leaves the refresh token's liveness
-///   unknown, so the failure is [OidcTokenRefreshFailureKind.transient] and the
-///   cached session is retained (retried when offline support is enabled).
+///   already rotated. This is reported as
+///   [OidcTokenRefreshFailureKind.terminal], and the user is signed out, unless
+///   another tab of the app has saved a newer session.
+/// * Another refusal, such as `invalid_client`, is `terminal` too, but the user
+///   stays signed in.
+/// * A network error or a 408, 429 or 5xx response leaves the refresh token's
+///   liveness unknown, so the failure is [OidcTokenRefreshFailureKind.transient]
+///   and the cached session is retained (retried when offline support is
+///   enabled).
 ///
 /// ## Double-signal for the manual path
 ///
@@ -61,6 +73,8 @@ enum OidcTokenRefreshFailureKind {
 /// the [OidcException] that `refreshToken()` still throws (the throw is
 /// preserved unchanged). This mirrors the MSAL pattern: the awaiting caller
 /// gets the exception, while background observers of `events()` get the event.
+///
+/// {@category Events}
 class OidcTokenRefreshFailedEvent extends OidcEvent {
   ///
   const OidcTokenRefreshFailedEvent({
@@ -73,6 +87,7 @@ class OidcTokenRefreshFailedEvent extends OidcEvent {
     this.oauthErrorCode,
     this.httpStatusCode,
     this.errorDescription,
+    this.failedCallback,
     super.additionalInfo,
   });
 
@@ -86,24 +101,28 @@ class OidcTokenRefreshFailedEvent extends OidcEvent {
     this.oauthErrorCode,
     this.httpStatusCode,
     this.errorDescription,
+    this.failedCallback,
     super.additionalInfo,
   }) : super.now();
 
   /// Builds an event from a caught [error], deriving [kind] from the shared
   /// error categorization and extracting the RFC 6749 §5.2 error fields
   /// (`error`, `error_description`) and HTTP status from an [OidcException]
-  /// when present.
+  /// when present. When [failedCallback] is given, the failure is transient and
+  /// those fields stay null.
   factory OidcTokenRefreshFailedEvent.fromError({
     required Object error,
     required OidcTokenRefreshSource source,
     required bool willRetry,
     StackTrace? stackTrace,
+    String? failedCallback,
     Map<String, dynamic>? additionalInfo,
   }) {
     String? oauthErrorCode;
     String? errorDescription;
     int? httpStatusCode;
-    if (error is OidcException) {
+    // What a callback threw is not the provider's answer to the refresh.
+    if (failedCallback == null && error is OidcException) {
       final errorResponse = error.errorResponse;
       if (errorResponse != null) {
         oauthErrorCode = errorResponse.error;
@@ -114,6 +133,10 @@ class OidcTokenRefreshFailedEvent extends OidcEvent {
 
     final errorType = OidcOfflineAuthErrorHandler.categorizeError(error);
     final kind = switch (errorType) {
+      _ when failedCallback != null => OidcTokenRefreshFailureKind.transient,
+      // The provider took the refresh token, so a later refresh can work.
+      _ when oidcIsMarked(oidcAnswerRejected, error) =>
+        OidcTokenRefreshFailureKind.transient,
       OfflineAuthErrorType.authenticationError ||
       OfflineAuthErrorType.clientError => OidcTokenRefreshFailureKind.terminal,
       OfflineAuthErrorType.networkUnavailable ||
@@ -132,6 +155,7 @@ class OidcTokenRefreshFailedEvent extends OidcEvent {
       oauthErrorCode: oauthErrorCode,
       errorDescription: errorDescription,
       httpStatusCode: httpStatusCode,
+      failedCallback: failedCallback,
       additionalInfo: additionalInfo,
     );
   }
@@ -152,7 +176,13 @@ class OidcTokenRefreshFailedEvent extends OidcEvent {
 
   /// Whether the offline machinery scheduled an automatic retry for this
   /// failure. `false` when offline support is disabled, when the failure is
-  /// terminal, or on paths that do not schedule retries (manual / startup).
+  /// terminal, or on paths that do not schedule retries (manual / startup). A
+  /// `refreshToken()` call does schedule one when the automatic refresh,
+  /// `getAccessToken()` or `signInSilent()` has joined it.
+  ///
+  /// The retry sends a request only once the token is due for a refresh, which
+  /// [OidcUserManagerSettings.refreshBefore] decides. For a token without an
+  /// expiry time it sends none.
   final bool willRetry;
 
   /// The RFC 6749 §5.2 `error` code parsed from the token-endpoint response
@@ -165,4 +195,12 @@ class OidcTokenRefreshFailedEvent extends OidcEvent {
 
   /// The RFC 6749 §5.2 `error_description`, when the server provided one.
   final String? errorDescription;
+
+  /// The name of the app's callback that threw after the provider had answered,
+  /// when one did: `getIdToken` or `getExpiresIn` of [OidcUserManagerSettings],
+  /// or `hooks.token` for the token hook.
+  ///
+  /// The failure is then [OidcTokenRefreshFailureKind.transient] whatever
+  /// [error] is.
+  final String? failedCallback;
 }

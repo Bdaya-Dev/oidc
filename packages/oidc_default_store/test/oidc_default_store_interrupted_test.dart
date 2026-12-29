@@ -3,6 +3,10 @@
 @TestOn('vm')
 library;
 
+import 'dart:collection';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,32 +20,49 @@ import 'package:shared_preferences_platform_interface/types.dart';
 
 const _tokens = OidcStoreNamespace.secureTokens;
 const _keys = {'currentToken', 'userInfo'};
+
+/// The key of a client registration. It is written once and outlives a session.
+const _registration = 'client_registration.https://op.example.com';
 const _index = 'oidc.keys.secureTokens';
+const _migrationDone = 'oidc.__oidc_async_migration_done';
 
 /// What one device keeps on disk: secure storage, `SharedPreferencesAsync` and
 /// the legacy `SharedPreferences`. [start] opens it with a new store, as an app
 /// launch does.
 class _Device {
+  /// [secure] is what the app's own storage holds. Without [ownStorage] that is
+  /// what 0.x or 2.x left there, and [secure3] is what 3.0 stored. The key list
+  /// has all [_keys], and what [secureKeys] and [plaintextKeys] add.
   _Device({
     this.insecure = false,
+    this.ownStorage = true,
     String? secure,
+    String? secure3,
     String? plaintext,
     String? legacy,
     bool migrated = true,
+    bool signedOut = false,
+    Set<String> secureKeys = _keys,
+    Set<String> plaintextKeys = _keys,
   }) {
     if (secure != null) {
-      this.secure.addAll({for (final k in _keys) _name(k): secure});
+      this.secure.addAll({for (final k in secureKeys) _name(k): secure});
     }
+    if (secure3 != null) {
+      this.secure.addAll({for (final k in _keys) _name('v3.$k'): secure3});
+    }
+    final listed = {..._keys, ...secureKeys, ...plaintextKeys}.toList();
     prefs = _Prefs(this, {
-      if (secure != null || plaintext != null) _index: _keys.toList(),
+      if (!signedOut && (secure ?? secure3 ?? plaintext) != null)
+        _index: listed,
       if (plaintext != null)
-        for (final k in _keys) _name(k): plaintext,
-      if (migrated) 'oidc.__oidc_async_migration_done': true,
+        for (final k in plaintextKeys) _name(k): plaintext,
+      if (migrated) _migrationDone: true,
     });
     this.legacy = _Legacy(this, {
       if (legacy != null) ...{
-        for (final k in _keys) 'flutter.${_name(k)}': legacy,
-        'flutter.$_index': _keys.toList(),
+        for (final k in plaintextKeys) 'flutter.${_name(k)}': legacy,
+        'flutter.$_index': listed,
       },
     });
   }
@@ -49,6 +70,7 @@ class _Device {
   static String _name(String key) => 'oidc.secureTokens.$key';
 
   final bool insecure;
+  final bool ownStorage;
   final secure = <String, String>{};
   late final _Prefs prefs;
   late final _Legacy legacy;
@@ -71,10 +93,13 @@ class _Device {
     SharedPreferencesAsyncPlatform.instance = prefs;
     SharedPreferencesStorePlatform.instance = legacy;
     SharedPreferences.resetStatic();
+    FlutterSecureStorage.setMockInitialValues(_PluginValues(this));
     final store =
         insecure
               ? OidcDefaultStore.insecure()
-              : OidcDefaultStore(secureStorageInstance: _Secure(this))
+              : OidcDefaultStore(
+                  secureStorageInstance: ownStorage ? _Secure(this) : null,
+                )
           // Android, iOS and macOS: a separate legacy store.
           ..testHostSharesPrefsFile = false;
     await store.init();
@@ -84,6 +109,11 @@ class _Device {
   /// Every token value left anywhere on the device.
   Future<Set<String>> leftovers() async => {
     ...secure.values,
+    ...await plaintext(),
+  };
+
+  /// Every token value left outside secure storage.
+  Future<Set<String>> plaintext() async => {
     ...(await prefs.all()).values.whereType<String>(),
     ...(await legacy.getAll()).values.whereType<String>(),
   };
@@ -133,6 +163,34 @@ class _Secure extends FlutterSecureStorage {
     device.change();
     device.secure.remove(key);
   }
+}
+
+/// The same for the storage that the store creates itself.
+class _PluginValues extends MapBase<String, String> {
+  _PluginValues(this.device);
+
+  final _Device device;
+
+  @override
+  String? operator [](Object? key) => device.secure[key];
+
+  @override
+  void operator []=(String key, String value) {
+    device.change();
+    device.secure[key] = value;
+  }
+
+  @override
+  String? remove(Object? key) {
+    device.change();
+    return device.secure.remove(key);
+  }
+
+  @override
+  void clear() => throw UnimplementedError();
+
+  @override
+  Iterable<String> get keys => device.secure.keys;
 }
 
 base class _Prefs extends InMemorySharedPreferencesAsync {
@@ -233,6 +291,8 @@ Future<void> _troubleAtEveryChange(
     var failed = false;
     try {
       await action(await device.start());
+    } on TestFailure {
+      rethrow;
     } on Object catch (_) {
       failed = true;
     }
@@ -250,6 +310,10 @@ Future<void> _troubleAtEveryChange(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  // On Android, the store's own storage can't hold anything from 0.x or 2.x.
+  setUp(() => debugDefaultTargetPlatformOverride = TargetPlatform.iOS);
+  tearDown(() => debugDefaultTargetPlatformOverride = null);
+
   Future<void> expectSignOutLeavesNothing(_Device device) async {
     await _signOut(await device.start());
     expect(await _session(await device.start()), isEmpty);
@@ -261,6 +325,15 @@ void main() {
         _Device(secure: 'new', plaintext: 'old', legacy: 'old'),
     'secure storage, with an older legacy copy that is not migrated yet': () =>
         _Device(secure: 'new', legacy: 'old', migrated: false),
+    "the store's own storage, with older copies everywhere": () => _Device(
+      ownStorage: false,
+      secure3: 'new',
+      secure: 'old',
+      plaintext: 'old',
+      legacy: 'old',
+    ),
+    'plaintext that was never read, with an older token from 0.x': () =>
+        _Device(ownStorage: false, plaintext: 'new', secure: 'old'),
     'insecure(), with an older legacy copy': () => _Device(
       insecure: true,
       plaintext: 'new',
@@ -354,19 +427,55 @@ void main() {
     }
   }
 
+  // The date decides, so both keys hold a token here.
+  const older = '{"expiresInReferenceDate":"2026-01-01T00:00:00.000Z"}';
+  const newer = '{"expiresInReferenceDate":"2026-02-01T00:00:00.000Z"}';
+
   final upgrades = <String, _Device Function()>{
+    'the newer of two copies, which is in secure storage': () => _Device(
+      ownStorage: false,
+      secure: newer,
+      plaintext: older,
+      legacy: older,
+    ),
+    'the newer of two copies, which is in secure storage, with the other one '
+        'in the legacy store': () => _Device(
+      ownStorage: false,
+      secure: newer,
+      legacy: older,
+      migrated: false,
+    ),
+    'the newer of two copies, which is in plaintext': () => _Device(
+      ownStorage: false,
+      secure: older,
+      plaintext: newer,
+      legacy: newer,
+    ),
     'plaintext from 2.x': () => _Device(plaintext: 'old'),
     'plaintext in the legacy store': () =>
         _Device(legacy: 'old', migrated: false),
     'plaintext in the legacy store, insecure()': () =>
         _Device(insecure: true, legacy: 'old', migrated: false),
+    'plaintext from 2.x, with an older token from 0.x': () =>
+        _Device(ownStorage: false, plaintext: 'old', secure: 'from 0.x'),
+    'plaintext in the legacy store, with an older token from 0.x': () =>
+        _Device(
+          ownStorage: false,
+          legacy: 'old',
+          secure: 'from 0.x',
+          migrated: false,
+        ),
+    "tokens from an app's own storage in 2.x": () =>
+        _Device(ownStorage: false, secure: 'old'),
   };
 
   for (final MapEntry(key: name, value: newDevice) in upgrades.entries) {
+    final kept = name.startsWith('the newer') ? newer : 'old';
     group('moving $name', () {
       for (final stop in [true, false]) {
         test('${stop ? 'cut off' : 'failing once'} at any point keeps the '
-            'session, and sign-out still reaches it', () async {
+            'session, the next read finishes it, and sign-out still reaches '
+            'it', () async {
           await _troubleAtEveryChange(
             newDevice,
             stop: stop,
@@ -374,8 +483,12 @@ void main() {
             then: (device, {required failed}) async {
               final store = await device.start();
               expect(await store.getMany(_tokens, keys: _keys), {
-                for (final k in _keys) k: 'old',
+                for (final k in _keys) k: kept,
               });
+              if (!device.insecure) {
+                expect(await device.plaintext(), isEmpty);
+                expect(device.secure.values, [kept, kept]);
+              }
               await expectSignOutLeavesNothing(device);
             },
           );
@@ -402,7 +515,7 @@ void main() {
             // the session has to be there on the next start.
             expect(
               await _session(await device.start()),
-              signedOut ? isEmpty : {'old'},
+              signedOut ? isEmpty : {kept},
             );
           },
         );
@@ -411,18 +524,255 @@ void main() {
     });
   }
 
-  test('moving a plaintext value that no key list has any more lists it again, '
-      'so sign-out reaches it', () async {
-    // 2.x took a key off the list before it deleted the value.
-    final device = _Device(plaintext: 'old');
-    await device.prefs.setStringList(
-      _index,
-      [],
-      const SharedPreferencesOptions(),
-    );
+  for (final (secureIsNewer, stop, migrated) in [
+    for (final secureIsNewer in [true, false])
+      for (final stop in [true, false])
+        for (final migrated in [true, false]) (secureIsNewer, stop, migrated),
+  ]) {
+    test('the newer of two copies, in '
+        '${secureIsNewer ? 'secure storage' : 'plaintext'}, never gets the '
+        "other one's user info, and its client registration is not lost, even "
+        'if the move${migrated ? '' : ' from the legacy store'} '
+        '${stop ? 'is cut off' : 'fails once'}', () async {
+      const tokenOnly = {'currentToken'};
+      const tokenLast = {'userInfo', _registration, 'currentToken'};
+      const kept = {'currentToken': newer, _registration: older};
+      await _troubleAtEveryChange(
+        () => _Device(
+          ownStorage: false,
+          secure: secureIsNewer ? newer : older,
+          secureKeys: secureIsNewer ? tokenOnly : tokenLast,
+          plaintext: !migrated
+              ? null
+              : secureIsNewer
+              ? older
+              : newer,
+          legacy: secureIsNewer ? older : newer,
+          plaintextKeys: secureIsNewer ? tokenLast : tokenOnly,
+          migrated: migrated,
+        ),
+        stop: stop,
+        action: (store) async {
+          final read = {
+            for (final key in tokenLast)
+              key: ?await store.get(_tokens, key: key),
+          };
+          // Values can be missing if the copy from the legacy store failed.
+          expect(migrated ? read : {...kept, ...read}, kept);
+        },
+        then: (device, {required failed}) async {
+          final store = await device.start();
+          expect(await store.getMany(_tokens, keys: tokenLast), kept);
+          expect(device.secure.values, unorderedEquals(kept.values));
+          expect(await device.plaintext(), isEmpty);
+          await expectSignOutLeavesNothing(device);
+        },
+      );
+    });
+  }
 
-    expect(await _session(await device.start()), {'old'});
-    await expectSignOutLeavesNothing(device);
+  test('a start whose copy from the legacy store fails before the token uses a '
+      'client registration only if it is the only one', () async {
+    for (final both in [true, false]) {
+      const registrationFirst = {_registration, 'currentToken'};
+      final device = _Device(
+        ownStorage: false,
+        secure: newer,
+        secureKeys: both ? registrationFirst : {'currentToken'},
+        legacy: older,
+        plaintextKeys: registrationFirst,
+        migrated: false,
+      )..fails = (change) => change == 1;
+      final store = await device.start();
+      expect(await device.plaintext(), {older});
+      expect(await store.getMany(_tokens, keys: registrationFirst), {
+        if (!both) _registration: older,
+      });
+
+      device.fails = _Device._never;
+      expect(
+        await (await device.start()).getMany(_tokens, keys: registrationFirst),
+        {_registration: both ? newer : older, 'currentToken': newer},
+      );
+      expect(await device.plaintext(), isEmpty);
+      await expectSignOutLeavesNothing(device);
+    }
+  });
+
+  test('random copies, trouble and read orders: a read gives the session of '
+      'one copy, or throws, and no client registration is lost', () async {
+    const options = SharedPreferencesOptions();
+    const keys = {..._keys, 'userAttributes', _registration};
+    for (var seed = 0; seed < 500; seed++) {
+      final random = Random(seed);
+
+      // A copy always has the token. It can lack anything else.
+      Map<String, String> copy(String name, int month) => {
+        for (final key in keys)
+          if (key == 'currentToken')
+            key:
+                '{"access_token":"$name",'
+                '"expiresInReferenceDate":"2026-0$month-01T00:00:00.000Z"}'
+          else if (random.nextInt(3) > 0)
+            key: '$key of $name',
+      };
+      final secureMonth = 1 + random.nextInt(3);
+      final plaintextMonth = 1 + random.nextInt(3);
+      final inSecure = copy('secure', secureMonth);
+      final inPlaintext = copy('plaintext', plaintextMonth);
+      final has = random.nextInt(4);
+      if (has == 1) inSecure.clear();
+      if (has == 2) inPlaintext.clear();
+      final listed = random.nextInt(4) > 0;
+      final secureWins =
+          inPlaintext.isEmpty ||
+          (inSecure.isNotEmpty && secureMonth > plaintextMonth);
+      final (wins, loses) = secureWins
+          ? (inSecure, inPlaintext)
+          : (inPlaintext, inSecure);
+      final kept = {
+        if (listed) ...{_registration: ?loses[_registration], ...wins},
+      };
+
+      final migrated = random.nextBool();
+      final device = _Device(ownStorage: false, migrated: migrated);
+      for (final MapEntry(:key, :value) in inSecure.entries) {
+        device.secure[_Device._name(key)] = value;
+      }
+      // Platforms don't keep an order, and the copy of the legacy store follows
+      // the one it gets.
+      for (final MapEntry(:key, :value)
+          in inPlaintext.entries.toList()..shuffle(random)) {
+        final name = _Device._name(key);
+        await device.legacy.setValue('String', 'flutter.$name', value);
+        if (migrated) await device.prefs.setString(name, value, options);
+      }
+      if (listed) {
+        final list = [...keys];
+        await device.legacy.setValue('StringList', 'flutter.$_index', list);
+        if (migrated) await device.prefs.setStringList(_index, list, options);
+      }
+
+      // Up to two starts with trouble, then one without.
+      for (var left = random.nextInt(3); left >= 0; left--) {
+        final at = random.nextInt(16);
+        final stop = random.nextBool();
+        device
+          ..changes = 0
+          ..fails = left == 0
+              ? _Device._never
+              : stop
+              ? (change) => change >= at
+              : (change) => change == at;
+        final order = [...keys]..shuffle(random);
+        final how = random.nextInt(3);
+        final reason =
+            'seed $seed, $left starts left, trouble at $at, '
+            'stop: $stop, order: $order, how: $how';
+        try {
+          final store = await device.start();
+          Future<String?> read(String key) => store.get(_tokens, key: key);
+          final session = switch (how) {
+            0 => await store.getMany(_tokens, keys: {...order}),
+            1 => {for (final key in order) key: ?await read(key)},
+            _ => await () async {
+              final values = await Future.wait(order.map(read));
+              return {for (final (i, key) in order.indexed) key: ?values[i]};
+            }(),
+          };
+          if ((await device.prefs.all()).containsKey(_migrationDone)) {
+            expect(session, kept, reason: reason);
+          } else {
+            // The copy from the legacy store failed, so values can be missing.
+            expect({...kept, ...session}, kept, reason: reason);
+          }
+        } on TestFailure {
+          rethrow;
+        } on Object catch (e) {
+          if (left == 0) fail('$reason: $e');
+        }
+      }
+      expect(await device.leftovers(), {...kept.values}, reason: 'seed $seed');
+      await expectSignOutLeavesNothing(device);
+    }
+  });
+
+  final signedOut = <String, _Device Function()>{
+    'a token from 0.x': () =>
+        _Device(ownStorage: false, secure: 'gone', signedOut: true),
+    'plaintext': () => _Device(
+      ownStorage: false,
+      plaintext: 'gone',
+      legacy: 'gone',
+      signedOut: true,
+    ),
+    "plaintext next to the app's own storage": () =>
+        _Device(plaintext: 'gone', legacy: 'gone', signedOut: true),
+    'plaintext with insecure()': () => _Device(
+      insecure: true,
+      plaintext: 'gone',
+      legacy: 'gone',
+      signedOut: true,
+    ),
+  };
+
+  for (final (MapEntry(key: name, value: newDevice), stop) in [
+    for (final device in signedOut.entries) ...[
+      (device, true),
+      (device, false),
+    ],
+  ]) {
+    final trouble = stop ? 'is cut off' : 'fails once';
+
+    test('$name that no key list names never comes back, even if the read that '
+        'removes it $trouble', () async {
+      await _troubleAtEveryChange(
+        newDevice,
+        stop: stop,
+        action: _session,
+        then: (device, {required failed}) async {
+          expect(failed, isFalse);
+          expect(await _session(await device.start()), isEmpty);
+          expect(await device.leftovers(), isEmpty);
+        },
+      );
+    });
+
+    test('a sign-in that $trouble does not bring back $name that no key list '
+        'names', () async {
+      await _troubleAtEveryChange(
+        newDevice,
+        stop: stop,
+        action: (store) =>
+            store.setMany(_tokens, values: {for (final k in _keys) k: 'new'}),
+        then: (device, {required failed}) async {
+          final session = await _session(await device.start());
+          expect(session, isNot(contains('gone')));
+          if (!failed) {
+            expect(session, {'new'});
+          }
+          await expectSignOutLeavesNothing(device);
+        },
+      );
+    });
+  }
+
+  test('a read whose value is in secure storage deletes an older plaintext '
+      'copy, gives the value even if that fails, and changes nothing when '
+      'there is no copy', () async {
+    final device = _Device(secure: 'new', plaintext: 'old', legacy: 'old');
+    final store = await device.start();
+    device.fails = (_) => true;
+    expect(await _session(store), {'new'});
+    expect(await device.plaintext(), {'old'});
+
+    device.fails = _Device._never;
+    expect(await _session(store), {'new'});
+    expect(await device.plaintext(), isEmpty);
+
+    final before = device.changes;
+    expect(await _session(store), {'new'});
+    expect(device.changes, before);
   });
 
   test('an insecure() sign-out that fails once never brings the legacy copy '
@@ -433,9 +783,7 @@ void main() {
       // An init() that could not write its marker copies again next time.
       await device.prefs.clear(
         const ClearPreferencesParameters(
-          filter: PreferencesFilters(
-            allowList: {'oidc.__oidc_async_migration_done'},
-          ),
+          filter: PreferencesFilters(allowList: {_migrationDone}),
         ),
         const SharedPreferencesOptions(),
       );

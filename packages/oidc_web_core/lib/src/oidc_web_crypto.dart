@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
+import 'package:oidc_core/oidc_core.dart';
 import 'package:web/web.dart' as web;
 
 // coverage:ignore-line
@@ -103,6 +104,9 @@ class OidcWebCrypto {
 
   static final Set<String> _warnedRecordKeys = {};
 
+  /// The record keys whose failed key load has been logged as a warning.
+  static final Set<String> _loggedKeyFailures = {};
+
   /// Clears all memoized keys/flags. Call from `setUp`/`tearDown` between
   /// tests that exercise [debugForceUnavailable] or rely on a fresh
   /// warn-once state, so one test can't leak state into the next.
@@ -110,6 +114,7 @@ class OidcWebCrypto {
   static void debugReset() {
     _keyFutures.clear();
     _warnedRecordKeys.clear();
+    _loggedKeyFailures.clear();
     debugForceUnavailable = false;
   }
 
@@ -167,7 +172,8 @@ class OidcWebCrypto {
         'OidcWebStore: failed to encrypt a secureTokens value even though '
         'the encryption key was available; treating as unavailable for this '
         'write.',
-        e,
+        // ignore: invalid_use_of_internal_member
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       return null;
@@ -177,12 +183,15 @@ class OidcWebCrypto {
   /// Decrypts an [envelope] (an [isEncryptedEnvelope]-true string) under the
   /// key for [recordKey]. Returns `null` (a miss, never a throw) if the
   /// envelope is malformed or of a version other than
-  /// [oidcWebCryptoEnvelopePrefixV1], the key is unavailable, or decryption
-  /// fails (wrong/rotated key, corrupted data -- the GCM auth tag
-  /// mismatches).
+  /// [oidcWebCryptoEnvelopePrefixV1], or decryption fails (wrong/rotated key,
+  /// corrupted data -- the GCM auth tag mismatches).
+  ///
+  /// If the key can't be loaded, the value may well be fine. With [requireKey]
+  /// that throws an [OidcException], otherwise it is a miss too.
   static Future<String?> decryptEnvelope(
     String envelope, {
     required String recordKey,
+    bool requireKey = false,
   }) async {
     final decoded = _tryDecodeEnvelope(envelope);
     if (decoded == null) {
@@ -190,6 +199,14 @@ class OidcWebCrypto {
     }
     final key = await _ensureKey(recordKey);
     if (key == null) {
+      if (requireKey) {
+        throw OidcException(
+          'OidcWebStore: secureTokens encryption is required '
+          '(OidcWebStoreEncryption.required), but the key for storagePrefix '
+          '"$recordKey" could not be loaded because WebCrypto/IndexedDB are '
+          'unavailable. The stored values are unchanged.',
+        );
+      }
       return null;
     }
     try {
@@ -207,7 +224,8 @@ class OidcWebCrypto {
         'OidcWebStore: failed to decrypt a secureTokens envelope (bad tag, '
         'rotated/evicted key, or corrupt data); treating it as a miss '
         'rather than throwing.',
-        e,
+        // ignore: invalid_use_of_internal_member
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       return null;
@@ -241,10 +259,15 @@ class OidcWebCrypto {
     // suggested mirror of `OidcDefaultStore`) -- `package:async` isn't a
     // dependency of `oidc_web_core`, and the proposal explicitly promises no
     // new dependencies for this feature.
-    return _keyFutures.putIfAbsent(
-      recordKey,
-      () => _loadOrCreateKey(recordKey),
-    );
+    return _keyFutures.putIfAbsent(recordKey, () async {
+      final key = await _loadOrCreateKey(recordKey);
+      if (key == null) {
+        // IndexedDB can work again a moment later, so the next call tries
+        // again instead of failing until the page is reloaded.
+        unawaited(_keyFutures.remove(recordKey));
+      }
+      return key;
+    });
   }
 
   static Future<web.CryptoKey?> _loadOrCreateKey(String recordKey) async {
@@ -271,16 +294,17 @@ class OidcWebCrypto {
           return existing as web.CryptoKey;
         }
         final generated = await _generateKey();
-        final writeStore = db
-            .transaction(_cryptoKeysStoreName.toJS, 'readwrite')
-            .objectStore(_cryptoKeysStoreName);
+        final write = db.transaction(_cryptoKeysStoreName.toJS, 'readwrite');
         try {
           // `add` (not `put`): fails with ConstraintError if another
           // same-origin context (tab, iframe) won the generate race between
           // our read and this write. Overwriting with `put` would leave the
           // two contexts encrypting under DIFFERENT keys, each unable to
           // decrypt the other's values on the next load.
-          await _requestResult(writeStore.add(generated, recordKey.toJS));
+          write
+              .objectStore(_cryptoKeysStoreName)
+              .add(generated, recordKey.toJS);
+          await _completion(write);
         } catch (_) {
           final rereadStore = db
               .transaction(_cryptoKeysStoreName.toJS, 'readonly')
@@ -298,10 +322,12 @@ class OidcWebCrypto {
         db.close();
       }
     } catch (e, st) {
-      _logger.warning(
+      _logger.log(
+        _loggedKeyFailures.add(recordKey) ? Level.WARNING : Level.FINE,
         'OidcWebStore: WebCrypto/IndexedDB are unavailable while acquiring '
         'the secureTokens encryption key for storagePrefix "$recordKey".',
-        e,
+        // ignore: invalid_use_of_internal_member
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       return null;
@@ -353,6 +379,22 @@ class OidcWebCrypto {
       ..onerror = ((web.Event _) {
         completer.completeError(
           request.error ?? StateError('IndexedDB request failed'),
+        );
+      }).toJS;
+    return completer.future;
+  }
+
+  /// Waits until [transaction] is stored. Its requests succeed before that, and
+  /// the browser can still abort it, for example when the disk is full.
+  static Future<void> _completion(web.IDBTransaction transaction) {
+    final completer = Completer<void>();
+    transaction
+      ..oncomplete = ((web.Event _) {
+        completer.complete();
+      }).toJS
+      ..onabort = ((web.Event _) {
+        completer.completeError(
+          transaction.error ?? StateError('IndexedDB transaction aborted'),
         );
       }).toJS;
     return completer.future;

@@ -188,7 +188,11 @@ class _Status extends _Step {
 /// second, ... request to it gets; once the list runs out, requests are
 /// answered normally. Every request is recorded in [sent].
 class _OpClient extends http.BaseClient {
-  _OpClient([Map<String, List<_Step>>? script]) : script = script ?? {};
+  _OpClient([Map<String, List<_Step>>? script, this.idTokens = true])
+    : script = script ?? {};
+
+  /// Whether a token answer has an id_token.
+  final bool idTokens;
 
   final Map<String, List<_Step>> script;
   final sent = <http.BaseRequest>[];
@@ -231,7 +235,7 @@ class _OpClient extends http.BaseClient {
         'token_type': 'Bearer',
         'expires_in': 3600,
         'refresh_token': 'rt-2',
-        'id_token': _idToken(),
+        if (idTokens) 'id_token': _idToken(),
       }),
       '/jwks' => jsonEncode({
         'keys': [_signingKey.toJson()],
@@ -1118,19 +1122,23 @@ void main() {
     _fakeTest('a token POST is never retried', (_) async {
       final failure = _connectFailure();
       final op = _OpClient({
-        '/token': [_Throw(failure)],
+        '/token': [for (var i = 0; i < 5; i++) _Throw(failure)],
       });
       final manager = signedIn(op, _settings(httpRetry: _fastRetry));
       await manager.init();
-      manager.seed(await _expiredUser());
+      // Not expired, so that no automatic refresh sends a request of its own.
+      manager.seed(await _expiredUser(expired: false));
       await expectLater(manager.refreshToken(), throwsA(anything));
+      // Longer than every retry of [_fastRetry] would take.
+      await Future<void>.delayed(const Duration(seconds: 1));
       expect(op.count('/token'), 1);
     });
 
     _fakeTest('a UserInfo GET is not retried', (_) async {
+      // No id_token: verifying one cannot finish inside fakeAsync.
       final op = _OpClient({
         '/userinfo': [_Throw(_connectFailure())],
-      });
+      }, false);
       final manager = signedIn(
         op,
         _settings(httpRetry: _fastRetry, userInfo: true),
@@ -1139,10 +1147,15 @@ void main() {
       manager.seed(await _expiredUser());
       try {
         await manager.refreshToken();
+        // Let the refresh that runs beside this one finish too.
+        await Future<void>.delayed(const Duration(seconds: 1));
       } on Object {
         // Whether the refresh fails is not the point; the request count is.
       }
-      expect(op.count('/userinfo'), 1);
+      // One GET for each refresh: the seeded user has expired, so a second one
+      // runs beside the manual refresh.
+      expect(op.count('/userinfo'), op.count('/token'));
+      expect(op.count('/userinfo'), isPositive);
     });
 
     test('the JWKS GET behind a refreshed id_token is retried', () async {

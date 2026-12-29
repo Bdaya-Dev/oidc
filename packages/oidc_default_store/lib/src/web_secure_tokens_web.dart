@@ -2,22 +2,25 @@ import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_web_core/oidc_web_core.dart';
 import 'package:web/web.dart' as web;
 
+import 'web_secure_tokens.dart';
+
 /// Creates the encrypted `secureTokens` delegate used by
 /// `OidcDefaultStore` (secure by default) on web.
 ///
 /// It wraps an [OidcWebStore] with [OidcWebStoreEncryption.required] (AES-GCM,
 /// non-extractable key in IndexedDB, never plaintext) and re-writes legacy
 /// plaintext values encrypted when they are read.
-OidcStore? createWebSecureTokensStore({required String? storagePrefix}) =>
-    _MigratingWebSecureTokensStore(
-      storagePrefix,
-      OidcWebStore(
-        storagePrefix: storagePrefix,
-        encryption: OidcWebStoreEncryption.required,
-      ),
-    );
+WebSecureTokensStore? createWebSecureTokensStore({
+  required String? storagePrefix,
+}) => _MigratingWebSecureTokensStore(
+  storagePrefix,
+  OidcWebStore(
+    storagePrefix: storagePrefix,
+    encryption: OidcWebStoreEncryption.required,
+  ),
+);
 
-class _MigratingWebSecureTokensStore implements OidcStore {
+class _MigratingWebSecureTokensStore implements WebSecureTokensStore {
   _MigratingWebSecureTokensStore(this._storagePrefix, this._inner);
 
   final String? _storagePrefix;
@@ -36,11 +39,31 @@ class _MigratingWebSecureTokensStore implements OidcStore {
   Future<void> init() => _inner.init();
 
   @override
+  Future<void> removeUnlisted(
+    OidcStoreNamespace namespace, {
+    required Set<String> keys,
+    String? managerId,
+  }) async {
+    final listed = await getAllKeys(namespace, managerId: managerId);
+    for (final key in keys) {
+      if (!listed.contains(key) && _hasPlaintext(key, managerId)) {
+        web.window.localStorage.removeItem(_rawKey(key, managerId));
+      }
+    }
+  }
+
+  bool _hasPlaintext(String key, String? managerId) {
+    final raw = web.window.localStorage.getItem(_rawKey(key, managerId));
+    return raw != null && !isOidcWebEncryptedEnvelope(raw);
+  }
+
+  @override
   Future<Map<String, String>> getMany(
     OidcStoreNamespace namespace, {
     required Set<String> keys,
     String? managerId,
   }) async {
+    await removeUnlisted(namespace, keys: keys, managerId: managerId);
     final result = await _inner.getMany(
       namespace,
       keys: keys,
@@ -55,15 +78,10 @@ class _MigratingWebSecureTokensStore implements OidcStore {
     // happens at most once per key. Checking the entry again before the write
     // would not close the gap, because localStorage gives tabs no ordering:
     // every token write and removal in every tab would have to share a lock.
-    final legacy = <String, String>{};
-    for (final entry in result.entries) {
-      final raw = web.window.localStorage.getItem(
-        _rawKey(entry.key, managerId),
-      );
-      if (raw != null && !isOidcWebEncryptedEnvelope(raw)) {
-        legacy[entry.key] = entry.value;
-      }
-    }
+    final legacy = {
+      for (final MapEntry(:key, :value) in result.entries)
+        if (_hasPlaintext(key, managerId)) key: value,
+    };
     if (legacy.isNotEmpty) {
       await _inner.setMany(namespace, values: legacy, managerId: managerId);
     }

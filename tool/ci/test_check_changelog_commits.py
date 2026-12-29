@@ -232,6 +232,24 @@ class EndToEndTest(RepoTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("::error title=PR title hides a breaking change", result.stdout)
 
+    def squash_on_main(self, subject):
+        self.git("checkout", "-q", "main")
+        self.write("packages/oidc_core/lib/a.dart", "void a() {}\n")
+        self.commit(subject)
+        self.git("checkout", "-q", "topic")
+
+    def test_breaking_commit_already_squashed_on_main_is_skipped(self):
+        self.breaking_branch("feat(oidc_core)!: drop an api")
+        self.squash_on_main("feat(oidc_core)!: drop an api (#732)")
+        result = self.run_script("--title", "feat(oidc_core): use the new api")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_breaking_commit_not_yet_on_main_is_still_reported(self):
+        self.breaking_branch("feat(oidc_core)!: drop an api")
+        self.squash_on_main("feat(oidc_core)!: drop another api (#732)")
+        result = self.run_script("--title", "feat(oidc_core): use the new api")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
     def test_breaking_footer_needs_a_bang_title(self):
         self.breaking_branch("feat(oidc_core): drop an api\n\nBREAKING CHANGE: it is gone")
         result = self.run_script("--title", "feat(oidc_core): drop an api")

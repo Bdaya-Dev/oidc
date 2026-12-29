@@ -13,6 +13,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'host_os_stub.dart' if (dart.library.io) 'host_os_io.dart' as host_os;
 import 'html_stub.dart' if (dart.library.js_interop) 'html_web.dart' as html;
+import 'newer_token.dart';
+import 'web_secure_tokens.dart';
 import 'web_secure_tokens_stub.dart'
     if (dart.library.js_interop) 'web_secure_tokens_web.dart'
     as web_tokens;
@@ -85,11 +87,14 @@ class OidcDefaultStore implements OidcStore {
   ///   plaintext copy deleted. If the write fails the plaintext is left intact
   ///   and an [OidcException] is thrown, so upgrading never logs users out. The
   ///   key registry (key names only, no secrets) stays in `shared_preferences`
-  ///   and needs no migration. Reads that migrate and writes also try to delete
-  ///   any plaintext copy of the key, and only log it when that fails. A removal
+  ///   and needs no migration. Later reads and writes also try to delete a
+  ///   plaintext copy of the key, and only log it when that fails. A removal
   ///   throws an [OidcException] instead, because the next read could migrate a
   ///   copy that is left behind and bring a removed token back. Remove the keys
   ///   again in that case: they stay in [getAllKeys] until a removal succeeds.
+  /// - On iOS, macOS, Linux and Windows, a token that 0.x left in secure storage
+  ///   is used only if its key is in [getAllKeys], and otherwise removed. On
+  ///   Android and web it is always ignored.
   ///
   /// On web, unless you pass [secureStorageInstance] explicitly, the
   /// [OidcStoreNamespace.secureTokens] namespace is encrypted at rest with
@@ -172,6 +177,9 @@ class OidcDefaultStore implements OidcStore {
   /// This is what the unnamed constructor did in 2.x when no secure storage
   /// was passed. Choose it only when you accept plaintext tokens at rest, for
   /// example on a platform where secure storage isn't available.
+  ///
+  /// A token whose key isn't on the store's list of keys was left behind after a
+  /// sign-out, so it is deleted and not used.
   OidcDefaultStore.insecure({
     SharedPreferencesAsync? sharedPreferencesAsync,
     String? storagePrefix = 'oidc',
@@ -206,7 +214,7 @@ class OidcDefaultStore implements OidcStore {
 
   /// Encrypted delegate for the secureTokens namespace on web, set by [init]
   /// for the default constructor without an injected [FlutterSecureStorage].
-  OidcStore? _webSecureTokens;
+  WebSecureTokensStore? _webSecureTokens;
 
   /// Recommended hardened [AndroidOptions] for storing OIDC tokens at rest.
   ///
@@ -390,8 +398,8 @@ class OidcDefaultStore implements OidcStore {
   final SharedPreferencesAsync? _injectedSharedPreferencesAsync;
 
   /// The resolved non-secure persistence backend, populated by [init].
-  _OidcPrefsBackend? _backend;
-  _OidcPrefsBackend get _prefs => _backend!;
+  _OidcTolerantPrefsBackend? _backend;
+  _OidcTolerantPrefsBackend get _prefs => _backend!;
 
   /// prefix to put before the keys.
   ///
@@ -422,6 +430,25 @@ class OidcDefaultStore implements OidcStore {
   String _getKey(OidcStoreNamespace namespace, String key, String? managerId) {
     return [storagePrefix, managerId, namespace.value, key].nonNulls.join('.');
   }
+
+  /// Whether the store's own storage can hold tokens that 3.0 didn't write: 0.x
+  /// used it too, and so did apps that passed a plain storage in 2.x. On Android
+  /// it has a file of its own.
+  bool get _storageIsOlder =>
+      _strictSecure &&
+      !_explicitSecureStorage &&
+      defaultTargetPlatform != TargetPlatform.android;
+
+  /// The name of a token in secure storage.
+  ///
+  /// With [_storageIsOlder], 3.0 writes under a new name. A token found there is
+  /// always the current one, and [_oldSecureValue] decides about a token under
+  /// the old name.
+  String _secureName(
+    OidcStoreNamespace namespace,
+    String key,
+    String? managerId,
+  ) => _getKey(namespace, _storageIsOlder ? 'v3.$key' : key, managerId);
 
   Set<String> _getKeys(
     OidcStoreNamespace namespace,
@@ -466,9 +493,9 @@ class OidcDefaultStore implements OidcStore {
   ///    lifecycle and any data migration).
   /// 2. The default: a fresh [SharedPreferencesAsync], after a one-time
   ///    best-effort migration of this store's keys from the legacy store.
-  Future<_OidcPrefsBackend> _resolveBackend() async {
+  Future<_OidcTolerantPrefsBackend> _resolveBackend() async {
     if (_injectedSharedPreferencesAsync case final injected?) {
-      return _OidcAsyncPrefsBackend(injected);
+      return _tolerant(injected);
     }
     final async = SharedPreferencesAsync();
     // On web the `shared_preferences` backend is never exercised (session/state
@@ -477,8 +504,19 @@ class OidcDefaultStore implements OidcStore {
     if (!testIsWeb) {
       await _migrateLegacyPrefsToAsyncIfNeeded(async);
     }
-    return _OidcAsyncPrefsBackend(async);
+    return _tolerant(async);
   }
+
+  _OidcTolerantPrefsBackend _tolerant(SharedPreferencesAsync prefs) =>
+      _OidcTolerantPrefsBackend(_OidcAsyncPrefsBackend(prefs));
+
+  /// Whether that copy failed in this run, so that values may be missing.
+  bool _legacyCopyFailed = false;
+
+  /// Whether a key list or a plaintext value may be there that could not be
+  /// read so far in this run. Before [init], on web, nothing was read yet.
+  bool get _maybeUnread =>
+      _legacyCopyFailed || (_backend?.hadUnreadable ?? false);
 
   /// One-time, best-effort copy of this store's own keys from the legacy
   /// synchronous `shared_preferences` store into [async].
@@ -536,13 +574,13 @@ class OidcDefaultStore implements OidcStore {
       }
       await async.setBool(migrationMarkerKey, true);
     } catch (e) {
-      // coverage:ignore-start
+      _legacyCopyFailed = true;
       _logger.warning(
         'OidcDefaultStore: failed to migrate legacy shared_preferences data to '
         'SharedPreferencesAsync; existing values under "$prefix" may need to be '
-        're-established. Error: $e',
+        // ignore: invalid_use_of_internal_member
+        're-established. Error: ${OidcInternalUtilities.errorForLog(e)}',
       );
-      // coverage:ignore-end
     }
   }
 
@@ -615,24 +653,68 @@ class OidcDefaultStore implements OidcStore {
         html.window.localStorage.getItem(indexKey) == null) {
       return;
     }
-    final valuePrefix = _getKey(namespace, '', managerId);
-    final owned = <String>{};
-    for (var i = 0; i < session.length; i++) {
-      final storedKey = session.key(i);
-      if (storedKey != null &&
-          storedKey.length > valuePrefix.length &&
-          storedKey.startsWith(valuePrefix)) {
-        owned.add(storedKey.substring(valuePrefix.length));
-      }
-    }
-    final merged = {..._readIndex(session, indexKey), ...owned};
+    final merged = {
+      ..._readIndex(session, namespace, managerId),
+      ..._storedKeys(session, namespace, managerId),
+    };
     session.setItem(indexKey, jsonEncode(merged.toList()));
     html.window.localStorage.removeItem(indexKey);
   }
 
-  Set<String> _readIndex(html.Storage storage, String indexKey) {
-    final raw = storage.getItem(indexKey) ?? '[]';
-    return (jsonDecode(raw) as List).cast<String>().toSet();
+  /// The keys that the index of [namespace] in [storage] lists. An index that
+  /// cannot be read is rebuilt from the values stored there, so that damaged
+  /// storage neither stops the app from starting nor hides a session from
+  /// sign-out.
+  Set<String> _readIndex(
+    html.Storage storage,
+    OidcStoreNamespace namespace,
+    String? managerId,
+  ) {
+    final indexKey = _getNamespaceKeys(namespace, managerId);
+    Object? decoded;
+    try {
+      decoded = jsonDecode(storage.getItem(indexKey) ?? '[]');
+    } on FormatException {
+      // Not JSON.
+    }
+    if (decoded is List && decoded.every((key) => key is String)) {
+      return decoded.cast<String>().toSet();
+    }
+    final keys = {
+      if (decoded is List) ...decoded.whereType<String>(),
+      ..._storedKeys(storage, namespace, managerId),
+    };
+    storage.setItem(indexKey, jsonEncode(keys.toList()));
+    return keys;
+  }
+
+  /// The keys of [namespace] that have a value in [storage].
+  Set<String> _storedKeys(
+    html.Storage storage,
+    OidcStoreNamespace namespace,
+    String? managerId,
+  ) {
+    final valuePrefix = _getKey(namespace, '', managerId);
+    // A manager whose id is a namespace name writes under this prefix too: its
+    // values and index go on with a namespace or `keys`, and are not ours.
+    final foreign = [
+      'keys.',
+      for (final other in OidcStoreNamespace.values) '${other.value}.',
+    ];
+    final keys = <String>{};
+    for (var i = 0; i < storage.length; i++) {
+      final storedKey = storage.key(i);
+      if (storedKey == null ||
+          storedKey.length <= valuePrefix.length ||
+          !storedKey.startsWith(valuePrefix)) {
+        continue;
+      }
+      final key = storedKey.substring(valuePrefix.length);
+      if (!foreign.any(key.startsWith)) {
+        keys.add(key);
+      }
+    }
+    return keys;
   }
 
   @override
@@ -644,10 +726,7 @@ class OidcDefaultStore implements OidcStore {
       if (_indexInSessionStorage(namespace)) {
         _migrateLegacySessionIndex(namespace, managerId);
       }
-      return _readIndex(
-        _indexStorage(namespace),
-        _getNamespaceKeys(namespace, managerId),
-      );
+      return _readIndex(_indexStorage(namespace), namespace, managerId);
     } else {
       return (await _prefs.getStringList(
             _getNamespaceKeys(namespace, managerId),
@@ -754,9 +833,25 @@ class OidcDefaultStore implements OidcStore {
       'libsecret and a running, unlocked keyring daemon (e.g. gnome-keyring); '
       'Android needs minSdk 24 and a working Keystore. Fix the platform setup, '
       'or use OidcDefaultStore.insecure() to accept plaintext tokens at rest.',
-      internalException: error,
+      internalException: _withoutStoredText(error),
       internalStackTrace: stackTrace,
     );
+  }
+
+  /// If the Linux plugin can't parse what the keyring holds, its message ends
+  /// with the text it stopped at (`last read: '...'`), which can be a token.
+  static Object _withoutStoredText(Object error) {
+    if (error is! PlatformException) {
+      return error;
+    }
+    final message = error.message;
+    final quote = message?.indexOf('last read:') ?? -1;
+    return quote < 0
+        ? error
+        : PlatformException(
+            code: error.code,
+            message: '${message!.substring(0, quote)}(text left out)',
+          );
   }
 
   /// Whether [storage] leaves its data alone when Android reports an error, and
@@ -856,21 +951,27 @@ class OidcDefaultStore implements OidcStore {
     Set<String> keys,
     String? managerId,
   ) async {
+    await _keepNewerCopy(storage, namespace, managerId);
     final res = <String, String>{};
     // Sequential on purpose, see flutter_secure_storage issue #381.
     for (final k in keys) {
       String? value;
       try {
-        value = await _readSecure(storage, _getKey(namespace, k, managerId));
+        value = await _readSecure(
+          storage,
+          _secureName(namespace, k, managerId),
+        );
       } catch (e, st) {
         throw _secureStorageFailure('read', e, st);
       }
-      value ??= await _migratePlaintextToSecure(
-        storage,
-        namespace,
-        k,
-        managerId,
-      );
+      if (value == null) {
+        value = await _moveToSecure(storage, namespace, k, managerId);
+      } else {
+        await _removeOldSecureBestEffort(storage, namespace, {k}, managerId);
+        if (await _hasPlaintext(namespace, k, managerId)) {
+          await _removePlaintextBestEffort(namespace, {k}, managerId);
+        }
+      }
       if (value != null) {
         res[k] = value;
       }
@@ -878,37 +979,254 @@ class OidcDefaultStore implements OidcStore {
     return res;
   }
 
-  /// Moves one key from plaintext prefs into secure storage. The plaintext copy
-  /// is deleted only after the secure write succeeded.
-  Future<String?> _migratePlaintextToSecure(
+  /// The keys that a manager writes together for one session. The others, such
+  /// as a client registration, are written once and outlive a session.
+  static const _sessionKeys = {
+    OidcConstants_Store.currentToken,
+    OidcConstants_Store.currentUserInfo,
+    OidcConstants_Store.currentUserAttributes,
+  };
+
+  /// If the session of a manager isn't where 3.0 keeps it and has two stored
+  /// copies, one in plaintext and one under the old names in secure storage,
+  /// this keeps the newer one and deletes the other. [_moveToSecure] moves what
+  /// is left.
+  ///
+  /// Only the token has a date, so it decides for every key of the manager. A
+  /// token must not get the user info of the other copy, not even if its own
+  /// copy has none. A value outside [_sessionKeys] stays if the newer copy has
+  /// none, because it can't be replaced.
+  ///
+  /// The other copy is gone before anything is moved. Its token goes last, so if
+  /// the app stops in between or a delete fails, the next read decides the same
+  /// again. The newer copy stays where it is until then.
+  ///
+  /// Without a date on both, the plaintext copy stays: it is what 2.x used last.
+  Future<void> _keepNewerCopy(
+    FlutterSecureStorage storage,
+    OidcStoreNamespace namespace,
+    String? managerId,
+  ) async {
+    const token = OidcConstants_Store.currentToken;
+    if (!_storageIsOlder ||
+        _oldNamesGone.contains(_getKey(namespace, token, managerId))) {
+      return;
+    }
+    try {
+      final name = _secureName(namespace, token, managerId);
+      if (await _readSecure(storage, name) != null) {
+        return;
+      }
+    } catch (e, st) {
+      throw _secureStorageFailure('read', e, st);
+    }
+    final old = await _oldSecureValue(storage, namespace, token, managerId);
+    if (old == null) {
+      return;
+    }
+    final values = await _defaultGetMany(namespace, {token}, managerId);
+    final plaintext = values[token];
+    // An unlisted value is never used, so the listed keys are all there is.
+    final listed = await getAllKeys(namespace, managerId: managerId);
+    if (plaintext == null || !listed.remove(token)) {
+      return;
+    }
+    final keepsOld = isNewerToken(old, plaintext) ?? false;
+    final loses = [
+      for (final key in listed)
+        if (_sessionKeys.contains(key) ||
+            // [_moveToSecure] prefers plaintext, so only the old value needs
+            // the plaintext one out of its way.
+            (keepsOld &&
+                await _oldSecureValue(storage, namespace, key, managerId) !=
+                    null))
+          key,
+      token,
+    ];
+    try {
+      for (final key in loses) {
+        await (keepsOld
+            ? _removePlaintext(namespace, {key}, managerId)
+            : _removeOldSecure(storage, namespace, key, managerId));
+      }
+    } catch (e, st) {
+      throw OidcException(
+        'OidcDefaultStore: the older of two stored copies of the secureTokens '
+        'namespace could not be deleted. The newer one is unchanged, and the '
+        'next read tries again.',
+        internalException: _withoutStoredText(e),
+        internalStackTrace: st,
+      );
+    }
+  }
+
+  /// Moves one key to where 3.0 keeps it: from plaintext prefs, or else from
+  /// its old name in secure storage. The old copies are deleted only after the
+  /// write succeeded.
+  ///
+  /// Only a listed key counts: every version lists a key before it writes the
+  /// value, and a sign-out takes it off the list. An unlisted value was left
+  /// behind, for example by a user who signed out after the app had changed its
+  /// storage, so it is deleted. While the list, or a newer plaintext copy, could
+  /// be there but can't be read, nothing is used or deleted.
+  Future<String?> _moveToSecure(
     FlutterSecureStorage storage,
     OidcStoreNamespace namespace,
     String key,
     String? managerId,
   ) async {
+    // Plaintext goes first: it is what 2.x used last.
     final plaintext = (await _defaultGetMany(namespace, {key}, managerId))[key];
-    if (plaintext == null) {
+    final value =
+        plaintext ?? await _oldSecureValue(storage, namespace, key, managerId);
+    if (value == null) {
       return null;
     }
-    // 2.x took a key off the index before it deleted the value, so the value
-    // can be here without its key. Sign-out only removes the keys it finds
-    // there.
-    if (!(await getAllKeys(namespace, managerId: managerId)).contains(key)) {
-      await _registerKeyForNamespace(namespace, {key}, managerId);
+    final keys = await getAllKeys(namespace, managerId: managerId);
+    final listed = keys.contains(key);
+    if (_maybeUnread) {
+      if (!listed || plaintext == null) {
+        return null;
+      }
+      // With an old token still there, [_keepNewerCopy] had no plaintext token
+      // to compare it with, so this value can belong to the older copy. Outside
+      // [_sessionKeys] that matters only if both have one.
+      Future<bool> hasOld(String key) async =>
+          await _oldSecureValue(storage, namespace, key, managerId) != null;
+      if (await hasOld(OidcConstants_Store.currentToken) &&
+          (_sessionKeys.contains(key) || await hasOld(key))) {
+        return null;
+      }
+    }
+    if (listed) {
+      try {
+        await _callSecure(
+          storage,
+          () => storage.write(
+            key: _secureName(namespace, key, managerId),
+            value: value,
+          ),
+        );
+      } catch (e, st) {
+        throw _secureStorageFailure('move a value into', e, st);
+      }
+    }
+    await _removeOldSecureBestEffort(storage, namespace, {key}, managerId);
+    await _removePlaintextBestEffort(namespace, {key}, managerId);
+    return listed ? value : null;
+  }
+
+  /// The value of [key] under its old name in secure storage.
+  Future<String?> _oldSecureValue(
+    FlutterSecureStorage storage,
+    OidcStoreNamespace namespace,
+    String key,
+    String? managerId,
+  ) async {
+    final name = _getKey(namespace, key, managerId);
+    if (!_storageIsOlder || _oldNamesGone.contains(name)) {
+      return null;
     }
     try {
-      await _callSecure(
-        storage,
-        () => storage.write(
-          key: _getKey(namespace, key, managerId),
-          value: plaintext,
-        ),
-      );
+      final value = await storage.read(key: name);
+      if (value == null) {
+        _oldNamesGone.add(name);
+      }
+      return value;
     } catch (e, st) {
-      throw _secureStorageFailure('migrate a plaintext value into', e, st);
+      throw _secureStorageFailure('read', e, st);
     }
-    await _removePlaintextBestEffort(namespace, {key}, managerId);
-    return plaintext;
+  }
+
+  /// Old names in secure storage that have no value any more, so that each is
+  /// looked up only once per run.
+  final _oldNamesGone = <String>{};
+
+  Future<void> _removeOldSecure(
+    FlutterSecureStorage storage,
+    OidcStoreNamespace namespace,
+    String key,
+    String? managerId,
+  ) async {
+    final name = _getKey(namespace, key, managerId);
+    if (!_storageIsOlder || _oldNamesGone.contains(name)) {
+      return;
+    }
+    if (await storage.read(key: name) != null) {
+      await storage.delete(key: name);
+    }
+    _oldNamesGone.add(name);
+  }
+
+  /// For values that count no more. The next start tries again.
+  Future<void> _removeOldSecureBestEffort(
+    FlutterSecureStorage storage,
+    OidcStoreNamespace namespace,
+    Set<String> keys,
+    String? managerId,
+  ) async {
+    try {
+      for (final key in keys) {
+        await _removeOldSecure(storage, namespace, key, managerId);
+      }
+    } catch (e) {
+      _logger.warning(
+        'OidcDefaultStore: could not delete an older value from secure storage '
+        '(${e.runtimeType}).',
+      );
+    }
+  }
+
+  /// The secureTokens of [OidcDefaultStore.insecure]. As in [_moveToSecure],
+  /// only a listed key counts, and nothing is deleted while the list could be
+  /// there but can't be read.
+  Future<Map<String, String>> _insecureGetMany(
+    OidcStoreNamespace namespace,
+    Set<String> keys,
+    String? managerId,
+  ) async {
+    final values = await _defaultGetMany(namespace, keys, managerId);
+    if (values.isEmpty) {
+      return values;
+    }
+    final listed = await getAllKeys(namespace, managerId: managerId);
+    final unlisted = values.keys.toSet().difference(listed);
+    if (unlisted.isNotEmpty && !_maybeUnread) {
+      await _removePlaintextBestEffort(namespace, unlisted, managerId);
+    }
+    return values..removeWhere((key, _) => unlisted.contains(key));
+  }
+
+  /// Before [keys] are listed: every read takes the older value of a listed key
+  /// for a current one, so the others must be gone by then.
+  Future<void> _removeUnlisted(
+    OidcStoreNamespace namespace,
+    Set<String> keys,
+    String? managerId,
+  ) async {
+    if (_webSecureTokens case final web?) {
+      return web.removeUnlisted(namespace, keys: keys, managerId: managerId);
+    }
+    final storage = _secureStorage;
+    if (storage == null && _strictSecure) {
+      return;
+    }
+    final listed = await getAllKeys(namespace, managerId: managerId);
+    if (!_strictSecure && _maybeUnread) {
+      return;
+    }
+    for (final key in keys.difference(listed)) {
+      if (storage != null) {
+        try {
+          await _removeOldSecure(storage, namespace, key, managerId);
+        } catch (e, st) {
+          throw _secureStorageFailure('write', e, st);
+        }
+      }
+      if ((await _defaultGetMany(namespace, {key}, managerId)).isNotEmpty) {
+        await _removePlaintext(namespace, {key}, managerId);
+      }
+    }
   }
 
   /// Runs every step, even after one has failed, then throws the first error.
@@ -969,9 +1287,29 @@ class OidcDefaultStore implements OidcStore {
     }
   }
 
+  /// Whether a move into secure storage left the plaintext copy of [key] behind,
+  /// because the app stopped before the delete or the delete failed. Some
+  /// values, such as a client registration, are never written again, so a read
+  /// has to notice.
+  ///
+  /// [_removePlaintext] deletes the legacy copy first, so while that one is
+  /// left, this one is too.
+  Future<bool> _hasPlaintext(
+    OidcStoreNamespace namespace,
+    String key,
+    String? managerId,
+  ) async {
+    try {
+      return (await _defaultGetMany(namespace, {key}, managerId)).isNotEmpty;
+    } catch (_) {
+      // The value was read from secure storage, so the read succeeds.
+      return false;
+    }
+  }
+
   /// For reads and writes: the value is in secure storage by now and wins over
   /// a plaintext copy, so failing the call would report a loss that did not
-  /// happen. The next write tries again, and a removal insists.
+  /// happen. The next read or write tries again, and a removal insists.
   Future<void> _removePlaintextBestEffort(
     OidcStoreNamespace namespace,
     Set<String> keys,
@@ -999,20 +1337,22 @@ class OidcDefaultStore implements OidcStore {
       for (final entry in values.entries) {
         await _writeSecure(
           storage,
-          _getKey(namespace, entry.key, managerId),
+          _secureName(namespace, entry.key, managerId),
           entry.value,
         );
       }
     } catch (e, st) {
       throw _secureStorageFailure('write', e, st);
     }
-    await _removePlaintextBestEffort(namespace, values.keys.toSet(), managerId);
+    final keys = values.keys.toSet();
+    await _removeOldSecureBestEffort(storage, namespace, keys, managerId);
+    await _removePlaintextBestEffort(namespace, keys, managerId);
   }
 
-  /// The plaintext copies of a key go first, and the secure value only once they
-  /// are gone. If the app stops in between or a copy can't be deleted, the
-  /// secure value is still there and the removal can be repeated. Without it,
-  /// the next read would migrate the plaintext copy and bring an older token
+  /// The copies of a key go from the oldest to the current one, each only once
+  /// the one before is gone. If the app stops in between or a copy can't be
+  /// deleted, the current one is still there and the removal can be repeated.
+  /// Without it, the next read would move an older copy and bring that token
   /// back.
   Future<void> _strictRemoveMany(
     FlutterSecureStorage storage,
@@ -1022,6 +1362,11 @@ class OidcDefaultStore implements OidcStore {
   ) => _tryAll([
     for (final key in keys)
       () async {
+        try {
+          await _removeOldSecure(storage, namespace, key, managerId);
+        } catch (e, st) {
+          throw _secureStorageFailure('remove', e, st);
+        }
         try {
           await _removePlaintext(namespace, {key}, managerId);
         } catch (e, st) {
@@ -1033,14 +1378,29 @@ class OidcDefaultStore implements OidcStore {
             internalStackTrace: st,
           );
         }
-        final storageKey = _getKey(namespace, key, managerId);
+        final name = _secureName(namespace, key, managerId);
         try {
-          await _callSecure(storage, () => storage.delete(key: storageKey));
+          await _callSecure(storage, () => storage.delete(key: name));
         } catch (e, st) {
           throw _secureStorageFailure('remove', e, st);
         }
       },
   ]);
+
+  /// Removing from a `shared_preferences` file that cannot be read changes
+  /// nothing on disk, so a plaintext token in it would be back once the file is
+  /// repaired. The caller must not take that for a successful sign-out.
+  Future<void> _throwIfTokensMayRemain() async {
+    if (testIsWeb) {
+      return;
+    }
+    if (!await _prefs.isFileReadable()) {
+      throw const OidcException(
+        'OidcDefaultStore: the shared_preferences file cannot be read, so '
+        'tokens that may be stored in it could not be removed.',
+      );
+    }
+  }
 
   @override
   Future<Map<String, String>> getMany(
@@ -1053,7 +1413,7 @@ class OidcDefaultStore implements OidcStore {
         return _inOrder(_getKeys(namespace, keys, managerId), () {
           if (!_strictSecure) {
             _noteInsecureSecureTokens();
-            return _defaultGetMany(namespace, keys, managerId);
+            return _insecureGetMany(namespace, keys, managerId);
           }
           if (_webSecureTokens case final web?) {
             return web.getMany(namespace, keys: keys, managerId: managerId);
@@ -1093,6 +1453,9 @@ class OidcDefaultStore implements OidcStore {
     required Map<String, String> values,
     String? managerId,
   }) => _inOrder(_getKeys(namespace, values.keys, managerId), () async {
+    if (namespace == OidcStoreNamespace.secureTokens) {
+      await _removeUnlisted(namespace, values.keys.toSet(), managerId);
+    }
     // The index goes first, so that no value is ever stored without its key.
     await _registerKeyForNamespace(namespace, values.keys.toSet(), managerId);
     await _setValues(namespace, values, managerId);
@@ -1168,6 +1531,7 @@ class OidcDefaultStore implements OidcStore {
         } else {
           throw _noSecureBackend();
         }
+        await _throwIfTokensMayRemain();
       case OidcStoreNamespace.session:
         if (testIsWeb &&
             webSessionManagementLocation ==
@@ -1230,4 +1594,128 @@ class _OidcAsyncPrefsBackend implements _OidcPrefsBackend {
 
   @override
   Future<void> remove(String key) => _prefs.remove(key);
+}
+
+/// Keeps a preferences file whose content cannot be read from stopping the app.
+///
+/// Values of a damaged file (not JSON, or holding a `null`) count as missing,
+/// and changes are kept in memory for this run: the file belongs to the whole
+/// app, so it is left exactly as it is. A value of the wrong type counts as
+/// missing too, and the next write replaces it. Every other error is thrown on.
+///
+/// Do not add moving a damaged file aside: no public API gives its path, another
+/// writer may be using it, and the moved file could keep plain-text tokens that
+/// signing out no longer reaches.
+class _OidcTolerantPrefsBackend implements _OidcPrefsBackend {
+  _OidcTolerantPrefsBackend(this._inner);
+
+  final _OidcPrefsBackend _inner;
+
+  /// Changes not written to a damaged file; `null` marks a removed value.
+  final _memory = <String, Object?>{};
+
+  bool _warned = false;
+
+  /// Whether anything in the file could not be read so far in this run.
+  bool get hadUnreadable => _warned;
+
+  /// Whether the last parse of the file failed even when tried again.
+  bool _damaged = false;
+
+  /// Another process can be caught halfway through writing the file, so a
+  /// first failure to parse it is tried again after this long.
+  static const _retryAfter = Duration(milliseconds: 100);
+
+  @override
+  Future<String?> getString(String key) async {
+    if (_memory.containsKey(key)) {
+      return _memory[key] as String?;
+    }
+    return (await _tryRead(() => _inner.getString(key))).value;
+  }
+
+  @override
+  Future<List<String>?> getStringList(String key) async {
+    if (_memory.containsKey(key)) {
+      return _memory[key] as List<String>?;
+    }
+    return (await _tryRead(() => _inner.getStringList(key))).value;
+  }
+
+  @override
+  Future<void> setString(String key, String value) =>
+      _change(key, value, () => _inner.setString(key, value));
+
+  @override
+  Future<void> setStringList(String key, List<String> value) =>
+      _change(key, value, () => _inner.setStringList(key, value));
+
+  @override
+  Future<void> remove(String key) =>
+      _change(key, null, () => _inner.remove(key));
+
+  /// Whether the file as a whole can be read: a key that is never written only
+  /// fails to read when the file is damaged.
+  Future<bool> isFileReadable() async =>
+      (await _tryRead(() => _inner.getString(_probeKey))).readable;
+
+  static const _probeKey = 'oidc.__readable_probe';
+
+  // The plugins' setters report nothing, and some drop a write to a damaged
+  // file without a word, so each change checks the file first.
+  Future<void> _change(
+    String key,
+    Object? value,
+    Future<void> Function() write,
+  ) async {
+    if (await isFileReadable()) {
+      await write();
+      _memory.remove(key);
+    } else {
+      _memory[key] = value;
+    }
+  }
+
+  Future<({bool readable, T? value})> _tryRead<T>(
+    Future<T?> Function() read,
+  ) async {
+    try {
+      final value = await _readAgainIfHalfWritten(read);
+      _damaged = false;
+      return (readable: true, value: value);
+    } on FormatException {
+      _damaged = true;
+      _warn();
+      // A `null` or a value of the wrong type surfaces as a failed cast.
+      // ignore: avoid_catching_errors
+    } on TypeError {
+      _warn();
+    }
+    return (readable: false, value: null);
+  }
+
+  Future<T?> _readAgainIfHalfWritten<T>(Future<T?> Function() read) async {
+    try {
+      return await read();
+    } on FormatException {
+      if (_damaged) {
+        rethrow;
+      }
+      await Future<void>.delayed(_retryAfter);
+      return read();
+    }
+  }
+
+  void _warn() {
+    if (_warned) {
+      return;
+    }
+    _warned = true;
+    // A fixed text: the error's own text quotes the file.
+    _logger.warning(
+      'OidcDefaultStore: the shared_preferences file holds something that '
+      'cannot be read. It counts as missing; while the file is damaged, changes '
+      'last only until the app closes, and the file is left as it is.',
+    );
+  }
 }

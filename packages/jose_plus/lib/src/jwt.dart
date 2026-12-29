@@ -75,14 +75,13 @@ class JsonWebTokenClaims extends JsonObject {
     final diff = now.difference(expiry!);
     if (diff > expiryTolerance) {
       yield JoseException(
-        'JWT expired. Expiry ($expiry) is more than tolerance '
-        '($expiryTolerance) before now ($now)',
+        'JWT expired. The `exp` claim is more than the tolerance '
+        '($expiryTolerance) in the past.',
       );
     }
     if (issuer != null && this.issuer != issuer) {
       yield JoseException(
-        'Issuer does not match. Expected '
-        '`$issuer`, was `${this.issuer}`',
+        'Issuer does not match. The `iss` claim is not the expected issuer.',
       );
     }
     final aud = audience;

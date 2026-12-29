@@ -4,6 +4,8 @@
 
 ## 3.0.0
 
+> Upgrading? See [Upgrading to oidc 4.0](https://bdaya-dev.github.io/oidc/migration/oidc-4/).
+
 > Note: This release has breaking changes.
 
  - **FIX**(oidc_web_core): surface the flow timeout as OidcException, not TimeoutException. ([be6a5316](https://github.com/Bdaya-Dev/oidc/commit/be6a5316df6cc83ee90807c4f88f4d37d5cd144d))
@@ -19,6 +21,8 @@
 
 ## 2.0.0
 
+> Upgrading? See [Upgrading to oidc 3.0](https://bdaya-dev.github.io/oidc/migration/oidc-3/).
+
 > Note: This release has breaking changes.
 
  - **BREAKING** **FIX**(oidc_android): restore the redirect receiver as a fallback capture path ([#418](https://github.com/Bdaya-Dev/oidc/issues/418)) ([#419](https://github.com/Bdaya-Dev/oidc/issues/419)). ([8df8bc61](https://github.com/Bdaya-Dev/oidc/commit/8df8bc617fb91347eac9f32fcffb7ec88f95328a))
@@ -28,6 +32,8 @@
  - Update a dependency to the latest release.
 
 ## 1.0.0
+
+> Upgrading? See [Upgrading to oidc 1.0](https://bdaya-dev.github.io/oidc/migration/oidc-1/).
 
 > Note: This release has breaking changes.
 

@@ -25,10 +25,12 @@ class _FlakySecureStorage extends FlutterSecureStorage {
     this.failRead = false,
     this.failWrite = false,
     this.failDelete = false,
+    this.readError,
     this.onWrite,
   });
 
   final bool failRead;
+  final PlatformException? readError;
   final bool failWrite;
   final bool failDelete;
   final Future<void> Function()? onWrite;
@@ -45,6 +47,7 @@ class _FlakySecureStorage extends FlutterSecureStorage {
     WindowsOptions? wOptions,
   }) async {
     if (failRead) throw PlatformException(code: '-34018', message: 'boom');
+    if (readError case final error?) throw error;
     return data[key];
   }
 
@@ -92,6 +95,12 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     prefs = SharedPreferencesAsync();
   });
+
+  /// Plaintext as 2.x stored it: the key is on the list.
+  Future<void> storePlaintext(String key, String value) async {
+    await prefs.setStringList('oidc.keys.secureTokens', [key]);
+    await prefs.setString('oidc.secureTokens.$key', value);
+  }
 
   group('OidcDefaultStore.secure', () {
     test('defaults to the hardened secure storage', () {
@@ -173,9 +182,9 @@ void main() {
     });
 
     test(
-      'does not touch plaintext when secure already has the value',
+      'a value that secure storage already has wins over a plaintext copy',
       () async {
-        await prefs.setString('oidc.secureTokens.k', 'old-plain');
+        await storePlaintext('k', 'old-plain');
         final secure = _FlakySecureStorage()
           ..data['oidc.secureTokens.k'] = 'new';
         final store = OidcDefaultStore.secure(
@@ -188,10 +197,44 @@ void main() {
       },
     );
 
+    test('a read error does not repeat text from the storage', () async {
+      // The message of the Linux plugin when the keyring data can't be parsed.
+      const problem =
+          '[json.exception.parse_error.101] parse error at line 1, column 42: '
+          'syntax error while parsing value - invalid string: missing closing '
+          'quote';
+      final store = OidcDefaultStore.secure(
+        secureStorageInstance: _FlakySecureStorage(
+          readError: PlatformException(
+            code: 'StorageError',
+            message: '$problem; last read: \'"stored-token\'',
+          ),
+        ),
+        sharedPreferencesAsync: prefs,
+      );
+      await store.init();
+      await expectLater(
+        store.get(tokens, key: 'k'),
+        throwsA(
+          isA<OidcException>()
+              .having(
+                (e) => '$e ${e.internalException}',
+                'text',
+                allOf(contains(problem), isNot(contains('stored-token'))),
+              )
+              .having(
+                (e) => (e.internalException! as PlatformException).code,
+                'code',
+                'StorageError',
+              ),
+        ),
+      );
+    });
+
     test(
       'a failed secure write during migration throws, plaintext intact',
       () async {
-        await prefs.setString('oidc.secureTokens.k', 'plain');
+        await storePlaintext('k', 'plain');
         final store = OidcDefaultStore.secure(
           secureStorageInstance: _FlakySecureStorage(failWrite: true),
           sharedPreferencesAsync: prefs,
@@ -208,7 +251,7 @@ void main() {
     test(
       'plaintext still exists while the secure write is in flight',
       () async {
-        await prefs.setString('oidc.secureTokens.k', 'plain');
+        await storePlaintext('k', 'plain');
         String? plaintextDuringWrite;
         final store = OidcDefaultStore.secure(
           secureStorageInstance: _FlakySecureStorage(
@@ -230,7 +273,7 @@ void main() {
     test(
       'secure read failure throws OidcException naming the platform setup',
       () async {
-        await prefs.setString('oidc.secureTokens.k', 'plain');
+        await storePlaintext('k', 'plain');
         final store = OidcDefaultStore.secure(
           secureStorageInstance: _FlakySecureStorage(failRead: true),
           sharedPreferencesAsync: prefs,
@@ -287,7 +330,7 @@ void main() {
     });
 
     test('a write clears a stale plaintext copy', () async {
-      await prefs.setString('oidc.secureTokens.k', 'stale');
+      await storePlaintext('k', 'stale');
       final secure = _FlakySecureStorage();
       final store = OidcDefaultStore.secure(
         secureStorageInstance: secure,
@@ -300,7 +343,7 @@ void main() {
     });
 
     test('a removal clears the plaintext copy as well', () async {
-      await prefs.setString('oidc.secureTokens.k', 'stale');
+      await storePlaintext('k', 'stale');
       final secure = _FlakySecureStorage()..data['oidc.secureTokens.k'] = 'v';
       final store = OidcDefaultStore.secure(
         secureStorageInstance: secure,
@@ -315,7 +358,10 @@ void main() {
     test('migration also deletes the legacy SharedPreferences copy', () async {
       // An install from before the async API: tokens only in the legacy store
       // (on Android a different file than SharedPreferencesAsync).
-      SharedPreferences.setMockInitialValues({'oidc.secureTokens.k': 'plain'});
+      SharedPreferences.setMockInitialValues({
+        'oidc.keys.secureTokens': ['k'],
+        'oidc.secureTokens.k': 'plain',
+      });
       final secure = _FlakySecureStorage();
       final store = OidcDefaultStore.secure(secureStorageInstance: secure)
         ..testHostSharesPrefsFile = false; // models Android/iOS/macOS
@@ -443,7 +489,7 @@ void main() {
     test('moves a plaintext token a 2.x store wrote into secure storage on '
         'the first read', () async {
       // What the 2.x unnamed constructor wrote without a secure storage.
-      await prefs.setString('oidc.secureTokens.k', 'v');
+      await storePlaintext('k', 'v');
       final secure = _FlakySecureStorage();
       final store = OidcDefaultStore(
         secureStorageInstance: secure,
@@ -478,7 +524,7 @@ void main() {
     test('a write that overlaps the first-read migration of the same key is '
         'not lost', () async {
       // 2.x left a plaintext refresh token behind.
-      await prefs.setString('oidc.secureTokens.refresh_token', 'old-rt');
+      await storePlaintext('refresh_token', 'old-rt');
       final migrationStarted = Completer<void>();
       final releaseMigration = Completer<void>();
       var writes = 0;

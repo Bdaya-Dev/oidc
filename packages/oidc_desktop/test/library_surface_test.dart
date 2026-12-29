@@ -17,8 +17,7 @@ class _MinimalDesktopImpl extends OidcPlatform with OidcDesktop {
   @override
   OidcPlatformSpecificOptions_Native getNativeOptions(
     OidcPlatformSpecificOptions options,
-  ) =>
-      const OidcPlatformSpecificOptions_Native();
+  ) => const OidcPlatformSpecificOptions_Native();
 
   @override
   Logger get logger => Logger('Oidc.MinimalDesktop');
@@ -36,42 +35,37 @@ void main() {
       'prepareForRedirectFlow is a no-op that returns an empty preparation '
       'map (desktop launches the browser directly, no pre-navigation step)',
       () {
-        final result =
-            oidc.prepareForRedirectFlow(const OidcPlatformSpecificOptions());
+        final result = oidc.prepareForRedirectFlow(
+          const OidcPlatformSpecificOptions(),
+        );
         expect(result, isEmpty);
       },
     );
 
-    test(
-      'listenToFrontChannelLogoutRequests returns an empty stream '
-      '(not yet implemented on desktop)',
-      () async {
-        final events = await oidc
-            .listenToFrontChannelLogoutRequests(
-              Uri.parse('http://localhost:0'),
-              const OidcFrontChannelRequestListeningOptions(),
-            )
-            .toList();
-        expect(events, isEmpty);
-      },
-    );
+    test('listenToFrontChannelLogoutRequests returns an empty stream '
+        '(not yet implemented on desktop)', () async {
+      final events = await oidc
+          .listenToFrontChannelLogoutRequests(
+            Uri.parse('http://localhost:0'),
+            const OidcFrontChannelRequestListeningOptions(),
+          )
+          .toList();
+      expect(events, isEmpty);
+    });
 
-    test(
-      'monitorSessionStatus returns an empty stream '
-      '(session-status polling is not supported on desktop)',
-      () async {
-        final events = await oidc
-            .monitorSessionStatus(
-              checkSessionIframe: Uri.parse('https://op.example.com/check'),
-              request: const OidcMonitorSessionStatusRequest(
-                clientId: 'client-1',
-                sessionState: 'state-1',
-                interval: Duration(seconds: 1),
-              ),
-            )
-            .toList();
-        expect(events, isEmpty);
-      },
-    );
+    test('monitorSessionStatus returns an empty stream '
+        '(session-status polling is not supported on desktop)', () async {
+      final events = await oidc
+          .monitorSessionStatus(
+            checkSessionIframe: Uri.parse('https://op.example.com/check'),
+            request: const OidcMonitorSessionStatusRequest(
+              clientId: 'client-1',
+              sessionState: 'state-1',
+              interval: Duration(seconds: 1),
+            ),
+          )
+          .toList();
+      expect(events, isEmpty);
+    });
   });
 }

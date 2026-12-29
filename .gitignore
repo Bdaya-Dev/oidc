@@ -61,6 +61,6 @@ pubspec_overrides.yaml
 # Session handoff artifacts (local deliverables, not repo content)
 session-artifacts/
 
-# Python bytecode (tool/ci scripts)
+# Python bytecode (tool/ci self-tests)
 __pycache__/
 *.pyc

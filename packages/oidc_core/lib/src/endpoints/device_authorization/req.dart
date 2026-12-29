@@ -1,13 +1,13 @@
 import 'package:json_annotation/json_annotation.dart';
 import 'package:oidc_core/oidc_core.dart';
 
-import 'package:oidc_core/src/models/json_based_object.dart';
-
 part 'req.g.dart';
 
 /// A class that describes an /authorize request.
 ///
 /// Note: this class does NO special logic.
+///
+/// {@category Protocol endpoints}
 @JsonSerializable(
   createFactory: false,
   includeIfNull: false,

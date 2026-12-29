@@ -100,14 +100,19 @@ class OidcNativeError {
       kind: _errorKind(map['kind'] as String?),
       nativeDomain: map['nativeDomain'] as String?,
       nativeCode: (map['nativeCode'] as num?)?.toInt(),
-      message: map['message'] as String?,
+      message: _redacted(map['message'] as String?),
       raw: (map['raw'] as Map?)?.cast<String, Object?>() ?? const {},
     );
   }
 
   @override
   String toString() => 'OidcNativeError(${kind.name}, domain: $nativeDomain, '
-      'code: $nativeCode, message: $message)';
+      'code: $nativeCode, message: ${_redacted(message)})';
+
+  static String? _redacted(String? text) => text == null
+      ? null
+      // ignore: invalid_use_of_internal_member
+      : OidcInternalUtilities.redactUrlsInText(text);
 }
 
 /// Base type for native browser-layer events. An [OidcEvent], so it flows
@@ -370,6 +375,19 @@ final class OidcBrowserNativeWarningEvent extends OidcNativeBrowserEvent {
   ///   that cannot be put on the intent; `details['key']` and
   ///   `details['valueType']` (the JVM simple class name, e.g. `byte[]`)
   ///   identify it.
+  ///
+  /// It reports a link that is not the answer to the running sign-in or logout
+  /// with the code `redirectIgnored`. The browser is still open then, and the
+  /// sign-in or logout goes on. `details['reason']` is one of:
+  /// - `otherAddress`: the link doesn't go to the redirect URI.
+  /// - `otherState`: its `state` belongs to another request.
+  /// - `noState`: it has no `state` that can be read, or more than one. A
+  ///   provider that leaves the `state` out of its answers causes this one.
+  ///
+  /// During a logout, the last two are reported only for the answer to a
+  /// sign-in, because the manager checks the `state` of a logout's answer.
+  ///
+  /// The event holds no part of the link itself.
   final String code;
 
   /// The native payload of the warning beyond `type`, `flowId` and

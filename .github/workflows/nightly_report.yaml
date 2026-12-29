@@ -1,6 +1,9 @@
 # Keeps one tracking issue for the nightly full run of tests.yaml: a failed
 # nightly opens it (or comments on it), the next green nightly closes it.
 #
+# A nightly Apple job that no hosted Mac took is run again first, up to 5 tries
+# of the run, so this job can wait for hours.
+#
 # A separate workflow on workflow_run, not a job in tests.yaml: it runs the
 # default branch's copy, so a pull request cannot change what holds
 # `issues: write`, and the token with that scope exists only in this job.
@@ -17,10 +20,21 @@ permissions: {}
 
 jobs:
   report:
-    if: github.event.workflow_run.event == 'schedule' && github.event.workflow_run.head_branch == 'main'
+    # The reruns this job asks for are reported by the job that asked: their
+    # own completion is github-actions[bot]'s, and is skipped.
+    if: >-
+      github.event.workflow_run.event == 'schedule' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.triggering_actor.login != 'github-actions[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 355
+    # One report at a time: two could each find no open issue and open one.
+    concurrency:
+      group: nightly-report
+      cancel-in-progress: false
     permissions:
+      actions: write # rerun the Apple jobs that got no Mac
+      checks: read # GitHub's "not acquired" annotation on them
       contents: read
       issues: write
     steps:
@@ -31,6 +45,7 @@ jobs:
       - name: Open, update or close the nightly tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           SHA: ${{ github.event.workflow_run.head_sha }}

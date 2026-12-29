@@ -41,9 +41,30 @@ In 2.x, `OidcDefaultStore()` wrote tokens in plaintext unless you passed `secure
 
 `flutter_secure_storage` needs a little native setup (Android `minSdk`, the macOS Keychain Sharing entitlement or the legacy-keychain opt-out, a keyring on Linux, and so on). The steps are in the [getting started guide](https://bdaya-dev.github.io/oidc/oidc-getting-started/).
 
+## A damaged preferences file
+
+On Windows and Linux, `shared_preferences` keeps the whole app's settings in one
+file. If that file is damaged (not valid JSON, or holding a `null`):
+
+- the store's values in it count as missing, and one warning is logged;
+- the file is never deleted or overwritten by this package;
+- what the store would write there is kept in memory and lasts only until the
+  app closes. By default tokens are in secure storage, so they survive a
+  restart and only an unfinished sign-in is lost. With
+  `OidcDefaultStore.insecure()` the whole session is in this file, so it lasts
+  only until the app closes;
+- signing out still signs the person out in the app, and then throws an
+  `OidcException`: a token may still be on disk, because it cannot be removed
+  from the file.
+
+Three cases are not covered. A file with invalid UTF-8 still throws, as a locked
+file does. A file that is valid JSON but not an object reads as empty, and the
+next write replaces it. A file that another process takes longer than 100 ms to
+write is taken for damaged while that lasts.
+
 ## Learn more
 
-See the [docs page](https://bdaya-dev.github.io/oidc/oidc_default_store/) for the constructor options.
+See the [docs page](https://bdaya-dev.github.io/oidc/oidc_default_store/) for the constructor options. To upgrade from an earlier major version, follow the [migration guides](https://bdaya-dev.github.io/oidc/migration/).
 
 [pub_badge]: https://img.shields.io/pub/v/oidc_default_store
 [pub_link]: https://pub.dev/packages/oidc_default_store

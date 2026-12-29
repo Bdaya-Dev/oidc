@@ -41,6 +41,14 @@ Future<void> _seed(
   },
 );
 
+/// The loader reports a key set it can't load, with what stopped it.
+Matcher _unavailableBecause(Matcher cause) =>
+    isA<OidcKeySetUnavailableException>().having(
+      (e) => e.internalException,
+      'internalException',
+      cause,
+    );
+
 void main() {
   final t0 = DateTime.utc(2026, 1, 1, 12);
   final t0Ms = t0.millisecondsSinceEpoch;
@@ -88,7 +96,7 @@ void main() {
           );
           await expectLater(
             loader.readAsString(_jwksUri),
-            throwsA(isA<SocketException>()),
+            throwsA(_unavailableBecause(isA<SocketException>())),
           );
         },
       );
@@ -105,7 +113,7 @@ void main() {
         );
         await expectLater(
           loader.readAsString(_jwksUri),
-          throwsA(isA<SocketException>()),
+          throwsA(_unavailableBecause(isA<SocketException>())),
         );
       });
     });
@@ -119,7 +127,7 @@ void main() {
         );
         await expectLater(
           loader.readAsString(_jwksUri),
-          throwsA(isA<SocketException>()),
+          throwsA(_unavailableBecause(isA<SocketException>())),
         );
       });
     });
@@ -136,7 +144,7 @@ void main() {
         );
         await expectLater(
           loader.readAsString(_jwksUri),
-          throwsA(isA<SocketException>()),
+          throwsA(_unavailableBecause(isA<SocketException>())),
         );
       });
       // age 30m < 1h => cached
@@ -164,7 +172,7 @@ void main() {
         );
         await expectLater(
           loader.readAsString(_jwksUri),
-          throwsA(isA<SocketException>()),
+          throwsA(_unavailableBecause(isA<SocketException>())),
         );
       });
     });

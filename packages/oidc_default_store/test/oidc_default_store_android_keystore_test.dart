@@ -1,12 +1,11 @@
-// The web never reaches these paths, and the fake below stands in for the
-// Android plugin.
+// The web never reaches these paths, and a fake stands in for the Android
+// plugin.
 @TestOn('vm')
 library;
 
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
@@ -15,132 +14,32 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 
-const _tokens = OidcStoreNamespace.secureTokens;
-const _channel = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
+import 'support/android_plugin.dart';
 
-/// The plugin's file for storages without a namespace. An app's own
-/// `FlutterSecureStorage()` uses it too.
-const _sharedFile = 'FlutterSecureStorage';
-const _ownFile = 'oidc_default_store';
+const _tokens = OidcStoreNamespace.secureTokens;
 
 String _name(String key) => 'oidc.secureTokens.$key';
-
-/// The Android side of `flutter_secure_storage` 11.2, as far as errors go:
-///
-/// - The first call opens the file with its Keystore key. If that fails, the
-///   plugin tries again at once. If it fails again, `resetOnError` deletes the
-///   whole file and makes a new key. Without it the call throws, and the next
-///   call tries to open the file again. Errors that don't come from the key
-///   always throw.
-/// - The options of the call that opened the file stay in force until the app
-///   stops.
-/// - A value that can't be decrypted is deleted with `resetOnError`, and throws
-///   without it.
-class _AndroidPlugin {
-  final files = <String, Map<String, String>>{};
-  final damaged = <String>{};
-
-  /// How often opening a file fails before it works again.
-  int openFailures = 0;
-
-  /// Whether those failures are about the key.
-  bool keyFails = true;
-
-  /// The Keystore key of these files is gone for good.
-  final brokenKeys = <String>{};
-
-  /// Fails every write to an open file.
-  bool writesFail = false;
-
-  /// Runs after each call.
-  void Function(MethodCall call)? afterCall;
-
-  final _resetOnError = <String, bool>{};
-  final calls = <MethodCall>[];
-
-  void restartApp() => _resetOnError.clear();
-
-  bool _opens(String file) {
-    if (openFailures > 0) {
-      openFailures--;
-      return false;
-    }
-    return !brokenKeys.contains(file);
-  }
-
-  Never _fail(String message) =>
-      throw PlatformException(code: 'Exception encountered', message: message);
-
-  Future<Object?> handle(MethodCall call) async {
-    calls.add(call);
-    final arguments = call.arguments as Map<Object?, Object?>;
-    final options = arguments['options']! as Map<Object?, Object?>;
-    final namespace = options['storageNamespace'] as String? ?? '';
-    final file = namespace.isEmpty ? _sharedFile : namespace;
-    final values = files.putIfAbsent(file, () => {});
-    if (!_resetOnError.containsKey(file)) {
-      final reset = options['resetOnError'] == 'true';
-      if (!_opens(file) && !(keyFails && _opens(file))) {
-        if (!reset || !keyFails) {
-          _fail('Migration failed after algorithm change');
-        }
-        values.clear();
-        brokenKeys.remove(file);
-      }
-      _resetOnError[file] = reset;
-    }
-    try {
-      if (call.method == 'readAll') {
-        return {...values};
-      }
-      final key = arguments['key']! as String;
-      switch (call.method) {
-        case 'containsKey':
-          return values.containsKey(key);
-        case 'read':
-          if (values.containsKey(key) && damaged.contains(key)) {
-            if (!_resetOnError[file]!) {
-              _fail('mac check in GCM failed');
-            }
-            values.remove(key);
-          }
-          return values[key];
-        case 'write':
-          if (writesFail) {
-            _fail('write failed');
-          }
-          values[key] = arguments['value']! as String;
-          damaged.remove(key);
-        case 'delete':
-          values.remove(key);
-      }
-      return null;
-    } finally {
-      afterCall?.call(call);
-    }
-  }
-}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  late _AndroidPlugin plugin;
+  late AndroidPlugin plugin;
   late InMemorySharedPreferencesAsync prefs;
 
   setUp(() {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    plugin = _AndroidPlugin();
+    plugin = AndroidPlugin();
     prefs = InMemorySharedPreferencesAsync.empty();
     SharedPreferencesAsyncPlatform.instance = prefs;
     SharedPreferences.setMockInitialValues({});
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(_channel, plugin.handle);
+        .setMockMethodCallHandler(secureStorageChannel, plugin.handle);
   });
 
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(_channel, null);
+        .setMockMethodCallHandler(secureStorageChannel, null);
   });
 
   Future<OidcDefaultStore> start([FlutterSecureStorage? storage]) async {
@@ -194,7 +93,7 @@ void main() {
 
       await store.removeMany(_tokens, keys: {'currentToken', 'userInfo'});
 
-      expect(plugin.files[_ownFile], isEmpty);
+      expect(plugin.files[ownFile], isEmpty);
     });
 
     test('that lasts makes the read throw and keeps the session', () async {
@@ -218,11 +117,11 @@ void main() {
         store.removeMany(_tokens, keys: {'currentToken', 'userInfo'}),
         throwsA(isA<OidcException>()),
       );
-      expect(plugin.files[_ownFile], hasLength(2));
+      expect(plugin.files[ownFile], hasLength(2));
 
       plugin.openFailures = 0;
       await store.removeMany(_tokens, keys: await store.getAllKeys(_tokens));
-      expect(plugin.files[_ownFile], isEmpty);
+      expect(plugin.files[ownFile], isEmpty);
     });
   });
 
@@ -255,12 +154,12 @@ void main() {
           value: 'other session',
           managerId: 'other',
         );
-        plugin.brokenKeys.add(_ownFile);
+        plugin.brokenKeys.add(ownFile);
 
         final store = await start();
         await expectLater(token(store), throwsA(isA<OidcException>()));
         expect(
-          plugin.files[_ownFile],
+          plugin.files[ownFile],
           hasLength(3),
           reason: 'reads delete none',
         );
@@ -282,7 +181,7 @@ void main() {
       const own = FlutterSecureStorage();
       await signIn(await start());
       await own.write(key: 'pin', value: '1234');
-      plugin.brokenKeys.add(_ownFile);
+      plugin.brokenKeys.add(ownFile);
 
       await signIn(await start(), 'new session');
 
@@ -293,7 +192,7 @@ void main() {
       const own = FlutterSecureStorage();
       await signIn(await start());
       await own.write(key: 'pin', value: '1234');
-      plugin.brokenKeys.add(_sharedFile);
+      plugin.brokenKeys.add(sharedFile);
 
       final store = await start();
       expect(await own.read(key: 'pin'), isNull);
@@ -342,6 +241,11 @@ void main() {
   test('moving a plaintext token never starts the file over', () async {
     final first = await start();
     await signIn(first);
+    await prefs.setStringList('oidc.keys.secureTokens', [
+      'currentToken',
+      'userInfo',
+      'old',
+    ], const SharedPreferencesOptions());
     await prefs.setString(
       _name('old'),
       'plaintext',
@@ -353,7 +257,7 @@ void main() {
       if (call.method == 'read') {
         plugin
           ..restartApp()
-          ..brokenKeys.add(_ownFile);
+          ..brokenKeys.add(ownFile);
       }
     };
 
@@ -362,7 +266,7 @@ void main() {
       throwsA(isA<OidcException>()),
     );
 
-    expect(plugin.files[_ownFile], hasLength(2));
+    expect(plugin.files[ownFile], hasLength(2));
     expect(
       await prefs.getString(_name('old'), const SharedPreferencesOptions()),
       'plaintext',
@@ -372,7 +276,7 @@ void main() {
   group('the file', () {
     test("is the store's own unless a storage is passed", () async {
       await signIn(await start());
-      expect(plugin.files.keys, [_ownFile]);
+      expect(plugin.files.keys, [ownFile]);
     });
 
     /// Stores a session the way 2.0.0 did for an app that passed
@@ -394,7 +298,7 @@ void main() {
     test('of an app that passed createHardenedSecureStorage in 2.0.0 stays the '
         'same, so its session is still there after the upgrade', () async {
       await signInWith2x();
-      expect(plugin.files.keys, [_sharedFile]);
+      expect(plugin.files.keys, [sharedFile]);
 
       final store = await start(OidcDefaultStore.createHardenedSecureStorage());
 
@@ -405,7 +309,7 @@ void main() {
       });
 
       await store.removeMany(_tokens, keys: keys);
-      expect(plugin.files, {_sharedFile: isEmpty}, reason: 'after sign-out');
+      expect(plugin.files, {sharedFile: isEmpty}, reason: 'after sign-out');
     });
 
     test('changes for an app that stops passing it, and the code in the docs '
@@ -416,7 +320,7 @@ void main() {
 
       final store = await start();
       expect(await token(store), isNull);
-      expect(plugin.files[_sharedFile], hasLength(3));
+      expect(plugin.files[sharedFile], hasLength(3));
       await signIn(store, 'new session');
 
       // As in docs/oidc_default_store.md, "Migrating from 2.x".
@@ -427,7 +331,7 @@ void main() {
         await old.delete(key: key);
       }
 
-      expect(plugin.files[_sharedFile], {'pin': '1234'});
+      expect(plugin.files[sharedFile], {'pin': '1234'});
       expect(await token(store), 'new session');
     });
   });
@@ -440,7 +344,7 @@ void main() {
     final store = await start(storage);
 
     await expectLater(token(store), throwsA(isA<OidcException>()));
-    expect(plugin.files[_sharedFile], hasLength(2));
+    expect(plugin.files[sharedFile], hasLength(2));
 
     await signIn(store, 'new session');
     expect(await token(store), 'new session');

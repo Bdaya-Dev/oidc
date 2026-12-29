@@ -117,6 +117,8 @@ defaultConfig {
 
 Auth Tab returns the redirect through the Activity Result API, which needs Chrome 137 or newer and a host activity that extends `ComponentActivity` (`FlutterFragmentActivity`, not the default `FlutterActivity`). Without both, sign-in falls back to a plain Custom Tab and the plugin's receiver catches the redirect instead. Either way, the placeholder above is what makes login work.
 
+Android can close your app while the user is in the browser. The login call is then gone, but the manager finishes the sign-in when the app runs again. If the redirect is already there, `init()` does it and `currentUser` is set afterwards. If the user returns from the browser later, `currentUser` is still `null` after `init()`, and `userChanges()` emits the user, so listen to it. See [If Android closes your app during the sign-in](https://pub.dev/packages/oidc_android#if-android-closes-your-app-during-the-sign-in) for what this needs.
+
 An `https://` redirect URI additionally needs a verified [Android App Link](https://developer.android.com/training/app-links/verify-android-applinks) (you host an `assetlinks.json`). Custom schemes need no verification and are simpler for most apps.
 
 If you're upgrading from a `flutter_appauth`-based setup, delete the old `appAuthRedirectScheme` placeholder and any redirect `<intent-filter>` you added to `MainActivity`. `package:oidc` no longer depends on `flutter_appauth`.
@@ -266,6 +268,14 @@ The app still accepts the older bare-URL message, so an outdated page keeps work
 `redirect.html` is copied into your project, so `flutter pub upgrade` never updates it. After you upgrade `oidc`, copy the page again from the example so both sides speak the same version.
 
 If you use JARM (`response_mode=jwt` and its variants) with the `samePage` launch mode, you need a copy of the page that can read the `state` from the signed `response` JWT. An older copy finds no `state` in the URL and stores nothing, so the sign-in never completes. Popup and new-tab flows work with any copy.
+
+### Where a samePage redirect returns to
+
+With the `samePage` launch mode, the page sends the tab back to the `originalUri` you passed to the login or logout call. It returns only to addresses of the same site: an `http` or `https` address with the same scheme, host and port as `redirect.html`, written in full or relative to it. For anything else it goes to your app's start page, taken to be the folder `redirect.html` is in, and writes a warning to the browser console that names no address. The sign-in or sign-out still completes there.
+
+`originalUri` is stored as you pass it, so check an address from outside your app before you navigate to it in your own code.
+
+**What you have to do:** copy `redirect.html` again from the example. If you changed its script, port the `sameSiteAddress` function. If you relied on returning to another site, navigate there from your app after the sign-in has completed, to an address you trust.
 
 ### Troubleshooting
 

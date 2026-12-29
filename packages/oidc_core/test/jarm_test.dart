@@ -156,6 +156,32 @@ void main() {
       );
     });
 
+    test('the audience error does not print the audience', () async {
+      final jwt = _signJarm({
+        'iss': 'https://op.example.com',
+        'aud': 'marker-7f3a',
+        'exp': _epoch(const Duration(minutes: 5)),
+        'code': 'c',
+        'state': 'state-1',
+      }, key);
+
+      await expectLater(
+        OidcEndpoints.parseAuthorizeResponse(
+          responseUri: _responseUri(jwt),
+          keyStore: store(),
+          allowedAlgorithms: const ['RS256'],
+          expectedAudience: 'client-1',
+        ),
+        throwsA(
+          isA<OidcException>().having(
+            (e) => e.message,
+            'message',
+            isNot(contains('marker-7f3a')),
+          ),
+        ),
+      );
+    });
+
     test('rejects a response JWT with no `iss`', () {
       final jwt = _signJarm({
         'aud': 'client-1',
