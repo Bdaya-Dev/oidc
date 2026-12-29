@@ -70,17 +70,22 @@ Future<void> _launch(PatrolIntegrationTester $) async {
   );
 }
 
-/// Taps the close button of the Custom Tab on screen, as a user does. Android
-/// only. See [ClosedCustomTab] for what it returns.
-Future<ClosedCustomTab> _closeCustomTab(PatrolIntegrationTester $) async {
+/// A [CloseCustomTab]. Android only.
+Future<ClosedCustomTab> _closeCustomTab(
+  PatrolIntegrationTester $, {
+  required void Function() beforeTap,
+}) async {
   const button = AndroidSelector(
     resourceName: 'com.android.chrome:id/close_button',
   );
   final android = $.platform.android;
   await android.waitUntilVisible(button, timeout: const Duration(seconds: 60));
+  // Longer than the second the plugin waits before it takes a tab for closed.
+  await Future<void>.delayed(const Duration(seconds: 3));
   final top = (await android.getNativeViews(
     button,
   )).roots.first.visibleBounds.minY;
+  beforeTap();
   await android.tap(button);
   return (
     top: top,
@@ -183,7 +188,8 @@ void main() {
     _registerPlan('basic', 'OIDC Lifecycle: multiple managers', ($) async {
       await runLifecycleConformanceTest(
         () => _launch($),
-        closeCustomTab: () => _closeCustomTab($),
+        closeCustomTab: ({required beforeTap}) =>
+            _closeCustomTab($, beforeTap: beforeTap),
       );
     });
 
