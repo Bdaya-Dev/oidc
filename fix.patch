@@ -1,0 +1,616 @@
+diff --git a/.github/workflows/tests.yaml b/.github/workflows/tests.yaml
+index f90b40dc..13c80d6f 100644
+--- a/.github/workflows/tests.yaml
++++ b/.github/workflows/tests.yaml
+@@ -2947,7 +2947,7 @@ jobs:
+       - name: Install Dependencies
+         run: |
+           sudo apt-get update
+-          sudo apt-get install -y xvfb gnome-keyring dbus libsecret-1-dev libsecret-tools libgtk-3-dev libx11-dev pkg-config cmake ninja-build libblkid-dev liblzma-dev xdg-utils libvulkan1 fonts-liberation libatspi2.0-dev xdotool
++          sudo apt-get install -y xvfb gnome-keyring dbus python3-gi libsecret-1-dev libsecret-tools libgtk-3-dev libx11-dev pkg-config cmake ninja-build libblkid-dev liblzma-dev xdg-utils libvulkan1 fonts-liberation libatspi2.0-dev xdotool
+         shell: bash
+       - name: Run flutter precache
+         run: flutter precache -v
+@@ -3020,6 +3020,15 @@ jobs:
+             xvfb-run --auto-servernum dbus-run-session -- \
+               bash "$RUNNER_TEMP/run_patrol_in_keyring.sh" "${{ matrix.shard }}"
+           cp coverage/patrol_lcov.info "coverage/linux-${{ matrix.shard }}-coverage.info"
++      # The run above never restarts the keyring daemon, which answers from
++      # memory, so it can't notice a token that the daemon can't read back.
++      - name: Keep a session over a restart of the keyring
++        if: ${{ !cancelled() && matrix.shard == 'basic' && steps.integration.outcome != 'skipped' }}
++        timeout-minutes: 10
++        run: |
++          flutter build linux --debug --target integration_test/keyring_restart_app.dart
++          xvfb-run --auto-servernum /usr/bin/python3 tool/keyring_restart.py \
++            build/linux/x64/debug/bundle/example
+       # Each conformance module rerun (conformanceRerunReason, api.dart) is
+       # printed by the harness as one OIDC_E2E_EVENT line. This reads them
+       # back from the log, annotates each one with its reason and timing,
+diff --git a/docs/oidc_default_store.md b/docs/oidc_default_store.md
+index 1f8fd71a..8ab7bbed 100644
+--- a/docs/oidc_default_store.md
++++ b/docs/oidc_default_store.md
+@@ -107,6 +107,8 @@ testWidgets('signs in', (tester) async {
+ 
+ Tests that don't build widgets can use `test()` instead, which runs on the real event loop.
+ 
++On Linux the store writes values in a new form, also into a storage you pass (see [Platform notes](#platform-notes-for-secure-storage)). Values that 2.x wrote there are read as before and get the new form when they are saved again. If your code reads tokens from that storage directly, read them through the store instead.
++
+ ### Migrating existing plaintext tokens
+ 
+ The default store migrates on read. If a key has no value in secure storage but a plaintext copy exists, and the key is on the store's list of keys, the value is written to secure storage first, and the plaintext copy is deleted only after that write succeeds. If the write fails the plaintext stays and an `OidcException` is thrown, so an upgrade does not log users out. A plaintext copy whose key isn't on the list was left behind after a sign-out, so it is deleted instead. While the list can't be read, nothing is moved or deleted. `OidcDefaultStore.insecure()` goes by the list in the same way.
+@@ -126,7 +128,7 @@ There are two cases the store can't handle for you, both on Windows and Linux:
+ 
+ This section is for apps that already shipped with 3.0. If you come from the 2.x default, you can choose `OidcDefaultStore()` or `.insecure()` and your users stay signed in: both read the plaintext tokens that 2.x wrote.
+ 
+-Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore()`, a storage you pass, and the plaintext that `.insecure()` and the 2.x default use. If you change the kind, sign the user out first, or the store starts from what that storage last held. After a change from `OidcDefaultStore()` to another kind, or back to 2.x, users have to sign in again. If you return to `OidcDefaultStore()` later, it finds the session from before, even if the user has signed out since.
++Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore()`, a storage you pass, and the plaintext that `.insecure()` and the 2.x default use. If you change the kind, sign the user out first, or the store starts from what that storage last held. After a change from `OidcDefaultStore()` to another kind, or back to 2.x, users have to sign in again. On Linux, going back to 2.x has the same effect with a storage you pass. If you return to `OidcDefaultStore()` later, it finds the session from before, even if the user has signed out since.
+ 
+ ### Platform notes for secure storage
+ 
+@@ -145,7 +147,7 @@ Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore
+     The legacy keychain is still encrypted and per-app, but it doesn't give you the data protection class guarantees. Prefer the default for a signed release build.
+ 
+     Keychain items stay when the app is moved to the trash, so an app that is installed again finds the old session.
+-- **Linux**: needs `libsecret` and a running, unlocked keyring daemon such as `gnome-keyring`, with a default keyring that already exists. A desktop session sets that up at login. On a headless machine (CI, a container, a server) nothing does, and `gnome-keyring` 50 won't create one for you: unlocking an absent keyring does nothing, and the first write opens a graphical password prompt that can't be answered. Seed an unencrypted login keyring before starting the daemon, inside a D-Bus session:
++- **Linux**: needs `libsecret` and a running, unlocked keyring daemon such as `gnome-keyring`, with a default keyring that already exists. A desktop session sets that up at login. On a headless machine (CI, a container, a server) nothing does, and `gnome-keyring` 50 won't create one for you: unlocking an absent keyring does nothing, and the first write opens a graphical password prompt that can't be answered. Seed a login keyring without a password before starting the daemon, inside a D-Bus session:
+ 
+     ```sh
+     mkdir -p ~/.local/share/keyrings && chmod 700 ~/.local/share/keyrings
+@@ -156,7 +158,9 @@ Each kind of storage keeps its own copy: the secure storage of `OidcDefaultStore
+     export GNOME_KEYRING_CONTROL
+     ```
+ 
+-    Run that and your app under `dbus-run-session`. The keyring file is unencrypted, so the Secret Service only protects tokens from other users and processes, not from anyone who can read that home directory. The example's CI job uses this recipe.
++    Run that and your app under `dbus-run-session`. Without a password the keyring is a plain text file, so anyone who can read that home directory can read the tokens. The example's CI job uses this recipe.
++
++    GNOME Keyring can't read every value back from a keyring without a password. A single value with a quote, a backslash or a control character costs all values of your app, because `flutter_secure_storage` keeps them in one entry. They are gone when the daemon reads its file again, for example after a restart. The store writes its tokens in a form without those characters. If your app keeps values of its own in `FlutterSecureStorage`, encode them too, for example with `base64Url`. Otherwise one of them can sign the user out. Desktop users can have such a keyring as well, if they chose an empty password for it.
+ - **Windows**: no extra setup. `flutter_secure_storage` keeps all values in one file, including the ones your app stores itself. If Windows can't decrypt that file, or the app is closed while it is being written, the plugin deletes it. If another process locks the file for a moment, the plugin takes it for empty, and the next write drops the other values. The user then has to sign in again, and `restoreSession()` can't bring the session back, even where `keptSession` reports `storeUnavailable`. If the file can't be written, saving never ends. No option changes any of this.
+ 
+ ### When the Android Keystore fails
+diff --git a/packages/oidc/example/integration_test/keyring_restart_app.dart b/packages/oidc/example/integration_test/keyring_restart_app.dart
+new file mode 100644
+index 00000000..6e7a4e34
+--- /dev/null
++++ b/packages/oidc/example/integration_test/keyring_restart_app.dart
+@@ -0,0 +1,39 @@
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:flutter/widgets.dart';
++import 'package:oidc_core/oidc_core.dart';
++import 'package:oidc_default_store/oidc_default_store.dart';
++
++/// One start of an app, for `tool/keyring_restart.py`. The arguments are an
++/// action and a JSON file with values:
++///
++/// - `save` stores the values with [OidcDefaultStore.new].
++/// - `save-plaintext` stores them where 2.x kept them.
++/// - `read` replaces each value in the file with the stored one.
++Future<void> main(List<String> args) async {
++  WidgetsFlutterBinding.ensureInitialized();
++  runApp(const SizedBox());
++  final [action, path] = args;
++  final file = File(path);
++  final values = (jsonDecode(file.readAsStringSync()) as Map)
++      .cast<String, String>();
++
++  try {
++    final store = action == 'save-plaintext'
++        ? OidcDefaultStore.insecure()
++        : OidcDefaultStore();
++    await store.init();
++    const tokens = OidcStoreNamespace.secureTokens;
++    if (action == 'read') {
++      final stored = await store.getMany(tokens, keys: values.keys.toSet());
++      file.writeAsStringSync(jsonEncode(stored), flush: true);
++    } else {
++      await store.setMany(tokens, values: values);
++    }
++  } catch (error) {
++    stderr.writeln(error);
++    exit(1);
++  }
++  exit(0);
++}
+diff --git a/packages/oidc/example/tool/keyring_restart.py b/packages/oidc/example/tool/keyring_restart.py
+new file mode 100644
+index 00000000..bd1a67f9
+--- /dev/null
++++ b/packages/oidc/example/tool/keyring_restart.py
+@@ -0,0 +1,154 @@
++"""Checks that a session is still there after GNOME Keyring was restarted.
++
++    xvfb-run --auto-servernum /usr/bin/python3 tool/keyring_restart.py <app>
++
++<app> is the example built with integration_test/keyring_restart_app.dart. It is
++started once for each step, and so is the daemon, because it answers from memory
++until it reads its file again.
++
++A keyring without a password is a text file, and the daemon can't read a value
++with a quote back from it. One with a password is encrypted and takes any value.
++
++Needs gnome-keyring, dbus and python3-gi.
++"""
++
++import json
++import os
++import subprocess
++import sys
++import tempfile
++import time
++
++SERVICE = "org.freedesktop.secrets"
++ROOT = "/org/freedesktop/secrets"
++SECRET_SERVICE = "org.freedesktop.Secret.Service"
++# The only way to make or open a keyring without a password prompt.
++INTERNAL = "org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface"
++
++SESSION = {
++    "currentToken": json.dumps({"access_token": "a" * 2000, "token_type": "Bearer"}),
++    "userInfo": json.dumps({"sub": "1", "name": 'Zoë "Z" \\ 北\n'}, ensure_ascii=False),
++}
++
++
++class Keyring:
++    """A daemon whose default keyring has `password`."""
++
++    def __init__(self, folder: str, password: str) -> None:
++        from gi.repository import Gio, GLib
++
++        self.variant = GLib.Variant
++        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
++        self.folder = folder
++        self.password = password.encode()
++        self.start()
++        label = {"org.freedesktop.Secret.Collection.Label": self.variant("s", "test")}
++        self.path = self.call(
++            INTERNAL, "CreateWithMasterPassword", "(a{sv}(oayays))", label, self.master()
++        )[0]
++        self.call(SECRET_SERVICE, "SetAlias", "(so)", "default", self.path)
++
++    def call(self, interface, method, signature, *arguments, name=SERVICE, path=ROOT):
++        reply = self.bus.call_sync(
++            name, path, interface, method, self.variant(signature, arguments), None, 0, 20000, None
++        )
++        return reply.unpack()
++
++    def master(self):
++        plain = self.variant("s", "")
++        session = self.call(SECRET_SERVICE, "OpenSession", "(sv)", "plain", plain)[1]
++        return (session, b"", self.password, "text/plain")
++
++    def wait(self, running: bool) -> None:
++        bus = "org.freedesktop.DBus"
++        end = time.monotonic() + 20
++        while True:
++            owned = self.call(bus, "NameHasOwner", "(s)", SERVICE, name=bus, path="/")[0]
++            if owned == running:
++                return
++            if time.monotonic() > end:
++                raise TimeoutError(f"the keyring daemon is not in the state running={running}")
++            time.sleep(0.05)
++
++    def start(self) -> None:
++        self.process = subprocess.Popen(
++            [
++                "gnome-keyring-daemon", "--foreground", "--components=secrets",
++                f"--control-directory={self.folder}",
++            ],
++            stdin=subprocess.DEVNULL,
++        )
++        self.wait(running=True)
++
++    def stop(self) -> None:
++        self.process.terminate()
++        self.process.wait(20)
++        self.wait(running=False)
++
++    def restart(self) -> None:
++        self.stop()
++        self.start()
++        self.call(
++            INTERNAL, "UnlockWithMasterPassword", "(o(oayays))", self.path, self.master()
++        )
++
++    def is_text(self) -> bool:
++        name = os.path.basename(self.path) + ".keyring"
++        with open(os.path.join(os.environ["XDG_DATA_HOME"], "keyrings", name), "rb") as file:
++            return file.read(9) == b"[keyring]"
++
++
++def run_case(app: str, password: str, action: str) -> None:
++    with tempfile.TemporaryDirectory() as folder:
++        for name in ("XDG_DATA_HOME", "XDG_RUNTIME_DIR"):
++            os.environ[name] = os.path.join(folder, name)
++            os.mkdir(os.environ[name], 0o700)
++        path = os.path.join(folder, "values.json")
++
++        def start_app(action: str) -> dict[str, str]:
++            with open(path, "w", encoding="utf-8") as file:
++                json.dump(SESSION, file)
++            # A daemon that asks for a password never answers.
++            subprocess.run([app, action, path], check=True, timeout=60)
++            with open(path, encoding="utf-8") as file:
++                return json.load(file)
++
++        def read(when: str) -> None:
++            stored = start_app("read")
++            if stored != SESSION:
++                lost = [key for key in SESSION if stored.get(key) != SESSION[key]]
++                sys.exit(f"{when}: {', '.join(lost)} lost")
++
++        keyring = Keyring(folder, password)
++        try:
++            start_app(action)
++            if action == "save-plaintext":
++                read("the start that moves the session")
++            keyring.restart()
++            if keyring.is_text() != (not password):
++                sys.exit("the keyring does not have the expected format")
++            read("the start after a restart of the keyring")
++        finally:
++            keyring.stop()
++
++
++def main(app: str) -> int:
++    failed = 0
++    for password in ("", "a password"):
++        for action in ("save", "save-plaintext"):
++            done = subprocess.run(
++                ["dbus-run-session", "--", sys.executable, __file__, app, password, action],
++                timeout=300,
++            )
++            kind = "with" if password else "without"
++            result = "ok" if done.returncode == 0 else "FAILED"
++            print(f"keyring {kind} a password, {action}: {result}", flush=True)
++            failed += done.returncode != 0
++    return 1 if failed else 0
++
++
++if __name__ == "__main__":
++    if len(sys.argv) == 4:
++        run_case(*sys.argv[1:])
++    else:
++        sys.exit(main(os.path.abspath(sys.argv[1])))
+diff --git a/packages/oidc_default_store/lib/src/keyring_value.dart b/packages/oidc_default_store/lib/src/keyring_value.dart
+new file mode 100644
+index 00000000..6a153513
+--- /dev/null
++++ b/packages/oidc_default_store/lib/src/keyring_value.dart
+@@ -0,0 +1,25 @@
++import 'dart:convert';
++
++const _marker = 'oidcb64.v1.';
++
++/// [value] in a form that every Linux keyring gives back.
++///
++/// GNOME Keyring keeps a keyring without a password as a text file. A quote,
++/// backslash or control character in a value is escaped in a way that it can't
++/// read back, and then the whole entry is lost. `flutter_secure_storage` has one
++/// entry for all values of an app, so one such value costs all of them.
++String toKeyringValue(String value) =>
++    '$_marker${base64Url.encode(utf8.encode(value))}';
++
++/// The value that [toKeyringValue] was given, or [stored] itself if it is one
++/// that 2.x or 0.x wrote.
++String fromKeyringValue(String stored) {
++  if (!stored.startsWith(_marker)) {
++    return stored;
++  }
++  try {
++    return utf8.decode(base64Url.decode(stored.substring(_marker.length)));
++  } on FormatException {
++    return stored;
++  }
++}
+diff --git a/packages/oidc_default_store/lib/src/oidc_default_store.dart b/packages/oidc_default_store/lib/src/oidc_default_store.dart
+index 35a29a5b..f2f56395 100644
+--- a/packages/oidc_default_store/lib/src/oidc_default_store.dart
++++ b/packages/oidc_default_store/lib/src/oidc_default_store.dart
+@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
+ 
+ import 'host_os_stub.dart' if (dart.library.io) 'host_os_io.dart' as host_os;
+ import 'html_stub.dart' if (dart.library.js_interop) 'html_web.dart' as html;
++import 'keyring_value.dart';
+ import 'newer_token.dart';
+ import 'web_secure_tokens.dart';
+ import 'web_secure_tokens_stub.dart'
+@@ -77,6 +78,12 @@ class OidcDefaultStore implements OidcStore {
+   /// - On Android the tokens have a file and a Keystore key of their own, apart
+   ///   from any other `FlutterSecureStorage` in the app. See
+   ///   [recommendedAndroidOptions] for what happens when the key doesn't work.
++  /// - On Linux the values are written in a form that every keyring gives back,
++  ///   also into a [secureStorageInstance], where values from 2.x are read as
++  ///   before. GNOME Keyring can't read a value with a quote, a backslash or a
++  ///   control character back from a keyring without a password, and then all
++  ///   values of the app are lost. Encode what your app keeps in
++  ///   `FlutterSecureStorage` itself.
+   /// - If your app passed a [secureStorageInstance] in 2.x, keep passing it.
+   ///   Without it the store looks in a different place on Android and web, so
+   ///   users there are signed out once and the old encrypted tokens stay on the
+@@ -893,9 +900,22 @@ class OidcDefaultStore implements OidcStore {
+     }
+   }
+ 
++  /// Whether secure storage is a Linux keyring, which needs [toKeyringValue]. A
++  /// browser on Linux has the same [defaultTargetPlatform].
++  bool get _usesKeyring =>
++      !testIsWeb && defaultTargetPlatform == TargetPlatform.linux;
++
++  String _toStored(String value) =>
++      _usesKeyring ? toKeyringValue(value) : value;
++
++  String? _fromStored(String? stored) =>
++      _usesKeyring && stored != null ? fromKeyringValue(stored) : stored;
++
+   Future<String?> _readSecure(FlutterSecureStorage storage, String key) async {
+     try {
+-      return await _callSecure(storage, () => storage.read(key: key));
++      return _fromStored(
++        await _callSecure(storage, () => storage.read(key: key)),
++      );
+     } on PlatformException {
+       if (!_handlesAndroidErrors(storage) || !await _canOpen(storage, key)) {
+         rethrow;
+@@ -926,7 +946,7 @@ class OidcDefaultStore implements OidcStore {
+     try {
+       return await _callSecure(
+         storage,
+-        () => storage.write(key: key, value: value),
++        () => storage.write(key: key, value: _toStored(value)),
+       );
+     } on PlatformException {
+       if (!_handlesAndroidErrors(storage)) {
+@@ -1104,7 +1124,7 @@ class OidcDefaultStore implements OidcStore {
+           storage,
+           () => storage.write(
+             key: _secureName(namespace, key, managerId),
+-            value: value,
++            value: _toStored(value),
+           ),
+         );
+       } catch (e, st) {
+@@ -1128,7 +1148,8 @@ class OidcDefaultStore implements OidcStore {
+       return null;
+     }
+     try {
+-      final value = await storage.read(key: name);
++      // An app that passed a storage to 3.0 has the new form there.
++      final value = _fromStored(await storage.read(key: name));
+       if (value == null) {
+         _oldNamesGone.add(name);
+       }
+diff --git a/packages/oidc_default_store/test/linux_keyring_test.dart b/packages/oidc_default_store/test/linux_keyring_test.dart
+new file mode 100644
+index 00000000..b5c27c27
+--- /dev/null
++++ b/packages/oidc_default_store/test/linux_keyring_test.dart
+@@ -0,0 +1,193 @@
++// GNOME Keyring keeps a keyring without a password as a text file and can't read
++// a value with a quote back from it. `flutter_secure_storage` keeps all values of
++// an app in one entry, so one such value costs all of them. The E2E job on Linux
++// runs against the real daemon.
++@TestOn('vm')
++library;
++
++import 'dart:collection';
++import 'dart:convert';
++
++import 'package:flutter/foundation.dart';
++import 'package:flutter_secure_storage/flutter_secure_storage.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:oidc_core/oidc_core.dart';
++import 'package:oidc_default_store/oidc_default_store.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
++import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
++
++const _tokens = OidcStoreNamespace.secureTokens;
++const _token = 'currentToken';
++const _registration = 'client_registration.https://op.example.com';
++
++/// What a manager stores for one sign-in.
++Map<String, String> _savedAt(DateTime time) => {
++  _token: jsonEncode({
++    'access_token': 'token of $time',
++    'expiresInReferenceDate': time.toIso8601String(),
++  }),
++  'userInfo': jsonEncode({'name': 'Zoë "Z" \\ 北\n'}),
++  'userAttributes': jsonEncode({'at': '$time'}),
++  _registration: jsonEncode({'client_id': 'app'}),
++};
++
++/// The entry of one app in a keyring without a password.
++class _Keyring extends MapBase<String, String> {
++  final _values = <String, String>{};
++
++  /// The daemon reads its file again.
++  void restart() {
++    if (jsonEncode(_values).contains(r'\')) {
++      _values.clear();
++    }
++  }
++
++  @override
++  String? operator [](Object? key) => _values[key];
++
++  @override
++  void operator []=(String key, String value) => _values[key] = value;
++
++  @override
++  String? remove(Object? key) => _values.remove(key);
++
++  @override
++  void clear() => _values.clear();
++
++  @override
++  Iterable<String> get keys => _values.keys;
++}
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  late _Keyring keyring;
++
++  setUp(() {
++    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
++    keyring = _Keyring();
++    FlutterSecureStorage.setMockInitialValues(keyring);
++    SharedPreferencesAsyncPlatform.instance =
++        InMemorySharedPreferencesAsync.empty();
++    SharedPreferences.setMockInitialValues({});
++  });
++
++  tearDown(() => debugDefaultTargetPlatformOverride = null);
++
++  /// A new start of the app, after a restart of the keyring.
++  Future<OidcDefaultStore> start({
++    FlutterSecureStorage? own,
++    bool isWeb = false,
++  }) async {
++    keyring.restart();
++    SharedPreferences.resetStatic();
++    final store = OidcDefaultStore(secureStorageInstance: own)
++      ..testHostSharesPrefsFile = false;
++    await store.init();
++    return store..testIsWeb = isWeb;
++  }
++
++  Future<Map<String, String>> readAll(OidcDefaultStore store) async =>
++      store.getMany(_tokens, keys: _savedAt(DateTime(2026)).keys.toSet());
++
++  /// What 2.x left in shared_preferences.
++  Future<void> plaintext(Map<String, String> values) async {
++    final prefs = SharedPreferencesAsync();
++    await prefs.setStringList('oidc.keys.secureTokens', [...values.keys]);
++    for (final MapEntry(:key, :value) in values.entries) {
++      await prefs.setString('oidc.secureTokens.$key', value);
++    }
++  }
++
++  final session = _savedAt(DateTime.utc(2026));
++  final newer = _savedAt(DateTime.utc(2026, 2));
++  const own = FlutterSecureStorage();
++
++  for (final storage in [null, own]) {
++    group(storage == null ? "the store's own storage" : "an app's storage", () {
++      test('keeps a session', () async {
++        await (await start(own: storage)).setMany(_tokens, values: session);
++        expect(await readAll(await start(own: storage)), session);
++        expect(await readAll(await start(own: storage)), session);
++      });
++
++      test('keeps a session that is moved from plaintext', () async {
++        await plaintext(session);
++        expect(await readAll(await start(own: storage)), session);
++        expect(await readAll(await start(own: storage)), session);
++      });
++
++      test('returns every value as it was', () async {
++        for (final value in [
++          '',
++          ' ',
++          '=',
++          'nonce_-~',
++          '"',
++          r'\',
++          '\u0000\n\t\u001f\u007f',
++          'ü北🔑',
++          'oidcb64.v1.',
++          'oidcb64.v1.YQ==',
++        ]) {
++          await (await start(
++            own: storage,
++          )).set(_tokens, key: _token, value: value);
++          final store = await start(own: storage);
++          expect(await store.get(_tokens, key: _token), value);
++        }
++      });
++    });
++  }
++
++  test(
++    "a value that 2.x wrote into an app's storage is read as it is, and gets "
++    'the new form when it is saved again',
++    () async {
++      // 2.x writes these two as they are, and they have nothing to escape.
++      keyring['oidc.secureTokens.nonce'] = 'raw';
++      keyring['oidc.secureTokens.other'] = 'oidcb64.v1.not base64';
++      final store = await start(own: own);
++      expect(await store.getMany(_tokens, keys: {'nonce', 'other'}), {
++        'nonce': 'raw',
++        'other': 'oidcb64.v1.not base64',
++      });
++      expect(keyring['oidc.secureTokens.nonce'], 'raw');
++
++      await store.set(_tokens, key: 'nonce', value: 'next');
++      expect(keyring['oidc.secureTokens.nonce'], isNot('next'));
++      expect(await (await start(own: own)).get(_tokens, key: 'nonce'), 'next');
++    },
++  );
++
++  test('an app that passes no storage any more keeps the session, also next to '
++      'older plaintext', () async {
++    for (final older in [null, session]) {
++      await (await start(own: own)).setMany(_tokens, values: newer);
++      if (older != null) {
++        await plaintext(older);
++      }
++      expect(await readAll(await start()), newer);
++      expect(await readAll(await start()), newer);
++      keyring.clear();
++    }
++  });
++
++  test('other platforms and the web store the values as they are', () async {
++    for (final (platform, isWeb) in [
++      (TargetPlatform.iOS, false),
++      (TargetPlatform.macOS, false),
++      (TargetPlatform.windows, false),
++      (TargetPlatform.android, false),
++      // A browser on Linux.
++      (TargetPlatform.linux, true),
++    ]) {
++      debugDefaultTargetPlatformOverride = platform;
++      final store = await start(own: own, isWeb: isWeb);
++      await store.set(_tokens, key: 'nonce', value: 'oidcb64.v1.YQ==');
++      expect(keyring, {'oidc.secureTokens.nonce': 'oidcb64.v1.YQ=='});
++      expect(await store.get(_tokens, key: 'nonce'), 'oidcb64.v1.YQ==');
++    }
++  });
++}
+diff --git a/packages/oidc_default_store/test/tokens_from_earlier_versions_test.dart b/packages/oidc_default_store/test/tokens_from_earlier_versions_test.dart
+index 8c93d924..8ebeeba4 100644
+--- a/packages/oidc_default_store/test/tokens_from_earlier_versions_test.dart
++++ b/packages/oidc_default_store/test/tokens_from_earlier_versions_test.dart
+@@ -18,6 +18,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+ import 'package:flutter_test/flutter_test.dart';
+ import 'package:oidc_core/oidc_core.dart';
+ import 'package:oidc_default_store/oidc_default_store.dart';
++import 'package:oidc_default_store/src/keyring_value.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
+ import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+ import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+@@ -202,7 +203,7 @@ void main() {
+ 
+         expect(await token(await start()), 'from 2.x');
+         expect(await token(await start()), 'from 2.x');
+-        expect(secure.values, ['from 2.x']);
++        expect(secure.values.map(fromKeyringValue), ['from 2.x']);
+         expect(await SharedPreferencesAsync().getString(_name), isNull);
+ 
+         await signOut(await start());
+@@ -264,7 +265,10 @@ void main() {
+                 await store.getMany(_tokens, keys: _all, managerId: manager),
+                 newer,
+               );
+-              expect(secure.values, unorderedEquals(newer.values));
++              expect(
++                secure.values.map(fromKeyringValue),
++                unorderedEquals(newer.values),
++              );
+               expect(await plaintextValues(), isEmpty);
+             }
+             secure.clear();

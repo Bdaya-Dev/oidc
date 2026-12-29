@@ -12,58 +12,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  ubuntu:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: probe
+      - uses: actions/checkout@v7
+        with:
+          path: oidc
+          ref: 9b8afd9055e0c4c0c2f1895efdba7cb68e97f150
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version: "3.50.4"
           cache: false
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libsecret-1-dev libgtk-3-dev pkg-config cmake ninja-build clang liblzma-dev
-      - name: Build the apps
-        run: bash build_apps.sh "$RUNNER_TEMP/bundles"
-      - name: Pack
-        run: tar -C "$RUNNER_TEMP/bundles" -czf bundles.tgz .
-      - uses: actions/upload-artifact@v7
-        with:
-          name: bundles
-          path: bundles.tgz
-          retention-days: 7
-          if-no-files-found: error
-
-  ubuntu:
-    if: false # has its results
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: bundles
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb gnome-keyring dbus libsecret-1-dev libsecret-tools libgtk-3-0t64 python3-gi pkg-config g++
+          sudo apt-get install -y xvfb gnome-keyring dbus python3-gi libsecret-1-dev libgtk-3-dev pkg-config cmake ninja-build clang liblzma-dev
+      - name: Build the example with and without the change
+        working-directory: oidc/packages/oidc/example
+        run: |
+          git -C "$GITHUB_WORKSPACE/oidc" apply "$GITHUB_WORKSPACE/probe/fix.patch"
+          mkdir "$RUNNER_TEMP/bundles"
+          cp tool/keyring_restart.py "$RUNNER_TEMP/bundles/"
+          flutter pub get
+          build() {
+            time flutter build linux --debug --target integration_test/keyring_restart_app.dart
+            cp -r build/linux/x64/debug/bundle "$RUNNER_TEMP/bundles/$1"
+          }
+          build fixed
+          store=../../oidc_default_store/lib/src/oidc_default_store.dart
+          sed -i 's/!testIsWeb && defaultTargetPlatform == TargetPlatform.linux;/false;/' "$store"
+          grep -n 'false;$' "$store"
+          build unfixed
+          tar -C "$RUNNER_TEMP/bundles" -czf "$GITHUB_WORKSPACE/bundles.tgz" .
       - name: Run
-        run: bash run_probe.sh ubuntu-24.04
-      - if: ${{ always() }}
+        run: time bash probe/restart_proof.sh "$RUNNER_TEMP/bundles"
+      - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: results-ubuntu
-          path: out/
+          name: bundles
+          path: bundles.tgz
+          retention-days: 3
           if-no-files-found: error
 
   arch:
-    needs: build
+    needs: ubuntu
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 30
     container:
       image: archlinux:latest
       # gnome-keyring-daemon carries the file capability cap_ipc_lock and can't
@@ -72,19 +72,14 @@ jobs:
     steps:
       - name: Install dependencies
         run: |
-          pacman -Syu --noconfirm --needed base-devel git meson ninja glib2-devel p11-kit gcr gcr-4 libgcrypt \
-            gnome-keyring libsecret gtk3 mesa xorg-server-xvfb xorg-xauth python python-gobject dbus which
+          pacman -Syu --noconfirm --needed git diffutils gnome-keyring libsecret gtk3 mesa xorg-server-xvfb \
+            xorg-xauth python python-gobject dbus which
+          pacman -Q gnome-keyring libsecret glib2
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: bundles
-      - name: Build gnome-keyring as released and with one line changed
-        run: bash build_daemons.sh /opt/keyring
       - name: Run
-        run: bash run_probe.sh arch
-      - if: ${{ always() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: results-arch
-          path: out/
-          if-no-files-found: error
+        run: |
+          mkdir bundles && tar -C bundles -xzf bundles.tgz
+          bash restart_proof.sh "$PWD/bundles"
