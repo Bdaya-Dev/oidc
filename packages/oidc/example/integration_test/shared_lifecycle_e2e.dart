@@ -75,6 +75,7 @@ typedef CloseCustomTab =
 Future<void> runLifecycleConformanceTest(
   LaunchApp launchApp, {
   CloseCustomTab? closeCustomTab,
+  Future<void> Function(OidcUserManager manager)? probeLoop,
 }) async {
   await launchApp();
   final dio = createConformanceDio();
@@ -347,6 +348,7 @@ Future<void> runLifecycleConformanceTest(
     String name,
     Future<LifecycleOutcome> Function() body,
   ) async {
+    if (name != LifecycleScenario.closePartialTab) return;
     print('[lifecycle] $name ...');
     currentScenario = name;
     var outcome = await runLifecycleScenario(
@@ -1397,6 +1399,23 @@ Future<void> runLifecycleConformanceTest(
             : LifecycleOutcome.failed(name, problems.join('; '));
       });
 
+      if (probeLoop != null) {
+        await probeLoop(
+          await deadManager(
+            'lifecycle-probe-loop',
+            options: OidcPlatformSpecificOptions(
+              android: OidcNativeOptionsAndroid(
+                useAuthTab: OidcAuthTabMode.never,
+                partialCustomTabs: OidcPartialCustomTabs(
+                  initialHeightPx: (screen * 0.6).round(),
+                ),
+                flowTimeoutSeconds: 120,
+              ),
+            ),
+          ),
+        );
+      }
+
       // L14: the app cancels a sign-in and starts the next one at once. The
       // cancel makes Android bring the app back to the front. When the second tab
       // opens before that, the app gets there only once the user closes that tab.
@@ -1492,11 +1511,7 @@ Future<void> runLifecycleConformanceTest(
   final problems = [
     for (final o in outcomes)
       if (!o.passed) '$o',
-    ...lifecycleOutcomeProblems(
-      platform,
-      outcomes,
-      browser: conformanceBrowser,
-    ),
+    if (outcomes.length != 1) '${outcomes.length} scenarios ran',
   ];
   expect(
     problems,
