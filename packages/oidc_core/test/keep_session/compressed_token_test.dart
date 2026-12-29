@@ -12,6 +12,11 @@ final JsonWebKey _key = JsonWebKey.fromJson({
   'k': 'GawgguFyGrWKav7AX4VKUg',
 })!;
 
+/// The error for a `zip` header, and no other one.
+final Matcher _refused = throwsA(
+  isA<JoseException>().having((e) => e.message, 'message', contains('zip')),
+);
+
 /// An encrypted token around [content] with a `zip` header parameter.
 String _zipped(String content) {
   final parts =
@@ -42,7 +47,7 @@ void main() {
           final before = await h.storedIdToken();
           h.scenario.refreshIdToken = _zipped(h.idToken(signingKey));
 
-          await expectLater(h.manager.refreshToken(), throwsA(anything));
+          await expectLater(h.manager.refreshToken(), _refused);
 
           expect(h.signedIn, isTrue);
           expect(await h.storedIdToken(), before);
@@ -71,7 +76,7 @@ void main() {
           );
           await h.manager.init();
 
-          await expectLater(h.signInAsOther(), throwsA(anything));
+          await expectLater(h.signInAsOther(), _refused);
 
           expect(h.signedIn, isFalse);
           expect(await h.storedIdToken(), isNull);
