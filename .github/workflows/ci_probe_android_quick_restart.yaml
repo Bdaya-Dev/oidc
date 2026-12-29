@@ -1,0 +1,109 @@
+name: "Probe: Android native tests"
+
+# Temporary. Runs only on this branch, which is deleted afterwards.
+on:
+  push:
+    branches:
+      - ci-probe/android-quick-restart
+
+permissions:
+  contents: read
+
+jobs:
+  robolectric:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/oidc/example
+    env:
+      BASE: 22bf52fe41890ac7291676966801050405628117
+      PLUGIN: packages/oidc_android/android/src/main/kotlin/com/bdayadev/oidc/OidcPlugin.kt
+      REPORTS: ${{ github.workspace }}/packages/oidc/example/build/oidc_android/test-results/testDebugUnitTest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/integration_test_base
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: |
+          mkdir -p ~/.gradle/init.d
+          cp "$GITHUB_WORKSPACE/tool/ci/gradle/ci-repositories.init.gradle" ~/.gradle/init.d/
+      - uses: ./.github/actions/android_ndk
+      - uses: ./.github/actions/android_deps_cache
+        with:
+          operation: restore
+      - name: Write the runner
+        run: |
+          cat <<'EOF' > "$RUNNER_TEMP/probe.py"
+          import glob, os, pathlib, shutil, subprocess, sys, xml.etree.ElementTree as ET
+          root = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
+          plugin = root / os.environ["PLUGIN"]
+          reports = pathlib.Path(os.environ["REPORTS"])
+          fixed = plugin.read_text()
+
+          def run(name, source):
+              plugin.write_text(source)
+              shutil.rmtree(reports, ignore_errors=True)
+              print(f"PROBE == {name}", flush=True)
+              done = subprocess.run(
+                  ["./gradlew", ":oidc_android:testDebugUnitTest", "-PoidcNativeTests"],
+                  cwd="android", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              total = failed = 0
+              for path in sorted(glob.glob(str(reports) + "/*.xml")):
+                  suite = ET.parse(path).getroot()
+                  for case in suite.iter("testcase"):
+                      total += 1
+                      why = case.find("failure")
+                      if why is None:
+                          why = case.find("error")
+                      if why is not None:
+                          failed += 1
+                          first = (why.get("message") or "").splitlines()[:1]
+                          print(f"PROBE   FAILED {suite.get('name').split('.')[-1]}: {case.get('name')} :: {first}")
+              print(f"PROBE gradle exit {done.returncode}: {total} tests, {failed} failed", flush=True)
+              if total == 0:
+                  print(done.stdout[-6000:], flush=True)
+              return done.returncode == 0 and total > 0 and failed == 0
+
+          def swap(old, new):
+              assert fixed.count(old) == 1, (old, fixed.count(old))
+              return fixed.replace(old, new)
+
+          if sys.argv[1] == "before":
+              run("the new tests with the plugin from before", (root / "plugin_before.kt").read_text())
+              plugin.write_text(fixed)
+          elif sys.argv[1] == "fixed":
+              sys.exit(0 if run("the fix", fixed) else 1)
+          else:
+              flag = "            if (ownRelaunch) anyResumeCanBeClose = true\n"
+              cases = {
+                  "a tab without a session ends at the relaunch's own resume": swap(flag, ""),
+                  "an open tab is not noticed": swap("            customTabOpen = true\n", ""),
+                  "a tab that is still to come counts as open": swap("if (ownRelaunch && !customTabOpen) {", "if (ownRelaunch && pendingCallback == null) {"),
+                  "the open tab survives its flow": swap("        customTabOpen = false\n        anyResumeCanBeClose = false\n", "        anyResumeCanBeClose = false\n"),
+                  "a covered host does not drop the check": swap(" &&\n                    !(anyResumeCanBeClose && hostPaused)\n", "\n"),
+                  "a relaunch counts for one resume only": swap(
+                      "        override fun onActivityPaused(a: Activity) {\n",
+                      "        override fun onActivityPaused(a: Activity) {\n            if (a === activity) anyResumeCanBeClose = false\n"),
+              }
+              for name, source in cases.items():
+                  run("broken: " + name, source)
+              plugin.write_text(fixed)
+          EOF
+          git fetch -q --depth=1 origin "$BASE"
+          git show "$BASE:$PLUGIN" > "$GITHUB_WORKSPACE/plugin_before.kt"
+          flutter build apk --config-only
+      - name: The new tests with the plugin from before
+        run: python3 "$RUNNER_TEMP/probe.py" before
+      - name: The fix
+        run: |
+          python3 "$RUNNER_TEMP/probe.py" fixed
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_test_reports.py" --root "$GITHUB_WORKSPACE" --reports 'packages/oidc/example/build/oidc_android/test-results/testDebugUnitTest/*.xml' --package oidc_android
+      - name: Broken on purpose
+        if: ${{ !cancelled() }}
+        run: python3 "$RUNNER_TEMP/probe.py" broken
