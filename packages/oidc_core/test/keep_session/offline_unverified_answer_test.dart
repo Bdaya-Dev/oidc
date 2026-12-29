@@ -142,7 +142,14 @@ void main() {
             await h.manager.refreshToken(overrideRefreshToken: 'mine'),
             isNull,
           );
-          expect(h.manager.isInOfflineMode, isTrue);
+          await Future<void>.delayed(const Duration(seconds: 1));
+          final failure = h.events
+              .whereType<OidcTokenRefreshFailedEvent>()
+              .single;
+          expect(failure.kind, OidcTokenRefreshFailureKind.transient);
+          // There is no session to try again for, so nothing would end it.
+          expect(failure.willRetry, isFalse);
+          expect(h.manager.isInOfflineMode, isFalse);
           await h.manager.dispose();
         });
       },

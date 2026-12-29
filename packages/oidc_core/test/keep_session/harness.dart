@@ -67,6 +67,14 @@ class TestManager extends OidcUserManagerBase {
   /// Publishes [user] as an app may do that has changed its attributes.
   void publish(OidcUser user) => userSubject.add(user);
 
+  /// Checks and saves the current user once more, as a subclass may.
+  Future<OidcUser?> saveCurrentUserAgain() =>
+      validateAndSaveUser(user: currentUser!, metadata: discoveryDocument);
+
+  /// Ends offline mode, as a subclass may that knows the provider is back.
+  void leaveOfflineMode() =>
+      exitOfflineMode(networkRestored: true, newToken: null);
+
   /// Who was signed in when each [OidcStoredSessionKeptEvent] was raised.
   final List<OidcUser?> signedInWhenKept = [];
 
@@ -315,6 +323,18 @@ enum Keys {
 
   /// The discovery document has no `jwks_uri`.
   noUrl,
+
+  /// The discovery document has an `http` URL, which answers with the keys.
+  httpUrl,
+
+  /// Redirects to an `http` URL, which answers with the keys.
+  httpRedirect,
+
+  /// Answers with the keys, but after 12 seconds.
+  slow,
+
+  /// Answers with the keys in a body of more than 1 MiB.
+  tooLarge,
 }
 
 /// What the token endpoint does.
@@ -346,7 +366,15 @@ enum Refresh {
 
 /// What the UserInfo endpoint does. Absent from the discovery document with
 /// [off].
-enum UserInfo { off, ok, hangs, rejectsStoredToken, rejectsEveryToken }
+enum UserInfo {
+  off,
+  ok,
+  hangs,
+  connectionError,
+  status503,
+  rejectsStoredToken,
+  rejectsEveryToken,
+}
 
 /// The stored session and the scripted provider.
 class Scenario {
@@ -375,6 +403,7 @@ class Scenario {
     this.refreshOnlyAtExpiry = false,
     this.revokeTokensOnLogout = true,
     this.httpTimeout = const Duration(seconds: 5),
+    this.retryDelay = defaultOfflineRefreshRetryDelay,
     Map<String, dynamic> refreshClaims = const {},
     this.refreshIdToken,
     this.refreshOmits = const {},
@@ -390,7 +419,7 @@ class Scenario {
   Set<String> refreshOmits;
 
   final OidcClientAuthentication clientCredentials;
-  final UserInfo userInfo;
+  UserInfo userInfo;
   final bool accessTokenExpired;
   final bool idTokenExpired;
   final String? refreshToken;
@@ -438,6 +467,9 @@ class Scenario {
 
   /// How long a request may take; null, as by default, sets no limit.
   final Duration? httpTimeout;
+
+  /// How long offline mode waits before each retry.
+  final OidcOfflineRefreshRetryDelayCallback retryDelay;
 
   /// What a refresh answers as its id_token, in place of a signed one.
   String? refreshIdToken;
@@ -610,6 +642,20 @@ class Harness {
           Keys.notAKeySet => http.Response('<html>portal</html>', 200),
           Keys.empty => http.Response('{"keys":[]}', 200),
           Keys.noUrl => throw StateError('no jwks_uri was published'),
+          Keys.httpUrl => http.Response(jwks(signingKey), 200),
+          Keys.httpRedirect when request.url.scheme == 'https' => http.Response(
+            '',
+            302,
+            headers: {'location': '${request.url.replace(scheme: 'http')}'},
+          ),
+          Keys.httpRedirect => http.Response(jwks(signingKey), 200),
+          Keys.slow => await stall().then(
+            (_) => http.Response(jwks(signingKey), 200),
+          ),
+          Keys.tooLarge => http.Response(
+            jwks(signingKey) + ' ' * (1024 * 1024),
+            200,
+          ),
         };
       case '/revoke':
         revoked.add(request.bodyFields['token']!);
@@ -721,10 +767,14 @@ class Harness {
         if (scenario.userInfo == UserInfo.hangs) {
           await Completer<void>().future;
         }
+        if (scenario.userInfo == UserInfo.connectionError) return down();
+        if (scenario.userInfo == UserInfo.status503) {
+          return http.Response('', 503);
+        }
         final rejects = switch (scenario.userInfo) {
-          UserInfo.off || UserInfo.ok || UserInfo.hangs => false,
           UserInfo.rejectsStoredToken => old,
           UserInfo.rejectsEveryToken => true,
+          _ => false,
         };
         final signedIn = (request.headers['authorization'] ?? '').endsWith(
           ' at-pw',
@@ -742,6 +792,10 @@ class Harness {
     }
   }
 
+  String get _jwksUri => scenario.keys == Keys.httpUrl
+      ? '${issuer.replaceFirst('https:', 'http:')}/jwks'
+      : '$issuer/jwks';
+
   Map<String, dynamic> get _discovery => {
     'issuer': issuer,
     'authorization_endpoint': '$issuer/authorize',
@@ -750,7 +804,7 @@ class Harness {
     if (endSessionEndpoint) 'end_session_endpoint': '$issuer/logout',
     if (registersClient) 'introspection_endpoint': '$issuer/introspect',
     if (registersClient) 'registration_endpoint': '$issuer/register',
-    if (scenario.keys != Keys.noUrl) 'jwks_uri': '$issuer/jwks',
+    if (scenario.keys != Keys.noUrl) 'jwks_uri': _jwksUri,
     if (scenario.userInfo != UserInfo.off)
       'userinfo_endpoint': '$issuer/userinfo',
     'id_token_signing_alg_values_supported': ['RS256'],
@@ -773,7 +827,7 @@ class Harness {
     bool withDiscovery = true,
     OidcStore? secureStore,
   }) async {
-    final jwksUri = '$issuer/jwks';
+    final jwksUri = _jwksUri;
     final now = '${clock.now().millisecondsSinceEpoch}';
     final target = sessionStore = secureStore ?? store;
     await target.init();
@@ -875,6 +929,7 @@ class Harness {
         supportOfflineAuth: scenario.offlineAuth,
         revokeTokensOnLogout: scenario.revokeTokensOnLogout,
         httpTimeout: scenario.httpTimeout,
+        offlineRefreshRetryDelay: scenario.retryDelay,
         isLoadedTokenAcceptable: scenario.isLoadedTokenAcceptable,
         shouldRemoveInvalidToken: scenario.shouldRemoveInvalidToken,
         hooks: scenario.hooks,
@@ -935,6 +990,10 @@ Future<void> inFakeTime(Future<void> Function() body, {int seconds = 600}) =>
       turns: 100,
     );
 
+/// Lets the clock of [inFakeTime] go on while no timer runs, as when the device
+/// sleeps.
+late void Function(Duration duration) sleepDevice;
+
 /// Runs [body] in fake time, one [step] at a time. Cancelling a key stream
 /// completes on a root-zone future, so after each step the real microtask queue
 /// gets up to [turns] turns. It waits for no real timer: browsers delay those,
@@ -969,6 +1028,7 @@ Future<void> inSteps(
       return parent.runBinary(zone, f, a, b);
     },
   );
+  sleepDevice = fake.elapseBlocking;
   fake.run(
     (_) => runZoned(
       () => unawaited(

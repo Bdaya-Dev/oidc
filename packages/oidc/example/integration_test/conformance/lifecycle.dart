@@ -100,6 +100,7 @@ abstract final class LifecycleScenario {
   static const cancelMidFlow = 'cancelInteraction() mid-flow';
   static const disposeMidFlow =
       'dispose() mid-flow, then another manager signs in';
+  static const refusedKeyUrl = 'a start-up with a refused key URL';
   static const handOver = 'cancelInteraction() hands over to a queued flow';
   static const cancelBeforeSheet = 'cancel before the sheet waits for it';
   static const unseenSheet = 'a flow that ends with its sheet unseen';
@@ -108,6 +109,9 @@ abstract final class LifecycleScenario {
   static const interruptedInit = 'an interrupted sign-in is finished by init()';
   static const interruptedAfterInit =
       'an interrupted sign-in is finished when its redirect comes after init()';
+
+  /// Only Android has a tab that covers part of the app.
+  static const closePartialTab = 'closing a partial Custom Tab ends the call';
 
   /// The web runs [cancelMidFlow] and [disposeMidFlow] again in a popup.
   static String popup(String name) => '$name (popup)';
@@ -149,6 +153,7 @@ lifecycleExpectedFor(
     LifecycleScenario.silentNoRefresh,
     LifecycleScenario.cancelMidFlow,
     LifecycleScenario.disposeMidFlow,
+    LifecycleScenario.refusedKeyUrl,
   ];
   const tail = [
     LifecycleScenario.handOver,
@@ -176,6 +181,7 @@ lifecycleExpectedFor(
           if (platform == 'android') ...[
             LifecycleScenario.interruptedInit,
             LifecycleScenario.interruptedAfterInit,
+            LifecycleScenario.closePartialTab,
           ],
         ],
         allowedSkips: const {

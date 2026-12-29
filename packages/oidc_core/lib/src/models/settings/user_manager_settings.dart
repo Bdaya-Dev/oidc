@@ -272,15 +272,16 @@ class OidcUserManagerSettings {
   /// fails with `invalid_grant`, which requires the user to sign in again.
   ///
   /// Defaults to `null`: no timeout, so a request can wait as long as the
-  /// platform's network stack allows.
+  /// platform's network stack allows. JWKS requests are the exception: without
+  /// this setting each one is given 10 seconds.
   final Duration? httpTimeout;
 
-  /// Retries the discovery and JWKS fetches when they fail before any
-  /// response arrives: a timeout or a failed connection.
+  /// Retries the discovery and JWKS fetches when they fail before the whole
+  /// response has arrived: a timeout or a failed connection.
   ///
   /// Only those two `GET` requests are retried. They are safe to send again
   /// (RFC 9110 §9.2.2). Every other request, the token request and the other
-  /// `POST`s included, is sent once. An HTTP response is never retried,
+  /// `POST`s included, is sent once. A complete HTTP response is never retried,
   /// whatever its status. See [OidcHttpRetrySettings] for the errors that
   /// count, the backoff between attempts and the jitter.
   ///
@@ -290,9 +291,9 @@ class OidcUserManagerSettings {
   /// there to fall back to.
   ///
   /// Set [httpTimeout] as well. Each attempt gets its own [httpTimeout], so a
-  /// stalled attempt ends and the next one starts. Without a timeout, a
-  /// stalled request is never retried, because nothing ends it; only
-  /// connection failures are.
+  /// stalled attempt ends and the next one starts. Without it, a stalled JWKS
+  /// request still ends after 10 seconds, but a stalled discovery request is
+  /// never retried, because nothing ends it.
   ///
   /// Retries also delay the fallbacks that only run after a fetch fails: a
   /// cached discovery document, and a stored JWKS within [jwksCacheMaxAge].
@@ -555,6 +556,10 @@ class OidcUserManagerSettings {
   ///
   /// This helps reduce battery usage and server load during extended outages.
   ///
+  /// Every temporary failure of a refresh schedules a retry, also at start-up
+  /// and in a call of the app. The retry sends a request even if the access
+  /// token is still valid.
+  ///
   /// The manager keeps a single retry scheduled at a time, and raises any
   /// delay shorter than 1 second to 1 second. While the retry waits,
   /// [OidcUserManagerBase.getAccessToken] returns the cached token without a
@@ -567,7 +572,8 @@ class OidcUserManagerSettings {
   /// `Access-Control-Expose-Headers`.
   ///
   /// A custom callback may be called with large failure
-  /// counts during a long outage, so it should return a capped delay.
+  /// counts during a long outage, so it should return a capped delay. If it
+  /// throws, the default delay is used.
   final OidcOfflineRefreshRetryDelayCallback offlineRefreshRetryDelay;
 
   /// The number of consecutive refresh failures before emitting a warning.

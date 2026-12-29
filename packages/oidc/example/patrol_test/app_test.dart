@@ -49,7 +49,6 @@ import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:patrol_plus/patrol.dart';
 
 import '../integration_test/e2e_events/recorder.dart';
-import '../integration_test/platform_semantics.dart';
 import '../integration_test/shared_e2e.dart';
 import '../integration_test/shared_lifecycle_e2e.dart';
 import '../integration_test/shared_registration.dart';
@@ -68,6 +67,32 @@ Future<void> _launch(PatrolIntegrationTester $) async {
         home: Scaffold(body: Center(child: Text('OIDC conformance harness'))),
       ),
     ),
+  );
+}
+
+/// A [CloseCustomTab]. Android only.
+Future<ClosedCustomTab> _closeCustomTab(
+  PatrolIntegrationTester $, {
+  required void Function() beforeTap,
+}) async {
+  const button = AndroidSelector(
+    resourceName: 'com.android.chrome:id/close_button',
+  );
+  final android = $.platform.android;
+  await android.waitUntilVisible(button, timeout: const Duration(seconds: 60));
+  // Longer than the second the plugin waits before it takes a tab for closed.
+  await Future<void>.delayed(const Duration(seconds: 3));
+  final top = (await android.getNativeViews(
+    button,
+  )).roots.first.visibleBounds.minY;
+  beforeTap();
+  await android.tap(button);
+  return (
+    top: top,
+    // The API 35 image has Chrome 124. The API 33 image has Chrome 109, which
+    // opens the tab at full height until it has been restarted once. Its window
+    // is translucent all the same, so the app is only paused there too.
+    canBePartial: await $.platform.mobile.getOsVersion() >= 35,
   );
 }
 
@@ -120,7 +145,6 @@ void _registerPlan(
 }
 
 void main() {
-  guardPlatformSemantics();
   // Before any test can replace it.
   final registered = OidcPlatform.instance;
   ensureLoggingConfigured();
@@ -162,7 +186,11 @@ void main() {
     // signInSilent, cancelInteraction()/dispose() mid-flow). See
     // shared_lifecycle_e2e.dart. In the 'basic' shard, which is the shortest.
     _registerPlan('basic', 'OIDC Lifecycle: multiple managers', ($) async {
-      await runLifecycleConformanceTest(() => _launch($));
+      await runLifecycleConformanceTest(
+        () => _launch($),
+        closeCustomTab: ({required beforeTap}) =>
+            _closeCustomTab($, beforeTap: beforeTap),
+      );
     });
 
     // Config RP exercises the OP configuration the README lists as implemented

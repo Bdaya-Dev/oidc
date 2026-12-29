@@ -291,7 +291,7 @@ jobs:
       - name: Activate Patrol CLI (patrol_cli_plus)
         # patrol_cli_plus >= 5.4.1 defaults xcodebuild -destination-timeout to 30s,
         # fixing the exit-70 device-resolution race on the slow macos-26 simulator.
-        run: dart pub global activate patrol_cli_plus 6.0.0
+        run: dart pub global activate patrol_cli_plus 6.1.0
       - name: Wait for Simulator to be Ready
         timeout-minutes: 15
         # A bare `xcrun simctl boot` only *initiates* the boot and returns
@@ -457,7 +457,7 @@ jobs:
           # Runs every patrol_test/*_test.dart (conformance + e2e + offline) on
           # the iOS simulator and collects Dart coverage via the VM service.
           # CONFORMANCE_SHARD (read by patrol_test/app_test.dart) restricts
-          # which of the 13 conformance plans this matrix leg registers; the 3
+          # which of the 13 conformance plans this matrix leg registers; the 4
           # offline-mode tests in patrol_test/offline_mode_test.dart are not
           # sharded and run in every leg (they're fast and run no network
           # conformance flow).

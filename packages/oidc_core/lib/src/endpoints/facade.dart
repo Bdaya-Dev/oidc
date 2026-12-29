@@ -8,6 +8,8 @@ import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_core/src/utils/nonce.dart';
 import 'package:uuid/uuid.dart';
 
+import '../models/key_verdict.dart';
+import '../utils/jwks_http_client.dart';
 import '../utils/retry_http_client.dart';
 
 const _authorizationHeaderKey = 'Authorization';
@@ -648,11 +650,13 @@ class OidcEndpoints {
             ? (client == null
                   ? null
                   : DefaultJsonWebKeySetLoader(
-                      httpClient: OidcRetryHttpClient.safeGetsOf(client),
+                      httpClient: oidcJwksHttpClient(client),
+                      timeout: null,
                     ))
             : OidcJwksStoreLoader(
                 store: cacheStore,
-                httpClient: OidcRetryHttpClient.safeGetsOf(client),
+                httpClient: oidcJwksHttpClient(client),
+                timeout: null,
                 staleCacheMaxAge: jwksCacheMaxAge,
               ),
       );
@@ -941,7 +945,8 @@ class OidcEndpoints {
       : JsonWebKeySetLoader.runZoned(
           verify,
           loader: DefaultJsonWebKeySetLoader(
-            httpClient: OidcRetryHttpClient.safeGetsOf(client),
+            httpClient: oidcJwksHttpClient(client),
+            timeout: null,
           ),
         );
 
@@ -1083,26 +1088,35 @@ class OidcEndpoints {
     // `JsonWebToken.unverified`: a logout_token must never be accepted
     // unverified. A bad signature / unsigned token / disallowed alg throws.
     final JsonWebToken jwt;
+    final seen = OidcKeyAttempt();
     try {
       jwt = await JsonWebKeySetLoader.runZoned(
         () => JsonWebToken.decodeAndVerify(
           logoutToken,
-          keyStore,
+          OidcRecordingKeyStore(keyStore, seen),
           allowedArguments: algs,
         ),
-        loader: cacheStore == null
-            ? null
-            : OidcJwksStoreLoader(
-                store: cacheStore,
-                staleCacheMaxAge: jwksCacheMaxAge,
-              ),
+        loader: OidcRecordingKeySetLoader(
+          cacheStore == null
+              ? null
+              : OidcJwksStoreLoader(
+                  store: cacheStore,
+                  httpClient: oidcJwksHttpClient(null),
+                  timeout: null,
+                  staleCacheMaxAge: jwksCacheMaxAge,
+                  onStoredCopyUsed: () => seen.storedCopyUsed = true,
+                ),
+          seen,
+        ),
       );
-    } on OidcException {
-      rethrow;
-    } catch (e, st) {
+    } on Object catch (e, st) {
+      final error = seen.errorToReport(e);
+      if (error is OidcException) {
+        Error.throwWithStackTrace(error, st);
+      }
       throw OidcException(
         'Failed to verify the logout_token signature.',
-        internalException: e,
+        internalException: error,
         internalStackTrace: st,
       );
     }

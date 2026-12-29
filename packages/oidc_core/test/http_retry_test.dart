@@ -13,6 +13,7 @@ import 'package:jose_plus/jose.dart';
 import 'package:oidc_core/oidc_core.dart';
 // The retry and timeout clients are internal; the client-level tests use them
 // directly.
+import 'package:oidc_core/src/utils/jwks_http_client.dart';
 import 'package:oidc_core/src/utils/retry_http_client.dart';
 import 'package:oidc_core/src/utils/timeout_http_client.dart';
 import 'package:test/test.dart';
@@ -20,7 +21,7 @@ import 'package:test/test.dart';
 // OidcUserManagerSettings.httpRetry: off by default. When set, the discovery
 // and JWKS GETs are sent again after a timeout or a connection failure, with
 // capped exponential backoff. Nothing else is retried: no POST, no other GET,
-// and no HTTP response, 5xx included.
+// and no complete HTTP response, 5xx included.
 
 final _signingKey = JsonWebKey.generate('RS256');
 const _issuer = 'https://op.example.com';
@@ -160,8 +161,8 @@ Future<OidcUser> _expiredUser({
   ),
 );
 
-/// What [_OpClient] does with one request: answer, stall, throw, or answer
-/// with a status.
+/// What [_OpClient] does with one request: answer, stall, throw, answer with a
+/// status, or break off after the headers.
 sealed class _Step {
   const _Step();
 }
@@ -181,6 +182,11 @@ class _Throw extends _Step {
 
 class _Status extends _Step {
   const _Status(this.code);
+  final int code;
+}
+
+class _BreakOff extends _Step {
+  const _BreakOff(this.code);
   final int code;
 }
 
@@ -217,6 +223,18 @@ class _OpClient extends http.BaseClient {
       case _Status(:final code):
         return http.StreamedResponse(
           Stream.value(utf8.encode('{"error":"server_error"}')),
+          code,
+          request: request,
+        );
+      case _BreakOff(:final code):
+        return http.StreamedResponse(
+          () async* {
+            yield utf8.encode('{"keys":');
+            throw http.ClientException(
+              'Connection closed while receiving data',
+              request.url,
+            );
+          }(),
           code,
           request: request,
         );
@@ -308,6 +326,13 @@ class _FlakyServer {
               if (!closed.isCompleted) closed.complete();
             case 'stall':
               break;
+            case 'break off':
+              client.write(
+                'HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n'
+                'content-length: 1000\r\n\r\n{"issuer":',
+              );
+              unawaited(client.flush().then((_) => client.destroy()));
+              if (!closed.isCompleted) closed.complete();
             default:
               final body = utf8.encode(
                 jsonEncode(_opJson('http://127.0.0.1:${_socket.port}')),
@@ -578,6 +603,54 @@ void main() {
         throwsA(isA<http.ClientException>()),
       );
       expect(op.count('/jwks'), 1);
+    });
+  });
+
+  group('a response that breaks off after its headers', () {
+    for (final code in [200, 500]) {
+      _fakeTest('is retried for a JWKS fetch (HTTP $code)', (_) async {
+        final op = _OpClient({
+          '/jwks': [_BreakOff(code)],
+        });
+        final res = await oidcJwksHttpClient(
+          _retry(op),
+        ).get(Uri.parse('$_issuer/jwks'));
+        expect(res.statusCode, 200);
+        expect(op.count('/jwks'), 2);
+      });
+    }
+
+    test('is retried for a discovery fetch without an httpClient', () async {
+      final server = await _FlakyServer.start(['break off']);
+      addTearDown(server.close);
+      final client = OidcRetryHttpClient(retry: _fastRetry);
+      final res = await client.safeGets.get(server.discovery);
+      expect(res.statusCode, 200);
+      expect(server.connections, 2);
+    });
+
+    _fakeTest('is retried for a discovery fetch with httpTimeout', (_) async {
+      final op = _OpClient({
+        _wellKnown: [const _BreakOff(200)],
+      });
+      final client = _retry(
+        OidcTimeoutHttpClient(timeout: const Duration(seconds: 5), inner: op),
+      );
+      final res = await client.safeGets.get(_discoveryUri);
+      expect(res.statusCode, 200);
+      expect(op.count(_wellKnown), 2);
+    });
+
+    _fakeTest("fails at once for a discovery fetch through the app's client "
+        'without httpTimeout', (_) async {
+      final op = _OpClient({
+        _wellKnown: [const _BreakOff(200)],
+      });
+      await expectLater(
+        _retry(op).safeGets.get(_discoveryUri),
+        throwsA(isA<http.ClientException>()),
+      );
+      expect(op.count(_wellKnown), 1);
     });
   });
 
