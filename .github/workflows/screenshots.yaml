@@ -215,8 +215,11 @@ jobs:
           demo enter
           demo clock -e hhmm 1200
           demo battery -e level 100 -e plugged false
-          demo network -e wifi show -e level 4
-          demo network -e mobile show -e datatype none -e level 4
+          # No wifi icon: the emulator's shows twice, with a "no internet" mark.
+          # The app reaches the provider through adb, not through a network.
+          adb -s "$EMU_ID" shell svc wifi disable
+          demo network -e wifi hide
+          demo network -e mobile show -e datatype none -e level 4 -e fully true
           demo notifications -e visible false
           bash tool/run_screenshots.sh android "$GITHUB_WORKSPACE/shots/android" -- \
             patrol_plus test --target patrol_test/screenshots_test.dart --no-label \

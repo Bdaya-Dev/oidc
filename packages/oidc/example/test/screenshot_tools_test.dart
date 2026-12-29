@@ -116,11 +116,16 @@ void main() {
       ]);
     }
 
-    Map<String, String> android(String focused) => {
+    // What the raw screen holds: the provider's button colour, or white.
+    final button = r'\077\121\265\377' * 16;
+    final blank = r'\377\377\377\377' * 16;
+
+    Map<String, String> android(String focused, {String? screen}) => {
       'adb':
           '''
 case "\$*" in
-  *screencap*) echo png ;;
+  *"screencap -p"*) echo png ;;
+  *screencap*) printf '${screen ?? button}' ;;
   *dumpsys*) echo '  mCurrentFocus=Window{1 u0 $focused}' ;;
 esac''',
     };
@@ -138,6 +143,16 @@ esac''',
         'android',
         'provider-page',
         android('com.android.chrome/org.chromium.FirstRunActivity'),
+      );
+      expect(result.exitCode, 1, reason: '${result.stdout}${result.stderr}');
+      expect(File(path('out/provider-page.png')).existsSync(), isFalse);
+    });
+
+    test('fails on Android while the provider page is blank', () async {
+      final result = await capture(
+        'android',
+        'provider-page',
+        android(chrome, screen: blank),
       );
       expect(result.exitCode, 1, reason: '${result.stdout}${result.stderr}');
       expect(File(path('out/provider-page.png')).existsSync(), isFalse);

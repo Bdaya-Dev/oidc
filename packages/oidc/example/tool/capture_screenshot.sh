@@ -87,6 +87,26 @@ case "$CAPTURE_PLATFORM" in
       echo "$android_focus never had the focus: ${windows:0:200}" >&2
       exit 1
     fi
+    if [ "$name" = "provider-page" ]; then
+      # A loaded page can still be blank on the screen. Wait for the pixels of
+      # its button (#3f51b5 in tool/screenshot_idp.dart): without -p the
+      # screen comes as raw RGBA.
+      button="$(printf '\x3f\x51\xb5\xff%.0s' {1..16})"
+      drawn=""
+      for ((i = 0; i < tries; i++)); do
+        adb exec-out screencap >"$out.raw"
+        if LC_ALL=C grep -q -a -F "$button" "$out.raw"; then
+          drawn=1
+          break
+        fi
+        sleep 1
+      done
+      rm "$out.raw"
+      if [ -z "$drawn" ]; then
+        echo "the provider's button never appeared on the screen" >&2
+        exit 1
+      fi
+    fi
     adb exec-out screencap -p >"$out"
     ;;
   ios)
