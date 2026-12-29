@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   ubuntu:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -36,11 +36,12 @@ jobs:
         working-directory: oidc/packages/oidc/example
         run: |
           git -C "$GITHUB_WORKSPACE/oidc" apply "$GITHUB_WORKSPACE/probe/fix.patch"
+          cp "$GITHUB_WORKSPACE/probe/sign_in_app.dart" integration_test/
           mkdir "$RUNNER_TEMP/bundles"
           cp tool/keyring_restart.py "$RUNNER_TEMP/bundles/"
           flutter pub get
           build() {
-            time flutter build linux --debug --target integration_test/keyring_restart_app.dart
+            time flutter build linux --debug --target integration_test/sign_in_app.dart
             cp -r build/linux/x64/debug/bundle "$RUNNER_TEMP/bundles/$1"
           }
           build fixed
@@ -48,38 +49,14 @@ jobs:
           sed -i 's/!testIsWeb && defaultTargetPlatform == TargetPlatform.linux;/false;/' "$store"
           grep -n 'false;$' "$store"
           build unfixed
-          tar -C "$RUNNER_TEMP/bundles" -czf "$GITHUB_WORKSPACE/bundles.tgz" .
       - name: Run
-        run: time bash probe/restart_proof.sh "$RUNNER_TEMP/bundles"
+        run: |
+          dpkg-query -W gnome-keyring
+          time bash probe/same_process.sh "$RUNNER_TEMP/bundles"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: bundles
-          path: bundles.tgz
-          retention-days: 3
+          name: results
+          path: probe/*.jsonl
+          retention-days: 14
           if-no-files-found: error
-
-  arch:
-    needs: ubuntu
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    container:
-      image: archlinux:latest
-      # gnome-keyring-daemon carries the file capability cap_ipc_lock and can't
-      # start in a container without it.
-      options: --cap-add=IPC_LOCK
-    steps:
-      - name: Install dependencies
-        run: |
-          pacman -Syu --noconfirm --needed git diffutils gnome-keyring libsecret gtk3 mesa xorg-server-xvfb \
-            xorg-xauth python python-gobject dbus which
-          pacman -Q gnome-keyring libsecret glib2
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: bundles
-      - name: Run
-        run: |
-          mkdir bundles && tar -C bundles -xzf bundles.tgz
-          bash restart_proof.sh "$PWD/bundles"
