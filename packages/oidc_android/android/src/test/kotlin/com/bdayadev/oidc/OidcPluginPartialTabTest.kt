@@ -455,6 +455,24 @@ class OidcPluginPartialTabTest {
         assertCancelled(second, "the second tab was closed")
     }
 
+    @Test
+    fun `a relaunch held back by a partial tab after a full one does not hide its close`() {
+        val first = signIn(emptyMap())
+        host.pause().stop()
+        plugin.cancel()
+        assertEquals(1, first.size)
+
+        val second = signIn()
+        host.restart().start() // the full tab is gone, and the partial one shows the host
+        settle()
+        assertTrue(second.isEmpty(), "the partial tab is open")
+
+        deliverRelaunch()
+        tabCloses()
+        settle()
+        assertCancelled(second, "the partial tab was closed")
+    }
+
     // Everything else stays as it is.
 
     @Test
