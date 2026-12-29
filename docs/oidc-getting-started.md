@@ -16,7 +16,7 @@ When you're done, continue with the [usage guide](oidc-usage.md).
 flutter pub add oidc oidc_default_store
 ```
 
-`oidc` is the package you code against. `oidc_default_store` persists the session on disk (or in browser storage on web) and, by default, encrypts tokens through [![flutter_secure_storage][flutter_secure_storage_image]][flutter_secure_storage_link] on native and AES-GCM on web. The platform-specific packages (`oidc_android`, `oidc_darwin`, `oidc_desktop`, `oidc_web`) come in automatically; you don't add them yourself.
+`oidc` is the package you code against. `oidc_default_store` persists the session on disk (or in browser storage on web) and, by default, encrypts tokens through [![flutter_secure_storage][flutter_secure_storage_image]][flutter_secure_storage_link] on native, DPAPI on Windows and AES-GCM on web. The platform-specific packages (`oidc_android`, `oidc_darwin`, `oidc_desktop`, `oidc_web`) come in automatically; you don't add them yourself.
 
 Sign-in uses the system browser on every platform:
 
@@ -335,7 +335,7 @@ Windows needs no extra setup.
 
 ## If the store throws
 
-`OidcDefaultStore` never falls back to plaintext. If `flutter_secure_storage` can't read or write, it throws an `OidcException` that names the likely platform cause: an unsigned macOS build using the data protection keychain, a Linux machine without an unlocked keyring, or an Android device below `minSdk` 24. Fix the setup above, or use `OidcDefaultStore.insecure()` if you accept plaintext tokens at rest.
+`OidcDefaultStore` never falls back to plaintext. If secure storage can't be read or written, it throws an `OidcException` that names the likely platform cause: an unsigned macOS build using the data protection keychain, a Linux machine without an unlocked keyring, or an Android device below `minSdk` 24. Fix the setup above, or use `OidcDefaultStore.insecure()` if you accept plaintext tokens at rest.
 
 [package_link]: https://pub.dev/packages/oidc
 [package_image]: https://img.shields.io/badge/package-oidc-0175C2?logo=dart&logoColor=white

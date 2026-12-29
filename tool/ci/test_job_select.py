@@ -197,6 +197,9 @@ def adversarial_cases(scratch):
                                       "export 'package:oidc_web/oidc_web.dart';\n"})
     case("oidc_web lib while the oidc package imports it", {web_lib: edit(s, oidc_web_import, web_lib)},
          ALL, base=oidc_web_import)
+    # Unit tests run on Ubuntu, except the ones that need Windows.
+    case("a member's Windows tests",
+         {"packages/oidc_default_store/testing/windows/zz_test.dart": "void main() {}\n"}, ["windows"])
     # The example: unit tests, harness, platform runners.
     case("example unit test", {"packages/oidc/example/test/zz_test.dart": "void main() {}\n"}, [])
     case("example integration_test file", {"packages/oidc/example/integration_test/zz.dart":
