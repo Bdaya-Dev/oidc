@@ -240,6 +240,23 @@ void main() {
       }
     });
 
+    test('a search for a Custom Tab says how often the list was updated', () {
+      expect(
+        customTabSearchRecord(
+          found: true,
+          windowListUpdates: 1,
+          searchTime: const Duration(seconds: 16),
+        ),
+        {
+          'schema': 'oidc.e2e_event/1',
+          'type': 'custom_tab_search',
+          'found': true,
+          'window_list_updates': 1,
+          'search_ms': 16000,
+        },
+      );
+    });
+
     test('opened records the session type', () {
       final json = decode(
         lifecycleNativeEventLine(
