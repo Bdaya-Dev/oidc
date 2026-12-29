@@ -1,0 +1,110 @@
+name: "Probe: partial tab tests"
+
+# Temporary, for a review. Runs only on this branch, which is deleted afterwards.
+on:
+  push:
+    branches:
+      - ci-probe/partial-tab
+
+permissions:
+  contents: read
+
+jobs:
+  robolectric:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: tests-alone
+            ref: 5444d8ca9e35f99b80ff0ccaf86d1c9286302e41
+          - name: head
+            ref: 010bfae144e90ea9417b7dbf047b279ff510ff19
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/oidc/example
+    env:
+      PLUGIN: ${{ github.workspace }}/packages/oidc_android/android/src/main/kotlin/com/bdayadev/oidc/OidcPlugin.kt
+      REPORTS: ${{ github.workspace }}/packages/oidc/example/build/oidc_android/test-results/testDebugUnitTest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/integration_test_base
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: |
+          mkdir -p ~/.gradle/init.d
+          cp "$GITHUB_WORKSPACE/tool/ci/gradle/ci-repositories.init.gradle" ~/.gradle/init.d/
+      - uses: ./.github/actions/android_ndk
+      - uses: ./.github/actions/android_deps_cache
+        with:
+          operation: restore
+      - name: Write the report reader
+        run: |
+          cat <<'EOF' > "$RUNNER_TEMP/report.py"
+          import glob, sys, xml.etree.ElementTree as ET
+          total = failed = 0
+          for path in sorted(glob.glob(sys.argv[1] + "/*.xml")):
+              suite = ET.parse(path).getroot()
+              bad = [c for c in suite.iter("testcase") if c.find("failure") is not None or c.find("error") is not None]
+              count = len(list(suite.iter("testcase")))
+              total += count
+              failed += len(bad)
+              print(f"PROBE suite {suite.get('name')}: {count} tests, {len(bad)} failed")
+              for case in bad:
+                  why = case.find("failure") if case.find("failure") is not None else case.find("error")
+                  print(f"PROBE   FAILED {case.get('name')} :: {(why.get('message') or '').splitlines()[:1]}")
+          print(f"PROBE total {total} tests, {failed} failed")
+          EOF
+      - name: Tests
+        run: |
+          flutter build apk --config-only
+          cd android
+          ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests
+      - name: Results
+        if: always()
+        run: python3 "$RUNNER_TEMP/report.py" "$REPORTS"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: reports-${{ matrix.name }}
+          path: ${{ env.REPORTS }}/*.xml
+      # Which tests notice when a part of the fix is taken out? Only printed.
+      - name: Broken lines
+        if: matrix.name == 'head'
+        run: |
+          cat <<'EOF' > "$RUNNER_TEMP/break.py"
+          import os, pathlib, shutil, subprocess, sys
+          plugin = pathlib.Path(os.environ["PLUGIN"])
+          reports = pathlib.Path(os.environ["REPORTS"])
+          good = plugin.read_text()
+          cases = {
+              "pause no longer drops the check": (" &&\n                    !(tabIsPartial && hostPaused)\n", "\n"),
+              "own relaunch explains every resume": ("if (ownRelaunch && !tabIsPartial) {", "if (ownRelaunch) {"),
+              "a tab without a session ends at once": ("if (!tabHasSession && !tabIsPartial) {", "if (!tabHasSession) {"),
+              "the flag survives the flow": ("        tabIsPartial = false\n        pendingCallback = null\n", "        pendingCallback = null\n"),
+              "a minimized partial tab counts as closed": ("if (tabMinimized) return\n", "if (tabMinimized && !tabIsPartial) return\n"),
+          }
+          for name, (old, new) in cases.items():
+              assert good.count(old) == 1, (name, good.count(old))
+              plugin.write_text(good.replace(old, new))
+              shutil.rmtree(reports, ignore_errors=True)
+              print(f"PROBE == {name}", flush=True)
+              run = subprocess.run(
+                  ["./gradlew", ":oidc_android:testDebugUnitTest", "-PoidcNativeTests"],
+                  cwd="android", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              print(f"PROBE gradle exit {run.returncode}", flush=True)
+              if not reports.exists():
+                  print(run.stdout[-3000:], flush=True)
+                  continue
+              subprocess.run([sys.executable, os.environ["RUNNER_TEMP"] + "/report.py", str(reports)])
+          plugin.write_text(good)
+          EOF
+          python3 "$RUNNER_TEMP/break.py"
