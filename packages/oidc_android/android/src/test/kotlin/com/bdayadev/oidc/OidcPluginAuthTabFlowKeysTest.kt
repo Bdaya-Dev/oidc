@@ -9,6 +9,7 @@ import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.BinaryMessenger
 import org.junit.After
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.mock
@@ -37,6 +38,8 @@ import kotlin.test.assertTrue
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class OidcPluginAuthTabFlowKeysTest {
+    @get:Rule
+    val process = FreshProcess()
 
     private lateinit var plugin: OidcPlugin
     private lateinit var host: ActivityController<ComponentActivity>
@@ -49,6 +52,7 @@ class OidcPluginAuthTabFlowKeysTest {
         host = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         activity = host.get()
         attach(plugin, activity)
+        idle() // the attach is long over when a sign-in starts
     }
 
     /** The plugin tracks its flow in a static; a pending one must not outlive its test. */
@@ -75,7 +79,7 @@ class OidcPluginAuthTabFlowKeysTest {
         options: Map<String, Any?> = emptyMap(),
     ): MutableList<Result<String?>> {
         val results = mutableListOf<Result<String?>>()
-        on.authorize(
+        on.signIn(
             "https://op.example.com/authorize?client_id=c&state=s",
             "com.example.app://callback",
             "com.example.app",
@@ -281,6 +285,96 @@ class OidcPluginAuthTabFlowKeysTest {
         val nextCode = shadowOf(failing).nextStartedActivityForResult.requestCode
         deliver(nextCode, Activity.RESULT_OK, "com.example.app://callback?code=n&state=s", failing)
         assertEquals("com.example.app://callback?code=n&state=s", next.single().getOrNull())
+    }
+
+    @Test
+    fun `two results parked while the plugin is detached both settle on reattach`() {
+        // Tab A was cancelled but never closed, tab B is the live sign-in, and
+        // both report while no plugin is registered. Reattaching drains the two
+        // from inside one pass over the open tabs.
+        val first = start()
+        val codeA = launchedCode()
+        plugin.cancel()
+        val second = start()
+        val codeB = launchedCode()
+        plugin.onDetachedFromActivityForConfigChanges()
+        host.recreate()
+        val recreated = host.get()
+        deliver(codeA, Activity.RESULT_OK, "com.example.app://callback?code=a&state=s", recreated)
+        deliver(codeB, Activity.RESULT_OK, "com.example.app://callback?code=b&state=s", recreated)
+
+        reattach(plugin, recreated)
+
+        assertEquals("com.example.app://callback?code=b&state=s", second.single().getOrNull())
+        assertEquals("USER_CANCELLED", code(first.single()), "A's result is stale and dropped")
+    }
+
+    // What the registry saves with the Activity must not outlive the sign-in it
+    // belongs to: a parked result holds the redirect, which carries the
+    // authorization code, and a key it never forgets is saved forever.
+
+    /** Everything [of] would save if Android stopped it now. */
+    private fun savedState(of: ActivityController<ComponentActivity>): String {
+        val saved = android.os.Bundle()
+        of.saveInstanceState(saved)
+        return flatten(saved)
+    }
+
+    private fun assertNoTrace(state: String) {
+        assertFalse(state.contains("secret"), "the saved state holds the authorization code")
+        assertFalse(state.contains("com.example.app://"), "the saved state holds the redirect")
+        assertFalse(
+            state.contains("com.bdayadev.oidc.authtab"),
+            "a key the plugin registered survives in the saved state",
+        )
+    }
+
+    @Test
+    fun `a result drained on reattach leaves nothing in the saved state`() {
+        val results = start()
+        val code = launchedCode()
+        plugin.onDetachedFromActivityForConfigChanges()
+        host.recreate()
+        deliver(code, Activity.RESULT_OK, "com.example.app://callback?code=secret&state=s", host.get())
+        assertTrue(
+            savedState(host).contains("code=secret"),
+            "precondition: the registry parks the redirect and would save it",
+        )
+
+        reattach(plugin, host.get())
+        idle()
+
+        assertEquals(1, results.size)
+        assertNoTrace(savedState(host))
+    }
+
+    @Test
+    fun `a tab evicted from the tracked ones leaves nothing in the saved state`() {
+        val codes = List(9) { start().let { launchedCode() } } // one more than is tracked
+        deliver(codes[0], Activity.RESULT_OK, "com.example.app://callback?code=secret&state=s")
+        for (code in codes.drop(1)) deliver(code, Activity.RESULT_CANCELED)
+        idle()
+
+        assertNoTrace(savedState(host))
+    }
+
+    @Test
+    fun `a result parked by a dead process leaves nothing in the saved state`() {
+        val engine = mock(BinaryMessenger::class.java)
+        plugin.attachToEngine(engine)
+        start()
+        val code = launchedCode()
+        plugin.detachFromEngine(engine)
+        host.recreate()
+        deliver(code, Activity.RESULT_OK, "com.example.app://callback?code=secret&state=s", host.get())
+        assertTrue(savedState(host).contains("code=secret"), "precondition: the redirect is parked")
+
+        val fresh = OidcPlugin()
+        extraPlugins.add(fresh)
+        attach(fresh, host.get())
+        idle()
+
+        assertNoTrace(savedState(host))
     }
 
     @Test

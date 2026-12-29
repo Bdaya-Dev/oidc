@@ -716,6 +716,22 @@ void main() {
       expect(web.scenarios, hasLength(12));
     });
 
+    test('only Android finishes interrupted sign-ins, and may not skip it', () {
+      const interrupted = [
+        LifecycleScenario.interruptedInit,
+        LifecycleScenario.interruptedAfterInit,
+      ];
+      for (final platform in lifecyclePlatforms) {
+        final expected = lifecycleExpectedFor(platform)!;
+        expect(
+          expected.scenarios.where(interrupted.contains),
+          platform == 'android' ? interrupted : isEmpty,
+          reason: platform,
+        );
+        expect(expected.allowedSkips.keys.where(interrupted.contains), isEmpty);
+      }
+    });
+
     test('passes a run of exactly the expected scenarios', () {
       for (final platform in lifecyclePlatforms) {
         expect(

@@ -8,6 +8,8 @@ import 'package:test/test.dart';
 
 import 'harness.dart';
 
+bool _isTokenRequest(String request) => request == 'POST /token';
+
 /// Holds a write of the session while [gate] is set.
 class _GatedStore extends OidcMemoryStore {
   Completer<void>? gate;
@@ -133,6 +135,33 @@ void main() {
         expect(h.manager.authorizations, 1);
         await signOut?.call(h.manager);
         page.complete();
+        final user = await signingIn;
+        await h.settle();
+
+        final signsIn = signOut == null;
+        expect(user?.token.accessToken, signsIn ? 'at-pw' : null);
+        expect(
+          h.manager.currentUser?.token.accessToken,
+          user?.token.accessToken,
+        );
+        expect(await h.storedRefreshToken(), signsIn ? 'rt-pw' : null);
+        // After a sign-out the code stays unused, so there are no new tokens.
+        expect(h.requests.where(_isTokenRequest), hasLength(signsIn ? 1 : 0));
+        expect(h.revoked, isNot(anyOf(contains('rt-pw'), contains('at-pw'))));
+      });
+    });
+
+    test('$name while the code of a sign-in is being exchanged', () async {
+      await withStarted(Scenario(), OidcInitMode.blockingValidate, (h) async {
+        h
+          ..signInSubject = 'user-1'
+          ..signInGate = Completer();
+        h.manager.authorizationGate = Completer()..complete();
+        final signingIn = h.manager.loginAuthorizationCodeFlow();
+        await Future<void>.delayed(const Duration(seconds: 1));
+        expect(h.requests.where(_isTokenRequest), hasLength(1));
+        await signOut?.call(h.manager);
+        h.signInGate!.complete();
         final user = await signingIn;
         await h.settle();
 
