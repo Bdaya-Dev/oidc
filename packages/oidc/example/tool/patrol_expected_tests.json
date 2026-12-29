@@ -1,6 +1,6 @@
 {
   "schema": "oidc.patrol_expected_tests/1",
-  "comment": "What each patrol leg of the web, android, linux and windows jobs in .github/workflows/tests.yaml must report. web, linux and windows are checked by tool/patrol_tally.dart from patrol's --results-json file, android by tool/ci/junit_tally.py from Gradle's JUnit XML. Leg names: web, or <os>-<shard>, or <job>-no-token when OIDC_CONFORMANCE_TOKEN is empty. tests: the exact number of tests. allowed_skips maps a test name with its file (app_test <test name>) to the reason it may skip; any other skip fails the job, and an entry for a test that ran is reported as stale. Update the count in the same change that adds or removes a test.",
+  "comment": "What each patrol leg of the web, android, linux and windows jobs in .github/workflows/tests.yaml must report. web, linux and windows are checked by tool/patrol_tally.dart from patrol's --results-json file, android by the junit_tally.py CI tool from Gradle's JUnit XML. Leg names: web, or <os>-<shard>, or <job>-no-token when OIDC_CONFORMANCE_TOKEN is empty. tests: the exact number of tests. allowed_skips maps a test name with its file (app_test <test name>) to the reason it may skip; any other skip fails the job, and an entry for a test that ran is reported as stale. Update the count in the same change that adds or removes a test.",
   "legs": {
     "web": {
       "comment": "The web job with OIDC_CONFORMANCE_TOKEN: app_test's 13 conformance plans and the lifecycle test.",
