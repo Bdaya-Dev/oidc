@@ -37,6 +37,8 @@ import 'conformance/interrupted_platform.dart';
 import 'conformance/lifecycle.dart';
 import 'conformance/manager.dart';
 import 'conformance/sign_out_repeat.dart';
+import 'conformance/windows_token_file_stub.dart'
+    if (dart.library.io) 'conformance/windows_token_file_io.dart';
 import 'helpers.dart';
 import 'shared_e2e.dart';
 
@@ -437,11 +439,15 @@ Future<void> runLifecycleConformanceTest(
       watchNativeEvents(a);
       watchNativeEvents(b);
       final userA = await a.loginAuthorizationCodeFlow().timeout(_flowBound);
+      final tokenFileProblems = userA == null
+          ? const <String>[]
+          : await windowsTokenFileProblems(a, userA.token);
       if (plan.logsOut) {
         await signOut(
           a,
           ia,
           otherChecks: () => [
+            ...tokenFileProblems,
             // If the scenario ends here, b never opened a browser.
             if (flowIdsOf[b]!.isNotEmpty) eventsDetail(a, b),
           ],
@@ -460,6 +466,7 @@ Future<void> runLifecycleConformanceTest(
       final problems = [
         if (userA == null) 'manager a got no user',
         if (userB == null) 'manager b got no user',
+        ...tokenFileProblems,
         if (!accepted(va)) 'instance a verdict $va',
         if (!accepted(vb)) 'instance b verdict $vb',
         if (plan.logsOut && a.currentUser != null) 'a still signed in',
