@@ -22,6 +22,41 @@ final _setWindowPos = _user32
       int Function(int, int, int, int, int, int, int)
     >('SetWindowPos');
 
+final _getForegroundWindow = _user32
+    .lookupFunction<IntPtr Function(), int Function()>('GetForegroundWindow');
+
+final _flashWindowEx = _user32
+    .lookupFunction<
+      Int32 Function(Pointer<_FlashInfo>),
+      int Function(Pointer<_FlashInfo>)
+    >('FlashWindowEx');
+
+final _localAlloc = DynamicLibrary.open('kernel32.dll')
+    .lookupFunction<
+      Pointer<_FlashInfo> Function(Uint32, IntPtr),
+      Pointer<_FlashInfo> Function(int, int)
+    >('LocalAlloc');
+
+final class _FlashInfo extends Struct {
+  @Uint32()
+  external int size;
+  @IntPtr()
+  external int window;
+  @Uint32()
+  external int flags;
+  @Uint32()
+  external int count;
+  @Uint32()
+  external int timeout;
+}
+
+const _noSizeNoMoveNoActivate = 0x0001 | 0x0002 | 0x0010;
+const _topmost = -1;
+const _notTopmost = -2;
+
+int _setOrder(int window, int after) =>
+    _setWindowPos(window, after, 0, 0, 0, 0, _noSizeNoMoveNoActivate);
+
 Future<OidcAuthorizeResponse?>? _signIn;
 
 Future<void> main() async {
@@ -51,9 +86,30 @@ Future<Object?> _handle(Uri uri) async {
     case '/ready':
       return {'result': true};
 
-    // Only this function, without what the plugin does when it is refused.
-    case '/set-foreground':
-      return {'result': _setForegroundWindow(number('window'))};
+    // The steps one by one. `raise` and `flash` are what the plugin can do when
+    // Windows refuses the focus.
+    case '/steps':
+      final window = number('window');
+      final result = _setForegroundWindow(window);
+      final hasFocus = _getForegroundWindow() == window;
+      if (number('raise') == 1) {
+        _setOrder(window, _topmost);
+        _setOrder(window, _notTopmost);
+      }
+      final flags = number('flash');
+      if (flags != 0) {
+        const zeroed = 0x0040;
+        final info = _localAlloc(zeroed, sizeOf<_FlashInfo>());
+        info.ref
+          ..size = sizeOf<_FlashInfo>()
+          ..window = window
+          ..flags = flags
+          ..count = 3;
+        _flashWindowEx(info);
+      }
+      return {
+        'result': {'returned': result, 'has_focus_at_once': hasFocus},
+      };
 
     case '/plugin':
       return {
@@ -63,18 +119,10 @@ Future<Object?> _handle(Uri uri) async {
       };
 
     case '/always-on-top':
-      const noSizeNoMoveNoActivate = 0x0001 | 0x0002 | 0x0010;
-      const topmost = -1;
-      const notTopmost = -2;
       return {
-        'result': _setWindowPos(
+        'result': _setOrder(
           number('window'),
-          number('on') == 1 ? topmost : notTopmost,
-          0,
-          0,
-          0,
-          0,
-          noSizeNoMoveNoActivate,
+          number('on') == 1 ? _topmost : _notTopmost,
         ),
       };
 

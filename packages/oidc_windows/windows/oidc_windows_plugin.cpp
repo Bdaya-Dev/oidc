@@ -32,21 +32,17 @@ void BringToFront(HWND window) {
   // whenever the browser does:
   // https://devblogs.microsoft.com/oldnewthing/20130607-00/?p=4143
   //
-  // So leave the focus where it is, try to put the window above the others and
-  // flash its taskbar button. Windows may refuse the first; then the button is
-  // what the user sees. A window that is always on top already is above the
-  // others, and would lose that setting here.
+  // So leave the focus where it is and only put the window above the others.
+  // Windows has marked its taskbar button already. A FlashWindowEx here would
+  // take that mark away again when it ends.
+  //
+  // A window that is always on top already is above the others, and would lose
+  // that setting here. A window that it owns does lose it.
   if (!(::GetWindowLongPtr(window, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
     const UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     ::SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, flags);
     ::SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
   }
-  FLASHWINFO flash = {};
-  flash.cbSize = sizeof(flash);
-  flash.hwnd = window;
-  flash.dwFlags = FLASHW_TRAY;
-  flash.uCount = 3;
-  ::FlashWindowEx(&flash);
 }
 
 class OidcWindows : public flutter::Plugin {

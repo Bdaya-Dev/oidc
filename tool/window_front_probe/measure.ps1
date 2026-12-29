@@ -65,6 +65,7 @@ Add-Type -AssemblyName System.Drawing
 # The app is at 50,50 and the browser at 250,200, both 500 x 400.
 $overlap = 400, 300
 $browserOnly = 700, 550
+$appOnly = 100, 120
 
 $results = Join-Path $Out 'window-front.jsonl'
 $flashLog = Join-Path $Out 'flashes.txt'
@@ -75,6 +76,29 @@ function Write-Row($row) {
   $line = $row | ConvertTo-Json -Compress -Depth 6
   Add-Content -Path $results -Value $line
   Write-Host $line
+}
+
+# Windows 11 and Server 2025 mark the button of a window that wants attention
+# with a red background. Counts the red pixels of the taskbar.
+function Get-TaskbarRed {
+  $width = [Win]::GetSystemMetrics(0)
+  $height = 48
+  $image = [System.Drawing.Bitmap]::new($width, $height)
+  $graphics = [System.Drawing.Graphics]::FromImage($image)
+  try {
+    $graphics.CopyFromScreen(0, [Win]::GetSystemMetrics(1) - $height, 0, 0, $image.Size)
+    $red = 0
+    foreach ($x in 0..($width - 1)) {
+      foreach ($y in 0..($height - 1)) {
+        $pixel = $image.GetPixel($x, $y)
+        if ($pixel.R - $pixel.G -gt 40 -and $pixel.R - $pixel.B -gt 40) { $red++ }
+      }
+    }
+    return $red
+  } finally {
+    $graphics.Dispose()
+    $image.Dispose()
+  }
 }
 
 function Save-Screen([string] $name) {
@@ -147,23 +171,25 @@ function Get-Flashes {
   return @(Get-Content $flashLog | Where-Object { $_ -eq $wanted }).Count
 }
 
-# The click makes the browser the process with the last input.
-function Invoke-BrowserClick {
+# A click makes the window's process the one with the last input.
+function Invoke-Click([int[]] $at, [IntPtr] $window) {
   foreach ($attempt in 1..5) {
-    $there = [Win]::RootAt($browserOnly[0], $browserOnly[1])
-    if ($there -eq $script:browserWindow) { break }
+    $there = [Win]::RootAt($at[0], $at[1])
+    if ($there -eq $window) { break }
     $class = [Win]::ClassOf($there)
     Write-Host "in the way of the click: $class"
     if ($class -in 'Progman', 'WorkerW', 'Shell_TrayWnd') { break }
     [void] [Win]::ShowWindow($there, 6)
     Start-Sleep -Milliseconds 500
   }
-  [void] [Win]::SetCursorPos($browserOnly[0], $browserOnly[1])
+  [void] [Win]::SetCursorPos($at[0], $at[1])
   Start-Sleep -Milliseconds 100
   [Win]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
   [Win]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
-  [void] (Wait-Until { [Win]::GetForegroundWindow() -eq $script:browserWindow } 5)
+  [void] (Wait-Until { [Win]::GetForegroundWindow() -eq $window } 5)
 }
+
+function Invoke-BrowserClick { Invoke-Click $browserOnly $script:browserWindow }
 
 function Reset-Windows {
   [void] [Win]::ShowWindow($script:appWindow, 4)
@@ -171,14 +197,20 @@ function Reset-Windows {
   $noOrderNoActivate = 0x0004 -bor 0x0010
   [void] [Win]::SetWindowPos($script:appWindow, [IntPtr]::Zero, 50, 50, 500, 400, $noOrderNoActivate)
   [void] [Win]::SetWindowPos($script:browserWindow, [IntPtr]::Zero, 250, 200, 500, 400, $noOrderNoActivate)
+  # The app first: a click raises only a window that doesn't have the focus
+  # yet, and the focus takes the mark off the app's taskbar button.
+  Invoke-Click $appOnly $script:appWindow
   Invoke-BrowserClick
 }
 
 $cases = [ordered]@{
   # The control: nothing raises the window by itself.
   no_call = @{ act = { $true } }
-  # Only the first step of the plugin.
-  set_foreground_only = @{ act = { Invoke-App "/set-foreground?window=$($script:appWindow)" } }
+  # Only the first step of the plugin, and other ways to go on after it.
+  # 2 is FLASHW_TRAY, 14 is FLASHW_TRAY | FLASHW_TIMERNOFG.
+  set_foreground_only = @{ act = { Invoke-App "/steps?window=$($script:appWindow)&raise=0&flash=0" } }
+  raise_and_flash_3x = @{ act = { Invoke-App "/steps?window=$($script:appWindow)&raise=1&flash=2" } }
+  raise_and_flash_on = @{ act = { Invoke-App "/steps?window=$($script:appWindow)&raise=1&flash=14" } }
   plugin = @{ act = { Invoke-App '/plugin' } }
   plugin_always_on_top = @{
     prepare = {
@@ -250,7 +282,8 @@ try {
       $problems += "the foreground lock is $lockNow ms instead of $lock ms"
       continue
     }
-    foreach ($round in 1..$Rounds) {
+    # Without the lock there is nothing to compare, so one round is enough.
+    foreach ($round in 1..$(if ($lock -eq 0) { 1 } else { $Rounds })) {
       foreach ($name in $cases.Keys) {
         $case = $cases[$name]
         $row = [ordered]@{ kind = 'case'; foreground_lock_ms = $lock; case = $name; round = $round }
@@ -260,10 +293,15 @@ try {
           Start-Sleep -Milliseconds 300
           $row.before = Get-State
           $flashes = Get-Flashes
+          $redBefore = Get-TaskbarRed
           $row.returned = & $case.act
           Start-Sleep -Milliseconds 2500
           $row.after = Get-State
+          # When the flashing is over.
+          Start-Sleep -Milliseconds 5000
           $row.flashes = (Get-Flashes) - $flashes
+          $row.taskbar_red_pixels = [ordered]@{ before = $redBefore; after = Get-TaskbarRed }
+          $row.button_stays_marked = $row.taskbar_red_pixels.after - $redBefore -gt 500
           if ($round -eq 1) { Save-Screen "$lock-$name" }
 
           $ready = $row.before.foreground -eq 'browser'
@@ -274,7 +312,7 @@ try {
           }
           $row.valid = $ready
           if (-not $ready) { $problems += "$lock ms, $name, round ${round}: the browser was not in front before" }
-          if ($name -ne 'set_foreground_only' -and $row.returned -ne $true) { $problems += "$lock ms, $name, round ${round}: returned $($row.returned)" }
+          if ($row.returned -is [bool] -and -not $row.returned) { $problems += "$lock ms, $name, round ${round}: returned $($row.returned)" }
         } catch {
           $row.valid = $false
           $row.error = "$_"
@@ -294,16 +332,17 @@ try {
 }
 
 $rows = @(Get-Content $results | ConvertFrom-Json | Where-Object { $_.kind -eq 'case' })
-$table = @('| Foreground lock (ms), case | Valid | App above the browser | Foreground | Always on top | Flashes | Returned |', '|---|---|---|---|---|---|---|')
+$table = @('| Foreground lock (ms), case | Valid | App above the browser | Foreground | Always on top | Flashes | Button stays marked | Returned |', '|---|---|---|---|---|---|---|---|')
 foreach ($group in $rows | Group-Object foreground_lock_ms, case) {
   $after = @($group.Group | Where-Object { $_.PSObject.Properties['after'] })
-  $table += '| {0} | {1}/{2} | {3}/{4} | {5} | {6}/{4} | {7} | {8} |' -f $group.Name,
+  $table += '| {0} | {1}/{2} | {3}/{4} | {5} | {6}/{4} | {7} | {8}/{4} | {9} |' -f $group.Name,
     @($group.Group | Where-Object valid).Count, $group.Count,
     @($after | Where-Object { $_.after.app_above_browser }).Count, $after.Count,
     (($after | ForEach-Object { $_.after.foreground }) -join ', '),
     @($after | Where-Object { $_.after.app_always_on_top }).Count,
     (($after | ForEach-Object { $_.flashes }) -join ', '),
-    (($after | ForEach-Object { $_.returned }) -join ', ')
+    @($after | Where-Object { $_.button_stays_marked }).Count,
+    (($after | ForEach-Object { $_.returned | ConvertTo-Json -Compress }) -join ', ')
 }
 $table | ForEach-Object { Write-Host $_ }
 if ($env:GITHUB_STEP_SUMMARY) { $table | Add-Content $env:GITHUB_STEP_SUMMARY }
