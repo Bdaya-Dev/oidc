@@ -75,9 +75,23 @@ Maintained forks of four upstream packages. `oidc_core` uses `jose_plus` to vali
 | [x509_plus](packages/x509_plus) | [`x509`](https://pub.dev/packages/x509) |
 | [pointycastle_plus](packages/pointycastle_plus) | [`pointycastle`](https://pub.dev/packages/pointycastle) |
 
-## Contributing and security
+## Not supported
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) to set up the workspace and run the tests. To report a vulnerability, follow [SECURITY.md](SECURITY.md). Everyone who takes part in the project follows the [code of conduct](CODE_OF_CONDUCT.md).
+- Acting as an identity provider. This is a client (relying party) only.
+- Sign-in inside an embedded WebView. Sign-in always opens in the browser.
+- Client-initiated backchannel authentication (CIBA).
+- Receiving back-channel logout calls in the app, since a provider can't reach a phone or a browser tab. If you run a backend, [`oidc_core`](https://pub.dev/packages/oidc_core) can validate the logout token there.
+- Front-channel logout and session management outside the web.
+- Fuchsia.
+
+## Help and contributing
+
+- Questions and ideas go to [GitHub Discussions](https://github.com/Bdaya-Dev/oidc/discussions).
+- Bugs go to the [issue tracker](https://github.com/Bdaya-Dev/oidc/issues). Include the platform, the package versions and the steps to reproduce, and leave tokens and secrets out of logs.
+- To change the code, read [CONTRIBUTING.md](CONTRIBUTING.md), which covers setting up the workspace and running the tests.
+- Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue.
+
+Everyone who takes part in the project follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Code coverage
 

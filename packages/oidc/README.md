@@ -93,6 +93,15 @@ The redirect URI is the one value that changes per platform, and each platform n
 - [Session management](https://bdaya-dev.github.io/oidc/oidc-session-management/) (`check_session_iframe`, web only).
 - [Several managers in one app](https://bdaya-dev.github.io/oidc/oidc-multiple-managers/), for multiple identity providers or accounts.
 
+## Not supported
+
+- Acting as an identity provider. This is a client (relying party) only.
+- Sign-in inside an embedded WebView. Sign-in always opens in the browser.
+- Client-initiated backchannel authentication (CIBA).
+- Receiving back-channel logout calls in the app, since a provider can't reach a phone or a browser tab. If you run a backend, [`oidc_core`](https://pub.dev/packages/oidc_core) can validate the logout token there.
+- Front-channel logout and session management outside the web.
+- Fuchsia.
+
 ## Certification and conformance
 
 | Profile | Certified (0.12.0) | Conformance suite in CI |
@@ -121,6 +130,13 @@ The [full comparison](https://bdaya-dev.github.io/oidc/oidc-conformance/) covers
 ## Documentation
 
 The [documentation site](https://bdaya-dev.github.io/oidc/) has the guides. To upgrade from an earlier major version, follow the [migration guides](https://bdaya-dev.github.io/oidc/migration/). `oidc` builds on [![oidc_core][oidc_core_image]][oidc_core_link], which holds the platform-independent logic.
+
+## Help and contributing
+
+- Questions and ideas go to [GitHub Discussions](https://github.com/Bdaya-Dev/oidc/discussions).
+- Bugs go to the [issue tracker](https://github.com/Bdaya-Dev/oidc/issues). Include the platform, the package versions and the steps to reproduce, and leave tokens and secrets out of logs.
+- To change the code, read [CONTRIBUTING.md](https://github.com/Bdaya-Dev/oidc/blob/main/CONTRIBUTING.md), which covers setting up the workspace and running the tests.
+- Report vulnerabilities privately, as [SECURITY.md](https://github.com/Bdaya-Dev/oidc/blob/main/SECURITY.md) describes, not in a public issue.
 
 [flutter_install_link]: https://docs.flutter.dev/get-started/install
 
