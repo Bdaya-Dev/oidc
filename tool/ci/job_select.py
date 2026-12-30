@@ -744,6 +744,7 @@ COCOAPODS_PATHS = (
     "packages/oidc/example/pubspec.yaml",
     ".github/workflows/macos_integration.yaml",
     "packages/oidc/example/integration_test/registration_test.dart",
+    "packages/oidc/example/integration_test/shared_registration.dart",
     "tool/ci/check_app_strings.py",
     "tool/ci/check_podfile_lock.py",
 )

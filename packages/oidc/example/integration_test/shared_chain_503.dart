@@ -854,9 +854,31 @@ List<String> _cookieProblems(
   ];
 }
 
+/// Problems with the flow [state], which went straight to `/auth`: it must send
+/// the cookie [name] that an earlier sign-in was given.
+List<String> _keptCookieProblems(
+  List<_Seen> seen,
+  String what,
+  String state,
+  String name,
+) {
+  final auth = seen
+      .where((r) => r.path == '/auth' && r.state == state)
+      .firstOrNull;
+  return [
+    if (auth == null)
+      '$what: the stub saw no /auth request'
+    else if (!auth.cookies.contains(name))
+      '$what: did not send the cookie an earlier sign-in was given',
+  ];
+}
+
 void _cookiesTest(Chain503Register register) {
   // Two ephemeral sign-ins one after the other. The first gets a cookie that
-  // would last an hour; the second must arrive without it.
+  // would last an hour; the second must arrive without it. That a session which
+  // shares the browser's cookies does send such a cookie back is shown on iOS
+  // only (_continueTest): on macOS nobody can tap Continue, so there this pair
+  // has no such control.
   register(
     'ephemeral: sign-ins share no cookies with each other (#520)',
     () async {
@@ -1179,9 +1201,10 @@ Future<String?> _startTap(_Timeline timeline, Future<void> Function() tap) =>
 
 void _continueTest(Chain503TapRegister register) {
   // The default session (preferEphemeral=false) with someone who taps Continue
-  // on its consent alert: the sign-in returns its redirect. The stub gives it
-  // a cookie that would last an hour, and an ephemeral sign-in right after it
-  // must arrive without that cookie.
+  // on its consent alert: the sign-in returns its redirect. The stub gives the
+  // first one a cookie that would last an hour. The second one, also standard,
+  // must send it back, which proves that the browser kept it and shares it. The
+  // ephemeral third must arrive without it.
   register(
     'non-ephemeral: a sign-in completes after Continue and leaves no cookie '
     'for an ephemeral one (#520)',
@@ -1194,12 +1217,16 @@ void _continueTest(Chain503TapRegister register) {
       final timeline = _Timeline.start();
       final events = _Events.start(timeline: timeline);
       final failures = <String>[];
-      for (final (state, ephemeral) in [('k1', false), ('k2', true)]) {
+      for (final (state, path, ephemeral) in [
+        ('k1', '/cookie', false),
+        ('k2', '/auth', false),
+        ('k3', '/cookie', true),
+      ]) {
         final what = '${ephemeral ? 'ephemeral' : 'standard'} sign-in $state';
         final from = events.mark;
         final pending = _outcome(
           api.authorizeApple(
-            '$base/cookie?state=$state',
+            '$base$path?state=$state',
             '$_scheme:/cb',
             _scheme,
             ephemeral,
@@ -1228,13 +1255,18 @@ void _continueTest(Chain503TapRegister register) {
               _Call(outcome, redirect: _authRedirect, queued: false),
             ], ephemeral: ephemeral),
           )
-          ..addAll(_cookieProblems(seen, what, state, name));
+          ..addAll(
+            path == '/cookie'
+                ? _cookieProblems(seen, what, state, name)
+                : _keptCookieProblems(seen, what, state, name),
+          );
       }
       final record = timeline.report('continue');
       await stub.close(force: true);
       expect(failures, isEmpty, reason: '${failures.join('; ')}; $record');
     },
-    _boundFor(6),
+    // Three calls of at most _tappedCall each.
+    _boundFor(9),
   );
 }
 

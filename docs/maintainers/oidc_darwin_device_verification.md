@@ -10,12 +10,13 @@ suite and against a small server inside the test.
 
 - iOS simulator, light shard (`patrol_test/chain_503_test.dart`): the round trips
   and their native events, `additionalHeaderFields`, the chained and
-  multi-manager flows, an end-session over an app modal, and that ephemeral
-  sign-ins share no cookies with each other or with a standard one. Patrol taps
-  Continue and Cancel on the consent alert and Cancel on the sheet, and two cases
-  end a sign-in right after Continue.
+  multi-manager flows and an end-session over an app modal. A cookie from a
+  standard sign-in reaches the next standard one but no ephemeral one, and two
+  ephemeral ones share none. Patrol taps Continue and Cancel on the consent
+  alert and Cancel on the sheet, and two cases end a sign-in right after Continue.
 - Hosted macOS runner (`integration_test/native_stub_test.dart`): the same without
-  taps and without the app modal, in Safari.
+  taps and without the app modal, in Safari. For cookies that leaves the two
+  ephemeral sign-ins.
 - CocoaPods: both platforms are built without Swift Package Manager, and the macOS
   app starts once and must register `oidc_darwin`.
 
