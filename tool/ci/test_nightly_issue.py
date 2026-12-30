@@ -222,7 +222,7 @@ class RetryTest(unittest.TestCase):
                 self.assertEqual(run.posts, [])
 
     def test_beside_a_real_failure_every_unstarted_job_is_tried_and_named(self):
-        names = ["ios (heavy) / ios", "ios (light) / ios", "macos / macos"]
+        names = ["ios (heavy) / ios", "ios-27 / ios", "macos / macos"]
         failed = job("linux (rest)", "failure", 4)
         waiting = [job(n, "cancelled", 10 + i) for i, n in enumerate(names)]
         run = FakeRun([*waiting, failed, GATE])

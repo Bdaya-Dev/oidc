@@ -194,6 +194,10 @@ class NativeMacosTest(unittest.TestCase):
         "packages/oidc/example/integration_test/conformance/manager.dart",
         "packages/oidc/example/integration_test/conformance/lifecycle.dart",
         "packages/oidc/example/integration_test/helpers.dart",
+        # The hosted job alone runs these.
+        "packages/oidc/example/integration_test/native_flow_events.dart",
+        "packages/oidc/example/integration_test/native_stub_test.dart",
+        "packages/oidc/example/integration_test/shared_chain_503.dart",
         "packages/oidc/example/lib/app_state.dart",
         "packages/oidc/example/lib/pages/auth.dart",
         "packages/oidc_core/lib/src/models/settings/platform_options.dart",
@@ -438,6 +442,11 @@ class QueueHeadsTest(unittest.TestCase):
 
 
 CALLED = {"macos": "macos_integration.yaml", "ios": "ios_integration.yaml"}
+# What the called job runs on. The ios27 shard's image is fixed in the workflow:
+# no input or guard answer can move it to the Mac.
+PICKED = "fromJSON(inputs.runs_on || needs.guard.outputs.runs_on)"
+RUNS_ON = {"ios": "${{ inputs.shard == 'ios27' && 'xcode-27' || %s }}" % PICKED,
+           "macos": "${{ %s }}" % PICKED}
 
 
 class RefNameTest(unittest.TestCase):
@@ -622,9 +631,7 @@ class DispatchedWorkflowTest(unittest.TestCase):
                         job["if"],
                         "${{ !cancelled() && (needs.guard.result == 'success' || "
                         "(needs.guard.result == 'skipped' && inputs.runs_on != '')) }}")
-                    self.assertEqual(
-                        job["runs-on"],
-                        "${{ fromJSON(inputs.runs_on || needs.guard.outputs.runs_on) }}")
+                    self.assertEqual(job["runs-on"], RUNS_ON[job_id])
 
     def test_the_caller_grants_what_the_guard_asks_for(self):
         caller = self.load("tests.yaml")["jobs"]["macos"]

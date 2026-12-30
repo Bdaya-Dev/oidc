@@ -33,8 +33,9 @@ on:
         type: string
         required: false
       shard:
+        description: ios27 always runs on GitHub's xcode-27 image, whatever `runner` says.
         type: choice
-        options: [heavy, light]
+        options: [heavy, light, ios27]
         required: true
 
 permissions:
@@ -160,9 +161,13 @@ jobs:
     #
     # Hosted or the self-hosted Mac: see `apple-runner`. With one runner
     # instance the two shards run one after the other there.
+    #
+    # The ios27 shard is a third, nightly one (tests.yaml's `ios-27`): the tests
+    # of patrol_test/chain_503_test.dart on iOS 27, which macos-26 doesn't have.
+    # Its image is fixed here, so no input can send it to the self-hosted Mac.
     needs: guard
     if: ${{ !cancelled() && (needs.guard.result == 'success' || (needs.guard.result == 'skipped' && inputs.runs_on != '')) }}
-    runs-on: ${{ fromJSON(inputs.runs_on || needs.guard.outputs.runs_on) }}
+    runs-on: ${{ inputs.shard == 'ios27' && 'xcode-27' || fromJSON(inputs.runs_on || needs.guard.outputs.runs_on) }}
     timeout-minutes: ${{ contains(inputs.runs_on || needs.guard.outputs.runs_on, 'self-hosted') && 120 || 60 }}
     env:
       # workflow_dispatch input; push/PR runs never pay for heavy diagnostics.
@@ -216,18 +221,22 @@ jobs:
           fi
       - name: Checkout Code
         uses: actions/checkout@v7
-      - name: Select Xcode 26.6
+      - name: Select Xcode
         # The macos-26 image ships several Xcode versions side by side; its
         # default is 26.5. The patrol#15 XCUITest terminate flake is markedly
         # less frequent on 26.6, so select it explicitly when present.
-        # Hosted image only: the self-hosted Mac keeps its default Xcode.
+        # xcode-27's default is 27.1, and that image has an iPhone 17 only on
+        # iOS 27.0 and 27.2; "Start Simulator" says why 27.2 is the one to use.
+        # Hosted images only: the self-hosted Mac keeps its default Xcode.
+        env:
+          XCODE: ${{ inputs.shard == 'ios27' && '27.2' || '26.6' }}
         run: |
           if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
             echo "Self-hosted runner: using its default Xcode."
-          elif [ -d /Applications/Xcode_26.6.app ]; then
-            sudo xcode-select -s /Applications/Xcode_26.6.app
+          elif [ -d "/Applications/Xcode_$XCODE.app" ]; then
+            sudo xcode-select -s "/Applications/Xcode_$XCODE.app"
           else
-            echo "::warning::Xcode 26.6 not found; available Xcodes:"
+            echo "::warning::Xcode $XCODE not found; available Xcodes:"
             ls -d /Applications/Xcode_*.app || true
           fi
           xcodebuild -version
@@ -261,6 +270,11 @@ jobs:
         # simulators: it creates a throwaway iPhone on the newest installed
         # iOS runtime, named ci-<runner name>__..., which the runner's
         # job-completed hook deletes.
+        #
+        # The ios27 shard takes an iPhone 17 on the newest runtime that has one.
+        # On that image the iOS 27.0 runtime doesn't mount properly: simulators
+        # on it keep the runner overloaded and iPhone 18 Pro jobs hang
+        # (actions/runner-images#15553, #15609).
         run: |
           if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
             RUNTIME_JSON="$(xcrun simctl list runtimes available --json | jq -c '[.runtimes[] | select(.platform == "iOS" and .isAvailable)] | sort_by(.version | split(".") | map(tonumber)) | last')"
@@ -269,6 +283,10 @@ jobs:
             # Prefer the plain iPhone 17; else the first (newest) iPhone type listed.
             DEVICE_TYPE="$(echo "$RUNTIME_JSON" | jq -r '[.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | (map(select(.name == "iPhone 17")) + .[0:1]) | first | .identifier')"
             UDID="$(xcrun simctl create "ci-${RUNNER_NAME}__${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ inputs.shard }}" "$DEVICE_TYPE" "$RUNTIME_KEY")"
+          elif [ "${{ inputs.shard }}" = ios27 ]; then
+            SIM_JSON="$(xcrun simctl list devices available --json)"
+            RUNTIME_KEY="$(echo "$SIM_JSON" | jq -r '[.devices | to_entries[] | select(.key | test("SimRuntime.iOS-27-")) | select(any(.value[]; .name == "iPhone 17")) | .key] | sort_by(split("iOS-")[1] | split("-") | map(tonumber)) | last // empty')"
+            UDID="$(echo "$SIM_JSON" | jq -r --arg rt "$RUNTIME_KEY" 'first(.devices[$rt][]? | select(.name == "iPhone 17") | .udid) // empty')"
           else
             SIM_JSON="$(xcrun simctl list devices available --json)"
             # first() inside jq, not `| head -n 1`: under pipefail, head
@@ -441,16 +459,21 @@ jobs:
           # patrol_test/app_test.dart understands (a comma-separated set of
           # its _knownShards tags) -- see the job comment above for the
           # 2-way, time-balanced split and why it's 2 shards, not 4.
+          TARGET=()
           case "${{ inputs.shard }}" in
             heavy) CONFORMANCE_SHARD_VALUE="hybrid,implicit"; CHAIN_503_VALUE=false ;;
             # The #503 chain tests and the native event checks
             # (patrol_test/chain_503_test.dart) run in the light shard only:
             # they need no conformance server and that shard is the shorter
-            # one. Only the consent-alert test uses a standard session, and it
-            # cancels the alert itself, so nothing has to tap Continue.
+            # one. Patrol taps the consent alert in the tests that need it.
             light) CONFORMANCE_SHARD_VALUE="basic,rest"; CHAIN_503_VALUE=true ;;
+            # That one file, so no plan runs and CONFORMANCE_SHARD isn't read.
+            ios27)
+              CONFORMANCE_SHARD_VALUE=""; CHAIN_503_VALUE=true
+              TARGET=(--target patrol_test/chain_503_test.dart)
+              ;;
             *)
-              echo "::error::unknown inputs.shard '${{ inputs.shard }}' - expected heavy or light"
+              echo "::error::unknown inputs.shard '${{ inputs.shard }}' - expected heavy, light or ios27"
               exit 1
               ;;
           esac
@@ -474,10 +497,14 @@ jobs:
           # Total 14 / Successful 13). The verdict is in
           # patrol-ios.log.xcresult-tally.json.
           EXPECTED_LEG="${{ inputs.shard }}"
-          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG="no-token-${{ inputs.shard }}"; fi
+          # ios27 has no plan, so the token makes no difference to it.
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ] && [ "$EXPECTED_LEG" != ios27 ]; then
+            EXPECTED_LEG="no-token-$EXPECTED_LEG"
+          fi
+          # ${TARGET[@]+...}: macOS's bash 3.2 rejects an empty array under -u.
           bash tool/run_tallied.sh xcresult "$EXPECTED_LEG" patrol-ios.log \
             --xcresult-dir build --expectations tool/ios_expected_tests.json -- \
-            patrol_plus test \
+            patrol_plus test ${TARGET[@]+"${TARGET[@]}"} \
               --coverage \
               --coverage-ignore="**/*.g.dart" \
               --coverage-workspace \
@@ -494,9 +521,9 @@ jobs:
           # hung after this long, and CI simulators have taken 2.6 to 35 s to
           # show a sheet. The tests' own timeouts grow with it.
           #
-          # The light legs require the five chain tests by name, and every
-          # leg the oidc_darwin registration test (required_tests in
-          # tool/ios_expected_tests.json): with CHAIN_503 lost,
+          # The light and ios27 legs require every chain test by name, and the
+          # light and heavy ones the oidc_darwin registration test
+          # (required_tests in tool/ios_expected_tests.json): with CHAIN_503 lost,
           # chain_503_test.dart registers a placeholder, and a count alone
           # could miss the swap. The names must match shared_chain_503.dart
           # and shared_registration.dart.
@@ -574,7 +601,7 @@ jobs:
       # that failed in transport and fails the job past
       # max_stalled_requests_per_job (tool/conformance_http_policy.json).
       - name: Check conformance HTTP attempts
-        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        if: ${{ !cancelled() && inputs.shard != 'ios27' && steps.integration.outcome != 'skipped' }}
         working-directory: packages/oidc/example
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
@@ -615,9 +642,10 @@ jobs:
       # max_reruns_per_job (tool/conformance_rerun_policy.json). A lifecycle
       # scenario that ran again after a stalled sign-out (signOutRepeatReason,
       # sign_out_repeat.dart) is counted the same way, against
-      # max_sign_out_repeats_per_job.
+      # max_sign_out_repeats_per_job. The ios27 shard runs no plan, and the check
+      # fails on a log without one.
       - name: Check conformance reruns
-        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        if: ${{ !cancelled() && inputs.shard != 'ios27' && steps.integration.outcome != 'skipped' }}
         working-directory: packages/oidc/example
         shell: bash
         run: |
@@ -685,7 +713,10 @@ jobs:
       - name: Run flutter doctor
         if: failure()
         run: flutter doctor -v
+      # Not for ios27: the light shard covers the same code, and upload-coverage
+      # takes every *-integration-coverage artifact without waiting for that job.
       - name: "[Coverage] Make source paths repository-relative"
+        if: ${{ inputs.shard != 'ios27' }}
         shell: bash
         working-directory: ${{ github.workspace }}
         run: |
@@ -694,12 +725,14 @@ jobs:
             packages/oidc/example/coverage/ios-${{ inputs.shard }}-coverage.info
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_4
+        if: ${{ inputs.shard != 'ios27' }}
         uses: ./.github/actions/scrub_artifacts
         with:
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/coverage/ios-${{ inputs.shard }}-coverage.info
       - name: Upload Coverage Report
+        if: ${{ inputs.shard != 'ios27' }}
         uses: actions/upload-artifact@v7
         with:
           name: ios-${{ inputs.shard }}-integration-coverage

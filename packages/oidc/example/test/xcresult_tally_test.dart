@@ -385,9 +385,29 @@ void main() {
       const roundTrip =
           '$file+ephemeral:+end-session,+sign-in+and+error+redirects+report+'
           'their+native+events+(#520)';
+      const headers =
+          '$file+ephemeral:+additionalHeaderFields+reach+the+sign-in+'
+          'request+(#520)';
+      const cancel =
+          '$file+ephemeral:+a+cancelled+sign-in+ends+with+a+cancelled+'
+          'event+(#520)';
       const timeout =
           '$file+ephemeral:+a+sign-in+that+never+redirects+times+out+with+a+'
           'failed+event+(#520)';
+      const cookies =
+          '$file+ephemeral:+sign-ins+share+no+cookies+with+each+other+(#520)';
+      const tapContinue =
+          '$file+non-ephemeral:+a+sign-in+completes+after+Continue+and+leaves+'
+          'no+cookie+for+an+ephemeral+one+(#520)';
+      const cancelSheet =
+          '$file+ephemeral:+Cancel+on+the+sheet+ends+the+sign-in+as+'
+          'cancelled+(#520)';
+      const cancelAlert =
+          '$file+non-ephemeral:+Cancel+on+the+consent+alert+ends+the+'
+          'sign-in+as+cancelled+(#520)';
+      const modal =
+          '$file+ephemeral:+end-session+completes+while+an+app+modal+is+'
+          'open+(#520)';
       const consent =
           '$file+non-ephemeral:+consent+alert+is+never+cancelled+by+the+plugin+'
           '(#503)';
@@ -396,21 +416,31 @@ void main() {
         endSession,
         twoManagers,
         roundTrip,
+        headers,
+        cookies,
+        tapContinue,
+        cancelSheet,
+        cancelAlert,
+        cancel,
         timeout,
+        modal,
         consent,
       ];
       final light = LegExpectations.parse(json, 'light');
-      expect(light.tests, 23);
+      expect(light.tests, 30);
       expect(light.requiredTests, chain);
       final heavy = LegExpectations.parse(json, 'heavy');
       expect(heavy.tests, 9);
       expect(heavy.requiredTests, [registration]);
       final noTokenLight = LegExpectations.parse(json, 'no-token-light');
-      expect(noTokenLight.tests, 12);
+      expect(noTokenLight.tests, 19);
       expect(noTokenLight.requiredTests, chain);
       final noTokenHeavy = LegExpectations.parse(json, 'no-token-heavy');
       expect(noTokenHeavy.tests, 8);
       expect(noTokenHeavy.requiredTests, [registration]);
+      final ios27 = LegExpectations.parse(json, 'ios27');
+      expect(ios27.tests, 12);
+      expect(ios27.requiredTests, chain.where((t) => t != registration));
     });
 
     test('rejects a missing leg, a bad count and a skip without a reason', () {

@@ -1,12 +1,28 @@
 # oidc_darwin on-device verification checklist
 
-The `oidc_darwin` merge (formerly `oidc_ios` + `oidc_macos`) was verified on the
-Dart side only (workspace `pub get`, Pigeon regen, `dart analyze`, and the
-package's widget tests). The native `ASWebAuthenticationSession` behavior and the
-federated-plugin registration can't be verified on Windows or in CI simulators.
-Check them on real hardware before publishing `oidc_darwin@1.0.0`.
-
+Check this list on real hardware when the native code of `oidc_darwin` changes.
 Run the `packages/oidc/example` app on each platform.
+
+## What CI already runs
+
+CI signs in through real `ASWebAuthenticationSession`s, against the conformance
+suite and against a small server inside the test.
+
+- iOS simulator, light shard (`patrol_test/chain_503_test.dart`): the round trips
+  and their native events, `additionalHeaderFields`, the chained and
+  multi-manager flows and an end-session over an app modal. A cookie from a
+  standard sign-in reaches the next standard one but no ephemeral one, and two
+  ephemeral ones share none. Patrol taps Continue and Cancel on the consent
+  alert and Cancel on the sheet.
+  The nightly runs the same file on iOS 27.
+- Hosted macOS runner (`integration_test/native_stub_test.dart`): the same without
+  taps and without the app modal, in Safari. For cookies that leaves the two
+  ephemeral sign-ins.
+- CocoaPods: both platforms are built without Swift Package Manager, and the macOS
+  app starts once and must register `oidc_darwin`.
+
+Only hardware shows the `.https` callback, several scenes on an iPad, the cookies
+of a browser someone uses every day, and timing without a simulator's load.
 
 ## iPhone (real device)
 
@@ -36,8 +52,7 @@ Run the `packages/oidc/example` app on each platform.
 
 ## Chained and multi-manager flows (#503, iOS)
 
-Not verified on a real device or on iOS 27.x until these are done. The
-simulator run (iOS 26.5) is described in the PR.
+Not verified on a real device until these are done.
 
 - [ ] End-session, then login immediately (no delay): the login sheet appears,
       no "Attempted to present ... being dismissed" in the device log, both
@@ -54,6 +69,8 @@ simulator run (iOS 26.5) is described in the PR.
       finish, and `flowTimeoutSeconds` is the only bound.
 - [ ] Standard session: tap Cancel/supersede the flow right after tapping Continue on
       the consent alert (about 50 ms window). No orphan sheet stays on screen.
+      CI doesn't cover this: on the simulator the app became active again only
+      after the sheet had shown, so a test can't tell when the alert has gone.
 - [ ] Cancel before the sheet: with `preferEphemeral` true, start a login, call
       `cancelInteraction()` at once, then start a second login. The first sheet
       appears and closes by itself (`cancelDeferred`, then `sheetSeen` and

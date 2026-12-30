@@ -70,8 +70,11 @@ patrol_plus:
   app_name: OIDC Example
   android:
     package_name: com.bdayadev.oidc.example
+  # The Runner target's id in ios/Runner.xcodeproj. Patrol looks for the app
+  # under this id when a test queries or taps it; with another id XCTest fails
+  # that test and every one after it.
   ios:
-    bundle_id: com.bdayadev.oidc.example
+    bundle_id: com.bdayadev
   macos:
     bundle_id: com.bdayadev.oidc.example
 

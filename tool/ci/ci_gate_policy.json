@@ -33,6 +33,7 @@
     "unit_tests_coverage",
     "lower_bounds",
     "ci_selection_tests",
+    "ios-27",
     "upload-coverage"
   ],
   "no_machine": {
@@ -40,10 +41,10 @@
     "skips": ["upload-coverage"]
   },
   "allowed_skips": {
-    "pull_request": ["unit_jose_chrome", "unit_jose_firefox", "unit_webcore_coverage", "ios-queue", "macos-queue"],
-    "push": ["ios-queue", "macos-queue", "lower_bounds"],
+    "pull_request": ["unit_jose_chrome", "unit_jose_firefox", "unit_webcore_coverage", "ios-queue", "macos-queue", "ios-27"],
+    "push": ["ios-queue", "macos-queue", "lower_bounds", "ios-27"],
     "schedule": ["ios-queue", "macos-queue", "lower_bounds"],
-    "workflow_dispatch": ["ios-queue", "macos-queue", "lower_bounds"],
-    "merge_group": ["ios", "macos", "lower_bounds"]
+    "workflow_dispatch": ["ios-queue", "macos-queue", "lower_bounds", "ios-27"],
+    "merge_group": ["ios", "macos", "lower_bounds", "ios-27"]
   }
 }
