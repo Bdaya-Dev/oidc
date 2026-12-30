@@ -405,6 +405,79 @@ prune_diag() {
   [ -d "$rd/_diag" ] && find "$rd/_diag" -type f -mtime +7 -delete 2>/dev/null || true
 }
 
+# Xcode's DTServiceHub runs one helper at a time and writes its pid into
+# /var/run/com.apple.dt.instruments.servicehub_*_<uid>.pid. A helper that ends
+# without removing the file leaves the pid behind, and once macOS gives that
+# number to another program, every new helper finds it alive and quits: iOS
+# tests then fail with "The test runner hung before establishing connection".
+# The file belongs to root and only its time can be read, but the helper that
+# wrote it was launched at that time, and the log names each launch.
+SERVICEHUB_DIR="${CI_SERVICEHUB_DIR:-/var/run}"
+LOG_BIN="${CI_LOG_BIN:-/usr/bin/log}"
+
+# Prints "<pid> <program>" when the pid file holds a number that another
+# program has now. Prints nothing when it is fine or can't be told. Helpers
+# start in bursts and only one is in the file, so only the last launch up to
+# the write is judged: an earlier one's number, reused, must not refuse jobs.
+stale_servicehub_pid() {
+  local file written from to pid comm
+  for file in "$SERVICEHUB_DIR"/com.apple.dt.instruments.servicehub_*_"$(id -u)".pid; do
+    [ -e "$file" ] || continue
+    written="$(perl -e 'print((stat $ARGV[0])[9])' "$file")"
+    case "$written" in ''|*[!0-9]*) continue ;; esac
+    from="$(utc_time $((written - 10)))"
+    # The file's time has whole seconds, so the next one is the end.
+    to="$(utc_time $((written + 1)))"
+    # A query that failed or ran out of time may have printed only part of the
+    # launches, so its last line says nothing (the callers set pipefail).
+    if ! pid="$(perl -e 'alarm 60; exec @ARGV' "$LOG_BIN" show --style ndjson \
+      --start "$from" --end "$to" \
+      --predicate 'process == "DTServiceHub" AND eventMessage BEGINSWITH "Spawn launched"' \
+      2>/dev/null | /usr/bin/jq -r '.processID // empty' 2>/dev/null | tail -n 1)"; then
+      log "the log query for $file failed: can't tell whether its pid is stale" >&2
+      continue
+    fi
+    if [ -z "$pid" ]; then
+      # To stderr: stdout is the answer.
+      log "no DTServiceHub launch in the log for $file (written $from or later): can't tell whether its pid is stale" >&2
+      continue
+    fi
+    comm="$(ps -o comm= -p "$pid" 2>/dev/null)"
+    case "${comm##*/}" in
+      ''|DTServiceHub) ;;
+      *) echo "$pid ${comm##*/}"; return 0 ;;
+    esac
+  done
+}
+
+utc_time() { # epoch seconds, in the form `log show` takes
+  perl -MPOSIX -e 'print strftime("%Y-%m-%d %H:%M:%S+0000", gmtime($ARGV[0]))' "$1"
+}
+
+# Whether this job runs tests on an iOS simulator. A hook can't read the job's
+# labels: oidc names that job "ios", and Patrol sends only iOS jobs to the Mac.
+is_ios_job() {
+  [ "${GITHUB_JOB:-}" = ios ] || [ "${GITHUB_REPOSITORY:-}" = Bdaya-Dev/patrol ]
+}
+
+# Ends what a job left running: a process whose working directory is under this
+# runner's _work and whose parent is gone (launchd adopted it). Nothing else.
+kill_orphans() { # runner dir
+  local rd="$1" line pid=""
+  [ -n "$rd" ] || return 0
+  while IFS= read -r line; do
+    case "$line" in
+      p*) pid="${line#p}" ;;
+      n"$rd"/_work/*)
+        [ "$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')" = 1 ] || continue
+        log "ending leftover process $pid in ${line#n}: $(ps -o comm= -p "$pid" 2>/dev/null)"
+        kill "$pid" 2>/dev/null
+        ;;
+    esac
+  # macOS keeps lsof in /usr/sbin, which a runner's PATH may lack.
+  done < <(PATH="$PATH:/usr/sbin" lsof -a -d cwd -u "$(id -u)" -F pn 2>/dev/null)
+}
+
 # Everything that is safe to throw away, for when the disk is short.
 emergency_cleanup() {
   local rd="$1"

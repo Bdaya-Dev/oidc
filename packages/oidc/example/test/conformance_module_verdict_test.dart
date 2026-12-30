@@ -1,12 +1,15 @@
 @TestOn('vm')
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
 
 import '../integration_test/conformance/api.dart';
+import '../integration_test/conformance/http_client.dart'
+    hide conformanceEventMarker;
 
 // #467: the harness used to gate an entire RP plan on
 // `expect(successfulLogins, greaterThan(0))`, which only proves SOME module
@@ -156,6 +159,7 @@ void main() {
           clientReceivedRedirect: clientReceivedRedirect,
           loginStartedAtMs: loginStartedAtMs,
           flowTimeout: flowTimeout,
+          tokenEndpoint: null,
         ) !=
         null;
 
@@ -274,12 +278,146 @@ void main() {
             clientReceivedRedirect: false,
             loginStartedAtMs: loginStart,
             flowTimeout: const Duration(seconds: 90),
+            tokenEndpoint: null,
           );
       expect(reason(noAuthorize), ConformanceRerunReason.noRequest);
       expect(reason(authorizeAt(94820)), ConformanceRerunReason.lateRequest);
       expect(reason(authorizeAt(91000)), isNull);
       expect(ConformanceRerunReason.noRequest.id, 'no-request');
       expect(ConformanceRerunReason.lateRequest.id, 'late-request');
+    });
+
+    // Run 52735540781, ios (light),
+    // oidcc-client-test-rp-init-logout-no-state: the redirect arrived, the
+    // token request got no complete response in 45 s, and the suite's log had
+    // the authorization request and nothing about a token request.
+    group('a lost token request', () {
+      final token = Uri.parse('https://suite.example/test/abc/token');
+      ConformanceHttpTimeoutException timedOut({
+        String method = 'POST',
+        Uri? url,
+        Duration timeout = const Duration(seconds: 45),
+        Duration? elapsed,
+      }) => ConformanceHttpTimeoutException(
+        method,
+        url ?? token,
+        timeout,
+        elapsed: elapsed ?? timeout,
+      );
+      ConformanceRerunReason? reason({
+        Object? error,
+        bool loggedIn = false,
+        int attempt = 1,
+        String? status = 'WAITING',
+        List<Map<String, dynamic>>? log,
+        Uri? tokenEndpoint,
+      }) => conformanceRerunReason(
+        loggedIn: loggedIn,
+        attempt: attempt,
+        suiteStatus: status,
+        suiteLog: log ?? withAuthorize,
+        clientError: error ?? timedOut(),
+        clientGaveUpAtMs: gaveUp,
+        clientReceivedRedirect: true,
+        loginStartedAtMs: loginStart,
+        flowTimeout: const Duration(seconds: 90),
+        tokenEndpoint: tokenEndpoint ?? token,
+      );
+
+      test('reruns, under its own name', () {
+        expect(reason(), ConformanceRerunReason.lostTokenRequest);
+        expect(reason(log: refusedAuthorize), isNotNull);
+        expect(
+          ConformanceRerunReason.lostTokenRequest.id,
+          'lost-token-request',
+        );
+      });
+
+      test('not when the login succeeded, on a second attempt, or once the '
+          'suite has moved on', () {
+        expect(reason(loggedIn: true), isNull);
+        expect(reason(attempt: 2), isNull);
+        for (final status in ['FINISHED', 'INTERRUPTED', 'RUNNING', null]) {
+          expect(reason(status: status), isNull, reason: '$status');
+        }
+      });
+
+      test('only for a POST to exactly the token endpoint', () {
+        expect(reason(error: timedOut(method: 'GET')), isNull);
+        for (final url in [
+          'https://suite.example/test/abc/userinfo',
+          'https://suite.example/test/other/token',
+          'https://elsewhere.example/test/abc/token',
+          'https://suite.example/test/abc/token?x=1',
+        ]) {
+          expect(
+            reason(error: timedOut(url: Uri.parse(url))),
+            isNull,
+            reason: url,
+          );
+        }
+      });
+
+      test('not without a token endpoint to compare with', () {
+        expect(
+          conformanceRerunReason(
+            loggedIn: false,
+            attempt: 1,
+            suiteStatus: 'WAITING',
+            suiteLog: withAuthorize,
+            clientError: timedOut(),
+            clientGaveUpAtMs: gaveUp,
+            clientReceivedRedirect: true,
+            loginStartedAtMs: loginStart,
+            flowTimeout: const Duration(seconds: 90),
+            tokenEndpoint: null,
+          ),
+          isNull,
+        );
+      });
+
+      test('only after the whole time limit, and no shorter limit', () {
+        expect(
+          reason(error: timedOut(elapsed: const Duration(seconds: 44))),
+          isNull,
+        );
+        expect(
+          reason(error: timedOut(timeout: const Duration(seconds: 44))),
+          isNull,
+        );
+      });
+
+      test('not for any other error', () {
+        for (final error in <Object>[
+          StateError('boom'),
+          TimeoutException('POST $token'),
+          const OidcException('token request failed'),
+        ]) {
+          expect(reason(error: error), isNull, reason: '$error');
+        }
+      });
+
+      test('not when a token request reached the suite', () {
+        for (final entry in <Map<String, dynamic>>[
+          {'msg': 'Incoming HTTP request to /test/abc/token', 'time': 5},
+          {'msg': 'Incoming HTTP request to /test/a/alias/token', 'time': 5},
+          {'msg': 'Incoming HTTP request to /test-mtls/abc/token?x=1'},
+          {'msg': 'Token endpoint', 'startBlock': true, 'time': 5},
+          {'msg': 'Token endpoint - Refresh Request', 'startBlock': true},
+        ]) {
+          expect(
+            reason(log: [...withAuthorize, entry]),
+            isNull,
+            reason: '${entry['msg']}',
+          );
+        }
+      });
+
+      test('not when the suite log is unreadable or shows no authorization '
+          'request', () {
+        expect(reason(log: const []), isNull);
+        expect(reason(log: noAuthorize), isNull);
+      });
     });
 
     group('clientGaveUp', () {

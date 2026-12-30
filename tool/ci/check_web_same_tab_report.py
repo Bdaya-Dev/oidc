@@ -39,6 +39,13 @@ SAME_TAB = (
     "finishing after a minute back in the app signs in at the next start",
     "a new tab closes itself when the app stores its requests elsewhere",
 )
+# The page of an earlier version, which apps may keep, stays open in these.
+NOT_WITH_AN_OLDER_COPY = (
+    "finishing after a Cancel and a sign-out signs nobody in",
+    "finishing a second time returns to the app",
+    "finishing after a Cancel and another sign-in changes nothing",
+    "finishing a sign-out after a newer sign-in signs nobody out",
+)
 SEVERAL_TABS = (
     "tabs that refresh at the same moment stay signed in",
     "closing a tab while it refreshes lets another one refresh",
@@ -50,11 +57,38 @@ SESSION = (
     "a session that start-up can't check is kept, and restored later",
     "two refresh calls at the same time send the refresh token once",
 )
+PAGE = (
+    "relays the whole address and closes once the app says ok",
+    "shows the app's error and stays open",
+    "ignores what it does not know, in a message and beside it",
+    "shows the provider's error at once",
+    "shows an error address of another scheme as text",
+    "passes a front-channel logout on and keeps a marker",
+    "says the tab can be closed when the app does not answer",
+    "says so when the browser has no cross-tab messaging",
+    "stays on the page for a sign-in in another tab",
+    "a tab the app opened stays when there is no such request",
+    "reads the page even from a script tag above it",
+    "works under a strict content security policy",
+    "tells the person to go back when the script is missing",
+    "tells the person to go back when the script is rewritten",
+    "takes its texts from the page's attributes",
+    "works without the elements and attributes of the page",
+    "speaks on the channels the page names",
+    "uses its own texts when the attributes are gone",
+)
 CASES = (
     *(("oidc", case) for case in SAME_TAB),
     *(("oidc_web_core", case) for case in SAME_TAB),
+    *(("redirect_5x", case) for case in SAME_TAB),
+    *(
+        ("older_copy", case)
+        for case in SAME_TAB
+        if case not in NOT_WITH_AN_OLDER_COPY
+    ),
     *(("tabs", case) for case in SEVERAL_TABS),
     *(("session", case) for case in SESSION),
+    *(("page", case) for case in PAGE),
 )
 
 

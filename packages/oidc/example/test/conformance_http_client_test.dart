@@ -126,6 +126,34 @@ void main() {
   });
 
   test(
+    'a timeout carries how long the attempt ran and how far it got',
+    () async {
+      final client = ConformanceHttpClient(
+        timeout: const Duration(milliseconds: 100),
+        innerFactory: (onConnected) {
+          onConnected();
+          return _FakeInner((_) => Completer<http.StreamedResponse>().future);
+        },
+      );
+
+      await expectLater(
+        client.post(url),
+        throwsA(
+          isA<ConformanceHttpTimeoutException>()
+              .having((e) => e.method, 'method', 'POST')
+              .having((e) => e.url, 'url', url)
+              .having((e) => e.phase, 'phase', 'awaiting_headers')
+              .having(
+                (e) => e.elapsed,
+                'elapsed',
+                greaterThanOrEqualTo(const Duration(milliseconds: 90)),
+              ),
+        ),
+      );
+    },
+  );
+
+  test(
     'a transport error passes through unchanged and is not retried',
     () async {
       final inner = _FakeInner(
@@ -400,7 +428,7 @@ void main() {
       expect(lines, hasLength(3));
       expect(lines.join(), isNot(contains('secret')));
       expect(
-        '${ConformanceHttpTimeoutException('GET', secret, Duration.zero)}',
+        '${ConformanceHttpTimeoutException('GET', secret, Duration.zero, elapsed: Duration.zero)}',
         isNot(contains('secret')),
       );
       expect(_event(lines[0])['error'], contains('Connection reset'));

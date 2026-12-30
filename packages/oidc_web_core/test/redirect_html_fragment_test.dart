@@ -36,14 +36,12 @@ import 'package:web/web.dart' as web;
 
 /// The redirect page is served from the package's own example, so the test
 /// drives the shipped template rather than a copy written for the test.
-/// `packages/oidc/example/web/redirect.html` (the copy the web CI job serves)
-/// is asserted byte-identical to it by
-/// `packages/oidc/example/test/redirect_html_parity_test.dart`.
+/// `packages/oidc/example/test/redirect_html_parity_test.dart` holds the copy
+/// the web CI job serves to it, apart from where each loads the script from.
 const _redirectPage = '../example/web/redirect.html';
 
-/// `redirect.html` hardcodes this name, and it is the package default
-/// ([OidcPlatformSpecificOptions_Web.defaultBroadcastChannel]). The page cannot
-/// be pointed at a per-test channel, so tests here share one and tell their
+/// The package default, which the page uses unless it names another channel.
+/// The shipped template names none, so tests here share one and tell their
 /// messages apart by `state`.
 const _channel = OidcPlatformSpecificOptions_Web.defaultBroadcastChannel;
 

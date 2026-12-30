@@ -458,6 +458,7 @@ jobs:
           python3 tool/ci/check_workflow_shell.py
           python3 -m unittest tool/ci/test_check_workflow_permissions.py
           python3 -m unittest tool/ci/test_android_deps_cache.py
+          python3 -m unittest tool/ci/test_check_redirect_script_release.py
           python3 tool/ci/check_workflow_permissions.py
       - name: "[Verify step] ✨ Format"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
@@ -683,8 +684,9 @@ jobs:
       # Sign-in and sign-out in the same tab leave the page and start the app
       # again, which no in-app test survives: Playwright drives a small app
       # from outside, against a provider the test runs itself. It also opens the
-      # app in several tabs, which share one session. The browser is the
-      # runner's Chrome, so nothing is downloaded.
+      # app in several tabs, which share one session, and tests the redirect
+      # page's script on its own (page.spec.mjs). The browser is the runner's
+      # Chrome, so nothing is downloaded.
       - name: "[Verify step] Same-tab flows and several tabs [Chrome]"
         id: same_tab
         if: ${{ matrix.sdk == 'stable' && !cancelled() }}

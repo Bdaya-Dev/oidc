@@ -689,8 +689,8 @@ it.
   app.
 - An answer that can't be read ends the sign-in with an `OidcException` whose `extra['reason']` is `unreadable_response`.
 
-Copy `redirect.html` again from the example. The new page also returns to your app when a user finishes the same sign-in a
-second time. An older copy keeps working without that.
+The new `redirect.html` also returns to your app when a user finishes the same sign-in a second time, so
+[replace your copy](#replace-redirecthtml-one-last-time). An older copy keeps working without that.
 
 [Getting started](oidc-getting-started.md#when-the-user-cancels-goes-back-or-closes-the-tab) has the details.
 
@@ -776,6 +776,16 @@ An app that only signs in needs no change. There are two exceptions:
 `compressionAlgorithm` any more. [RFC 8725 section 3.6](https://www.rfc-editor.org/rfc/rfc8725#section-3.6) says that data
 SHOULD NOT be compressed before encryption. If your provider compresses the tokens or UserInfo answers that it encrypts
 for your app, turn that off there.
+
+## Replace `redirect.html` one last time
+
+On the web, the page's logic now ships with the package, so later fixes arrive with a package upgrade. Replace your `web/redirect.html` with [the new one](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc/example/web/redirect.html) (without Flutter, [this one](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_web_core/example/web/redirect.html)), and move your own texts and style into it. If you changed a channel name in the old script, set `data-redirect-channel` or `data-request-channel`; see [Web](oidc-getting-started.md#web).
+
+If a rewrite rule serves your page at another path, such as `/auth/callback`, give the script tag an address from the root; see [where the script comes from](oidc-getting-started.md#where-the-script-comes-from). To use JARM with the `samePage` launch mode, use the new page.
+
+With the `samePage` launch mode, the page returns only to [addresses of your app's own site](oidc-getting-started.md#where-a-samepage-redirect-returns-to). If you relied on returning to another site, navigate there from your app after the sign-in has completed, to an address you trust.
+
+A page you copied earlier keeps working with 6.0, so you can replace it at any time after the upgrade. `oidc_web` now requires Flutter 3.41 or newer, as `oidc` already does.
 
 ## New API
 

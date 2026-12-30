@@ -18,6 +18,7 @@ before="$(free_gb)"
 
 delete_ci_simulators
 kill_ci_browsers "$rd"
+kill_orphans "$rd"
 delete_example_prefs
 delete_ci_derived_data "$rd"
 delete_workspace
