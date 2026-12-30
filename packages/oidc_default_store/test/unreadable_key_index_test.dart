@@ -90,6 +90,85 @@ void main() {
     });
   });
 
+  group('an index that is rebuilt', () {
+    const tokens = OidcStoreNamespace.secureTokens;
+    const index = 'oidc.keys.secureTokens';
+    final storage = html.window.localStorage;
+
+    test('has a key that begins like a namespace', () async {
+      storage
+        ..setItem('oidc.secureTokens.state.user', 'v')
+        ..setItem('oidc.secureTokens.keys.state', '["other"]')
+        ..setItem(index, 'damaged');
+
+      expect(await (await start()).getAllKeys(tokens), {'state.user'});
+    });
+
+    test('leaves the values and indexes of a manager whose id begins like a '
+        'namespace to that manager', () async {
+      const customer = 'secureTokens.customer';
+      final store = await start();
+      await store.set(tokens, key: 'own', value: 'v');
+      for (final namespace in _namespaces) {
+        await store.set(namespace, key: 'k', value: 'v', managerId: customer);
+      }
+      storage
+        // The session values are kept per tab, with their index.
+        ..setItem('oidc.$customer.session.k', 'of an earlier version')
+        ..setItem(index, 'damaged');
+
+      final next = await start();
+      expect(await next.getAllKeys(tokens), {'own'});
+      expect(await next.getAllKeys(tokens, managerId: customer), {'k'});
+    });
+
+    test("leaves a key out if another manager's index can't be read", () async {
+      for (final other in ['damaged', '["k",1]']) {
+        storage
+          ..setItem('oidc.secureTokens.state.k', 'v')
+          ..setItem('oidc.secureTokens.keys.state', other)
+          ..setItem(index, 'damaged');
+
+        expect(
+          await (await start()).getAllKeys(tokens),
+          isEmpty,
+          reason: other,
+        );
+      }
+    });
+
+    test("with two that can't be read, a token stays with its manager, "
+        'whichever index is read first', () async {
+      for (final (namespace, id) in [
+        (tokens, 'secureTokens.customer'),
+        (OidcStoreNamespace.state, 'state'),
+        (OidcStoreNamespace.session, 'session'),
+      ]) {
+        for (final managerFirst in [true, false]) {
+          storage
+            ..setItem('oidc.$id.secureTokens.currentToken', 'token')
+            ..setItem('oidc.$id.keys.secureTokens', 'damaged')
+            ..setItem('oidc.keys.${namespace.value}', 'damaged');
+          final reason = '$id, manager first: $managerFirst';
+
+          final store = await start();
+          if (!managerFirst) {
+            expect(await store.getAllKeys(namespace), isEmpty, reason: reason);
+          }
+          expect(
+            await store.get(tokens, key: 'currentToken', managerId: id),
+            'token',
+            reason: reason,
+          );
+          expect(await store.getAllKeys(namespace), isEmpty, reason: reason);
+          expect(await store.getAllKeys(tokens, managerId: id), {
+            'currentToken',
+          }, reason: reason);
+        }
+      }
+    });
+  });
+
   test('a token that the index does not name is not used, and is '
       'deleted', () async {
     const tokens = OidcStoreNamespace.secureTokens;

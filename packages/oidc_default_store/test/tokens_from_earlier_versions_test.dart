@@ -415,7 +415,11 @@ void main() {
             );
           }
         }
-        expect(await SharedPreferencesAsync().getAll(), before);
+        expect(await SharedPreferencesAsync().getAll(), {
+          ...before,
+          // It has looked for tokens of users who signed out.
+          if (prefix != null) '$prefix.__oidc_legacy_tokens_removed': true,
+        });
 
         for (final manager in [null, 'm1']) {
           final store = await startInsecure(prefix: prefix);

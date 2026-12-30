@@ -41,6 +41,8 @@ That has these consequences:
 
 A stable value that describes what the manager is for (`'google'`, `'tenant-acme'`, `'work'`) works well. Don't derive it from something that changes, such as a user's email. If your app runs on Linux and passes a storage of its own to `OidcDefaultStore`, the `id` must not contain quotes, backslashes or control characters ([why](oidc_default_store.md#platform-notes-for-secure-storage)).
 
+If your app also saves entries of its own in the store, under a manager's `id`, don't put a dot in the `id`, and don't use `keys`, `response` or the name of a namespace (`session`, `state`, `request`, `discoveryDocument`, `secureTokens`) as the `id`. Otherwise two entries can get the same name in the store.
+
 ### Call `init()` and `dispose()` on each manager
 
 Every manager runs its own startup and its own background work (token refresh, front-channel logout listening). Call `await manager.init()` on each one before you use it, and `dispose()` each one when you're done with it.

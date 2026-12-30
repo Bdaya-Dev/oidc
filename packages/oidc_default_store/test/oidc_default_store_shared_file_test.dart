@@ -202,6 +202,35 @@ void main() {
         );
         expect(d.containsKey('oidc.secureTokens.refresh_token'), isFalse);
       });
+
+      test('the tokens of a user who signed out in 2.x are deleted, and '
+          'nothing else is, also when the app writes with the legacy API '
+          'afterwards', () async {
+        await seedLegacyPlaintext({
+          'oidc.secureTokens.access_token': 'at',
+          'oidc.secureTokens.refresh_token': 'rt',
+        });
+        // A new start of the app has no cache of the file yet.
+        install(dir.path);
+        final prefs = SharedPreferencesAsync();
+        await prefs.setBool('oidc.__oidc_async_migration_done', true);
+        await prefs.setStringList('oidc.keys.secureTokens', []);
+        final before = disk();
+
+        await newStore().init();
+        expect(disk(), {
+          for (final MapEntry(:key, :value) in before.entries)
+            if (!key.startsWith('flutter.oidc.secureTokens.')) key: value,
+          'oidc.__oidc_legacy_tokens_removed': true,
+        });
+
+        await prefs.setString('app.setting', 'x');
+        await (await SharedPreferences.getInstance()).setString('app.old', 'y');
+        final after = disk();
+        expect(after['app.setting'], 'x');
+        expect(after['flutter.app.old'], 'y');
+        expect(after['oidc.__oidc_legacy_tokens_removed'], isTrue);
+      });
     });
   }
 

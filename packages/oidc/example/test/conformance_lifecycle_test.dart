@@ -715,7 +715,7 @@ void main() {
         ]),
       );
       expect(lifecycleExpectedFor('ios')!.scenarios, hasLength(11));
-      expect(web.scenarios, hasLength(18));
+      expect(web.scenarios, hasLength(19));
     });
 
     test('only the web runs those with a page of the app itself, and may not '
@@ -783,6 +783,21 @@ void main() {
           reason: platform,
         );
         expect(expected.allowedSkips.keys.where(closed.contains), isEmpty);
+      }
+    });
+
+    test('only the web updates a signed-in app, and may not skip it', () {
+      for (final platform in lifecyclePlatforms) {
+        final expected = lifecycleExpectedFor(platform)!;
+        expect(
+          expected.scenarios.contains(LifecycleScenario.updateSignedIn),
+          platform == 'Web',
+          reason: platform,
+        );
+        expect(
+          expected.allowedSkips.keys,
+          isNot(contains(LifecycleScenario.updateSignedIn)),
+        );
       }
     });
 

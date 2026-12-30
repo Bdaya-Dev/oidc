@@ -213,38 +213,6 @@ void main() {
       expect(result['k'], 'same-value');
     });
 
-    test('reads a legacy plaintext value through, then upgrades it to an '
-        'envelope on the next write', () async {
-      const store = OidcWebStore(storagePrefix: 'legacy');
-      await store.init();
-      const rawKey = 'legacy.secureTokens.refresh_token';
-
-      // Simulate a value written before this feature existed.
-      web.window.localStorage.setItem(rawKey, 'legacy-plaintext-value');
-
-      final readBefore = await store.getMany(
-        OidcStoreNamespace.secureTokens,
-        keys: {'refresh_token'},
-      );
-      expect(readBefore['refresh_token'], 'legacy-plaintext-value');
-      // Reading doesn't rewrite -- still plaintext on disk.
-      expect(web.window.localStorage.getItem(rawKey), 'legacy-plaintext-value');
-
-      await store.setMany(
-        OidcStoreNamespace.secureTokens,
-        values: {'refresh_token': 'legacy-plaintext-value'},
-      );
-
-      final rawAfter = web.window.localStorage.getItem(rawKey);
-      expect(rawAfter, startsWith(oidcWebCryptoEnvelopePrefixV1));
-
-      final readAfter = await store.getMany(
-        OidcStoreNamespace.secureTokens,
-        keys: {'refresh_token'},
-      );
-      expect(readAfter['refresh_token'], 'legacy-plaintext-value');
-    });
-
     test('an envelope of an unknown version is a miss and stays on disk, not '
         'plaintext', () async {
       // A later release's format, read after a rollback to this one.

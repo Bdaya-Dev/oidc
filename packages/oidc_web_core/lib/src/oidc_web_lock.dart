@@ -111,8 +111,7 @@ class OidcWebLock {
           if (await _takeOver(locks, name, holder: holderNow) case final it?) {
             _logger.warning(
               'Another tab started to refresh or to save the session and has not '
-              'finished in ${takeOverAfter.inSeconds} seconds, so this tab takes '
-              'over.',
+              'finished in ${takeOverAfter.inSeconds} s, so this tab takes over.',
             );
             stopWaiting();
             return it;

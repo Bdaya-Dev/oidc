@@ -18,6 +18,28 @@ own that reads the tokens from that storage gets the new form, so read them thro
 [Values that your app stores itself](oidc_default_store.md#platform-notes-for-secure-storage) can sign users out on Linux,
 or make every read and save fail, if they contain quotes, backslashes or line breaks.
 
+## Web: tokens are stored in a new format
+
+`OidcDefaultStore()` and `OidcWebStore` now bind each encrypted token to the name it is stored under. The first read
+converts the tokens that are there, so your users stay signed in. Earlier versions can't read the new format, which
+matters in two cases:
+
+- If you go back to an earlier version, your users have to sign in again.
+- While you roll out the update, a browser can still load the old version of your app, for example from a cache or a
+  service worker. The old version finds nobody signed in. If it uses `OidcDefaultStore`, it can also delete the stored
+  session, and then the user has to sign in again in the new version too. With `OidcWebStore` the new version isn't
+  affected.
+
+A tab that was already open with the old version keeps its session, and when it refreshes the token, the new version uses
+the refreshed one. It still doesn't check whether another tab has refreshed first. With a provider that accepts each
+refresh token only once, its refresh can be refused, and then it signs the user out in all tabs, as before.
+
+With [dynamic client registration](oidc-dynamic-client-registration.md), the old version registers a new client when it
+is loaded. Tabs with the new version go on working. When they are next loaded, the user has to sign in again once.
+
+To keep this time short, make sure that browsers get the new version soon: don't let them cache `index.html`, and update
+the service worker if you have one.
+
 ## A stored session is no longer deleted because it couldn't be checked
 
 This applies with `supportOfflineAuth` off, the default. When start-up can't use the stored session, the table says
