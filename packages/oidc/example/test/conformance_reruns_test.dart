@@ -293,6 +293,21 @@ void main() {
       );
     });
 
+    test('a lost token request says so, with how far it got', () {
+      final line = rerunAnnotations([
+        {
+          'platform': 'ios',
+          'module': 'm',
+          'reason': 'lost-token-request',
+          'request_phase': 'awaiting_headers',
+          'login_started_at_ms': 1000,
+          'first_request_at_ms': 3000,
+        },
+      ]).single;
+      expect(line, contains('request reached the suite at +2.00s'));
+      expect(line, contains('the token request never did (awaiting_headers)'));
+    });
+
     test('a no-request rerun says no request arrived', () {
       final event =
           jsonDecode(

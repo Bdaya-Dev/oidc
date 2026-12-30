@@ -411,6 +411,93 @@ if [ -x /usr/bin/python3 ]; then
   check "an oidc job deletes them" test -e "$HOME/defaults.calls"
 fi
 
+echo "# an iOS job is refused while another program has the hub helper's number"
+hub="$tmp/hub"
+mkdir -p "$hub/run" "$hub/bin"
+# The log: one launch line per pid in $HUB_PIDS, only for the window that
+# holds the pid file's time (1700000000).
+cat >"$hub/bin/log" <<'LOG'
+#!/bin/sh
+case "$*" in
+  *"--start 2023-11-14 22:13:10+0000 --end 2023-11-14 22:13:22+0000"*) ;;
+  *) exit 0 ;;
+esac
+for p in $HUB_PIDS; do echo "{\"processID\":$p}"; done
+echo '{"count":1,"finished":1}'
+LOG
+# The process table: $HUB_PROCS holds "pid=program" pairs.
+cat >"$hub/bin/ps" <<'PS'
+#!/bin/sh
+for a in "$@"; do pid="$a"; done
+case "$*" in
+  *comm=*) for p in $HUB_PROCS; do [ "${p%%=*}" = "$pid" ] && echo "${p#*=}"; done; exit 0 ;;
+esac
+exec "$FAKE_PS" "$@"
+PS
+chmod +x "$hub/bin/log" "$hub/bin/ps"
+pidfile="$hub/run/com.apple.dt.instruments.servicehub_65000_$(id -u).pid"
+: >"$pidfile"
+perl -e 'utime 1700000000, 1700000000, $ARGV[0] or die' "$pidfile"
+hub_job() { # repo, job, pids in the log, process table
+  fresh_home hub
+  rc=0
+  PATH="$hub/bin:$stubs:$PATH" FAKE_PS="$fake/ps" FAKE_FREE_GB=100 RUNNER_NAME=a \
+    GITHUB_REPOSITORY="$1" GITHUB_JOB="$2" GITHUB_WORKSPACE='' CI_LOCK_PID="$alive" \
+    CI_SERVICEHUB_DIR="$hub/run" CI_LOG_BIN="$hub/bin/log" HUB_PIDS="$3" HUB_PROCS="$4" \
+    bounded bash -e -o pipefail "$src/job-started.sh" >"$tmp/hub.log" 2>&1 || rc=$?
+}
+taken='45208=/System/x/com.apple.fpsd.arcadeservice'
+if [ -x /usr/bin/jq ]; then
+  hub_job Bdaya-Dev/oidc ios 45208 "$taken"
+  check "an oidc iOS job is refused" test "$rc" -ne 0
+  check "naming the number and the program" has "$tmp/hub.log" '^::error::.*holds 45208, which is now com.apple.fpsd.arcadeservice'
+  check "and keeps no lock" test ! -e "$lock"
+  hub_job Bdaya-Dev/patrol test 45208 "$taken"
+  check "a Patrol job is refused too" test "$rc" -ne 0
+  hub_job Bdaya-Dev/oidc macos 45208 "$taken"
+  check "a macOS job runs" test "$rc" -eq 0
+  hub_job Bdaya-Dev/oidc ios 45208 ''
+  check "a number no process has is fine" test "$rc" -eq 0
+  hub_job Bdaya-Dev/oidc ios 45208 '45208=/x/DTServiceHub'
+  check "a number a hub has is fine" test "$rc" -eq 0
+  hub_job Bdaya-Dev/oidc ios '45208 45209' "$taken 45209=/x/DTServiceHub"
+  check "one running hub among those launched is fine" test "$rc" -eq 0
+  hub_job Bdaya-Dev/oidc ios '' "$taken"
+  check "a log with no launch at that time proves nothing" test "$rc" -eq 0
+  rm "$pidfile"
+  hub_job Bdaya-Dev/oidc ios 45208 "$taken"
+  check "no pid file is fine" test "$rc" -eq 0
+fi
+
+echo "# only orphans under this runner's work dir are ended"
+if command -v lsof >/dev/null; then
+  fresh_home orphans
+  root="$(cd "$HOME" && pwd -P)/actions-runners/r"
+  mkdir -p "$root/_work/repo" "$root/bin" "$root/_workother"
+  start_in() { # dir; sets $!
+    (cd "$1" && exec /bin/sleep 300) &
+    disown
+    procs+=("$!")
+  }
+  start_in "$root/_work/repo"; inside=$!
+  start_in "$root/bin"; outside=$!
+  start_in "$root/_workother"; beside=$!
+  cwd_of() { lsof -a -d cwd -p "$1" -F n 2>/dev/null | grep -q "^n$2\$"; }
+  for i in $(seq 1 100); do cwd_of "$inside" "$root/_work/repo" && break; /bin/sleep 0.05; done
+  orphans() { FAKE_PARENT="$1" bash -c ". \"$src/lib.sh\"; kill_orphans \"$root\"" >"$tmp/orphans.log" 2>&1; }
+  gone() { local i; for i in $(seq 1 100); do kill -0 "$1" 2>/dev/null || return 0; /bin/sleep 0.05; done; return 1; }
+  orphans 4321
+  check "a process whose parent lives is left" kill -0 "$inside"
+  orphans 1
+  check "an orphan under _work is ended" gone "$inside"
+  check "and logged" has "$tmp/orphans.log" "ending leftover process $inside "
+  check "an orphan elsewhere in the runner is left" kill -0 "$outside"
+  check "and one beside _work" kill -0 "$beside"
+else
+  echo "FAIL lsof is needed"
+  fails=$((fails + 1))
+fi
+
 echo "# the LaunchAgent is restarted by launchd"
 if command -v python3 >/dev/null; then
   printf '<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>x</string></dict></plist>\n' >"$tmp/agent.plist"

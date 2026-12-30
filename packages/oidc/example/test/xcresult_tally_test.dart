@@ -95,6 +95,68 @@ LegExpectations _expect(
 );
 
 void main() {
+  // The bundle of job 163196098472: XCTest's runner never connected.
+  group('a runner that hung before any test', () {
+    const hung = 'The test runner hung before establishing connection.';
+    const caseName = 'RunnerUITests-Runner (67596) encountered an error';
+    bool hangs({
+      int total = 1,
+      int passed = 0,
+      int failed = 1,
+      String name = caseName,
+      List<String> texts = const [hung],
+      int extraCases = 0,
+    }) => reconcileXcresult(
+      _summary(
+        total: total,
+        passed: passed,
+        failed: failed,
+        result: 'Failed',
+        failures: [
+          for (final text in texts) {'testName': name, 'failureText': text},
+        ],
+      ),
+      _tests([
+        {'nodeType': 'Test Case', 'name': name, 'result': 'Failed'},
+        for (var i = 0; i < extraCases; i++) _case('t$i', 'Passed'),
+      ]),
+      expectations: _expect(9),
+    ).runnerHungBeforeTests;
+
+    test('is told apart, in the JSON too, and the run still fails', () {
+      expect(hangs(), isTrue);
+      final result = reconcileXcresult(
+        _summary(
+          total: 1,
+          passed: 0,
+          failed: 1,
+          result: 'Failed',
+          failures: [
+            {'testName': caseName, 'failureText': hung},
+          ],
+        ),
+        _tests([
+          {'nodeType': 'Test Case', 'name': caseName, 'result': 'Failed'},
+        ]),
+        expectations: _expect(9),
+      );
+      expect(result.errors, isNotEmpty);
+      expect(result.toJson()['runner_hung_before_tests'], isTrue);
+    });
+
+    test('not once any test ran, or for any other failure', () {
+      expect(hangs(total: 2, passed: 1, extraCases: 1), isFalse);
+      expect(hangs(total: 2), isFalse);
+      expect(hangs(passed: 1), isFalse);
+      expect(hangs(failed: 0), isFalse);
+      expect(hangs(extraCases: 1), isFalse);
+      expect(hangs(name: 'RunnerUITests/app_test a'), isFalse);
+      expect(hangs(texts: const ['Crash: Runner at main']), isFalse);
+      expect(hangs(texts: const [hung, 'Crash']), isFalse);
+      expect(hangs(texts: const []), isFalse);
+    });
+  });
+
   group('reconcileXcresult', () {
     test('passes run 51688884935 light, which patrol miscounted', () {
       final result = reconcileXcresult(

@@ -1023,6 +1023,21 @@ final _incomingAuthorizeRequest = RegExp(
 bool suiteLogShowsAuthorizationRequest(List<Map<String, dynamic>> suiteLog) =>
     suiteLog.any(_isAuthorizationArrival);
 
+/// The dispatcher's line for a request whose path ends in `/token`.
+final _incomingTokenRequest = RegExp(
+  r'^Incoming HTTP request to \S*/token/?(?:[?#\s]|$)',
+);
+
+/// Whether [suiteLog] records that a token request arrived: the dispatcher's
+/// line, or the module's "Token endpoint" block
+/// (AbstractOIDCCClientTest.handleTokenEndpointRequest).
+bool suiteLogShowsTokenRequest(List<Map<String, dynamic>> suiteLog) =>
+    suiteLog.any((entry) {
+      final msg = '${entry['msg']}';
+      return _incomingTokenRequest.hasMatch(msg) ||
+          (entry['startBlock'] == true && msg.startsWith('Token endpoint'));
+    });
+
 /// The suite's clock (epoch ms) when each authorization request reached it,
 /// in log order: one entry per request, `null` for one whose entry has no
 /// numeric time. The dispatcher writes one "Incoming HTTP request to
@@ -1149,7 +1164,10 @@ enum ConformanceRerunReason {
   noRequest('no-request'),
 
   /// The request arrived only after the client had given up.
-  lateRequest('late-request');
+  lateRequest('late-request'),
+
+  /// The client's token request never reached the suite.
+  lostTokenRequest('lost-token-request');
 
   const ConformanceRerunReason(this.id);
 
@@ -1175,8 +1193,9 @@ String conformanceRerunEvent({
   required int? firstRequestAtMs,
   required ClientGaveUp? gaveUp,
   required Duration? flowTimeout,
+  String? requestPhase,
 }) =>
-    '$conformanceEventMarker ${jsonEncode({'schema': 'oidc.e2e_event/1', 'type': 'conformance_rerun', 'module': module, 'plan': plan, 'platform': platform, 'instance': instanceId, 'attempt': attempt, 'reason': reason.id, 'login_started_at_ms': loginStartedAtMs, 'first_request_at_ms': firstRequestAtMs, 'gave_up_at_ms': gaveUp?.atMs, 'gave_up_source': gaveUp?.source, 'flow_timeout_ms': flowTimeout?.inMilliseconds})}';
+    '$conformanceEventMarker ${jsonEncode({'schema': 'oidc.e2e_event/1', 'type': 'conformance_rerun', 'module': module, 'plan': plan, 'platform': platform, 'instance': instanceId, 'attempt': attempt, 'reason': reason.id, 'login_started_at_ms': loginStartedAtMs, 'first_request_at_ms': firstRequestAtMs, 'gave_up_at_ms': gaveUp?.atMs, 'gave_up_source': gaveUp?.source, 'flow_timeout_ms': flowTimeout?.inMilliseconds, if (requestPhase != null) 'request_phase': requestPhase})}';
 
 /// The structured event line a plan prints once its modules have all run,
 /// with how many of them it reran. tool/conformance_reruns.dart checks the
@@ -1255,6 +1274,7 @@ const maxModuleReruns = 1;
 ///   * this is not already a rerun ([attempt] counts from 1;
 ///     [maxModuleReruns] caps it);
 ///   * the client raised no error other than the stall's own signature
+///     (or the lost token request, at the end)
 ///     ([isBrowserStallClientError]). A client that THREW for any other reason
 ///     (e.g. `START_FAILED`, a library bug) never reached the suite because of
 ///     that error, and a rerun would hide it: that is how PR #504's 2 s
@@ -1293,6 +1313,26 @@ const maxModuleReruns = 1;
 /// [clientReceivedRedirect] is always false and [clientGaveUpAtMs] is the
 /// login start plus the time the login call took.
 ///
+/// Lost token request: the authorization went through, and the client's POST
+/// to the token endpoint never reached the suite (run 52735540781, ios light:
+/// no complete response in 45 s, nothing about it in the suite's log). The
+/// harness can't send it again, since the suite takes one token request per
+/// instance, so the module runs again on a fresh one. All of these must hold,
+/// besides not logged in, WAITING, a readable log and a first attempt:
+///   * the login threw [ConformanceHttpTimeoutException] for a POST to
+///     exactly [tokenEndpoint], the one in this instance's discovery document;
+///   * the attempt ran for its whole limit, and that limit is at least
+///     [conformanceRequestTimeout];
+///   * the suite's log shows the authorization request, and no request to a
+///     token endpoint ([suiteLogShowsTokenRequest]).
+/// A client bug can't hide here. A request the suite received, in any shape,
+/// keeps its result, and so does one sent to any other URL. What is left is a
+/// request the client says it sent and the server never got. A client that
+/// causes that itself (a body it never finishes, say) does it again on the
+/// fresh instance, which is never rerun, so the module still fails. One that
+/// does it only now and then shows up as a rerun warning on the run, and more
+/// than the job's budget fails the job.
+///
 /// Returns null when the instance must keep its result.
 ConformanceRerunReason? conformanceRerunReason({
   required bool loggedIn,
@@ -1304,7 +1344,20 @@ ConformanceRerunReason? conformanceRerunReason({
   required bool clientReceivedRedirect,
   required int? loginStartedAtMs,
   required Duration? flowTimeout,
+  required Uri? tokenEndpoint,
 }) {
+  if (!loggedIn &&
+      attempt <= maxModuleReruns &&
+      suiteStatus == 'WAITING' &&
+      clientError is ConformanceHttpTimeoutException &&
+      clientError.method == 'POST' &&
+      clientError.url == tokenEndpoint &&
+      clientError.timeout >= conformanceRequestTimeout &&
+      clientError.elapsed >= clientError.timeout &&
+      suiteLogShowsAuthorizationRequest(suiteLog) &&
+      !suiteLogShowsTokenRequest(suiteLog)) {
+    return ConformanceRerunReason.lostTokenRequest;
+  }
   final timedOutEarly =
       clientError is OidcFlowTimeoutException &&
       (loginStartedAtMs == null ||

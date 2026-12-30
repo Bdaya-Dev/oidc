@@ -146,6 +146,7 @@ class XcresultTallyResult {
     required this.errors,
     required this.staleAllowedSkips,
     required this.staleAllowedExpectedFailures,
+    this.runnerHungBeforeTests = false,
   });
 
   /// The summary's fields; null when missing or of the wrong type.
@@ -163,6 +164,11 @@ class XcresultTallyResult {
 
   /// Reasons the run must not be treated as green. Empty means it passed.
   final List<String> errors;
+
+  /// Whether XCTest's runner hung before it reached the tests, so none
+  /// started: the bundle's only case is the error itself. The job then says so
+  /// in a step of its own, which tool/ci/apple_queue.py reads.
+  final bool runnerHungBeforeTests;
 
   /// Allowlisted tests that didn't skip (or didn't fail as expected). Not an
   /// error: the allowlist entry is out of date.
@@ -183,6 +189,7 @@ class XcresultTallyResult {
     'required_tests': expectations.requiredTests.length,
     'stale_allowed_skip': staleAllowedSkips,
     'stale_allowed_expected_failure': staleAllowedExpectedFailures,
+    'runner_hung_before_tests': runnerHungBeforeTests,
     'cases': [for (final c in cases) c.toJson()],
     'errors': errors,
   };
@@ -209,6 +216,9 @@ void _collectCases(Object? nodes, List<XcresultCase> into) {
 }
 
 String _firstLine(Object? text) => '${text ?? ''}'.split('\n').first;
+
+/// XCTest's failure text for a runner that never connected.
+const _runnerHung = 'The test runner hung before establishing connection';
 
 /// Checks the JSON of `xcresulttool get test-results summary` ([summary]) and
 /// `... tests` ([tests]) against [expectations].
@@ -355,8 +365,22 @@ XcresultTallyResult reconcileXcresult(
     );
   }
 
+  final runnerHung =
+      total == 1 &&
+      passed == 0 &&
+      failed == 1 &&
+      cases.length == 1 &&
+      cases.single.name.endsWith('encountered an error') &&
+      failures is List &&
+      failures.length == 1 &&
+      failures.single is Map &&
+      _firstLine(
+        (failures.single as Map)['failureText'],
+      ).startsWith(_runnerHung);
+
   final byName = {for (final c in cases) c.name: c.result};
   return XcresultTallyResult(
+    runnerHungBeforeTests: runnerHung,
     bundleResult: bundleResult,
     total: total,
     passed: passed,
@@ -621,6 +645,15 @@ void main(List<String> args) {
     stdout.writeln(
       '::warning::$name is in allowed_expected_failures for leg $leg but did '
       'not end as an expected failure.',
+    );
+  }
+  final stepOutput = Platform.environment['GITHUB_OUTPUT'];
+  if (result.runnerHungBeforeTests &&
+      stepOutput != null &&
+      stepOutput.isNotEmpty) {
+    File(stepOutput).writeAsStringSync(
+      'runner_hung_before_tests=true\n',
+      mode: FileMode.append,
     );
   }
   if (result.errors.isNotEmpty) {

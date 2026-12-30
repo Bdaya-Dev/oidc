@@ -2,7 +2,7 @@
 // each one visible, and fails the job when it made more than its budget.
 //
 // The harness reruns a module on a fresh instance when the suite shows its
-// browser never got through (conformanceRerunReason in
+// browser or its token request never got through (conformanceRerunReason in
 // integration_test/conformance/api.dart). A rerun that passes leaves the job
 // green, so without a record an intermittent bug would hide behind it. The
 // harness prints one structured event line per rerun,
@@ -215,9 +215,12 @@ String _annotation(Map<String, dynamic> e) {
       ? 'no authorization request reached the suite'
       : 'request reached the suite at '
             '${_offset(e['first_request_at_ms'], start)}';
+  final token = e['reason'] == 'lost-token-request'
+      ? ', the token request never did (${e['request_phase']})'
+      : '';
   return '::warning title=conformance-rerun (${e['platform']})::'
       '${e['module']} rerun (${e['reason']}) in ${e['plan']}: instance '
-      '${e['instance']}, $request, client gave up at '
+      '${e['instance']}, $request$token, client gave up at '
       '${_offset(e['gave_up_at_ms'], start)} (${e['gave_up_source']})';
 }
 

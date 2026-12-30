@@ -40,4 +40,20 @@ A waiting job's time counts against its `timeout-minutes`. After
 `CI_LOCK_MAX_WAIT_S` (default 1 hour) it fails instead of running without the
 lock.
 
+## Refused iOS jobs
+
+Xcode's DTServiceHub can leave a dead helper's pid in
+`/var/run/com.apple.dt.instruments.servicehub_*_<uid>.pid`. Once macOS gives
+that number to another program, every iOS test run hangs with "The test runner
+hung before establishing connection". The job-started hook refuses iOS jobs in
+that state. To end it, remove the file as root or restart the Mac.
+
+The merge queue then uses a hosted Mac. It does the same when a job on this Mac
+ran no test because the runner hung.
+
+## Leftover processes
+
+After a job, the job-completed hook ends processes whose working directory is
+under the runner's `_work` and whose parent is gone.
+
 Test with `bash tool/ci/test_self_hosted_mac.sh`.
