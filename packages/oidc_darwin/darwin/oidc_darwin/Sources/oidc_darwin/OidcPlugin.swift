@@ -128,6 +128,15 @@ public class OidcPlugin: NSObject, FlutterPlugin, OidcAppleHostApi {
   public func cancelApple() throws {
     onMain { self.coordinator.cancelCurrent() }
   }
+
+  public func bringAppToFrontApple() throws {
+    #if os(macOS)
+      // Not `activate()` (macOS 14+): it expects the active app, here the
+      // browser, to yield first, and it leaves the app in the background in
+      // cases where this call works (https://github.com/openjdk/jfx/pull/1685).
+      onMain { NSApplication.shared.activate(ignoringOtherApps: true) }
+    #endif
+  }
   // endregion
 
   private func startFlow(

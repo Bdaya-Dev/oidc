@@ -335,6 +335,8 @@ The path (`/callback` here) is optional. The server answers only on that path an
 
 If you set a `postLogoutRedirectUri`, it works the same way and needs registering too. You can change the pages the browser shows after sign-in through `OidcPlatformSpecificOptions_Native`, described in [Usage](oidc-usage.md#settings).
 
+After the sign-in, the app asks the system to show its window in front of the browser again. The system has the last word. On Windows the user may have to click the window before typing, and on Linux some desktops only show a notification. So let the success page say that the user can return to the app.
+
 On Linux, secure storage needs extra system packages; see below.
 
 ### Secure storage on Linux

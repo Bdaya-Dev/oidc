@@ -280,6 +280,26 @@ class OidcAppleHostApi {
       isNullValid: true,
     );
   }
+
+  /// Asks macOS to make the app the active one, after a sign-in in the user's
+  /// browser. macOS can say no without telling. Does nothing on iOS.
+  Future<void> bringAppToFrontApple() async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.oidc_platform_interface.OidcAppleHostApi.bringAppToFrontApple$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: true,
+    );
+  }
 }
 
 /// Native browser observability event stream. The native side streams event

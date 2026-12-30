@@ -7,7 +7,6 @@ import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:window_to_front/window_to_front.dart';
 
 Stream<OidcNativeBrowserEvent>? _sharedNativeEvents;
 
@@ -440,16 +439,20 @@ class OidcDarwin extends OidcPlatform {
     }
     if (responseUri != null) {
       // The user finished in the browser, which is now the frontmost app.
-      // Bring this app back, as oidc_desktop does. It is best effort: from
-      // macOS 14 the system may decline a background app's activation, and
-      // a failure must not fail the sign-in.
-      try {
-        await WindowToFront.activate();
-      } on Object catch (e) {
-        debugPrint('oidc_darwin: could not bring the app to the front: $e');
-      }
+      unawaited(_tryBringAppToFront());
     }
     return responseUri;
+  }
+
+  /// Asks macOS to bring the app back in front of the browser, as
+  /// `oidc_desktop` does. The flow doesn't wait for it, and an error is only
+  /// logged. From macOS 14 on the system may leave the app in the background.
+  Future<void> _tryBringAppToFront() async {
+    try {
+      await _hostApi.bringAppToFrontApple();
+    } on Object catch (e) {
+      debugPrint('oidc_darwin: could not bring the app to the front: $e');
+    }
   }
 
   /// Stops the flow [listener] started and waits until its socket is
