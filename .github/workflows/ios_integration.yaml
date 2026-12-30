@@ -642,9 +642,10 @@ jobs:
       # max_reruns_per_job (tool/conformance_rerun_policy.json). A lifecycle
       # scenario that ran again after a stalled sign-out (signOutRepeatReason,
       # sign_out_repeat.dart) is counted the same way, against
-      # max_sign_out_repeats_per_job.
+      # max_sign_out_repeats_per_job. The ios27 shard runs no plan, and the check
+      # fails on a log without one.
       - name: Check conformance reruns
-        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        if: ${{ !cancelled() && inputs.shard != 'ios27' && steps.integration.outcome != 'skipped' }}
         working-directory: packages/oidc/example
         shell: bash
         run: |

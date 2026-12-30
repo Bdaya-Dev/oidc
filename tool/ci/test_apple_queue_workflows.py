@@ -199,6 +199,21 @@ class NightlyIos27Test(unittest.TestCase):
                   if "integration-coverage" in s.get("with", {}).get("name", ""))
         self.assertEqual(up["if"], "${{ inputs.shard != 'ios27' }}")
 
+    def test_no_conformance_check_reads_its_log(self):
+        # It runs no plan, and conformance_reruns.dart fails on a log without one.
+        steps = load("ios_integration.yaml")["jobs"]["ios"]["steps"]
+        checks = {s["name"]: s["if"] for s in steps
+                  if any(f"dart run tool/{tool}" in s.get("run", "")
+                         for tool in ("conformance_http.dart",
+                                      "conformance_reruns.dart",
+                                      "ios_sheet_runs.dart"))}
+        self.assertEqual(len(checks), 3)
+        for name, condition in checks.items():
+            with self.subTest(name):
+                self.assertTrue("inputs.shard != 'ios27'" in condition
+                                or "inputs.shard == 'light'" in condition,
+                                condition)
+
 
 if __name__ == "__main__":
     unittest.main()
