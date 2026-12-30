@@ -89,8 +89,6 @@ export async function startProvider({
   // What a test does before the provider looks at a refresh, and before the app
   // gets the answer.
   const hooks = { beforeRefresh: null, beforeRefreshAnswer: null };
-  // The paths that answer 503, as while the provider is down.
-  const down = new Set();
   let origin;
 
   const idToken = (nonce) => {
@@ -163,6 +161,8 @@ export async function startProvider({
     res.writeHead(302, { location: url.href }).end();
   };
 
+  // The paths that answer 503, as while the provider is down.
+  const down = new Set();
   const server = await listen(async (req, res, url) => {
     const query = url.searchParams;
     if (down.has(url.pathname)) {
@@ -253,6 +253,7 @@ export async function startProvider({
         res.writeHead(404).end();
     }
   });
+  server.down = down;
   origin = server.origin;
-  return { ...server, seen, hooks, down };
+  return { ...server, seen, hooks };
 }

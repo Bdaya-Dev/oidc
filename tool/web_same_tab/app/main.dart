@@ -1,7 +1,6 @@
 // The app under test for flows.spec.mjs: a web app that signs in and out in
 // its own tab, and writes what it knows onto `<body>` for the test to read.
-// tabs.spec.mjs opens it in several tabs, and session.spec.mjs uses its
-// restore and refresh buttons.
+// tabs.spec.mjs opens it in several tabs.
 // The root workspace resolves these imports; the packages are not dependencies
 // of the workspace itself.
 // ignore_for_file: depend_on_referenced_packages
@@ -88,10 +87,6 @@ Future<void> main() async {
     });
   }
 
-  onClick('login', () async {
-    await manager.loginAuthorizationCodeFlow(originalUri: here());
-  });
-  onClick('logout', () => manager.logout(originalUri: here()));
   onClick('restore', () async {
     await manager.restoreSession();
   });
@@ -105,5 +100,9 @@ Future<void> main() async {
       users.map((user) => user?.token.accessToken).join(' '),
     );
   });
+  onClick('login', () async {
+    await manager.loginAuthorizationCodeFlow(originalUri: here());
+  });
+  onClick('logout', () => manager.logout(originalUri: here()));
   body.setAttribute('data-ready', 'true');
 }
