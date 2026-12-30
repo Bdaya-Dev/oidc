@@ -32,7 +32,7 @@ It prints one line, also when it fails:
                         null for none. It also names an app that was killed
                         before its dialog opened.
   wait_ms               how long it took
-  read_error            only if the last look at the screen failed: why
+  read_error            only if the last try failed: why
 
 Exit codes: 0 when the tests can start, 1 when they can't within 60 seconds (an
 ::error:: line names the window), 64 for bad arguments.
@@ -151,18 +151,22 @@ def clear(
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict:
     """Clears the screen and returns the record of what it saw."""
-    shell("settings", "put", "global", "hide_error_dialogs", "1")
-    setting = shell("settings", "get", "global", "hide_error_dialogs").strip()
-    if setting != "1":
-        raise ReadError(f"hide_error_dialogs is {setting!r} after setting it to 1")
-
     start = clock()
+    hidden = False
     looks: list[str | None] = []
     dialogs_seen: list[str] = []
     while True:
         ready = False
         error = None
         try:
+            if not hidden:
+                shell("settings", "put", "global", "hide_error_dialogs", "1")
+                setting = shell("settings", "get", "global", "hide_error_dialogs")
+                if setting.strip() != "1":
+                    raise ReadError(
+                        f"hide_error_dialogs is {setting.strip()!r} after setting it to 1"
+                    )
+                hidden = True
             focused = focused_window(shell("dumpsys", "window", "displays"))
             dialogs = error_dialogs(shell("dumpsys", "window", "windows"))
             looks.append(focused)
@@ -205,24 +209,20 @@ def main(argv: list[str]) -> int:
     if len(argv) != 1 or not argv[0]:
         print("usage: android_clear_error_dialogs.py EMU_ID", file=sys.stderr)
         return 64
-    title = "::error title=android-screen-not-ready::"
-    try:
-        record = clear(adb_shell(argv[0]))
-    except ReadError as e:
-        print(f"{title}could not turn error dialogs off on {argv[0]}: {e}")
-        return 1
+    record = clear(adb_shell(argv[0]))
     print(f"OIDC_E2E_EVENT {json.dumps(record)}")
     if record["ready"]:
         return 0
     if "read_error" in record:
-        problem = f"its windows can't be read: {record['read_error']}"
+        problem = record["read_error"]
     else:
         window = record["focused_window_after"] or "no window"
         problem = f"{window} has the focus, not an app's window"
     seen = ", ".join(record["error_dialogs"]) or "none"
     print(
-        f"{title}after {LIMIT_SECONDS} s {argv[0]} isn't ready for the tests: "
-        f"{problem}. Error dialogs seen: {seen}"
+        f"::error title=android-screen-not-ready::after {LIMIT_SECONDS} s "
+        f"{argv[0]} isn't ready for the tests: {problem}. "
+        f"Error dialogs seen: {seen}"
     )
     return 1
 

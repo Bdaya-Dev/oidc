@@ -203,9 +203,29 @@ class ClearTest(unittest.TestCase):
             record["read_error"], "adb shell exited 1: device offline"
         )
 
-    def test_setting_that_does_not_stick_is_an_error(self) -> None:
-        with self.assertRaisesRegex(script.ReadError, "'null'"):
-            Device((LAUNCHER, []), setting="null").clear()
+    def test_setting_that_does_not_stick_is_not_ready(self) -> None:
+        record = Device((LAUNCHER, []), setting="null").clear()
+        self.assertFalse(record["ready"])
+        self.assertEqual(
+            record["read_error"],
+            "hide_error_dialogs is 'null' after setting it to 1",
+        )
+
+    def test_a_failed_setting_is_repeated(self) -> None:
+        device = Device((None, []), (None, []), (LAUNCHER, []))
+        puts = []
+
+        def shell(*command: str) -> str:
+            if command[:2] == ("settings", "put"):
+                puts.append(device.now)
+                if len(puts) == 1:
+                    raise script.ReadError("adb shell exited 1: device offline")
+            return device.shell(*command)
+
+        record = script.clear(shell, clock=lambda: device.now, sleep=device.sleep)
+        self.assertTrue(record["ready"])
+        # Not a third time: once it is set, it stays.
+        self.assertEqual(puts, [0.0, 1.0])
 
 
 class ParseTest(unittest.TestCase):
@@ -307,8 +327,9 @@ class MainTest(unittest.TestCase):
             (Device((None, [])), "no window has the focus"),
             (
                 Device(script.ReadError("device offline")),
-                "its windows can't be read: device offline",
+                "device offline",
             ),
+            (Device((LAUNCHER, []), setting="null"), "hide_error_dialogs is 'null'"),
         ):
             with self.subTest(problem=problem):
                 code, lines = self.main(device)
@@ -317,12 +338,6 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(len(lines), 2)
                 self.assertTrue(lines[1].startswith("::error "))
                 self.assertIn(problem, lines[1])
-
-    def test_setting_that_does_not_stick_fails(self) -> None:
-        code, lines = self.main(Device((LAUNCHER, []), setting="null"))
-        self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith("::error "))
 
     def test_missing_argument_is_a_usage_error(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()):
