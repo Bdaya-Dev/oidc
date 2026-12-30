@@ -194,6 +194,10 @@ class NativeMacosTest(unittest.TestCase):
         "packages/oidc/example/integration_test/conformance/manager.dart",
         "packages/oidc/example/integration_test/conformance/lifecycle.dart",
         "packages/oidc/example/integration_test/helpers.dart",
+        # The hosted job alone runs these.
+        "packages/oidc/example/integration_test/native_flow_events.dart",
+        "packages/oidc/example/integration_test/native_stub_test.dart",
+        "packages/oidc/example/integration_test/shared_chain_503.dart",
         "packages/oidc/example/lib/app_state.dart",
         "packages/oidc/example/lib/pages/auth.dart",
         "packages/oidc_core/lib/src/models/settings/platform_options.dart",

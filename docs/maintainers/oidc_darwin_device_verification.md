@@ -1,12 +1,26 @@
 # oidc_darwin on-device verification checklist
 
-The `oidc_darwin` merge (formerly `oidc_ios` + `oidc_macos`) was verified on the
-Dart side only (workspace `pub get`, Pigeon regen, `dart analyze`, and the
-package's widget tests). The native `ASWebAuthenticationSession` behavior and the
-federated-plugin registration can't be verified on Windows or in CI simulators.
-Check them on real hardware before publishing `oidc_darwin@1.0.0`.
-
+Check this list on real hardware when the native code of `oidc_darwin` changes.
 Run the `packages/oidc/example` app on each platform.
+
+## What CI already runs
+
+CI signs in through real `ASWebAuthenticationSession`s, against the conformance
+suite and against a small server inside the test.
+
+- iOS simulator, light shard (`patrol_test/chain_503_test.dart`): the round trips
+  and their native events, `additionalHeaderFields`, the chained and
+  multi-manager flows, an end-session over an app modal, and that ephemeral
+  sign-ins share no cookies with each other or with a standard one. Patrol taps
+  Continue and Cancel on the consent alert and Cancel on the sheet, and two cases
+  end a sign-in right after Continue.
+- Hosted macOS runner (`integration_test/native_stub_test.dart`): the same without
+  taps and without the app modal, in Safari.
+- CocoaPods: both platforms are built without Swift Package Manager, and the macOS
+  app starts once and must register `oidc_darwin`.
+
+Only hardware shows the `.https` callback, several scenes on an iPad, the cookies
+of a browser someone uses every day, and timing without a simulator's load.
 
 ## iPhone (real device)
 
