@@ -89,6 +89,20 @@ void _installLinux(String dir) {
     ..pathProvider = _LinuxDir(dir);
 }
 
+/// The store writes one bool: the marker that its older values are copied.
+base mixin _MarkerFails on SharedPreferencesAsyncPlatform {
+  @override
+  Future<void> setBool(
+    String key,
+    bool value,
+    SharedPreferencesOptions options,
+  ) async => throw const FileSystemException('locked');
+}
+
+base class _WindowsMarkerFails = SharedPreferencesAsyncWindows
+    with _MarkerFails;
+base class _LinuxMarkerFails = SharedPreferencesAsyncLinux with _MarkerFails;
+
 class _LockedWindowsDir extends PathProviderWindows {
   @override
   Future<String?> getApplicationSupportPath() async =>
@@ -123,9 +137,19 @@ void main() {
       File file() => File('${dir.path}/shared_preferences.json');
 
       /// A new app run: new plugin instances, so nothing is cached.
-      Future<OidcDefaultStore> start({bool strict = false}) async {
+      Future<OidcDefaultStore> start({
+        bool strict = false,
+        String prefix = 'flutter.',
+        bool markerFails = false,
+      }) async {
         install(dir.path);
+        if (markerFails) {
+          SharedPreferencesAsyncPlatform.instance = name == 'Windows'
+              ? (_WindowsMarkerFails()..pathProvider = _WindowsDir(dir.path))
+              : (_LinuxMarkerFails()..pathProvider = _LinuxDir(dir.path));
+        }
         SharedPreferences.resetStatic();
+        SharedPreferences.setPrefix(prefix);
         final store =
             (strict
                   ? OidcDefaultStore.secure(secureStorageInstance: secure)
@@ -270,6 +294,141 @@ void main() {
             await store.remove(_tokens, key: 'refresh_token');
           }
           expect(warnings(), isEmpty);
+        }
+      });
+
+      test('a file caught halfway through another write at the start loses no '
+          'session that has yet to be copied', () async {
+        const whole =
+            '{"flutter.oidc.keys.secureTokens":["refresh_token"],'
+            '"flutter.oidc.secureTokens.refresh_token":"$_secret"}';
+        for (final strict in [false, true]) {
+          file().writeAsStringSync(whole.substring(0, 10));
+          final store = await start(strict: strict);
+          final writer = Timer(
+            const Duration(milliseconds: 10),
+            () => file().writeAsStringSync(whole),
+          );
+          addTearDown(writer.cancel);
+
+          await store.set(_tokens, key: 'nonce', value: 'n');
+          for (final opened in [store, await start(strict: strict)]) {
+            expect(await opened.get(_tokens, key: 'refresh_token'), _secret);
+          }
+        }
+      });
+
+      for (final strict in [false, true]) {
+        final kind = strict ? 'strict' : 'insecure';
+
+        test('values of the wrong type do not keep the others from being '
+            'copied, whatever prefix the app has set ($kind)', () async {
+          for (final prefix in ['flutter.', 'app.']) {
+            secure.data.clear();
+            file().writeAsStringSync(
+              jsonEncode({
+                'oidc.state.s': 7,
+                '${prefix}oidc.state.s': 'older',
+                '${prefix}oidc.keys.secureTokens': [7, 'refresh_token'],
+                '${prefix}oidc.secureTokens.refresh_token': _secret,
+              }),
+            );
+            for (var run = 0; run < 2; run++) {
+              final store = await start(strict: strict, prefix: prefix);
+              expect(await store.get(_tokens, key: 'refresh_token'), _secret);
+              expect(await store.getAllKeys(_tokens), {'refresh_token'});
+              expect(await store.get(_state, key: 's'), isNull);
+            }
+            expect(
+              jsonDecode(file().readAsStringSync()),
+              containsPair('oidc.__oidc_async_migration_done', true),
+            );
+          }
+        });
+
+        test('a copy that is repeated does not bring back what a sign-out has '
+            'removed ($kind)', () async {
+          file().writeAsStringSync(
+            '{"flutter.oidc.keys.secureTokens":["refresh_token"],'
+            '"flutter.oidc.secureTokens.refresh_token":"$_secret"}',
+          );
+          var store = await start(strict: strict, markerFails: true);
+          await store.remove(_tokens, key: 'refresh_token');
+          for (var run = 0; run < 2; run++) {
+            expect(await store.get(_tokens, key: 'refresh_token'), isNull);
+            expect(file().readAsStringSync(), isNot(contains(_secret)));
+            store = await start(strict: strict);
+          }
+        });
+      }
+
+      test(
+        'a copy that is repeated does not bring back a removed state',
+        () async {
+          for (final prefix in ['flutter.', 'app.']) {
+            file().writeAsStringSync('{"${prefix}oidc.state.s":"used"}');
+            final store = await start(markerFails: true, prefix: prefix);
+            expect(await store.get(_state, key: 's'), 'used');
+            await store.remove(_state, key: 's');
+            expect(await store.get(_state, key: 's'), isNull);
+          }
+        },
+      );
+
+      test(
+        'an older key list is added to one that began while the copy failed, '
+        'unless it is gone from the file by then',
+        () async {
+          const newer = {
+            'oidc.keys.state': ['new'],
+            'oidc.keys.state.removed': ['removed'],
+          };
+          const older = {
+            'flutter.oidc.keys.state': ['old', 'removed'],
+          };
+          for (final isGone in [false, true]) {
+            file().writeAsStringSync(jsonEncode({...newer, ...older}));
+            install(dir.path);
+            SharedPreferences.resetStatic();
+            SharedPreferences.setPrefix('flutter.');
+            await SharedPreferences.getInstance();
+            if (isGone) {
+              file().writeAsStringSync(jsonEncode(newer));
+            }
+            final store = OidcDefaultStore.insecure()
+              ..testHostSharesPrefsFile = true;
+            await store.init();
+            expect(await store.getAllKeys(_state), {'new', if (!isGone) 'old'});
+          }
+        },
+      );
+
+      test('what is gone from the file is not copied, also if another manager '
+          'has the storage prefix as its id', () async {
+        const gone = {
+          'flutter.oidc.keys.state': ['s'],
+          'flutter.oidc.state.s': 'gone',
+        };
+        const kept = {
+          'flutter.oidc.oidc.keys.state': ['s'],
+          'flutter.oidc.oidc.state.s': 'kept',
+        };
+        for (final all in [true, false]) {
+          file().writeAsStringSync(jsonEncode({...gone, ...kept}));
+          install(dir.path);
+          SharedPreferences.resetStatic();
+          SharedPreferences.setPrefix('flutter.');
+          await SharedPreferences.getInstance();
+          if (!all) {
+            file().writeAsStringSync(jsonEncode(kept));
+          }
+          final store = OidcDefaultStore.insecure()
+            ..testHostSharesPrefsFile = true;
+          await store.init();
+          expect(await store.get(_state, key: 's'), all ? 'gone' : isNull);
+          expect(await store.getAllKeys(_state), {if (all) 's'});
+          expect(await store.get(_state, key: 's', managerId: 'oidc'), 'kept');
+          expect(await store.getAllKeys(_state, managerId: 'oidc'), {'s'});
         }
       });
 

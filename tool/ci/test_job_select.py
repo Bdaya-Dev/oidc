@@ -782,11 +782,11 @@ class DecideTest(unittest.TestCase):
                 self.assertEqual(out, {k: "true" for k in out})
                 self.assertEqual(s["mode"], "full")
 
-    def test_main_push_skips_heavy_jobs_only_when_the_queue_tested_it(self):
+    def test_main_push_skips_every_job_only_when_the_queue_tested_it(self):
         push = dict(EVENT="push", ACTION="", REF="refs/heads/main", SELECT=sel("web"))
         out, s = self.answers(QUEUE=json.dumps({"tested": True, "run_id": 7}), **push)
-        self.assertEqual({g: out[g] for g in job_select.GROUPS}, {g: "false" for g in job_select.GROUPS})
-        self.assertEqual(out["code"], "true")
+        self.assertEqual({k: out[k] for k in ("code", "e2e", *job_select.GROUPS)},
+                         {k: "false" for k in ("code", "e2e", *job_select.GROUPS)})
         self.assertEqual(s["mode"], "tested")
         for queue in ["", json.dumps({"tested": False, "reason": "HTTPError"}), json.dumps({}),
                       json.dumps({"tested": "true"})]:

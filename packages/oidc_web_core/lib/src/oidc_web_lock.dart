@@ -3,6 +3,7 @@ import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
 import 'package:logging/logging.dart';
+import 'package:oidc_core/oidc_core.dart';
 import 'package:web/web.dart';
 
 final _logger = Logger('Oidc.OidcWebLock');
@@ -90,9 +91,11 @@ class OidcWebLock {
     try {
       var holder = await _holder(locks, name);
       while (true) {
-        final isHeld = await own._answered.future
-            .then<bool?>((isHeld) => isHeld)
-            .timeout(takeOverAfter, onTimeout: () => null);
+        final isHeld = await OidcInternalUtilities.waitAtMost<bool?>(
+          takeOverAfter,
+          own._answered.future,
+          onTimeout: () => null,
+        );
         if (isHeld != null) {
           // If this page hung when it got the lock, somebody may have taken it
           // over already. The browser has said so once it answers this.

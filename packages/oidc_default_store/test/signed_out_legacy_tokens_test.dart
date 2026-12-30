@@ -17,6 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+import 'package:shared_preferences_platform_interface/types.dart';
 
 const _tokens = OidcStoreNamespace.secureTokens;
 const _list = 'oidc.keys.secureTokens';
@@ -25,7 +26,8 @@ const _info = 'oidc.secureTokens.userInfo';
 const _copied = 'oidc.__oidc_async_migration_done';
 const _done = 'oidc.__oidc_legacy_tokens_removed';
 
-/// The legacy store. Its removals stop working after [removals] of them.
+/// The legacy store. Its removals stop working after [removals] of them, and
+/// while it [isUnreadable], nothing can be read.
 class _Legacy extends InMemorySharedPreferencesStore {
   _Legacy(Map<String, Object> values)
     : super.withData({
@@ -34,6 +36,17 @@ class _Legacy extends InMemorySharedPreferencesStore {
       });
 
   int? removals;
+  bool isUnreadable = false;
+
+  @override
+  Future<Map<String, Object>> getAllWithParameters(
+    GetAllParameters parameters,
+  ) {
+    if (isUnreadable) {
+      throw StateError('unreadable');
+    }
+    return super.getAllWithParameters(parameters);
+  }
 
   @override
   Future<bool> remove(String key) async {
@@ -312,6 +325,63 @@ void main() {
     expect(await legacy.values, oldSession);
     expect(await store.get(_tokens, key: 'currentToken'), 'old token');
   });
+
+  for (final isInsecure in [false, true]) {
+    for (final (what, change, token, info)
+        in <
+          (String, Future<void> Function(OidcDefaultStore), String?, String?)
+        >[
+          ('nobody did anything', (_) async {}, 'old token', 'old info'),
+          (
+            // It throws while the older copy can't be looked at, so the user
+            // does it again.
+            'the user signed out on the second try',
+            (store) async {
+              const keys = {'currentToken', 'userInfo'};
+              await expectLater(
+                store.removeMany(_tokens, keys: keys),
+                throwsA(anything),
+              );
+              legacy.isUnreadable = false;
+              await store.removeMany(_tokens, keys: keys);
+            },
+            null,
+            null,
+          ),
+          (
+            'somebody signed in',
+            (store) =>
+                store.setMany(_tokens, values: {'currentToken': 'new token'}),
+            'new token',
+            null,
+          ),
+        ]) {
+      test('after a start whose copy failed and in which $what, the session '
+          'stays as it is${isInsecure ? ', insecure()' : ''}', () async {
+        await useDevice(old: oldSession, now: {});
+        legacy.isUnreadable = true;
+        await change(await start(isInsecure: isInsecure));
+
+        // A copy that is still missing is made by the next start, and the one
+        // after it cleans up.
+        legacy.isUnreadable = false;
+        for (var i = 0; i < 2; i++) {
+          final store = await start(isInsecure: isInsecure);
+          expect(await store.get(_tokens, key: 'currentToken'), token);
+          expect(await store.get(_tokens, key: 'userInfo'), info);
+        }
+
+        expect(await prefs.getBool(_done), isTrue);
+        final left = {...await legacy.values}..remove(_list);
+        // With insecure(), the original of a listed key goes only when that
+        // key is removed.
+        expect(left.keys, [
+          if (isInsecure && token != null) _token,
+          if (isInsecure && info != null) _info,
+        ]);
+      });
+    }
+  }
 
   test('it runs once', () async {
     await useDevice(

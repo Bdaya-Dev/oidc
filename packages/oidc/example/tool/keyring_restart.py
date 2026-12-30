@@ -1,4 +1,4 @@
-"""Checks that GNOME Keyring keeps a session.
+"""Checks that GNOME Keyring keeps a session, and what happens without one.
 
     xvfb-run --auto-servernum /usr/bin/python3 tool/keyring_restart.py <app>
 
@@ -10,6 +10,9 @@ A keyring without a password is a text file, and the daemon can't read a value
 with a quote back from it. One with a password is encrypted and takes any value.
 The daemon reads the file again after a restart, but also when a write has
 changed the time of the file, in whole seconds.
+
+Without a keyring service, or with a locked keyring that nobody can unlock, the
+app has to go on: every call ends with an OidcException, also a sign-in.
 
 Needs gnome-keyring, dbus and python3-gi.
 """
@@ -31,6 +34,24 @@ SESSION = {
     "currentToken": json.dumps({"access_token": "a" * 2000, "token_type": "Bearer"}),
     "userInfo": json.dumps({"sub": "1", "name": 'Zoë "Z" \\ 北\n'}, ensure_ascii=False),
 }
+
+# A session bus that starts nothing by itself: neither the daemon, nor the
+# window that asks for a password and waits.
+BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"""
+
+# The keyrings an app can't use, and the code of the plugin's error.
+UNAVAILABLE = {"no service": "Libsecret error", "locked": "KeyringLocked"}
 
 
 class Keyring:
@@ -100,56 +121,99 @@ class Keyring:
             return file.read(9) == b"[keyring]"
 
 
-def run_case(app: str, password: str, action: str) -> None:
+def start_app(app: str, folder: str, action: str, when: str) -> dict:
+    values = os.path.join(folder, "values.json")
+    result = os.path.join(folder, "result.json")
+    # Only a start that saves gets the values. One that reads has to find them,
+    # and one that does nothing leaves no result.
+    with open(values, "w", encoding="utf-8") as file:
+        json.dump(dict.fromkeys(SESSION, "") if action == "read" else SESSION, file)
+    if os.path.exists(result):
+        os.remove(result)
+    # The example takes arguments for files to open. A daemon that asks for a
+    # password never answers.
+    env = {**os.environ, "ACTION": action, "VALUES": values, "RESULT": result}
+    code = subprocess.run([app], timeout=60, env=env).returncode
+    if code != 0:
+        sys.exit(f"{when}: the app ended with exit code {code}")
+    with open(result, encoding="utf-8") as file:
+        return json.load(file)
+
+
+def run_unavailable(app: str, state: str, folder: str) -> None:
+    keyring = None
+    if state == "locked":
+        keyring = Keyring(folder, "a password")
+        keyring.stop()
+        keyring.start()
+    try:
+        result = start_app(app, folder, "unavailable", "the start without a keyring")
+    finally:
+        if keyring:
+            keyring.stop()
+    error = f"OidcException, {UNAVAILABLE[state]}"
+    expected = {
+        "read": error,
+        "save": error,
+        "start": "done",
+        "session": "storeUnavailable",
+        "sign-in": error,
+    }
+    if result != expected:
+        sys.exit(f"expected {json.dumps(expected)}, got {json.dumps(result)}")
+
+
+def run_session(app: str, password: str, action: str, folder: str) -> None:
+    def expect_session(action: str, when: str) -> None:
+        stored = start_app(app, folder, action, when)
+        if stored != SESSION:
+            lost = [key for key in SESSION if stored.get(key) != SESSION[key]]
+            sys.exit(f"{when}: {', '.join(lost)} lost")
+
+    keyring = Keyring(folder, password)
+    try:
+        expect_session(action, "the start that saves the session")
+        if action == "save-plaintext":
+            expect_session("read", "the start that moves the session")
+        keyring.restart()
+        if keyring.is_text() != (not password):
+            sys.exit("the keyring does not have the expected format")
+        expect_session("read", "the start after a restart of the keyring")
+    finally:
+        keyring.stop()
+
+
+def run_case(app: str, keyring: str, action: str) -> None:
     with tempfile.TemporaryDirectory() as folder:
         for name in ("XDG_DATA_HOME", "XDG_RUNTIME_DIR"):
             os.environ[name] = os.path.join(folder, name)
             os.mkdir(os.environ[name], 0o700)
-        values = os.path.join(folder, "values.json")
-        result = os.path.join(folder, "result.json")
-
-        def start_app(action: str, when: str) -> None:
-            # Only a start that saves gets the values. One that reads has to find
-            # them, and one that does nothing leaves no result.
-            with open(values, "w", encoding="utf-8") as file:
-                json.dump(dict.fromkeys(SESSION, "") if action == "read" else SESSION, file)
-            if os.path.exists(result):
-                os.remove(result)
-            # The example takes arguments for files to open. A daemon that asks
-            # for a password never answers.
-            env = {**os.environ, "ACTION": action, "VALUES": values, "RESULT": result}
-            subprocess.run([app], check=True, timeout=60, env=env)
-            with open(result, encoding="utf-8") as file:
-                stored = json.load(file)
-            if stored != SESSION:
-                lost = [key for key in SESSION if stored.get(key) != SESSION[key]]
-                sys.exit(f"{when}: {', '.join(lost)} lost")
-
-        keyring = Keyring(folder, password)
-        try:
-            start_app(action, "the start that saves the session")
-            if action == "save-plaintext":
-                start_app("read", "the start that moves the session")
-            keyring.restart()
-            if keyring.is_text() != (not password):
-                sys.exit("the keyring does not have the expected format")
-            start_app("read", "the start after a restart of the keyring")
-        finally:
-            keyring.stop()
+        if action == "unavailable":
+            run_unavailable(app, keyring, folder)
+        else:
+            run_session(app, keyring, action, folder)
 
 
 def main(app: str) -> int:
     failed = 0
+
+    def run(name: str, keyring: str, action: str, *bus: str) -> None:
+        nonlocal failed
+        done = subprocess.run(
+            ["dbus-run-session", *bus, "--", sys.executable, __file__, app, keyring, action],
+            timeout=300,
+        )
+        print(f"{name}, {action}: {'ok' if done.returncode == 0 else 'FAILED'}", flush=True)
+        failed += done.returncode != 0
+
     for password in ("", "a password"):
         for action in ("save", "save-plaintext"):
-            done = subprocess.run(
-                ["dbus-run-session", "--", sys.executable, __file__, app, password, action],
-                timeout=300,
-            )
-            kind = "with" if password else "without"
-            result = "ok" if done.returncode == 0 else "FAILED"
-            print(f"keyring {kind} a password, {action}: {result}", flush=True)
-            failed += done.returncode != 0
+            run(f"keyring {'with' if password else 'without'} a password", password, action)
+    with tempfile.NamedTemporaryFile("w", suffix=".conf") as config:
+        config.write(BUS)
+        config.flush()
+        for state in UNAVAILABLE:
+            run(f"keyring: {state}", state, "unavailable", f"--config-file={config.name}")
     return 1 if failed else 0
 
 

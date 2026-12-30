@@ -29,5 +29,10 @@ export default defineConfig({
       testMatch: 'tabs.spec.mjs',
       use: { redirectPage: redirectPageOf('oidc_web_core') },
     },
+    {
+      name: 'session',
+      testMatch: 'session.spec.mjs',
+      use: { redirectPage: redirectPageOf('oidc_web_core') },
+    },
   ],
 });

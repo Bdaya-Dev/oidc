@@ -167,7 +167,7 @@ Settings that control the behavior of the instance.
         HS256-signed id_token cannot be verified and login will fail-closed.
 - `Uri redirectUri`: the redirect URI you registered with the provider.
 - `Uri? postLogoutRedirectUri`: the post-logout redirect URI you registered with the provider.
-- `Uri? frontChannelLogoutUri`: the URI the provider calls to sign the user out (front-channel logout). Register it with the provider first. Front-channel logout works on web only.
+- `Uri? frontChannelLogoutUri`: the URI the provider calls to sign the user out (front-channel logout). Register it with the provider first. It works on web only, see [Logout by the provider](#logout-by-the-provider).
 - `Future<String?> Function(OidcToken token) getIdToken`: pass this function to control how the ID token is read from a token response. For example, you can make the manager treat a JWT `access_token` as the `id_token`.
 - `frontChannelRequestListeningOptions`: the options for listening to front-channel logout requests.
     ```dart
@@ -279,7 +279,8 @@ Settings that control the behavior of the instance.
             - `samePage`: navigates the current tab. Not recommended: your app reloads and loses its UI state.
             - `hiddenIFrame`: loads the request in a hidden iframe. For silent `prompt=none` renewal only; `hiddenIframeTimeout` (default 10 seconds) bounds the wait.
         - `String broadcastChannel`: the channel the app listens on for the redirect page's message; defaults to `oidc_flutter_web/redirect`. It must match the channel in your [redirect.html](oidc-getting-started.md#web).
-        - `int? flowTimeoutSeconds`: for `popup` and `newPage`, fail with an `OidcFlowTimeoutException` (an `OidcException`) after this many seconds if no redirect comes back.
+        - `int? flowTimeoutSeconds`: for `popup` and `newPage`, fail with an `OidcFlowTimeoutException` (an `OidcException`) after this many seconds if no redirect comes back. Without it, the call waits until the user finishes or cancels at the provider, or `cancelInteraction()` or `dispose()` ends it. After the tab or popup was closed, it also ends once the user has been back in your app for 60 seconds.
+        - `bool closedWindowEndsFlow` (default `false`): for `popup` and `newPage`, don't wait for those 60 seconds. The call fails with an `OidcException` whose `extra['reason']` is `window_closed` as soon as the browser reports the tab or popup as closed. Set it only if neither your app nor any sign-in page sends a `Cross-Origin-Opener-Policy` header. See [when the user cancels, goes back or closes the tab](oidc-getting-started.md#when-the-user-cancels-goes-back-or-closes-the-tab).
 
 ##### Hooks
 
@@ -393,11 +394,11 @@ After constructing the manager with the proper settings, you need to call `manag
 
 1. If `init()` has already run (the `hasInit` flag), it returns immediately.
 2. It initializes the store you passed (`OidcStore.init()`).
-3. It retrieves the discovery document, if you used the lazy constructor.
-4. It takes the `jwks_uri` from the discovery document, if there is one. The keys are loaded from there when a signature has to be checked.
-5. It loads pending logout requests and state results (from `samePage` redirects, or from a sign-in during which Android closed the app). If there are none, or [the sign-in failed](#sign-ins-that-failed-after-a-redirect), it tries to load cached tokens.
-6. If the loaded ID token or access token has expired, it refreshes them when a refresh token exists. Without one, it removes the session from the store when the ID token has expired. With `supportOfflineAuth` on, it keeps the session.
-7. It starts listening for incoming front-channel logout requests.
+3. It starts listening for front-channel logout requests, and carries out one that arrived while the app was closed.
+4. It retrieves the discovery document, if you used the lazy constructor.
+5. It takes the `jwks_uri` from the discovery document, if there is one. The keys are loaded from there when a signature has to be checked.
+6. It loads state results (from `samePage` redirects, or from a sign-in during which Android closed the app). If there are none, or [the sign-in failed](#sign-ins-that-failed-after-a-redirect), it tries to load cached tokens.
+7. If the loaded ID token or access token has expired, it refreshes them when a refresh token exists. Without one, it removes the session from the store when the ID token has expired. With `supportOfflineAuth` on, it keeps the session.
 8. It starts listening for token expiry events, to refresh the token automatically.
 
 ### Login
@@ -438,6 +439,16 @@ and any combination of them.
 
 Pass the `username` and `password`. You can also pass `scopeOverride` to override `settings.scope`.
 
+#### Switching to another account
+
+A user doesn't have to sign out before signing in to another account. Pass `promptOverride: ['select_account']` if your provider supports it, so that it asks which account to use:
+
+```dart
+await manager.loginAuthorizationCodeFlow(promptOverride: ['select_account']);
+```
+
+If somebody else signs in, they replace the current user. Your app gets an [OidcPreLogoutEvent](#listening-to-events) for the earlier user, and then `userChanges()` reports the new one. Nothing of the earlier user is carried over. Their tokens are revoked if both users come from the same issuer, unless `revokeTokensOnLogout` is off. If the sign-in fails, or the user picks the same account, the current user stays signed in.
+
 ### Logout
 
 The word "Logout" can have different behaviors depending on the context:
@@ -463,6 +474,16 @@ This can be done by calling `logout` with the following optional parameters:
 - `uiLocalesOverride`: overrides the value passed in `settings.uiLocales`.
 - `options`: platform-specific navigation options, which are the same as `settings.options`.
 - `extraParameters`: extra parameters to pass to the logout request.
+
+#### Logout by the provider
+
+On web, the provider can sign the user out by loading your `frontChannelLogoutUri`, for example when they sign out in another app. The manager then deletes the stored session, unless the request names another `iss` or `sid` than the session has. A request that names neither of them deletes it too.
+
+A request that arrives while the app is closed waits for the next `init()`, or until somebody signs in. The tokens are deleted on the device without being revoked.
+
+A sign-in that is still open in the browser goes on. One that has already come back but isn't finished yet is over, unless its ID token names another session. The user then has to sign in again. A `signInSilent()` under way is over as well, unless the request is about another session.
+
+If your provider has the setting `frontchannel_logout_session_required`, turn it on. The provider then sends `iss` and `sid`, and a logout ends only the session it is meant for. That matters most when a user signs out at the provider and signs in with another account in one go.
 
 ### Session management
 
@@ -494,7 +515,7 @@ If `init()` fails, `userChangesAfterInit()` emits the error and closes. If the m
 
 Events are an advanced form of user changes, since they occur in more places than the `currentUser` stream, and help the developer hook into every flow.
 
-For example, to make an API call before the user is logged out:
+For example, to make an API call before the user is logged out, or replaced by [another account](#switching-to-another-account):
 
 ```dart
 manager.events().listen((event) {

@@ -118,6 +118,84 @@ void main() {
     expect(await session(await app.start()), isEmpty);
   });
 
+  test('a sign-in that ends right after its key is listed stores only its own '
+      'session, also while the older preferences cannot be marked as '
+      'copied', () async {
+    await signInWithPlaintext('old');
+    await prefs().setStringList('oidc.keys.secureTokens', []);
+    app.prefs.refusesBools = true;
+
+    final store = await app.start();
+    app.prefs.stopsAfterList = true;
+    await expectLater(
+      store.set(_tokens, key: 'currentToken', value: 'new'),
+      throwsA(isA<ProcessException>()),
+    );
+    app.prefs.refusesBools = false;
+    expect(await session(await app.start()), {'currentToken': 'new'});
+  });
+
+  test("a client registration that is stored while the plugin's file is locked "
+      'is there at the next start, even if the app stops right after its key is '
+      'listed', () async {
+    const registration = 'clientRegistration';
+    await const FlutterSecureStorage().write(
+      key: 'oidc.secureTokens.$registration',
+      value: 'old',
+    );
+    final other = app.pluginFile.openSync(mode: FileMode.append)..lockSync();
+    final store = await app.start();
+    app.prefs.stopsAfterList = true;
+    await expectLater(
+      store.set(_tokens, key: registration, value: 'new'),
+      throwsA(isA<ProcessException>()),
+    );
+    other.closeSync();
+    expect(await (await app.start()).get(_tokens, key: registration), 'new');
+  });
+
+  test('a call that finishes the copy from the older preferences while the '
+      "plugin's file is imported does not cost the session", () async {
+    await signInWithOldVersion();
+    app.prefs.olderIsUnreadable = true;
+    final store = await app.start();
+    var isFinished = false;
+    app.prefs.afterList = () async {
+      app.prefs.olderIsUnreadable = false;
+      await store.getAllKeys(OidcStoreNamespace.state);
+      isFinished = true;
+    };
+    await store.set(_tokens, key: 'nonce', value: 'n');
+    expect(isFinished, isTrue);
+    // After such a write, the import waits for the next start.
+    expect(await session(await app.start()), old);
+  });
+
+  test('a sign-in that is given up while the older preferences cannot be read '
+      'does not cost the session', () async {
+    for (final isPlaintext in [false, true]) {
+      app = WindowsApp();
+      if (isPlaintext) {
+        final legacy = await SharedPreferences.getInstance();
+        await legacy.setString('oidc.secureTokens.currentToken', 'old');
+        await legacy.setString('oidc.secureTokens.userInfo', 'old');
+        await legacy.setStringList('oidc.keys.secureTokens', [...old.keys]);
+      } else {
+        await signInWithOldVersion();
+      }
+      app.prefs.olderIsUnreadable = true;
+      final store = await app.start();
+      await store.set(_tokens, key: 'nonce', value: 'n');
+      await store.remove(_tokens, key: 'nonce');
+      expect(await session(store), isEmpty);
+
+      app.prefs.olderIsUnreadable = false;
+      final next = await app.start();
+      expect(await session(next), old);
+      expect(await next.getAllKeys(_tokens), old.keys);
+    }
+  });
+
   test('while shared_preferences cannot be read, nothing is '
       'decided', () async {
     await signInWithOldVersion();
@@ -390,20 +468,26 @@ void main() {
     });
 
     test('if copying from the legacy preferences stops before the plaintext '
-        "token, the one in the plugin's file is not used yet", () async {
-      await signInWithOldVersion(token: older);
-      final legacy = await SharedPreferences.getInstance();
-      // The copy stops at the value that has another type in the new one.
-      await legacy.setString('oidc.secureTokens.other', 'x');
-      await legacy.setString('oidc.secureTokens.currentToken', newer);
-      await legacy.setString('oidc.secureTokens.userInfo', 'plaintext');
-      await prefs().setInt('oidc.secureTokens.other', 1);
-      final store = await app.start();
-      expect(await store.getAllKeys(_tokens), {'currentToken', 'userInfo'});
-      expect(await session(store), isEmpty);
+        "token, the one in the plugin's file is not used, and the newer one is "
+        'there once the copy works', () async {
+      for (final sameRun in [true, false]) {
+        app = WindowsApp();
+        await signInWithOldVersion(token: older);
+        final legacy = await SharedPreferences.getInstance();
+        await legacy.setString('oidc.secureTokens.currentToken', newer);
+        await legacy.setString('oidc.secureTokens.userInfo', 'plaintext');
+        app.prefs.refusesStrings = true;
+        final store = await app.start();
+        expect(await store.getAllKeys(_tokens), {'currentToken', 'userInfo'});
+        expect(await session(store), isEmpty);
 
-      await prefs().remove('oidc.secureTokens.other');
-      expect(await session(await app.start()), newerInPlaintext);
+        app.prefs.refusesStrings = false;
+        expect(
+          await session(sameRun ? store : await app.start()),
+          newerInPlaintext,
+        );
+        expect(await plaintextTokens(), isEmpty);
+      }
     });
 
     test("if the older one can't be deleted, reads and writes throw, and the "

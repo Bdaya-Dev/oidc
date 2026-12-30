@@ -727,6 +727,31 @@ void main() {
       expect(platform.redirects, isEmpty);
     });
 
+    test('replaces another user who is signed in', () async {
+      await seedSession();
+      final request = await interruptSignIn();
+      op.issue('code-1', request, subject: 'user-2');
+      final manager = newManager(initMode: OidcInitMode.blockingValidate);
+      await manager.init();
+      expect(manager.currentUser?.uid, 'user-0');
+      expect(manager.currentUser?.keystore, isNotNull);
+      final events = <OidcEvent>[];
+      manager.events().listen(events.add);
+
+      platform.capture(answer(request));
+      await pumpEventQueue();
+
+      expect(manager.currentUser?.uid, 'user-2');
+      expect(
+        events.whereType<OidcPreLogoutEvent>().single.currentUser?.uid,
+        'user-0',
+      );
+      expect(events.whereType<OidcRedirectSignInFailedEvent>(), isEmpty);
+      final next = newManager();
+      await next.init();
+      expect(next.currentUser?.uid, 'user-2');
+    });
+
     test('is finished once when it arrives while init is running', () async {
       final request = await interruptSignIn();
       op.issue('code-1', request);

@@ -11,6 +11,7 @@ import 'package:path_provider_windows/path_provider_windows.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:shared_preferences_platform_interface/types.dart';
 
 /// An app on this Windows machine: the real DPAPI, the real file system and the
@@ -30,7 +31,8 @@ class WindowsApp {
     );
     messenger.setMockMethodCallHandler(channel, (_) async => null);
     SharedPreferencesAsyncPlatform.instance = prefs;
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferencesStorePlatform.instance = _LegacyPrefs(prefs);
+    SharedPreferences.resetStatic();
     addTearDown(() {
       messenger.setMockMethodCallHandler(channel, null);
       folder.deleteSync(recursive: true);
@@ -56,6 +58,7 @@ class WindowsApp {
     String prefix = 'oidc',
     FlutterSecureStorage? storage,
   }) async {
+    SharedPreferences.resetStatic();
     final store = OidcDefaultStore(
       storagePrefix: prefix,
       secureStorageInstance: storage,
@@ -75,6 +78,14 @@ base class FaultyPrefs extends InMemorySharedPreferencesAsync {
   /// Whether the app is stopped right after the next key list is written.
   bool stopsAfterList = false;
 
+  /// Whether strings can't be stored, or bools. The only bool is the mark that
+  /// the values of the older API are copied.
+  bool refusesStrings = false;
+  bool refusesBools = false;
+
+  /// Whether the older API can't read its values.
+  bool olderIsUnreadable = false;
+
   /// How many removals still work, or `null` if all do.
   int? removalsLeft;
 
@@ -82,6 +93,9 @@ base class FaultyPrefs extends InMemorySharedPreferencesAsync {
   /// [readsBefore] more of them have been.
   Future<void> Function()? afterRead;
   int readsBefore = 0;
+
+  /// What another call does right after the next key list is read.
+  Future<void> Function()? afterList;
 
   void _check() {
     if (damaged) {
@@ -122,10 +136,33 @@ base class FaultyPrefs extends InMemorySharedPreferencesAsync {
   Future<List<String>?> getStringList(
     String key,
     SharedPreferencesOptions options,
-  ) {
+  ) async {
     _check();
-    return super.getStringList(key, options);
+    final result = await super.getStringList(key, options);
+    if (afterList case final other?) {
+      afterList = null;
+      await other();
+    }
+    return result;
   }
+
+  @override
+  Future<bool> setString(
+    String key,
+    String value,
+    SharedPreferencesOptions options,
+  ) async => refusesStrings
+      ? throw PlatformException(code: 'io', message: 'read-only')
+      : await super.setString(key, value, options);
+
+  @override
+  Future<bool> setBool(
+    String key,
+    bool value,
+    SharedPreferencesOptions options,
+  ) async => refusesBools
+      ? throw PlatformException(code: 'io', message: 'read-only')
+      : await super.setBool(key, value, options);
 
   @override
   Future<bool> setStringList(
@@ -140,6 +177,50 @@ base class FaultyPrefs extends InMemorySharedPreferencesAsync {
     }
     return result;
   }
+}
+
+/// The older API of `shared_preferences`. On Windows it has the same file.
+class _LegacyPrefs extends SharedPreferencesStorePlatform {
+  _LegacyPrefs(this.prefs);
+
+  final FaultyPrefs prefs;
+
+  static const _options = SharedPreferencesOptions();
+
+  @override
+  Future<Map<String, Object>> getAll() => getAllWithParameters(
+    GetAllParameters(filter: PreferencesFilter(prefix: 'flutter.')),
+  );
+
+  @override
+  Future<Map<String, Object>> getAllWithParameters(
+    GetAllParameters parameters,
+  ) async {
+    if (prefs.olderIsUnreadable) {
+      throw PlatformException(code: 'io', message: 'store unavailable');
+    }
+    final all = await prefs.getPreferences(
+      const GetPreferencesParameters(filter: PreferencesFilters()),
+      _options,
+    );
+    return {
+      for (final MapEntry(:key, :value) in all.entries)
+        if (key.startsWith(parameters.filter.prefix)) key: value,
+    };
+  }
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) =>
+      value is List<String>
+      ? prefs.setStringList(key, value, _options)
+      : prefs.setString(key, value as String, _options);
+
+  // Removing through it would write its older copy of the whole file.
+  @override
+  Future<bool> remove(String key) => throw UnimplementedError();
+
+  @override
+  Future<bool> clear() => throw UnimplementedError();
 }
 
 class _TempFolder extends PathProviderWindows {

@@ -39,7 +39,7 @@ You normally depend on `oidc` and one store, and nothing else. The other package
 | Package | What it is |
 | --- | --- |
 | [oidc](packages/oidc) | The Flutter plugin. It contains `OidcUserManager`, which handles login, logout, token refresh and session restore. |
-| [oidc_default_store](packages/oidc_default_store) | An `OidcStore` that keeps data in `flutter_secure_storage` and `shared_preferences`. |
+| [oidc_default_store](packages/oidc_default_store) | An `OidcStore` that encrypts tokens and keeps everything else in `shared_preferences`. |
 | [oidc_cli](packages/oidc_cli) | A command-line tool for signing in to an OIDC provider, useful for local development and scripts. |
 
 ### Libraries for Dart code

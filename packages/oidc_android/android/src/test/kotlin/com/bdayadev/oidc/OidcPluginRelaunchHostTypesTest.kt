@@ -111,7 +111,10 @@ class OidcPluginRelaunchHostTypesTest {
         )
     }
 
-    /** The relaunch lands, however late: B must survive the resume it causes. */
+    /**
+     * The relaunch lands, however late, and then B's tab covers the host: B must
+     * survive the resume in between.
+     */
     private fun <T : Activity> assertLateRelaunchKeepsTheNextFlow(host: ActivityController<T>) {
         start()
         host.pause().stop()
@@ -120,11 +123,34 @@ class OidcPluginRelaunchHostTypesTest {
         idleFor(30_000)
         deliverNewIntent(host.get(), relaunchIntent(host.get()))
         host.restart().start().resume()
-        idleFor(1_000)
+        host.pause().stop()
+        idleFor(5_000)
 
         assertTrue(second.isEmpty(), "the relaunch's own resume is not a closed tab")
         assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b&state=s")))
         assertEquals("com.example.app://callback?code=b&state=s", second.single().getOrNull())
+    }
+
+    /**
+     * B's tab opens before the relaunch could resume the host. Android then
+     * keeps the relaunch until the host resumes, which is when the user closes
+     * B's tab.
+     */
+    private fun <T : Activity> assertHeldRelaunchHidesNoRealClose(host: ActivityController<T>) {
+        start()
+        host.pause().stop()
+        plugin.cancel()
+        val second = start()
+        idleFor(30_000)
+        deliverNewIntent(host.get(), relaunchIntent(host.get()))
+        host.restart().start().resume() // the user closes the tab, and the host stays in front
+        idleFor(5_000)
+
+        assertEquals(
+            listOf("USER_CANCELLED"),
+            second.map(::code),
+            "closing the tab must end the flow that is waiting for it",
+        )
     }
 
     @Test
@@ -150,6 +176,18 @@ class OidcPluginRelaunchHostTypesTest {
     @Test
     fun `add-to-app ComponentActivity - a relaunch the host never forwards keeps the next flow`() =
         assertLateRelaunchKeepsTheNextFlow(embeddedHost(AddToAppHost::class.java))
+
+    @Test
+    fun `FlutterActivity - a relaunch held back by the next tab hides no real close`() =
+        assertHeldRelaunchHidesNoRealClose(flutterHost(PlainFlutterHost::class.java))
+
+    @Test
+    fun `FlutterFragmentActivity - a relaunch held back by the next tab hides no real close`() =
+        assertHeldRelaunchHidesNoRealClose(flutterHost(FragmentFlutterHost::class.java))
+
+    @Test
+    fun `add-to-app ComponentActivity - a relaunch held back by the next tab hides no real close`() =
+        assertHeldRelaunchHidesNoRealClose(embeddedHost(AddToAppHost::class.java))
 
     @Test
     fun `plain Activity that forwards intents - a real close soon after a blocked relaunch ends the next flow`() {
@@ -181,6 +219,26 @@ class OidcPluginRelaunchHostTypesTest {
         next.restart().start().resume()
 
         assertTrue(second.isEmpty(), "the relaunch's resume must not end the next flow")
+
+        next.pause().stop() // the second tab covers the host
+        idleFor(5_000)
+        assertTrue(second.isEmpty(), "the second tab is open")
+    }
+
+    @Test
+    fun `a host that forwards nothing - a close soon after the relaunch ends the next flow`() {
+        // The plugin can't see what the resume means: the relaunch landed, or the
+        // user closed the next tab within a few seconds. Only the second lasts.
+        val host = embeddedHost(Activity::class.java)
+        start()
+        host.pause().stop()
+        plugin.cancel()
+        val second = start()
+        idleFor(1_000)
+        host.restart().start().resume()
+        idleFor(5_000)
+
+        assertEquals(listOf("USER_CANCELLED"), second.map(::code))
     }
 
     @Test

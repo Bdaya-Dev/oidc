@@ -28,6 +28,9 @@ class _AppManager extends TestManager {
   Duration? validateWithin;
 
   void Function()? onLogin;
+
+  /// What the app waits for before it signs in.
+  Future<void>? beforeLogin;
   Future<void> Function()? onLoad;
 
   @override
@@ -102,8 +105,9 @@ class _AppManager extends TestManager {
     Map<String, dynamic>? extraTokenParameters,
     Map<String, String>? extraTokenHeaders,
     OidcPlatformSpecificOptions? options,
-  }) {
+  }) async {
     onLogin?.call();
+    await beforeLogin;
     return super.loginAuthorizationCodeFlow(
       promptOverride: promptOverride,
       options: options,
@@ -325,6 +329,51 @@ void main() {
       await wait(const Duration(seconds: 1));
       expect((await signIn)?.uid, 'user-2');
       expect(h.signedIn, isTrue);
+      await manager.dispose();
+    });
+  });
+
+  test('a logout() that goes through while loginAuthorizationCodeFlow() waits '
+      'in a signInSilent() ends that too', () async {
+    await inFakeTime(() async {
+      final h = Harness(Scenario(refreshToken: null));
+      final manager = await _prepare(h, OidcInitMode.blockingValidate);
+      await manager.init();
+      await h.settle();
+      final page = Completer<void>();
+      OidcEndSessionResponse signedOut(OidcEndSessionRequest request) =>
+          OidcEndSessionResponse.fromJson({'state': request.state});
+      OidcAuthorizeResponse signedIn(OidcAuthorizeRequest request) {
+        h
+          ..codeNonce = request.nonce
+          ..codeClaims = {'sub': 'user-1'};
+        return OidcAuthorizeResponse.fromJson({
+          'code': 'code',
+          'state': request.state,
+        });
+      }
+
+      manager
+        ..web = true
+        ..endSessionGate = page
+        ..onEndSession = signedOut
+        ..onAuthorize = signedIn;
+      final logout = manager.logout(
+        postLogoutRedirectUriOverride: Uri.parse('app://cb'),
+      );
+      await wait(const Duration(seconds: 1));
+      final ready = Completer<void>();
+      manager.beforeLogin = ready.future;
+      final silent = manager.signInSilent();
+      await wait(const Duration(seconds: 1));
+      page.complete();
+      await logout;
+      expect(h.signedIn, isFalse);
+      ready.complete();
+      expect(await silent, isNull);
+      await h.settle();
+      expect(h.signedIn, isFalse);
+      expect(await h.storedRefreshToken(), isNull);
       await manager.dispose();
     });
   });

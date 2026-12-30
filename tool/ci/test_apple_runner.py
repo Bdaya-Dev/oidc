@@ -49,9 +49,6 @@ EXAMPLE = "packages/oidc/example/"
 # Files that match MACOS_DART but can't break only the native sheet, and why.
 # Everything else that matches must be under NATIVE_MACOS_PATHS.
 NOT_NATIVE_ONLY = {
-    EXAMPLE + "lib/host_os_io.dart":
-        "picks the keychain of the example's store, which the Mac's loopback "
-        "run uses too",
     EXAMPLE + "integration_test/e2e_events/recorder.dart":
         "names the platform in the harness's events; opens no sheet",
     EXAMPLE + "integration_test/e2e_events/schema.dart":
@@ -201,10 +198,16 @@ class NativeMacosTest(unittest.TestCase):
         "packages/oidc/example/lib/pages/auth.dart",
         "packages/oidc_core/lib/src/models/settings/platform_options.dart",
         "packages/oidc_core/lib/src/models/settings/platform_options.g.dart",
+        # The Mac's run doesn't use the keychain.
+        "packages/oidc_default_store/lib/src/oidc_default_store.dart",
+        "packages/oidc_default_store/pubspec.yaml",
+        "packages/oidc/example/lib/example_store.dart",
+        "packages/oidc/example/lib/host_os_io.dart",
     ]
 
     # Under a listed directory, but nothing the sheet is built from.
     NOT_THE_SHEET = [
+        "packages/oidc_default_store/test/a_test.dart",
         "packages/oidc_darwin/README.md",
         "packages/oidc_darwin/CHANGELOG.md",
         "packages/oidc_darwin/LICENSE",
@@ -522,6 +525,47 @@ class MacJobRecheckTest(unittest.TestCase):
 
 class IosJobRecheckTest(MacJobRecheckTest):
     name = "ios"
+
+
+@unittest.skipIf(os.name == "nt", "runs the workflow's bash step; CI is Linux")
+class KeychainOfTheMacTest(unittest.TestCase):
+    """A self-hosted Mac's login keychain belongs to the person who owns it."""
+
+    def run_step(self, runner, browser):
+        """The arguments of each test run, and the job summary."""
+        steps = DispatchedWorkflowTest.load(self, "macos_integration.yaml")[
+            "jobs"]["macos"]["steps"]
+        step = next(s for s in steps if s.get("id") == "integration")
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "tool"))
+            with open(os.path.join(d, "tool", "run_tallied.sh"), "w") as f:
+                f.write('printf "%s\\n" "$*" >> "$RUNS"\n')
+            runs, summary = (os.path.join(d, name) for name in ("runs", "summary"))
+            open(summary, "w").close()
+            subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
+                 step["run"]],
+                cwd=d, check=True, capture_output=True,
+                env={**os.environ, "RUNS": runs, "GITHUB_STEP_SUMMARY": summary,
+                     "RUNNER_ENVIRONMENT": runner, "CONFORMANCE_BROWSER": browser,
+                     "OIDC_CONFORMANCE_TOKEN": ""})
+            with open(runs) as f, open(summary) as s:
+                return f.read().splitlines(), s.read()
+
+    def test_every_run_on_it_keeps_the_tokens_in_memory(self):
+        runs, summary = self.run_step("self-hosted", "devtools:http://x")
+        self.assertEqual(len(runs), 3)
+        for run in runs:
+            self.assertIn(" --dart-define=EXAMPLE_STORE=memory ", run)
+        self.assertIn("did not test the keychain", summary)
+
+    def test_a_hosted_run_uses_the_keychain(self):
+        runs, summary = self.run_step("github-hosted", "native")
+        self.assertEqual(len(runs), 3)
+        for run in runs:
+            self.assertNotIn("EXAMPLE_STORE", run)
+        self.assertEqual(summary, "")
+
 
 class DispatchedWorkflowTest(unittest.TestCase):
     """A dispatched run is a way onto the Mac: it decides for itself."""
