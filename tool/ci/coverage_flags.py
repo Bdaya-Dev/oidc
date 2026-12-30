@@ -48,23 +48,28 @@ def count_records(lines):
 
 
 def counted_lines(lines, counted):
-    """Adds each record's DA line numbers to counted[its SF path]."""
+    """Adds the line numbers of each record's DA and BRDA entries to
+    counted[its SF path]."""
     path = None
     for line in lines:
         if line.startswith("SF:"):
             path = line[3:].strip()
-        elif line.startswith("DA:"):
-            counted.setdefault(path, set()).add(line[3:].split(",")[0])
+        elif line.startswith(("DA:", "BRDA:")):
+            counted.setdefault(path, set()).add(line.strip().partition(":")[2].split(",")[0])
 
 
 def keep_counted(lines, counted):
-    """In records of files `counted` has, only the lines it has."""
+    """In records of files `counted` has, only the lines it has, and no
+    branches: Codecov makes a line of every branch entry, and turns a line
+    that ran into a partial one for a branch of the compiled JavaScript."""
     out, keep, found, hit = [], None, 0, 0
     for line in lines:
         key, _, value = line.strip().partition(":")
         if key == "SF":
             keep, found, hit = counted.get(value), 0, 0
         elif keep is not None:
+            if key in ("BRDA", "BRF", "BRH"):
+                continue
             if key == "DA":
                 number, hits = value.split(",")[:2]
                 if number not in keep:
