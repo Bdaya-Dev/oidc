@@ -1,7 +1,3 @@
-// Generating the RSA key takes longer than the default timeout in a browser.
-@Timeout(Duration(minutes: 3))
-library;
-
 import 'dart:async';
 import 'dart:convert';
 
@@ -18,7 +14,7 @@ import 'package:test/test.dart';
 
 const _issuer = 'https://op.example.com';
 final Uri _wellKnown = Uri.parse('$_issuer/.well-known/openid-configuration');
-final JsonWebKey _signingKey = JsonWebKey.generate('RS256');
+final JsonWebKey _signingKey = JsonWebKey.generate('ES256');
 
 /// Responses whose URL does not give the state back.
 const _bad = <String, String>{
@@ -200,7 +196,7 @@ Future<void> _seedDiscovery(OidcStore store, String? managerId) =>
           'authorization_endpoint': '$_issuer/authorize',
           'token_endpoint': '$_issuer/token',
           'userinfo_endpoint': '$_issuer/userinfo',
-          'id_token_signing_alg_values_supported': ['RS256'],
+          'id_token_signing_alg_values_supported': ['ES256'],
         }),
         '$_wellKnown::oidc_discovery_fetched_at': clock
             .now()
@@ -221,7 +217,7 @@ Future<void> _seedSession(OidcStore store, String? managerId) {
               'exp': now + 3600,
               'iat': now,
             }
-            ..addRecipient(_signingKey, algorithm: 'RS256'))
+            ..addRecipient(_signingKey, algorithm: 'ES256'))
           .build()
           .toCompactSerialization();
   return store.setMany(
