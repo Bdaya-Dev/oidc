@@ -1,6 +1,7 @@
 // A secure store that can't be read: the app starts with nobody signed in, the
 // session stays, and nothing is written until a sign-in starts.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:logging/logging.dart';
@@ -29,6 +30,9 @@ class _BreakableStore extends OidcMemoryStore {
 
   /// How often a write started the file over.
   int startedOver = 0;
+
+  /// Runs after a secure write, before its caller hears of it.
+  Future<void> Function(Iterable<String> keys)? afterWrite;
 
   Never _fail() => throw StateError('stored-text');
 
@@ -60,7 +64,8 @@ class _BreakableStore extends OidcMemoryStore {
         await super.removeMany(_secure, keys: await super.getAllKeys(_secure));
       }
     }
-    return super.setMany(namespace, values: values, managerId: managerId);
+    await super.setMany(namespace, values: values, managerId: managerId);
+    if (namespace == _secure) await afterWrite?.call(values.keys);
   }
 
   @override
@@ -164,6 +169,9 @@ void _test(
     );
   }
 }
+
+bool _isRegistration(String key) =>
+    key.startsWith(OidcUserManagerBase.clientRegistrationKeyPrefix);
 
 final Matcher _unreadable = throwsA(
   isA<OidcException>().having(
@@ -330,6 +338,77 @@ void main() {
       });
     });
 
+    test('a sign-in does not store it again once it is forgotten', () async {
+      await inFakeTime(() async {
+        final s = _Setup(OidcInitMode.cacheFirst, registersClient: true);
+        await s.h.start(s.mode);
+        s.store
+          ..reads = 0
+          ..onRead = (read) => s.store.broken = read >= 4;
+        await s.h.restart(s.mode);
+        expect(s.manager.clientRegistration, isNotNull);
+
+        s.store
+          ..onRead = null
+          ..broken = false;
+        await s.manager.forgetClientRegistration();
+        s.store.broken = true;
+        s.answerSignIn();
+        expect(await s.manager.loginAuthorizationCodeFlow(), isNotNull);
+        expect(s.store.startedOver, 1);
+        expect((await s.store.content).keys.where(_isRegistration), isEmpty);
+        await s.dispose();
+      });
+    });
+
+    _test('a refresh does not store it again once it is forgotten', (
+      mode,
+    ) async {
+      final s = _Setup(mode, registersClient: true);
+      await s.h.start(s.mode);
+      await s.manager.forgetClientRegistration();
+      s.h.onRequest = (request) async {
+        if (request.url.path == '/token') {
+          s.store.onRead = (_) => s.store.broken = true;
+        }
+      };
+      await Future<void>.delayed(const Duration(hours: 1));
+      expect(s.store.startedOver, 1);
+      expect((await s.store.content).keys.where(_isRegistration), isEmpty);
+      await s.dispose();
+    });
+
+    _test('a refresh does not undo an update that is being stored', (
+      mode,
+    ) async {
+      final s = _Setup(mode, registersClient: true);
+      await s.h.start(s.mode);
+      final written = Completer<void>();
+      final refreshed = Completer<void>();
+      Future<void>? reading;
+      s.store.afterWrite = (keys) async {
+        if (written.isCompleted) {
+          refreshed.complete();
+        } else if (keys.any(_isRegistration)) {
+          written.complete();
+          await refreshed.future;
+        }
+      };
+      s.h.onRequest = (request) async {
+        if (request.url.path == '/token') {
+          reading = s.manager.readClientRegistration();
+          await written.future;
+          s.store.onRead = (_) => s.store.broken = true;
+        }
+      };
+      await Future<void>.delayed(const Duration(hours: 1));
+      await reading;
+      expect(s.store.startedOver, 1);
+      expect(s.manager.clientRegistration?.registrationAccessToken, 'rat-2');
+      expect(jsonEncode(await s.store.content), contains('rat-2'));
+      await s.dispose();
+    });
+
     test('the password and implicit sign-ins resolve it too', () async {
       await inFakeTime(() async {
         final s = _Setup(OidcInitMode.blockingValidate, registersClient: true);
@@ -368,10 +447,7 @@ void main() {
           _secure,
           keys: {
             for (final key in s.before.keys)
-              if (key.startsWith(
-                OidcUserManagerBase.clientRegistrationKeyPrefix,
-              ))
-                key,
+              if (_isRegistration(key)) key,
           },
         );
         s.h.onRequest = (request) async {

@@ -1774,14 +1774,17 @@ abstract class OidcUserManagerBase {
     if (_clientMissing) {
       return _resolveClientRegistration(registerWhenUnreadable: true);
     }
-    final registration = _clientRegistration;
-    if (registration != null && !await _secureStoreReadable()) {
+    if (_storedClientRegistration == null || await _secureStoreReadable()) {
+      return;
+    }
+    // Read again: the app can forget or update it meanwhile.
+    if (_storedClientRegistration case final registration?) {
       // The sign-in's first write may make the store start over, and the
       // registration has to survive that.
       await _persistClientRegistration(
         _requireClientRegistrationIssuer(),
-        registration,
-        fingerprint: _clientRegistrationFingerprint ?? '',
+        registration.response,
+        fingerprint: registration.fingerprint,
       );
     }
   }
@@ -6073,7 +6076,7 @@ abstract class OidcUserManagerBase {
         // After a failed read, this write may make the store start over. Not
         // writing would lose the new refresh token.
         final registration = _secureStoreUnreadable
-            ? _clientRegistration
+            ? _storedClientRegistration
             : null;
         try {
           await _markWriteErrors(
@@ -6085,8 +6088,8 @@ abstract class OidcUserManagerBase {
                 if (registration != null)
                   ..._clientRegistrationRecord(
                     _requireClientRegistrationIssuer(),
-                    registration,
-                    fingerprint: _clientRegistrationFingerprint ?? '',
+                    registration.response,
+                    fingerprint: registration.fingerprint,
                   ),
               },
             ),
@@ -9543,6 +9546,14 @@ abstract class OidcUserManagerBase {
   /// when the record in use was written without one.
   String? _clientRegistrationFingerprint;
 
+  /// The registration that the [store] should have. A write that may make the
+  /// store start over writes it again.
+  ///
+  /// It differs from [_clientRegistration] after [forgetClientRegistration], and
+  /// while an update is being stored.
+  ({OidcClientRegistrationResponse response, String fingerprint})?
+  _storedClientRegistration;
+
   /// The RFC 7591 §3.2.1 registration this manager is running as — restored
   /// from the store or issued during [init]. Null when
   /// [OidcUserManagerSettings.dynamicClientRegistration] is disabled.
@@ -9835,6 +9846,10 @@ abstract class OidcUserManagerBase {
       );
       return null;
     }
+    _storedClientRegistration = (
+      response: response,
+      fingerprint: issuedFor ?? '',
+    );
     if (_clientSecretHasExpired(response)) {
       logger.info(
         'The client registration record at key: $key has an expired '
@@ -10206,6 +10221,7 @@ abstract class OidcUserManagerBase {
     required String fingerprint,
   }) async {
     final key = clientRegistrationStoreKey(issuer);
+    _storedClientRegistration = (response: response, fingerprint: fingerprint);
     try {
       await store.setMany(
         OidcStoreNamespace.secureTokens,
@@ -10263,6 +10279,7 @@ abstract class OidcUserManagerBase {
   /// changes.
   Future<void> forgetClientRegistration() async {
     final key = clientRegistrationStoreKey(_requireClientRegistrationIssuer());
+    _storedClientRegistration = null;
     await store.remove(
       OidcStoreNamespace.secureTokens,
       key: key,

@@ -86,7 +86,8 @@ void main() {
         await legacy.setStringList('oidc.app-1.keys.request', ['a']);
         await legacy.setString('oidc.app-1.request.a', '1');
 
-        final store = OidcDefaultStore();
+        // Android, iOS and macOS: a separate legacy store.
+        final store = OidcDefaultStore()..testHostSharesPrefsFile = false;
         await store.init();
 
         // init() copies the keys into the async store, and the first read
@@ -129,7 +130,8 @@ void main() {
           'some.other.app.key': 'do-not-touch',
         });
 
-        final store = OidcDefaultStore();
+        // Android, iOS and macOS: a separate legacy store.
+        final store = OidcDefaultStore()..testHostSharesPrefsFile = false;
         await store.init();
 
         const ns = OidcStoreNamespace.state;
