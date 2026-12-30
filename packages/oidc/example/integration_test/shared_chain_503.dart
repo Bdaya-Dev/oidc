@@ -14,12 +14,16 @@
 // Every call's native events, read from the public nativeBrowserEvents()
 // stream, are checked against how the call ended (native_flow_events.dart).
 // registerNativeStubTests holds the stub tests that also run on macOS, through
-// native_stub_test.dart on hosted runners (see that file).
+// native_stub_test.dart on hosted runners (see that file), and so do the
+// ephemeral chain tests. registerSignInTapTests holds the tests that tap the
+// system's own sign-in UI; only the Patrol harness on iOS can.
 // ignore_for_file: avoid_print
 import 'dart:async';
+import 'dart:convert' show jsonEncode;
 import 'dart:io';
 
 import 'package:flutter/services.dart' show MethodChannel, PlatformException;
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:flutter_test/flutter_test.dart'
     show addTearDown, expect, isEmpty, isFalse;
 import 'package:oidc/oidc.dart' show OidcNativeOptionsApple;
@@ -45,17 +49,24 @@ Duration _boundFor(int calls) => Duration(seconds: calls * _waitSeconds + 120);
 final _observesSheets = Platform.isIOS;
 
 /// One request the stub received.
-typedef _Seen = ({String path, String? state, HttpHeaders headers});
+typedef _Seen = ({
+  String path,
+  String? state,
+  HttpHeaders headers,
+  Set<String> cookies,
+});
 
 /// The loopback stand-in for an authorization server. Records every request
-/// in [seen] when given.
-Future<HttpServer> _stub({List<_Seen>? seen}) async {
+/// in [seen] when given. `/cookie` sets the cookie [cookie] and goes on to
+/// `/auth`.
+Future<HttpServer> _stub({List<_Seen>? seen, String? cookie}) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   server.listen((req) async {
     seen?.add((
       path: req.uri.path,
       state: req.uri.queryParameters['state'],
       headers: req.headers,
+      cookies: {for (final c in req.cookies) c.name},
     ));
     if (_stubDelayMs > 0) {
       // ignore: use_named_constants, avoid_redundant_argument_values
@@ -70,6 +81,18 @@ Future<HttpServer> _stub({List<_Seen>? seen}) async {
         ..statusCode = 200
         ..headers.contentType = ContentType.html
         ..write('<!doctype html><title>hold</title><p>Waiting.</p>');
+      await req.response.close();
+      return;
+    }
+    if (req.uri.path == '/cookie' && cookie != null) {
+      print('[stub] /cookie -> 302 /auth');
+      req.response
+        ..statusCode = 302
+        ..headers.set('set-cookie', '$cookie=1; Path=/; Max-Age=3600')
+        ..headers.set(
+          'location',
+          Uri(path: '/auth', queryParameters: state).toString(),
+        );
       await req.response.close();
       return;
     }
@@ -100,10 +123,13 @@ Future<HttpServer> _stub({List<_Seen>? seen}) async {
 }
 
 /// Outcome of one call: "ok", "cancelled" (USER_CANCELLED) or "error:<code>";
-/// "HUNG" when it never completes. Never throws.
-Future<String> _outcome(Future<String?> f) async {
+/// "HUNG" when it does not complete [within]. Never throws.
+Future<String> _outcome(
+  Future<String?> f, {
+  Duration within = const Duration(seconds: _waitSeconds),
+}) async {
   try {
-    final r = await f.timeout(const Duration(seconds: _waitSeconds));
+    final r = await f.timeout(within);
     return r == null ? 'null' : 'ok';
   } on TimeoutException {
     return 'HUNG';
@@ -122,11 +148,12 @@ class _Events {
   _Events._();
 
   /// Subscribes before the test's first call; cancelled at tear-down.
-  factory _Events.start() {
+  factory _Events.start({_Timeline? timeline}) {
     final events = _Events._();
     events._sub = OidcPlatform.instance.nativeBrowserEvents().listen((e) {
       if (e is OidcBrowserNativeWarningEvent) {
         print('[chain503] warn ${e.code} flow=${e.flowId} ${e.details}');
+        timeline?.add(e.code);
       }
       events._all.add(e);
       events._added.add(null);
@@ -180,9 +207,75 @@ class _Events {
   }
 }
 
+/// What a tap test saw, in arrival order: the app's lifecycle states, the
+/// native warnings and the test's own steps, each with the milliseconds since
+/// the test began.
+class _Timeline {
+  _Timeline._();
+
+  /// Follows the app's lifecycle until tear-down.
+  factory _Timeline.start() {
+    final timeline = _Timeline._();
+    final listener = AppLifecycleListener(
+      onStateChange: (s) => timeline.add(s.name),
+    );
+    addTearDown(() async {
+      listener.dispose();
+      await timeline._added.close();
+    });
+    return timeline;
+  }
+
+  final _sw = Stopwatch()..start();
+  final _entries = <({String what, int ms})>[];
+  final _added = StreamController<void>.broadcast(sync: true);
+
+  void add(String what) {
+    _entries.add((what: what, ms: _sw.elapsedMilliseconds));
+    if (!_added.isClosed) _added.add(null);
+  }
+
+  /// The number of entries so far; pass it to [next] after a step.
+  int get mark => _entries.length;
+
+  /// The first of [any] to arrive after [from]; null if none does [within].
+  Future<String?> next(
+    Set<String> any, {
+    int from = 0,
+    Duration within = const Duration(seconds: _waitSeconds),
+  }) async {
+    String? found() =>
+        _entries.skip(from).map((e) => e.what).where(any.contains).firstOrNull;
+    if (found() == null) {
+      try {
+        await _added.stream.firstWhere((_) => found() != null).timeout(within);
+      } on TimeoutException {
+        // Judged by the caller: nothing arrived.
+      }
+    }
+    return found();
+  }
+
+  /// One JSON line for the simulator's log, and the text a failure quotes.
+  String report(String test) {
+    final line = jsonEncode({
+      'test': test,
+      'timeline': [for (final e in _entries) '${e.what}@${e.ms}'],
+    });
+    print('[chain503] record $line');
+    return line;
+  }
+}
+
 /// One call of a step, as [_flowProblems] checks it.
 class _Call {
-  const _Call(this.outcome, {this.redirect, this.queued, this.opens});
+  const _Call(
+    this.outcome, {
+    this.redirect,
+    this.queued,
+    this.opens,
+    this.ephemeral,
+  });
 
   /// From [_outcome].
   final String outcome;
@@ -195,6 +288,9 @@ class _Call {
 
   /// See [flowEventProblems].
   final bool? opens;
+
+  /// This call's session type where it differs from the step's.
+  final bool? ephemeral;
 }
 
 const _endRedirect = ExpectedRedirect(scheme: _scheme, hasCode: false);
@@ -237,7 +333,12 @@ Future<List<String>> _flowProblems(
   }
   final problems = <String>[
     if (!complete) '$what: flows $ids had not finished reporting after 10 s',
-    for (final p in presentationOrderProblems(events.all, ids)) '$what: $p',
+    for (final p in presentationOrderProblems(
+      events.all,
+      ids,
+      observesSheets: _observesSheets,
+    ))
+      '$what: $p',
   ];
   for (final (i, call) in calls.indexed) {
     final label =
@@ -252,7 +353,7 @@ Future<List<String>> _flowProblems(
       flowEventProblems(
         events.of(ids[i]),
         end: end,
-        sessionType: ephemeral
+        sessionType: call.ephemeral ?? ephemeral
             ? OidcNativeSessionType.ephemeral
             : OidcNativeSessionType.standard,
         redirect: call.redirect,
@@ -284,12 +385,56 @@ void registerChain503Tests(Chain503Register register) {
 
 /// Registers the stub tests that need neither a second caller nor a tap, so
 /// they also run on macOS: the end-session, sign-in and error round trips,
-/// additionalHeaderFields, a programmatic cancel and flowTimeoutSeconds.
+/// additionalHeaderFields, cookies, a programmatic cancel and
+/// flowTimeoutSeconds.
 void registerNativeStubTests(Chain503Register register) {
   _roundTripTest(register);
   _headersTest(register);
+  _cookiesTest(register);
   _cancelTest(register);
   _timeoutTest(register);
+}
+
+/// Registers the ephemeral #503 chain tests, for macOS; registerChain503Tests
+/// has them on iOS.
+void registerEphemeralChainTests(Chain503Register register) =>
+    _chainTests(register, ephemeral: true);
+
+/// Taps on the system's own sign-in UI, as a person makes them. Each waits for
+/// its button and throws when there is none.
+class SignInUiTaps {
+  /// Creates the taps of one test.
+  const SignInUiTaps({
+    required this.continueAlert,
+    required this.cancelAlert,
+    required this.cancelSheet,
+  });
+
+  /// Continue on the consent alert of a non-ephemeral session.
+  final Future<void> Function() continueAlert;
+
+  /// Cancel on that alert.
+  final Future<void> Function() cancelAlert;
+
+  /// The sheet's own Cancel (or Close) button.
+  final Future<void> Function() cancelSheet;
+}
+
+/// Like [Chain503Register], for a harness that can tap native UI.
+typedef Chain503TapRegister =
+    void Function(
+      String name,
+      Future<void> Function(SignInUiTaps taps) body,
+      Duration timeout,
+    );
+
+/// Registers the tests in which someone taps the consent alert or the sheet.
+void registerSignInTapTests(Chain503TapRegister register) {
+  _continueTest(register);
+  _afterContinueTest(register, supersede: false);
+  _afterContinueTest(register, supersede: true);
+  _cancelSheetTest(register);
+  _cancelAlertTest(register);
 }
 
 void _chainTests(Chain503Register register, {required bool ephemeral}) {
@@ -428,8 +573,9 @@ void _chainTests(Chain503Register register, {required bool ephemeral}) {
 
     for (var i = 0; i < (_rounds > 6 ? 6 : _rounds); i++) {
       // A and B start at the same instant: B supersedes A. A started first,
-      // so B queues behind A's sheet. A either redirected before its cancel
-      // took effect or ends superseded; its events must say which.
+      // so B queues behind A's sheet; on macOS there is no sheet to wait for,
+      // so nothing ever queues. A either redirected before its cancel took
+      // effect or ends superseded; its events must say which.
       var what = 'round $i concurrent A+B';
       var from = events.mark;
       var outcomes = await Future.wait([
@@ -449,9 +595,10 @@ void _chainTests(Chain503Register register, {required bool ephemeral}) {
       checkReplaced();
       await checkEvents(what, from, [
         _Call(outcomes[0], redirect: _authRedirect, queued: false),
-        _Call(outcomes[1], redirect: _authRedirect, queued: true),
+        _Call(outcomes[1], redirect: _authRedirect, queued: _observesSheets),
       ]);
-      // A and B and C rapid fire: B is superseded by C before it ever presents.
+      // A and B and C rapid fire: B is superseded by C, on iOS before it ever
+      // presents.
       what = 'round $i rapid A+B+C';
       from = events.mark;
       outcomes = await Future.wait([
@@ -463,14 +610,18 @@ void _chainTests(Chain503Register register, {required bool ephemeral}) {
       checkReplaced();
       if (outcomes[1] != 'error:SUPERSEDED') {
         failures.add(
-          '$what: B, queued behind A, ended ${outcomes[1]}, not '
+          '$what: B, between A and C, ended ${outcomes[1]}, not '
           'superseded by C',
         );
       }
       await checkEvents(what, from, [
         _Call(outcomes[0], redirect: _authRedirect, queued: false),
-        _Call(outcomes[1], queued: true, opens: false),
-        _Call(outcomes[2], redirect: _authRedirect, queued: true),
+        _Call(
+          outcomes[1],
+          queued: _observesSheets,
+          opens: _observesSheets ? false : null,
+        ),
+        _Call(outcomes[2], redirect: _authRedirect, queued: _observesSheets),
       ]);
       // Chained across managers: A's end-session, then B's authorize with no
       // gap. A's call returns only once its sheet is gone, so B never waits.
@@ -674,6 +825,84 @@ void _headersTest(Chain503Register register) {
   );
 }
 
+/// A cookie name no other test or earlier run has used. Cookies ignore the
+/// port, so the stubs of different tests share one jar.
+String _newCookieName() => 'oidc_e2e_${DateTime.now().microsecondsSinceEpoch}';
+
+/// Problems with the cookie [name] in the flow [state], which began at
+/// `/cookie`: the flow must arrive without it and carry it on to `/auth`,
+/// which proves that the browser accepted it.
+List<String> _cookieProblems(
+  List<_Seen> seen,
+  String what,
+  String state,
+  String name,
+) {
+  _Seen? first(String path) =>
+      seen.where((r) => r.path == path && r.state == state).firstOrNull;
+  final start = first('/cookie');
+  final next = first('/auth');
+  return [
+    if (start == null)
+      '$what: the stub saw no /cookie request'
+    else if (start.cookies.contains(name))
+      '$what: arrived with the cookie of an earlier sign-in',
+    if (next == null)
+      '$what: the stub saw no /auth request'
+    else if (!next.cookies.contains(name))
+      '$what: did not send back the cookie it had just been given',
+  ];
+}
+
+void _cookiesTest(Chain503Register register) {
+  // Two ephemeral sign-ins one after the other. The first gets a cookie that
+  // would last an hour; the second must arrive without it.
+  register(
+    'ephemeral: sign-ins share no cookies with each other (#520)',
+    () async {
+      final seen = <_Seen>[];
+      final name = _newCookieName();
+      final stub = await _stub(seen: seen, cookie: name);
+      final base = 'http://127.0.0.1:${stub.port}';
+      final api = OidcAppleHostApi();
+      final events = _Events.start();
+      final failures = <String>[];
+      for (final state in ['c1', 'c2']) {
+        final what = 'sign-in $state';
+        final from = events.mark;
+        final outcome = await _outcome(
+          api.authorizeApple(
+            '$base/cookie?state=$state',
+            '$_scheme:/cb',
+            _scheme,
+            true,
+            {},
+          ),
+        );
+        if (outcome == 'HUNG') {
+          failures.add('$what hung');
+          try {
+            await api.cancelApple();
+          } catch (_) {}
+          continue;
+        }
+        final wrong = outcomeProblem(what, outcome);
+        if (wrong != null) failures.add(wrong);
+        failures
+          ..addAll(
+            await _flowProblems(events, from, what, [
+              _Call(outcome, redirect: _authRedirect, queued: false),
+            ], ephemeral: true),
+          )
+          ..addAll(_cookieProblems(seen, what, state, name));
+      }
+      await stub.close(force: true);
+      expect(failures, isEmpty, reason: failures.join('; '));
+    },
+    _boundFor(2),
+  );
+}
+
 void _cancelTest(Chain503Register register) {
   // cancelApple on a sign-in whose page is up: the call ends USER_CANCELLED
   // and the stream reports a cancelled event. On iOS the cancel waits for
@@ -784,6 +1013,13 @@ void _timeoutTest(Chain503Register register) {
   );
 }
 
+/// The DEBUG-only channel of OidcPlugin.swift.
+const _hooks = MethodChannel('dev.bdaya.oidc_darwin/test_hooks');
+
+/// How many view controllers the app presents now, sheets included.
+Future<int> _presented() async =>
+    await _hooks.invokeMethod<int>('presentedControllerCount') ?? -1;
+
 /// The coordinator's settle cap (OidcFlowCoordinator's settleCapMs).
 const _settleCapMs = 2000;
 
@@ -797,20 +1033,17 @@ void _modalTest(Chain503Register register) {
   register(
     'ephemeral: end-session completes while an app modal is open (#520)',
     () async {
-      const hooks = MethodChannel('dev.bdaya.oidc_darwin/test_hooks');
-      Future<int> presented() async =>
-          await hooks.invokeMethod<int>('presentedControllerCount') ?? -1;
       final stub = await _stub();
       final base = 'http://127.0.0.1:${stub.port}';
       final api = OidcAppleHostApi();
       final events = _Events.start();
       final failures = <String>[];
-      final before = await presented();
+      final before = await _presented();
       if (before != 0) failures.add('$before controllers presented before');
-      await hooks.invokeMethod<void>('presentTestModal');
+      await _hooks.invokeMethod<void>('presentTestModal');
       var modalUp = true;
       try {
-        final withModal = await presented();
+        final withModal = await _presented();
         if (withModal != 1) {
           failures.add('$withModal controllers presented with the modal up');
         }
@@ -854,14 +1087,14 @@ void _modalTest(Chain503Register register) {
           }
         }
         modalUp = false;
-        final stillUp = await hooks.invokeMethod<bool>('dismissTestModal');
+        final stillUp = await _hooks.invokeMethod<bool>('dismissTestModal');
         if (stillUp != true) {
           failures.add('the app modal was gone after the end-session');
         }
-        final after = await presented();
+        final after = await _presented();
         if (after != 0) failures.add('$after controllers presented after');
       } finally {
-        if (modalUp) await hooks.invokeMethod<bool>('dismissTestModal');
+        if (modalUp) await _hooks.invokeMethod<bool>('dismissTestModal');
       }
       await stub.close(force: true);
       expect(failures, isEmpty, reason: failures.join('; '));
@@ -907,5 +1140,321 @@ void _consentAlertTest(Chain503Register register) {
       expect(failures, isEmpty, reason: failures.join('; '));
     },
     const Duration(minutes: 2),
+  );
+}
+
+/// How long a call may take in which someone taps first: the alert, the tap
+/// and the sheet may each need CHAIN_WAIT_S on a slow simulator.
+const _tappedCall = Duration(seconds: 3 * _waitSeconds);
+
+/// Waits until the app presents nothing. The page behind `/hold` never
+/// redirects, so a sheet that outlived its sign-in stays for good and is
+/// reported here.
+Future<List<String>> _leftBehind() async {
+  final waited = Stopwatch()..start();
+  var count = await _presented();
+  while (count != 0 && waited.elapsed.inSeconds < _waitSeconds) {
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    count = await _presented();
+  }
+  return [
+    if (count != 0) '$count controllers still presented after ${_waitSeconds}s',
+  ];
+}
+
+/// Starts a tap without waiting for its reply, which Patrol sends a while
+/// after the tap itself. The timeline gets `tapped` or `tapFailed`; the
+/// returned future ends with the failure's text, or null.
+Future<String?> _startTap(_Timeline timeline, Future<void> Function() tap) =>
+    tap().then<String?>(
+      (_) {
+        timeline.add('tapped');
+        return null;
+      },
+      onError: (Object e) {
+        timeline.add('tapFailed');
+        return '$e';
+      },
+    );
+
+void _continueTest(Chain503TapRegister register) {
+  // The default session (preferEphemeral=false) with someone who taps Continue
+  // on its consent alert: the sign-in returns its redirect. The stub gives it
+  // a cookie that would last an hour, and an ephemeral sign-in right after it
+  // must arrive without that cookie.
+  register(
+    'non-ephemeral: a sign-in completes after Continue and leaves no cookie '
+    'for an ephemeral one (#520)',
+    (taps) async {
+      final seen = <_Seen>[];
+      final name = _newCookieName();
+      final stub = await _stub(seen: seen, cookie: name);
+      final base = 'http://127.0.0.1:${stub.port}';
+      final api = OidcAppleHostApi();
+      final timeline = _Timeline.start();
+      final events = _Events.start(timeline: timeline);
+      final failures = <String>[];
+      for (final (state, ephemeral) in [('k1', false), ('k2', true)]) {
+        final what = '${ephemeral ? 'ephemeral' : 'standard'} sign-in $state';
+        final from = events.mark;
+        final pending = _outcome(
+          api.authorizeApple(
+            '$base/cookie?state=$state',
+            '$_scheme:/cb',
+            _scheme,
+            ephemeral,
+            {},
+          ),
+          within: _tappedCall,
+        );
+        if (!ephemeral) {
+          final failed = await _startTap(timeline, taps.continueAlert);
+          if (failed != null) {
+            failures.add('$what: Continue was not tapped: $failed');
+            await api.cancelApple();
+          }
+        }
+        final outcome = await pending;
+        if (outcome == 'HUNG') {
+          failures.add('$what hung');
+          await api.cancelApple();
+          continue;
+        }
+        final wrong = outcomeProblem(what, outcome);
+        if (wrong != null) failures.add(wrong);
+        failures
+          ..addAll(
+            await _flowProblems(events, from, what, [
+              _Call(outcome, redirect: _authRedirect, queued: false),
+            ], ephemeral: ephemeral),
+          )
+          ..addAll(_cookieProblems(seen, what, state, name));
+      }
+      final record = timeline.report('continue');
+      await stub.close(force: true);
+      expect(failures, isEmpty, reason: '${failures.join('; ')}; $record');
+    },
+    _boundFor(6),
+  );
+}
+
+void _afterContinueTest(
+  Chain503TapRegister register, {
+  required bool supersede,
+}) {
+  // The moment between Continue and the sheet. The consent alert makes the app
+  // inactive, and the app becomes active again when the alert goes, so that
+  // lifecycle change is the signal to end the first sign-in: by cancelApple,
+  // or by a second sign-in that replaces it. The first one's page never
+  // redirects, so a sheet that still came would stay. The second sign-in is
+  // ephemeral and runs until its own sheet has gone; by then nothing may be
+  // presented any more.
+  register(
+    supersede
+        ? 'non-ephemeral: a second sign-in right after Continue replaces the '
+              'first (#520)'
+        : 'non-ephemeral: a cancel right after Continue ends the sign-in and '
+              'its sheet (#520)',
+    (taps) async {
+      final stub = await _stub();
+      final base = 'http://127.0.0.1:${stub.port}';
+      final api = OidcAppleHostApi();
+      final timeline = _Timeline.start();
+      final events = _Events.start(timeline: timeline);
+      final failures = <String>[];
+      final before = await _presented();
+      if (before != 0) failures.add('$before controllers presented before');
+      final from = events.mark;
+      final first = _outcome(
+        api.authorizeApple(
+          '$base/hold?state=n1',
+          '$_scheme:/cb',
+          _scheme,
+          false,
+          {},
+        ),
+        within: _tappedCall,
+      );
+      if (await timeline.next({'inactive'}) == null) {
+        failures.add('the app stayed active: no consent alert');
+      }
+      final tapAt = timeline.mark;
+      final tap = _startTap(timeline, taps.continueAlert);
+      final signal = await timeline.next({
+        'resumed',
+        'sheetSeen',
+        'tapFailed',
+      }, from: tapAt);
+      if (signal != 'resumed') {
+        failures.add(
+          'after Continue the first signal was ${signal ?? 'missing'}, not the '
+          'app becoming active: this run did not end the sign-in before its '
+          'sheet',
+        );
+      }
+      timeline.add(supersede ? 'supersede' : 'cancel');
+      Future<String> second() => _outcome(
+        api.authorizeApple(
+          '$base/auth?state=n2',
+          '$_scheme:/cb',
+          _scheme,
+          true,
+          {},
+        ),
+      );
+      final String firstOutcome;
+      final String secondOutcome;
+      if (supersede) {
+        final pending = second();
+        firstOutcome = await first;
+        secondOutcome = await pending;
+      } else {
+        await api.cancelApple();
+        firstOutcome = await first;
+        secondOutcome = await second();
+      }
+      final tapFailure = await tap;
+      if (tapFailure != null) failures.add('Continue: $tapFailure');
+      for (final wrong in [
+        outcomeProblem(
+          'the first sign-in',
+          firstOutcome,
+          allowed: {if (supersede) 'error:SUPERSEDED' else 'cancelled'},
+        ),
+        outcomeProblem('the second sign-in', secondOutcome),
+      ]) {
+        if (wrong != null) failures.add(wrong);
+      }
+      if (firstOutcome == 'HUNG' || secondOutcome == 'HUNG') {
+        await api.cancelApple();
+      } else {
+        // A replaced sign-in still settles, so the second one waits for it; a
+        // cancelled one had settled before its call returned.
+        failures.addAll(
+          await _flowProblems(events, from, 'after Continue', [
+            _Call(firstOutcome, queued: false, ephemeral: false),
+            _Call(secondOutcome, redirect: _authRedirect, queued: supersede),
+          ], ephemeral: true),
+        );
+      }
+      failures.addAll(await _leftBehind());
+      final record = timeline.report(supersede ? 'supersede' : 'cancel');
+      await stub.close(force: true);
+      expect(failures, isEmpty, reason: '${failures.join('; ')}; $record');
+    },
+    _boundFor(5),
+  );
+}
+
+void _cancelSheetTest(Chain503TapRegister register) {
+  // The person closes the sheet with its own button: the call ends
+  // USER_CANCELLED, as it does for a programmatic cancel.
+  register(
+    'ephemeral: Cancel on the sheet ends the sign-in as cancelled (#520)',
+    (taps) async {
+      final stub = await _stub();
+      final base = 'http://127.0.0.1:${stub.port}';
+      final api = OidcAppleHostApi();
+      final timeline = _Timeline.start();
+      final events = _Events.start(timeline: timeline);
+      final from = events.mark;
+      final pending = _outcome(
+        api.authorizeApple(
+          '$base/hold?state=x1',
+          '$_scheme:/cb',
+          _scheme,
+          true,
+          {},
+        ),
+        within: _tappedCall,
+      );
+      final failures = <String>[];
+      if (await timeline.next({'sheetSeen'}) == null) {
+        failures.add('the sheet was not up after ${_waitSeconds}s');
+      }
+      final failed = await _startTap(timeline, taps.cancelSheet);
+      if (failed != null) {
+        failures.add('the sheet was not closed: $failed');
+        await api.cancelApple();
+      }
+      final outcome = await pending;
+      final wrong = outcomeProblem(
+        'the sign-in',
+        outcome,
+        allowed: const {'cancelled'},
+      );
+      if (wrong != null) failures.add(wrong);
+      if (outcome == 'HUNG') {
+        await api.cancelApple();
+      } else {
+        failures.addAll(
+          await _flowProblems(events, from, 'closed sheet', [
+            _Call(outcome, queued: false),
+          ], ephemeral: true),
+        );
+      }
+      failures.addAll(await _leftBehind());
+      final record = timeline.report('cancelSheet');
+      await stub.close(force: true);
+      expect(failures, isEmpty, reason: '${failures.join('; ')}; $record');
+    },
+    _boundFor(5),
+  );
+}
+
+void _cancelAlertTest(Chain503TapRegister register) {
+  // The person refuses the consent alert: the call ends USER_CANCELLED and the
+  // browser never asks the server for anything.
+  register(
+    'non-ephemeral: Cancel on the consent alert ends the sign-in as cancelled '
+    '(#520)',
+    (taps) async {
+      final seen = <_Seen>[];
+      final stub = await _stub(seen: seen);
+      final base = 'http://127.0.0.1:${stub.port}';
+      final api = OidcAppleHostApi();
+      final timeline = _Timeline.start();
+      final events = _Events.start(timeline: timeline);
+      final from = events.mark;
+      final pending = _outcome(
+        api.authorizeApple(
+          '$base/auth?state=y1',
+          '$_scheme:/cb',
+          _scheme,
+          false,
+          {},
+        ),
+        within: _tappedCall,
+      );
+      final failures = <String>[];
+      final failed = await _startTap(timeline, taps.cancelAlert);
+      if (failed != null) {
+        failures.add('Cancel was not tapped: $failed');
+        await api.cancelApple();
+      }
+      final outcome = await pending;
+      final wrong = outcomeProblem(
+        'the sign-in',
+        outcome,
+        allowed: const {'cancelled'},
+      );
+      if (wrong != null) failures.add(wrong);
+      if (outcome == 'HUNG') {
+        await api.cancelApple();
+      } else {
+        failures.addAll(
+          await _flowProblems(events, from, 'refused alert', [
+            _Call(outcome, queued: false),
+          ], ephemeral: false),
+        );
+      }
+      if (seen.any((r) => r.path == '/auth')) {
+        failures.add('the stub got a request although the alert was refused');
+      }
+      final record = timeline.report('cancelAlert');
+      await stub.close(force: true);
+      expect(failures, isEmpty, reason: '${failures.join('; ')}; $record');
+    },
+    _boundFor(4),
   );
 }

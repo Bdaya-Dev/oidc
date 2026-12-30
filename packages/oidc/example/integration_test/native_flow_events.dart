@@ -251,11 +251,15 @@ List<String> flowEventProblems(
 /// Problems with the order in which the flows [ids] (in call order) presented,
 /// judged on [events], every flow's events in arrival order. One sheet at a
 /// time: a flow may open only after the last flow ahead of it that opened has
-/// settled. Flows that never opened hold nothing up.
+/// settled. With [observesSheets] false (macOS, which reports no `settled`)
+/// that flow must have ended instead. Flows that never opened hold nothing up.
 List<String> presentationOrderProblems(
   List<OidcNativeBrowserEvent> events,
-  List<String> ids,
-) {
+  List<String> ids, {
+  bool observesSheets = true,
+}) {
+  bool isOver(OidcNativeBrowserEvent e) =>
+      observesSheets ? _isWarning(e, 'settled') : _isTerminal(e);
   final problems = <String>[];
   String? ahead;
   for (final id in ids) {
@@ -264,10 +268,11 @@ List<String> presentationOrderProblems(
     );
     if (openedAt < 0) continue;
     if (ahead != null &&
-        !events
-            .take(openedAt)
-            .any((e) => e.flowId == ahead && _isWarning(e, 'settled'))) {
-      problems.add('flow $id opened before flow $ahead had settled');
+        !events.take(openedAt).any((e) => e.flowId == ahead && isOver(e))) {
+      problems.add(
+        'flow $id opened before flow $ahead had '
+        '${observesSheets ? 'settled' : 'ended'}',
+      );
     }
     ahead = id;
   }

@@ -32,7 +32,7 @@ on:
         type: string
         required: true
       cocoapods:
-        description: Also build the example with CocoaPods only.
+        description: Also build the example with CocoaPods only, and run it once.
         type: boolean
         default: false
   # The merge queue's waiter (tool/ci/apple_queue.py) dispatches one run per
@@ -49,7 +49,7 @@ on:
         type: string
         required: false
       cocoapods:
-        description: Also build the example with CocoaPods only.
+        description: Also build the example with CocoaPods only, and run it once.
         type: boolean
         default: false
 
@@ -341,15 +341,16 @@ jobs:
             "${DEFINES[@]}" -r expanded
 
           # Real ASWebAuthenticationSession flows against a loopback stub
-          # (round trips, additionalHeaderFields, cancel, timeout; 4 tests).
+          # (round trips, additionalHeaderFields, cookies, cancel, timeout and
+          # the two #503 chains, two rounds each; 7 tests).
           # They open the default browser, so they run on hosted runners
           # (Safari) only, never on the self-hosted Mac, whose default browser
           # is the owner's. The file refuses any CONFORMANCE_BROWSER but native.
           if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
-            bash tool/run_tallied.sh json 4 "$REPORTS/macos-native-stub.json" -- \
+            bash tool/run_tallied.sh json 7 "$REPORTS/macos-native-stub.json" -- \
               flutter test integration_test/native_stub_test.dart "${COVERAGE[@]}" \
               -d macos --coverage-path coverage/macos-native-stub-coverage.info \
-              "${DEFINES[@]}" -r expanded
+              "${DEFINES[@]}" --dart-define=CHAIN_ROUNDS=2 -r expanded
           else
             echo "::notice::integration_test/native_stub_test.dart runs on hosted macOS runners only: it opens the default browser."
           fi
@@ -535,8 +536,11 @@ jobs:
       # Package Manager turned off for this app only, so that every plugin,
       # oidc_darwin included, comes from its podspec. Every other build has
       # SwiftPM on and never reads the podspec, so a broken one would ship
-      # unnoticed. The switch is the app's pubspec, not `flutter config`, which
-      # would change the setting for every later job on the self-hosted Mac.
+      # unnoticed. The macOS app also starts once and must register
+      # oidc_darwin. The release builds after it hold nothing of the plugin's
+      # DEBUG-only test channel. The switch is the app's pubspec, not
+      # `flutter config`, which would change the setting for every later job on
+      # the self-hosted Mac.
       # Last in this job, so it needs no Mac of its own; tool/ci/job_select.py
       # says when it runs.
       - name: Turn Swift Package Manager off for this app only
@@ -560,9 +564,29 @@ jobs:
       - name: Build for the iOS simulator (CocoaPods only)
         if: ${{ inputs.cocoapods }}
         run: flutter build ios --simulator --debug
-      - name: Build for macOS (CocoaPods only)
+      - name: Run on macOS (CocoaPods only)
+        id: cocoapods_run
         if: ${{ inputs.cocoapods }}
-        run: flutter build macos --debug
+        run: |
+          bash tool/run_tallied.sh json 1 build/test-reports/macos-cocoapods.json -- \
+            flutter test integration_test/registration_test.dart -d macos \
+            --dart-define=CI=true -r expanded
+      - name: "[Security] Scrub secrets before: Upload CocoaPods test report"
+        id: scrub_cocoapods
+        if: ${{ !cancelled() && inputs.cocoapods && steps.cocoapods_run.outcome != 'skipped' }}
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          allow-empty: "true"
+          paths: |
+            packages/oidc/example/build/test-reports
+      - name: Upload CocoaPods test report
+        if: ${{ !cancelled() && steps.scrub_cocoapods.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-cocoapods-test-report
+          path: packages/oidc/example/build/test-reports
+          if-no-files-found: warn
       - name: "[Verify step] oidc_darwin came from its podspec"
         if: ${{ inputs.cocoapods }}
         run: |
@@ -570,3 +594,22 @@ jobs:
           # ios/.symlinks/plugins and macos/Flutter/ephemeral/.symlinks/plugins.
           python3 "$GITHUB_WORKSPACE/tool/ci/check_podfile_lock.py" ios/Podfile.lock .symlinks/plugins oidc_darwin
           python3 "$GITHUB_WORKSPACE/tool/ci/check_podfile_lock.py" macos/Podfile.lock Flutter/ephemeral/.symlinks/plugins oidc_darwin
+      # The debug builds are the control: a channel renamed in the plugin would
+      # otherwise be "absent" from the release builds for the wrong reason.
+      - name: "[Verify step] The debug builds have the test channel"
+        if: ${{ inputs.cocoapods }}
+        run: |
+          for app in build/ios/iphonesimulator/Runner.app build/macos/Build/Products/Debug/example.app; do
+            python3 "$GITHUB_WORKSPACE/tool/ci/check_app_strings.py" --present dev.bdaya.oidc_darwin/test_hooks "$app"
+          done
+      - name: Build releases for iOS and macOS (CocoaPods only)
+        if: ${{ inputs.cocoapods }}
+        run: |
+          flutter build ios --release --no-codesign
+          flutter build macos --release
+      - name: "[Verify step] The release builds don't have the test channel"
+        if: ${{ inputs.cocoapods }}
+        run: |
+          for app in build/ios/iphoneos/Runner.app build/macos/Build/Products/Release/example.app; do
+            python3 "$GITHUB_WORKSPACE/tool/ci/check_app_strings.py" --absent dev.bdaya.oidc_darwin/test_hooks "$app"
+          done

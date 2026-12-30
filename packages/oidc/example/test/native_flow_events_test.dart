@@ -599,6 +599,33 @@ void main() {
         ['flow 2 opened before flow 1 had settled'],
       );
     });
+
+    test('without observed sheets, the flow ahead must have ended', () {
+      List<String> problems(List<OidcNativeBrowserEvent> events) =>
+          presentationOrderProblems(events, ['1', '2'], observesSheets: false);
+      expect(
+        problems([
+          _opening('1'),
+          _opened('1'),
+          _opening('2'),
+          _cancelled('1'),
+          _opened('2'),
+          _redirect('2'),
+        ]),
+        isEmpty,
+      );
+      expect(
+        problems([
+          _opening('1'),
+          _opened('1'),
+          _opening('2'),
+          _opened('2'),
+          _cancelled('1'),
+          _redirect('2'),
+        ]),
+        ['flow 2 opened before flow 1 had ended'],
+      );
+    });
   });
 
   group('redirectUrlProblem', () {

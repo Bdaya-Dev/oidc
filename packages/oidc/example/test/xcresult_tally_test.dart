@@ -332,6 +332,23 @@ void main() {
       const timeout =
           '$file+ephemeral:+a+sign-in+that+never+redirects+times+out+with+a+'
           'failed+event+(#520)';
+      const cookies =
+          '$file+ephemeral:+sign-ins+share+no+cookies+with+each+other+(#520)';
+      const tapContinue =
+          '$file+non-ephemeral:+a+sign-in+completes+after+Continue+and+leaves+'
+          'no+cookie+for+an+ephemeral+one+(#520)';
+      const cancelAfterContinue =
+          '$file+non-ephemeral:+a+cancel+right+after+Continue+ends+the+'
+          'sign-in+and+its+sheet+(#520)';
+      const replaceAfterContinue =
+          '$file+non-ephemeral:+a+second+sign-in+right+after+Continue+'
+          'replaces+the+first+(#520)';
+      const cancelSheet =
+          '$file+ephemeral:+Cancel+on+the+sheet+ends+the+sign-in+as+'
+          'cancelled+(#520)';
+      const cancelAlert =
+          '$file+non-ephemeral:+Cancel+on+the+consent+alert+ends+the+'
+          'sign-in+as+cancelled+(#520)';
       const modal =
           '$file+ephemeral:+end-session+completes+while+an+app+modal+is+'
           'open+(#520)';
@@ -344,19 +361,25 @@ void main() {
         twoManagers,
         roundTrip,
         headers,
+        cookies,
+        tapContinue,
+        cancelAfterContinue,
+        replaceAfterContinue,
+        cancelSheet,
+        cancelAlert,
         cancel,
         timeout,
         modal,
         consent,
       ];
       final light = LegExpectations.parse(json, 'light');
-      expect(light.tests, 26);
+      expect(light.tests, 32);
       expect(light.requiredTests, chain);
       final heavy = LegExpectations.parse(json, 'heavy');
       expect(heavy.tests, 9);
       expect(heavy.requiredTests, [registration]);
       final noTokenLight = LegExpectations.parse(json, 'no-token-light');
-      expect(noTokenLight.tests, 15);
+      expect(noTokenLight.tests, 21);
       expect(noTokenLight.requiredTests, chain);
       final noTokenHeavy = LegExpectations.parse(json, 'no-token-heavy');
       expect(noTokenHeavy.tests, 8);

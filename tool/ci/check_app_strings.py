@@ -10,9 +10,9 @@ when none does. Exits 2 on bad usage, a missing APP_DIR, a bundle with no
 files, or a file or directory it cannot read, so a gate never passes on an
 empty, wrong or partly read path.
 
-The darwin-cocoapods job uses it to prove that the DEBUG-only
-dev.bdaya.oidc_darwin/test_hooks channel is compiled into the debug builds
-and left out of the release builds.
+The CocoaPods steps of macos_integration.yaml use it to prove that the
+DEBUG-only dev.bdaya.oidc_darwin/test_hooks channel is compiled into the debug
+builds and left out of the release builds.
 """
 
 import os

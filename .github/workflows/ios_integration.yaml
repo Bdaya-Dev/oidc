@@ -446,8 +446,7 @@ jobs:
             # The #503 chain tests and the native event checks
             # (patrol_test/chain_503_test.dart) run in the light shard only:
             # they need no conformance server and that shard is the shorter
-            # one. Only the consent-alert test uses a standard session, and it
-            # cancels the alert itself, so nothing has to tap Continue.
+            # one. Patrol taps the consent alert in the tests that need it.
             light) CONFORMANCE_SHARD_VALUE="basic,rest"; CHAIN_503_VALUE=true ;;
             *)
               echo "::error::unknown inputs.shard '${{ inputs.shard }}' - expected heavy or light"
@@ -494,7 +493,7 @@ jobs:
           # hung after this long, and CI simulators have taken 2.6 to 35 s to
           # show a sheet. The tests' own timeouts grow with it.
           #
-          # The light legs require the five chain tests by name, and every
+          # The light legs require every chain test by name, and every
           # leg the oidc_darwin registration test (required_tests in
           # tool/ios_expected_tests.json): with CHAIN_503 lost,
           # chain_503_test.dart registers a placeholder, and a count alone

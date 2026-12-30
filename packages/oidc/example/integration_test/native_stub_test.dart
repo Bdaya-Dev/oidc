@@ -1,7 +1,7 @@
 // The loopback-stub tests of shared_chain_503.dart on macOS: an end-session,
-// a sign-in and a refused sign-in round trip, additionalHeaderFields, a
-// programmatic cancel and flowTimeoutSeconds, each through a real
-// ASWebAuthenticationSession with its native events checked.
+// a sign-in and a refused sign-in round trip, additionalHeaderFields, cookies,
+// a programmatic cancel, flowTimeoutSeconds and the ephemeral #503 chains, each
+// through real ASWebAuthenticationSessions with their native events checked.
 //
 // The session opens the machine's default browser, so this file runs only
 // where that browser is CI's own: the hosted macOS runners
@@ -27,8 +27,8 @@ void main() {
       '${Platform.operatingSystem}): it opens the default browser.',
     );
   }
-  registerNativeStubTests(
-    (name, body, timeout) =>
-        testWidgets(name, (_) => body(), timeout: Timeout(timeout)),
-  );
+  void register(String name, Future<void> Function() body, Duration timeout) =>
+      testWidgets(name, (_) => body(), timeout: Timeout(timeout));
+  registerNativeStubTests(register);
+  registerEphemeralChainTests(register);
 }
