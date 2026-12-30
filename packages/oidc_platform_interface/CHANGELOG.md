@@ -1,3 +1,20 @@
+## 2.0.0
+
+> Note: This release has breaking changes.
+
+ - **FEAT**(oidc_android,oidc_core): a sign-in that Android interrupts is finished on the next start ([#726](https://github.com/Bdaya-Dev/oidc/issues/726)). ([3fe9f032](https://github.com/Bdaya-Dev/oidc/commit/3fe9f0325c1b019c7f00b7ba1a9842dd13938787))
+ - **FEAT**(oidc_platform_interface,oidc_android): ignored Auth Tab options reach apps as warnings with a details map ([#612](https://github.com/Bdaya-Dev/oidc/issues/612)). ([9ca4a93c](https://github.com/Bdaya-Dev/oidc/commit/9ca4a93cb992a1e6ece80f18cb97790ef80bfa18))
+ - **FEAT**(oidc_platform_interface): add getAuthorizationRedirect, defaulting to getAuthorizationResponse. ([8e133a67](https://github.com/Bdaya-Dev/oidc/commit/8e133a6763d50290f4687b4bb22d3cf101554036))
+ - **FEAT**(oidc_platform_interface): OidcInteractiveFlowCoordinator, owner-tagged native events, TIMEOUT/SUPERSEDED codes. ([46e1f8cd](https://github.com/Bdaya-Dev/oidc/commit/46e1f8cdcd85485aa91411bf1d00cf46abfcd09a))
+ - **DOCS**(oidc_core): document the public API and require API docs ([#594](https://github.com/Bdaya-Dev/oidc/issues/594)). ([4d93aac2](https://github.com/Bdaya-Dev/oidc/commit/4d93aac23543c24029c0de9946e2c522b50f90eb))
+ - **DOCS**: add migration guides, package examples and the conformance comparison ([#530](https://github.com/Bdaya-Dev/oidc/issues/530)). ([573e1326](https://github.com/Bdaya-Dev/oidc/commit/573e1326e24b13d982d368249a007ff6ef5ed98d))
+ - **DOCS**: rewrite federated implementation READMEs for pub.dev readers. ([3c475164](https://github.com/Bdaya-Dev/oidc/commit/3c4751642424fe6fe9888599e75526efe1b3ce36))
+ - **DOCS**: lengthen short pubspec descriptions for pub.dev. ([b37ff60d](https://github.com/Bdaya-Dev/oidc/commit/b37ff60d7bfd2211d10cd2a043fcd93a0e52c242))
+ - **BREAKING** **REFACTOR**(oidc_core,crypto_keys_plus,oidc_default_store): clean up the public API for 6.0 ([#708](https://github.com/Bdaya-Dev/oidc/issues/708)). ([adfcdeae](https://github.com/Bdaya-Dev/oidc/commit/adfcdeae70227e17371de6e74f233a98bd83939c))
+ - **BREAKING** **FIX**(oidc_desktop,oidc_darwin,oidc_web_core,oidc_core,oidc_android,oidc_platform_interface,oidc_cli,oidc_default_store,jose_plus): log lines and error messages keep less detail ([#694](https://github.com/Bdaya-Dev/oidc/issues/694)). ([52e0346b](https://github.com/Bdaya-Dev/oidc/commit/52e0346b1828180780eec7e3fc65c8f0ad16f360))
+ - **BREAKING** **FEAT**(oidc_platform_interface): remove OidcNativeChannels and check lowest dependency versions in CI ([#747](https://github.com/Bdaya-Dev/oidc/issues/747)). ([04f02d46](https://github.com/Bdaya-Dev/oidc/commit/04f02d46e07844256906cc9441ff019237096eb3))
+ - **BREAKING** **FEAT**(oidc_core): only invalid_grant ends a running session, and one tab refreshes at a time ([#732](https://github.com/Bdaya-Dev/oidc/issues/732)). ([f134d5ff](https://github.com/Bdaya-Dev/oidc/commit/f134d5ff80dab9260bf627c745312982fde6ae3b))
+
 ## 1.0.4
 
  - Update a dependency to the latest release.
