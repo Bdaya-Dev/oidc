@@ -117,9 +117,27 @@ abstract final class LifecycleScenario {
   /// Only Android has a tab that covers part of the app.
   static const closePartialTab = 'closing a partial Custom Tab ends the call';
 
-  /// The web runs [cancelMidFlow] and [disposeMidFlow] again in a popup.
+  /// Only the web runs these two: the app itself serves their sign-in page.
+  static const cancelledAtProvider =
+      'a Cancel at the provider leaves nothing for the next start';
+  static const newerSignIn =
+      'a sign-in that works ends an older one that is open in a popup';
+
+  /// Only the web has a page that the provider can load to sign the user out.
+  static const loggedOutWhileClosed =
+      'a logout by the provider while the app is closed ends the session';
+
+  /// Only [accountSwitchPlatforms] run this one.
+  static const accountSwitch = 'signing in to another account';
+
+  /// The web runs [cancelMidFlow], [disposeMidFlow] and [cancelledAtProvider]
+  /// again in a popup.
   static String popup(String name) => '$name (popup)';
 }
+
+/// The platforms that run [LifecycleScenario.accountSwitch]: one for each way
+/// to sign in and to store the session. The switch itself is in oidc_core.
+const accountSwitchPlatforms = {'android', 'linux', 'Web'};
 
 /// The platforms that run the lifecycle test, as `getPlatformName` names
 /// them.
@@ -166,7 +184,12 @@ lifecycleExpectedFor(
   ];
   if (usesLoopbackRedirect(platform, browser: browser)) {
     return (
-      scenarios: const [...common, ...tail],
+      scenarios: [
+        ...common,
+        ...tail,
+        if (accountSwitchPlatforms.contains(platform))
+          LifecycleScenario.accountSwitch,
+      ],
       allowedSkips: const {
         LifecycleScenario.handOver: noQueue,
         LifecycleScenario.cancelBeforeSheet: sheetsOnlyIos,
@@ -187,6 +210,7 @@ lifecycleExpectedFor(
             LifecycleScenario.interruptedAfterInit,
             LifecycleScenario.closePartialTab,
             LifecycleScenario.interruptedFailed,
+            LifecycleScenario.accountSwitch,
           ],
         ],
         allowedSkips: const {
@@ -201,6 +225,11 @@ lifecycleExpectedFor(
           LifecycleScenario.popup(LifecycleScenario.cancelMidFlow),
           LifecycleScenario.popup(LifecycleScenario.disposeMidFlow),
           ...tail,
+          LifecycleScenario.cancelledAtProvider,
+          LifecycleScenario.popup(LifecycleScenario.cancelledAtProvider),
+          LifecycleScenario.newerSignIn,
+          LifecycleScenario.loggedOutWhileClosed,
+          LifecycleScenario.accountSwitch,
         ],
         allowedSkips: const {
           LifecycleScenario.silentNoRefresh:

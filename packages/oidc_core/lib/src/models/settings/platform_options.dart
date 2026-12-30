@@ -653,6 +653,7 @@ class OidcPlatformSpecificOptions_Web {
         OidcPlatformSpecificOptions_Web.defaultBroadcastChannel,
     this.hiddenIframeTimeout = const Duration(seconds: 10),
     this.flowTimeoutSeconds,
+    this.closedWindowEndsFlow = false,
   });
 
   /// The default broadcast channel to use.
@@ -684,23 +685,42 @@ class OidcPlatformSpecificOptions_Web {
   /// redirect before failing with an `OidcException` carrying
   /// `extra['reason'] == 'flow_timeout'`.
   ///
-  /// NOT a raw `TimeoutException`: the sibling window-closed failure throws
-  /// `OidcException`, and an app catching what this library's docs tell it to
-  /// catch must catch this too.
+  /// It is no `TimeoutException`, so an app that catches `OidcException` catches
+  /// this too.
   ///
-  /// `null` (default) means no timeout, preserving existing behavior.
+  /// `null` (default) means no timeout. The call then waits for the redirect
+  /// until `OidcUserManagerBase.cancelInteraction` ends it. What a closed tab or
+  /// popup changes is described at [closedWindowEndsFlow].
   ///
-  /// [hiddenIframeTimeout] does NOT cover these modes — it bounds only the
-  /// hidden-iframe silent-renew path. Without this, the interactive await has
-  /// no upper bound: the sole escape is a poller watching for the auth window
-  /// to be closed, and that poller disables itself when COOP severs the
-  /// `WindowProxy` (it cannot distinguish a severed handle from a closed
-  /// window). A user who abandons the login, or a browser that applies COOP,
-  /// therefore leaves a future that never completes.
+  /// [hiddenIframeTimeout] does NOT cover these modes. It bounds only the
+  /// hidden-iframe silent-renew path.
   ///
   /// Mirrors [OidcNativeOptionsAndroid.flowTimeoutSeconds] and
   /// [OidcPlatformSpecificOptions_Native.flowTimeoutSeconds].
   final int? flowTimeoutSeconds;
+
+  /// Whether the call fails as soon as the browser reports the tab or popup as
+  /// closed, with an `OidcException` carrying
+  /// `extra['reason'] == 'window_closed'`.
+  ///
+  /// It applies to [OidcPlatformSpecificOptions_Web_NavigationMode.popup] and
+  /// [OidcPlatformSpecificOptions_Web_NavigationMode.newPage].
+  ///
+  /// By default it doesn't, because the browser reports the same for a tab that
+  /// is still open when the app or a page in that tab was sent with a
+  /// `Cross-Origin-Opener-Policy` header. The call then goes on waiting for the
+  /// answer, and fails in the same way once the app has been visible and focused
+  /// for 60 seconds without a break. If the user finishes the sign-in after
+  /// that, the app signs them in the next time it starts.
+  ///
+  /// A tab or popup that is closed before it could go to the provider always
+  /// ends the call at once.
+  ///
+  /// Set it to `true` only if neither your app nor any page of the sign-in is
+  /// sent with that header. This includes the pages of other providers that
+  /// yours sends the user to. Otherwise the call fails while the user is still
+  /// signing in.
+  final bool closedWindowEndsFlow;
 
   /// Converts these options to a JSON map.
   Map<String, dynamic> toJson() {

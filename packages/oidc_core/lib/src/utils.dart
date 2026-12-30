@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'package:json_annotation/json_annotation.dart';
 import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_core/src/utils/stepped_timer.dart';
 
 /// Helpers shared by the request, response and model classes in this package.
 ///
@@ -30,6 +31,49 @@ class OidcInternalUtilities {
         effectiveClient.close();
       }
     }
+  }
+
+  /// Like `Timer(delay, onDone)`, but in a browser [delay] may also be longer
+  /// than the 24.8 days that a browser timer can hold.
+  static Timer startTimer(Duration delay, void Function() onDone) =>
+      delay <= SteppedTimer.maxStep
+      ? Timer(delay, onDone)
+      : SteppedTimer(delay, onDone);
+
+  /// Like `Timer.periodic(interval, (_) => onTick())`, with an [interval] of any
+  /// length, see [startTimer].
+  static Timer startPeriodicTimer(Duration interval, void Function() onTick) =>
+      interval <= SteppedTimer.maxStep
+      ? Timer.periodic(interval, (_) => onTick())
+      : SteppedTimer(interval, onTick, repeats: true);
+
+  /// Like `future.timeout(limit, onTimeout: onTimeout)`, with a [limit] of any
+  /// length, see [startTimer].
+  static Future<T> waitAtMost<T>(
+    Duration limit,
+    Future<T> future, {
+    required FutureOr<T> Function() onTimeout,
+  }) {
+    final result = Completer<T>();
+    final timer = startTimer(
+      limit,
+      () => result.complete(Future.sync(onTimeout)),
+    );
+    void end(void Function() complete) {
+      if (timer.isActive) {
+        timer.cancel();
+        complete();
+      }
+    }
+
+    unawaited(
+      future.then<void>(
+        (value) => end(() => result.complete(value)),
+        onError: (Object error, StackTrace stackTrace) =>
+            end(() => result.completeError(error, stackTrace)),
+      ),
+    );
+    return result.future;
   }
 
   /// [url] as it may appear in a log or an exception message: scheme, host,

@@ -575,6 +575,49 @@ void main() {
       expect(await s.h.signInAsOther(), isNotNull);
       expect(s.manager.failedRedirectSignIn, isNull);
     });
+
+    for (final signOut in ['forgetUser()', 'logout()']) {
+      _test('tells userChanges() when $signOut clears it', (s) async {
+        await s.manager.forgetUser();
+        await s.redirect({'error': 'access_denied'});
+        await s.reload();
+        expect(s.manager.currentUser, isNull);
+        final shown = <bool>[];
+        final changes = s.manager.userChanges().listen(
+          (_) => shown.add(s.manager.failedRedirectSignIn != null),
+        );
+        await s.h.settle();
+        expect(shown, [true]);
+
+        Future<void> end() => switch (signOut) {
+          'logout()' => s.manager.logout(),
+          _ => s.manager.forgetUser(),
+        };
+        await end();
+        await s.h.settle();
+        expect(shown, [true, false]);
+        await end();
+        await s.h.settle();
+        expect(shown, [true, false], reason: 'nothing has changed');
+        await changes.cancel();
+      });
+    }
+
+    _test('stays when the provider ends a stored session', (s) async {
+      await s.manager.forgetUser();
+      await s.redirect({'error': 'access_denied'});
+      await s.reload();
+      await s.h.saveInAnotherTab();
+      s.h.users.clear();
+      // ignore: invalid_use_of_protected_member
+      await s.manager.handleFrontChannelLogoutRequest(
+        OidcFrontChannelLogoutIncomingRequest.fromJson({'iss': s.h.issuer}),
+      );
+      await s.h.settle();
+      expect(await s.store.session, isEmpty);
+      expect(s.manager.failedRedirectSignIn, isNotNull);
+      expect(s.h.users, isEmpty, reason: 'nothing has changed');
+    });
   });
 
   group('a sign-in of somebody else that is saved in part', () {
@@ -675,7 +718,8 @@ void main() {
     for (final (what, userInfo, hasInfo, isWeb, keys) in [
       ('without user info', UserInfo.off, true, false, 3),
       ('after a session without user info', UserInfo.ok, false, false, 5),
-      ('on the web after one without user info', UserInfo.ok, false, true, 3),
+      // The web writes the whole session each time, because of the other tabs.
+      ('on the web after one without user info', UserInfo.ok, false, true, 6),
       ('without user info on either side', UserInfo.off, false, false, 3),
     ]) {
       for (var room = 0; room <= keys; room++) {

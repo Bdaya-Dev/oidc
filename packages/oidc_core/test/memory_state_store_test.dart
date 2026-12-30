@@ -39,6 +39,29 @@ void main() {
   });
 
   group('OidcState.clearStaleState', () {
+    test('an answer without its state is deleted, one with it stays', () async {
+      final store = OidcMemoryStore();
+      await store.setStateData(
+        state: 'open',
+        stateData: OidcEndSessionState(
+          postLogoutRedirectUri: Uri.parse('app://out'),
+          originalUri: null,
+          options: null,
+        ).toStorageString(),
+      );
+      await store.setStateResponseData(state: 'open', stateData: 'resp');
+      await store.setStateResponseData(state: 'gone', stateData: 'resp');
+
+      await OidcState.clearStaleState(
+        store: store,
+        age: const Duration(days: 1),
+      );
+
+      expect(await store.getAllKeys(OidcStoreNamespace.stateResponse), {
+        'open',
+      });
+    });
+
     test('a failing verifier delete keeps the state key; a later sweep '
         'finishes the cleanup', () async {
       final store = _SecureRemoveFailingStore();

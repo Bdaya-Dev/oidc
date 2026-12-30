@@ -257,7 +257,9 @@ void main() {
 
         expect(h.manager.currentUser, same(user));
         expect(await h.storedRefreshToken(), 'rt-pw');
-        expect(h.revoked, ['rt', 'at']);
+        // By the old page, and again for the sign-in of somebody else: the new
+        // page doesn't know what the old one did.
+        expect(h.revoked, ['rt', 'at', 'rt', 'at']);
         expect(await h.store.getAllKeys(OidcStoreNamespace.state), isEmpty);
         await h.manager.dispose();
       });

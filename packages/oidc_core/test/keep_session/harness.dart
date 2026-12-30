@@ -164,6 +164,19 @@ class TestManager extends OidcUserManagerBase {
   /// the user cancels.
   Exception? endSessionError;
 
+  /// The user that an app's own [validateUser] doesn't accept.
+  String? refusedSubject;
+
+  @override
+  List<Exception> validateUser({
+    required OidcUser user,
+    required OidcProviderMetadata metadata,
+    OidcIdTokenValidationContext context = const OidcIdTokenValidationContext(),
+  }) => [
+    ...super.validateUser(user: user, metadata: metadata, context: context),
+    if (user.uid == refusedSubject) const OidcException('refused by the app'),
+  ];
+
   /// Whether an app's own [validateAndSaveUser] turns refreshed users away.
   bool turnsRefreshedAway = false;
 
@@ -207,8 +220,12 @@ class TestManager extends OidcUserManagerBase {
     await run?.call();
   }
 
+  /// Whom an app's own [saveUser] was called for.
+  final List<String?> saves = [];
+
   @override
   Future<void> saveUser(OidcUser user) async {
+    saves.add(user.uid);
     if (!overrideRunsLast) await _runInOverride();
     for (var i = 0; i < overrideSaves; i++) {
       await super.saveUser(user);
@@ -298,7 +315,11 @@ class TestManager extends OidcUserManagerBase {
   listenToFrontChannelLogoutRequests(
     Uri listenOn,
     OidcFrontChannelRequestListeningOptions options,
-  ) => const Stream.empty();
+  ) => logoutRequests.stream;
+
+  /// The logout requests that the provider sends while the app runs.
+  final logoutRequests =
+      StreamController<OidcFrontChannelLogoutIncomingRequest>.broadcast();
 
   @override
   Stream<OidcMonitorSessionResult> monitorSessionStatus({
@@ -496,6 +517,8 @@ class Harness {
     OidcMemoryStore? store,
     this.registersClient = false,
     this.endSessionEndpoint = true,
+    this.managerId,
+    this.frontChannelLogoutUri,
   }) : issuer = issuer ?? 'https://op-${_issuerCount++}.example.com',
        store = store ?? OidcMemoryStore();
 
@@ -505,6 +528,9 @@ class Harness {
 
   /// Whether the discovery document has an end session endpoint.
   final bool endSessionEndpoint;
+
+  final String? managerId;
+  final Uri? frontChannelLogoutUri;
 
   /// The registrations made.
   int registrations = 0;
@@ -587,6 +613,9 @@ class Harness {
 
   /// What the id_token of a sign-in holds, but for one with [codeNonce].
   String signInSubject = 'user-2';
+
+  /// More claims of that ID token.
+  Map<String, dynamic> signInClaims = const {};
   JsonWebKey signInSigner = signingKey;
 
   /// While set, the token request of a sign-in waits for it.
@@ -727,7 +756,11 @@ class Harness {
             'refresh_token': 'rt-pw',
             'id_token': idToken(
               signInSigner,
-              claims: {'sub': signInSubject, 'nonce': ?manager.nonce},
+              claims: {
+                'sub': signInSubject,
+                'nonce': ?manager.nonce,
+                ...signInClaims,
+              },
             ),
           });
         }
@@ -871,11 +904,18 @@ class Harness {
     if (withDiscovery) {
       await target.setMany(
         OidcStoreNamespace.discoveryDocument,
+        managerId: managerId,
         values: {
           '$wellKnown': jsonEncode(_discovery),
           '$wellKnown::oidc_discovery_fetched_at': scenario.staleDiscovery
               ? '0'
               : now,
+        },
+      );
+      // The keys are the same for every manager.
+      await target.setMany(
+        OidcStoreNamespace.discoveryDocument,
+        values: {
           if (scenario.storedKeys) jwksUri: jwks(signingKey),
           jwksUri: ?scenario.storedKeyDocument,
           if (scenario.storedKeys || scenario.storedKeyDocument != null)
@@ -885,6 +925,7 @@ class Harness {
     }
     await target.setMany(
       OidcStoreNamespace.secureTokens,
+      managerId: managerId,
       values: _session(
         accessToken: 'at',
         accessTokenExpired: scenario.accessTokenExpired,
@@ -930,6 +971,7 @@ class Harness {
     String? subject = 'user-1',
   }) => store.setMany(
     OidcStoreNamespace.secureTokens,
+    managerId: managerId,
     values: token != null
         ? {OidcConstants_Store.currentToken: jsonEncode(token.toJson())}
         : _session(
@@ -957,6 +999,7 @@ class Harness {
 
   void _build(OidcInitMode mode, OidcStore target) {
     manager = TestManager.lazy(
+      id: managerId,
       discoveryDocumentUri: wellKnown,
       clientCredentials: registersClient
           ? const OidcClientAuthentication.none(clientId: 'not-registered')
@@ -966,6 +1009,7 @@ class Harness {
       httpClient: MockClient(_answer),
       settings: OidcUserManagerSettings(
         redirectUri: Uri.parse('app://cb'),
+        frontChannelLogoutUri: frontChannelLogoutUri,
         sessionManagementSettings: OidcSessionManagementSettings(
           enabled: sessionMonitor != null,
         ),
@@ -1006,6 +1050,7 @@ class Harness {
     final raw = await sessionStore.get(
       OidcStoreNamespace.secureTokens,
       key: OidcConstants_Store.currentToken,
+      managerId: managerId,
     );
     if (raw == null) return null;
     final token = jsonDecode(raw) as Map<String, dynamic>;
@@ -1017,6 +1062,7 @@ class Harness {
     final raw = await sessionStore.get(
       OidcStoreNamespace.secureTokens,
       key: OidcConstants_Store.currentToken,
+      managerId: managerId,
     );
     if (raw == null) return null;
     return (jsonDecode(raw) as Map<String, dynamic>)['id_token'] as String?;

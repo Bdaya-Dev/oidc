@@ -261,11 +261,39 @@ The page and the app exchange messages over a `BroadcastChannel`:
 
 The page shows a success state only after an `ok` ack. It shows an error state after an `error` ack, or when the provider put an error in the redirect itself (`error`, `error_description`, `error_uri`; see [RFC 6749 §4.1.2.1](https://datatracker.ietf.org/doc/html/rfc6749#section-4.1.2.1)). If no ack arrives within about 10 seconds, or the browser won't let the script close the tab, the page falls back to a neutral "you can now close this tab" message.
 
+Before it sends the message, the page stores the answer in `localStorage`. The app uses that copy when the browser reports the tab as closed and no message has come.
+
 The app still accepts the older bare-URL message, so an outdated page keeps working after you upgrade the package. The reverse isn't true: this v2 page needs a v2-aware package.
+
+### When the user cancels, goes back or closes the tab
+
+When the user cancels at the provider, the call throws an `OidcException` with the provider's error.
+
+When the user closes the tab or popup without finishing, the call throws an `OidcException` whose `extra['reason']` is `window_closed`. It does so once your app has been visible and focused for 60 seconds without a break. Only a tab that is closed before it could go to the provider ends the call at once.
+
+The call waits because your app can't always tell a closed tab from an open one. When a page is sent with a `Cross-Origin-Opener-Policy` header, the browser can report the tab as closed while the user is still signing in. Some sign-in pages send this header. Your own app may need it too: Flutter's [multi-threaded WebAssembly rendering](https://docs.flutter.dev/platform-integration/web/wasm) requires it with the value `same-origin`.
+
+With such a header, the call also ends when the user is back in your app for that long and the tab is still open, for example to confirm the sign-in on their phone. If they confirm after that, your app signs them in the next time it starts.
+
+You can end the call sooner:
+
+- Offer a button that calls `manager.cancelInteraction()`. The call then returns `null`.
+- Set `flowTimeoutSeconds` in `OidcPlatformSpecificOptions_Web`. The call then throws an `OidcFlowTimeoutException` when the time is up, whether or not the tab is open.
+- Set `closedWindowEndsFlow` to `true` there. The call then throws the `window_closed` exception as soon as the browser reports the tab as closed. Use it only if neither your app nor any sign-in page sends that header. Otherwise the call fails while the user is still signing in. Check the pages of every provider that yours sends the user on to as well.
+
+The same goes for a `logout()` that waits for the provider to send the user back. After `cancelInteraction()` the user is signed out of your app. After one of the exceptions they are still signed in.
+
+A sign-in can still be finished after its call has ended this way, for example with a link in an email from the provider. The app then signs the user in the next time it starts.
+
+With the `samePage` launch mode, the app starts again after a Cancel and finds the provider's error in [`failedRedirectSignIn`](oidc-usage.md#sign-ins-that-failed-after-a-redirect). The browser's Back button leads to the sign-in page again, and a user who finishes there is signed in.
+
+In both cases a sign-in can be finished for up to 24 hours. A sign-out in the app, or a newer sign-in that works, ends it earlier: whoever finishes it after that isn't signed in. A newer sign-in that works also ends a `logout()` that never got its answer, so finishing that one later signs nobody out of the app. This holds within one tab. A `logout()` that is still waiting in another tab of your app signs the user out there when they finish it, and deletes the stored session, also when it is newer.
+
+A user can also go back after a sign-in that worked and finish it once more, or finish one that has ended. The page then finds no open request and goes to your app's start page, taken to be the folder `redirect.html` is in.
 
 ### Upgrading
 
-`redirect.html` is copied into your project, so `flutter pub upgrade` never updates it. After you upgrade `oidc`, copy the page again from the example so both sides speak the same version.
+`redirect.html` is copied into your project, so `flutter pub upgrade` never updates it. After you upgrade `oidc`, copy the page again from the example so both sides speak the same version. An older copy keeps working, but it stays open when a user finishes the same sign-in twice, and tells them to return to the app.
 
 If you use JARM (`response_mode=jwt` and its variants) with the `samePage` launch mode, you need a copy of the page that can read the `state` from the signed `response` JWT. An older copy finds no `state` in the URL and stores nothing, so the sign-in never completes. Popup and new-tab flows work with any copy.
 
