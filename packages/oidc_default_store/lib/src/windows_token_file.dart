@@ -4,6 +4,9 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:logging/logging.dart';
+import 'package:oidc_core/oidc_core.dart';
+
 import 'token_file.dart';
 import 'windows_dpapi.dart';
 
@@ -12,8 +15,8 @@ import 'windows_dpapi.dart';
 /// Used instead of `flutter_secure_storage`, whose Windows file loses every
 /// token after one failed read. The rules here:
 ///
-/// - Only a file that doesn't exist is empty. Everything else that goes wrong
-///   throws, and a read never changes the file.
+/// - Only a file that doesn't exist is empty, and only if nothing was set aside.
+///   Everything else that goes wrong throws, and a read never changes anything.
 /// - A write goes to a temporary file, which then replaces the old one, so the
 ///   file always has either the old or the new content.
 /// - Every call holds a lock that also counts for other processes, because two
@@ -31,6 +34,11 @@ final class WindowsTokenFile implements TokenFile {
   /// The name of the file.
   static const fileName = 'oidc_default_store.dat';
 
+  /// The names of files that were set aside have a number after this. The newest
+  /// one has the highest. Early builds used the time in milliseconds, which is
+  /// just a high number.
+  static const setAsideName = '$fileName.unreadable-';
+
   /// The file of `flutter_secure_storage_windows`.
   static const pluginFileName = 'flutter_secure_storage.dat';
 
@@ -47,8 +55,12 @@ final class WindowsTokenFile implements TokenFile {
   /// The plugin writes its file in place, so a read can find half of it.
   static const _halfWrittenFor = Duration(milliseconds: 500);
 
-  /// How many unreadable files are kept.
-  static const _keptUnreadable = 3;
+  /// How long to wait before a second look at a file that can't be decrypted,
+  /// where the longer wait isn't worth it.
+  static const _secondLook = Duration(milliseconds: 50);
+
+  /// How many files are kept aside.
+  static const _keptAside = 3;
 
   /// `ERROR_FILE_NOT_FOUND`. A `PathNotFoundException` is not enough: it also
   /// covers a network folder that can't be reached.
@@ -58,12 +70,123 @@ final class WindowsTokenFile implements TokenFile {
   /// which they were made, which the lock doesn't promise.
   static final Map<String, Future<void>> _last = {};
 
+  static final _logger = Logger('Oidc.DefaultStore');
+
   @override
   Future<Map<String, String>> read({bool patient = false}) =>
       _run(_readWithin(patient ? _writeLimit : _readLimit));
 
+  /// Throws if Windows can't decrypt the plugin's file, and doesn't count it as
+  /// missing. That can pass, and Windows doesn't say whether it does: after an
+  /// administrator has reset the user's password, it works again once the user
+  /// has changed it back.
   @override
-  Future<Map<String, String>> readPluginFile() => _run(_readPlugin);
+  Future<Map<String, String>> readPluginValues(String prefix) async {
+    final values = await _run(_readPluginWith(prefix));
+    final damaged = [
+      for (final MapEntry(:key, :value) in values.entries)
+        if (value == null) key,
+    ];
+    if (damaged.contains('$prefix${OidcConstants_Store.currentToken}')) {
+      throw const TokenFileException(
+        'The token that flutter_secure_storage has for this session is damaged '
+        'for good.',
+        unreadable: true,
+      );
+    }
+    if (damaged.isNotEmpty) {
+      _logger.warning(
+        'OidcDefaultStore: ${damaged.length} of the values that '
+        'flutter_secure_storage has for this session are damaged for good. They '
+        'count as missing.',
+      );
+    }
+    return {for (final MapEntry(:key, :value) in values.entries) key: ?value};
+  }
+
+  /// Takes the values out of the file that the app's own values are in, too.
+  ///
+  /// The plugin reads and writes that file without a lock, in steps that each
+  /// need its isolate. So every attempt runs in this isolate, without an `await`
+  /// between the read and the write: no save of the plugin fits in between, and
+  /// while one is under way, its open file can't be replaced. If the plugin had
+  /// read the file before, it can put the values back. So this doesn't return
+  /// `true` in a run that has removed any, and the next start looks again.
+  ///
+  /// Another running copy of the app is not held up. If it uses the plugin in
+  /// the same milliseconds, the value that it saves can be lost, and in rare
+  /// cases all values in the file: Windows doesn't open a file that is just
+  /// being replaced, and the plugin takes that for an empty one.
+  @override
+  Future<bool> removePluginValues(String prefix) async {
+    final folder = await _folder();
+    final tried = Stopwatch()..start();
+    var wasUnreadable = false;
+    while (true) {
+      try {
+        if (_removePluginValuesOnce(folder, prefix)) {
+          removedInThisRun.add((folder, prefix));
+        }
+        return !removedInThisRun.contains((folder, prefix));
+      } on TokenFileException catch (e) {
+        // Something has the file open, perhaps the plugin, or the plugin has
+        // only written half of it. A file that is damaged for good comes up at
+        // every start, so it gets no more than a second look. That one doesn't
+        // depend on the time: on a busy PC the first look can take long.
+        if (e.unreadable && wasUnreadable) {
+          _logger.warning(
+            'OidcDefaultStore: the file of flutter_secure_storage cannot be '
+            'decrypted or is damaged. The store leaves it as it is. It can have '
+            'old tokens in it, which are not used any more.',
+          );
+          return false;
+        }
+        if (!e.unreadable && tried.elapsed >= _readLimit) {
+          rethrow;
+        }
+        wasUnreadable = e.unreadable;
+      }
+      await Future<void>.delayed(_secondLook);
+    }
+  }
+
+  /// The folders and sessions for which [removePluginValues] has removed
+  /// something, in all stores of this run. Public so that a test can begin the
+  /// next run.
+  static final removedInThisRun = <(String folder, String prefix)>{};
+
+  /// Returns whether there was something to remove.
+  static bool _removePluginValuesOnce(String folder, String prefix) {
+    // A step that the plugin has already started goes on, on another thread. One
+    // such step is all of `deleteAll()`: if the file was deleted after the read
+    // here, the write would bring the app's values back. The pause lets the step
+    // end, and no new one starts before this function returns. The step rarely
+    // takes more than a millisecond, but a busy PC can need several.
+    sleep(const Duration(milliseconds: 20));
+    final file = File('$folder\\$pluginFileName');
+    final once = _Wait(Duration.zero);
+    final all = _load(file, once, _decodePlugin);
+    final values = <String, String>{};
+    for (final MapEntry(:key, :value) in all.entries) {
+      if (isNameOf(prefix, key)) {
+        continue;
+      }
+      if (value == null) {
+        throw _pluginFileIsDamaged;
+      }
+      values[key] = value;
+    }
+    if (values.length == all.length) {
+      return false;
+    }
+    final temporary = File('${file.path}.tmp');
+    try {
+      _replace(file, temporary, _encrypt(values), once);
+    } finally {
+      _deleteQuietly(temporary);
+    }
+    return true;
+  }
 
   @override
   Future<bool> change(
@@ -98,16 +221,40 @@ final class WindowsTokenFile implements TokenFile {
   static Map<String, String> Function(String folder) _readWithin(
     Duration limit,
   ) =>
-      (folder) => _locked(
-        folder,
-        limit,
-        (wait) => _load(File('$folder\\$fileName'), wait),
-      );
+      (folder) => _locked(folder, limit, (wait) {
+        final current = _load(File('$folder\\$fileName'), wait, decodeTokens);
+        return withSetAside(current, _readSetAside(folder, wait).values);
+      });
 
-  static Map<String, String> _readPlugin(String folder) => _load(
-    File('$folder\\$pluginFileName'),
-    _Wait(_readLimit),
-    unreadableFor: _halfWrittenFor,
+  /// A damaged value is `null`.
+  static Map<String, String?> Function(String folder) _readPluginWith(
+    String prefix,
+  ) =>
+      (folder) => _load(
+        File('$folder\\$pluginFileName'),
+        _Wait(_readLimit),
+        _decodePlugin,
+        unreadableFor: _halfWrittenFor,
+      )..removeWhere((name, _) => !isNameOf(prefix, name));
+
+  static Map<String, String?> _decodePlugin(List<int> content) {
+    try {
+      final values = jsonDecode(utf8.decode(content));
+      if (values is Map<String, Object?>) {
+        return {
+          for (final MapEntry(:key, :value) in values.entries)
+            key: value is String ? value : null,
+        };
+      }
+    } on FormatException {
+      // Not passed on: it quotes the values.
+    }
+    throw _pluginFileIsDamaged;
+  }
+
+  static const _pluginFileIsDamaged = TokenFileException(
+    'The file of flutter_secure_storage is damaged.',
+    unreadable: true,
   );
 
   static bool Function(String folder) _changeWith(
@@ -117,42 +264,37 @@ final class WindowsTokenFile implements TokenFile {
   }) =>
       (folder) => _locked(folder, _writeLimit, (wait) {
         final file = File('$folder\\$fileName');
-        Map<String, String> current;
+        var current = <String, String>{};
         var startedOver = false;
         try {
           current = _load(
             file,
             wait,
-            // Starting over can't be undone, so it takes a second look.
-            unreadableFor: startOver
-                ? const Duration(milliseconds: 50)
-                : Duration.zero,
+            decodeTokens,
+            // A session that is set aside can't be used for now, so this takes a
+            // second look.
+            unreadableFor: startOver ? _secondLook : Duration.zero,
           );
         } on TokenFileException catch (e) {
           if (!startOver || !e.unreadable) {
             rethrow;
           }
-          _keepUnreadable(file, wait);
-          current = {TokenFile.startedOver: ''};
+          _setAside(folder, file, wait);
           startedOver = true;
         }
-        if (current.containsKey(unless)) {
-          return false;
-        }
-        var changed = startedOver;
-        for (final MapEntry(:key, :value) in changes.entries) {
-          if (current[key] == value) {
-            continue;
+        // After starting over, the first of these is what couldn't be read a
+        // moment ago. So nothing older gets into the new file.
+        final setAside = _readSetAside(folder, wait);
+        current = withSetAside(current, setAside.values);
+        final changed = changedTokens(current, changes, unless: unless);
+        if (changed != null || startedOver) {
+          final content = _encrypt(changed ?? current);
+          _replace(file, _temporary(folder), content, wait);
+          for (final MapEntry(key: older, :value) in setAside.entries) {
+            if (value != null) {
+              _deleteQuietly(older);
+            }
           }
-          changed = true;
-          if (value == null) {
-            current.remove(key);
-          } else {
-            current[key] = value;
-          }
-        }
-        if (changed) {
-          _save(file, current, wait);
         }
         return startedOver;
       });
@@ -198,10 +340,12 @@ final class WindowsTokenFile implements TokenFile {
     }
   }
 
-  /// Content that can't be decrypted is read again for [unreadableFor].
-  static Map<String, String> _load(
+  /// Decrypts [file] for [decode]. Content that can't be decrypted is read again
+  /// for [unreadableFor].
+  static Map<String, V> _load<V>(
     File file,
-    _Wait wait, {
+    _Wait wait,
+    Map<String, V> Function(List<int> content) decode, {
     Duration unreadableFor = Duration.zero,
   }) => _retry(
     'read ${file.uri.pathSegments.last}',
@@ -217,73 +361,106 @@ final class WindowsTokenFile implements TokenFile {
         }
         rethrow;
       }
-      return _decode(content);
+      try {
+        return decode(dpapiUnprotect(content));
+      } on DpapiException catch (e) {
+        throw TokenFileException(
+          'Windows could not decrypt the tokens ($e).',
+          unreadable: true,
+        );
+      }
     },
   );
 
-  static Map<String, String> _decode(Uint8List content) {
+  static Uint8List _encrypt(Map<String, String> values) {
     try {
-      final values = jsonDecode(utf8.decode(dpapiUnprotect(content)));
-      if (values is Map) {
-        return {
-          for (final MapEntry(:key, :value) in values.entries)
-            if (key is String && value is String) key: value,
-        };
-      }
-    } on DpapiException catch (e) {
-      throw TokenFileException(
-        'Windows could not decrypt the tokens ($e).',
-        unreadable: true,
-      );
-    } on FormatException {
-      // Not passed on: it quotes the decrypted text.
-    }
-    throw const TokenFileException(
-      'The decrypted content is not a list of tokens.',
-      unreadable: true,
-    );
-  }
-
-  static void _save(File file, Map<String, String> values, _Wait wait) {
-    final Uint8List content;
-    try {
-      content = dpapiProtect(utf8.encode(jsonEncode(values)));
+      return dpapiProtect(encodeTokens(values));
     } on DpapiException catch (e) {
       throw TokenFileException('Windows could not encrypt the tokens ($e).');
     }
-    _retry('write $fileName', wait, () {
-      _temporary(file.parent.path)
-        ..writeAsBytesSync(content, flush: true)
-        ..renameSync(file.path);
-    });
   }
 
-  /// Copies the content of [file] to another name. A copy, not a rename: until
-  /// the new content is in place, [file] must not be missing.
-  static void _keepUnreadable(File file, _Wait wait) {
-    _retry('copy $fileName', wait, () {
+  static void _replace(
+    File file,
+    File temporary,
+    Uint8List content,
+    _Wait wait,
+  ) => _retry('write ${file.uri.pathSegments.last}', wait, () {
+    temporary
+      ..writeAsBytesSync(content, flush: true)
+      ..renameSync(file.path);
+  });
+
+  /// Copies [file] to a name with the next number, also if it is empty: a
+  /// sign-out can have been in there. A copy, not a rename: until the new content
+  /// is in place, [file] must not be missing.
+  static void _setAside(String folder, File file, _Wait wait) {
+    final numbers = _setAsideNumbers(folder, wait);
+    final newest = numbers.firstOrNull ?? 0;
+    final (content, isKept) = _retry('copy $fileName', wait, () {
       final content = file.readAsBytesSync();
-      if (content.isNotEmpty) {
-        // The age of the content, so that trying again doesn't make a second
-        // copy.
-        final written = file.lastModifiedSync().millisecondsSinceEpoch;
-        File(
-          '${file.path}.unreadable-$written',
-        ).writeAsBytesSync(content, flush: true);
-      }
+      // If the app was stopped after this step the last time.
+      final isKept =
+          newest > 0 &&
+          latin1.decode(_setAsideFile(folder, newest).readAsBytesSync()) ==
+              latin1.decode(content);
+      return (content, isKept);
     });
-    try {
-      final kept = [
-        for (final entry in file.parent.listSync())
-          if (entry is File &&
-              entry.path.startsWith('${file.path}.unreadable-'))
-            entry,
-      ]..sort((a, b) => b.path.compareTo(a.path));
-      kept.skip(_keptUnreadable).forEach(_deleteQuietly);
-    } on FileSystemException {
-      // The user has to be able to sign in all the same.
+    if (!isKept) {
+      final copy = _setAsideFile(folder, newest + 1);
+      _replace(copy, _temporary(folder), content, wait);
+      for (final number in numbers.skip(_keptAside - 1)) {
+        _deleteQuietly(_setAsideFile(folder, number));
+      }
     }
   }
+
+  /// What was set aside, for [withSetAside]. Ends with the first file that can't
+  /// be read, and doesn't wait for it: the next call tries again.
+  static Map<File, Map<String, String>?> _readSetAside(
+    String folder,
+    _Wait wait,
+  ) {
+    final result = <File, Map<String, String>?>{};
+    for (final number in _setAsideNumbers(folder, wait)) {
+      final file = _setAsideFile(folder, number);
+      try {
+        result[file] = _load(file, _Wait(Duration.zero), decodeTokens);
+      } on TokenFileException {
+        return result..[file] = null;
+      }
+    }
+    return result;
+  }
+
+  /// The numbers of what was set aside, the newest first.
+  static List<int> _setAsideNumbers(String folder, _Wait wait) => _retry(
+    'list the files next to $fileName',
+    wait,
+    () => [
+      for (final entry in _listable(folder).listSync())
+        // First, because `uri` is slow, and the app can have many files here.
+        if (entry is File && entry.path.contains(setAsideName))
+          if (entry.uri.pathSegments.last.split(setAsideName) case [
+            '',
+            final number,
+          ])
+            ?int.tryParse(number),
+    ]..sort((a, b) => b - a),
+  );
+
+  static File _setAsideFile(String folder, int number) =>
+      File('$folder\\$setAsideName$number');
+
+  /// Dart opens files with a path of any length, but it lists a folder with a
+  /// long one only if it is written like this.
+  static Directory _listable(String folder) => Directory(
+    folder.length < 250 || folder.startsWith(r'\\?\')
+        ? folder
+        : folder.startsWith(r'\\')
+        ? '\\\\?\\UNC\\${folder.substring(2)}'
+        : '\\\\?\\$folder',
+  );
 
   static File _temporary(String folder) => File('$folder\\$fileName.tmp');
 

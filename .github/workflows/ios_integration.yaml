@@ -457,8 +457,8 @@ jobs:
           # Runs every patrol_test/*_test.dart (conformance + e2e + offline) on
           # the iOS simulator and collects Dart coverage via the VM service.
           # CONFORMANCE_SHARD (read by patrol_test/app_test.dart) restricts
-          # which of the 13 conformance plans this matrix leg registers; the 4
-          # offline-mode tests in patrol_test/offline_mode_test.dart are not
+          # which of the 13 conformance plans this matrix leg registers; the 5
+          # tests in patrol_test/offline_mode_test.dart are not
           # sharded and run in every leg (they're fast and run no network
           # conformance flow).
           # tool/run_tallied.sh tees the output to patrol-ios.log and fails the
@@ -489,7 +489,11 @@ jobs:
               --dart-define=CONFORMANCE_FORCE_STALL_MODULE="${FORCE_STALL_MODULE:-}" \
               --dart-define=CHAIN_503="$CHAIN_503_VALUE" \
               --dart-define=CHAIN_WAIT_S=60 \
+              --dart-define=TEST_APPLE_KEYCHAIN=true \
               --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN}
+          # TEST_APPLE_KEYCHAIN: the simulator's keychain, also on the
+          # self-hosted Mac.
+          #
           # CHAIN_WAIT_S=60 (default 20): the chain tests report a call as
           # hung after this long, and CI simulators have taken 2.6 to 35 s to
           # show a sheet. The tests' own timeouts grow with it.

@@ -43,6 +43,7 @@ import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:patrol_plus/patrol.dart';
 
 import '../integration_test/e2e_events/recorder.dart';
+import '../integration_test/shared_apple_keychain.dart';
 import '../integration_test/shared_e2e.dart';
 import '../integration_test/shared_lifecycle_e2e.dart';
 import '../integration_test/shared_registration.dart';
@@ -158,6 +159,9 @@ void main() {
       oidcDarwinRegistrationTest,
       ($) async => expectOidcDarwinRegistered(registered),
     );
+  }
+  if (testsAppleKeychain()) {
+    patrolTest(appleKeychainTest, ($) => expectPluginTokensTakenOver());
   }
 
   if (_requestedShardSet != null &&

@@ -1,6 +1,5 @@
 // ignore_for_file: lines_longer_than_80_chars
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
@@ -9,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 
+import 'support/map_secure_storage.dart';
+import 'support/memory_token_file.dart';
 import 'support/web_storage.dart';
 
 // These tests use test(), not testWidgets(): none of them builds a widget,
@@ -94,18 +95,17 @@ void main() {
   });
 
   group(
-    'OidcDefaultStore secureTokens namespace with a real secure storage',
+    'OidcDefaultStore secureTokens namespace with the storage of an app',
     () {
       setUp(() {
         SharedPreferences.setMockInitialValues({});
         SharedPreferencesAsyncPlatform.instance =
             InMemorySharedPreferencesAsync.empty();
-        FlutterSecureStorage.setMockInitialValues({});
       });
 
-      test('routes secureTokens through FlutterSecureStorage, not through '
+      test('routes secureTokens through it, not through '
           'SharedPreferences', () async {
-        const secureStorage = FlutterSecureStorage();
+        final secureStorage = MapSecureStorage();
         final store = OidcDefaultStore(secureStorageInstance: secureStorage);
         await store.init();
 
@@ -116,7 +116,7 @@ void main() {
 
         // readable through the secure storage instance directly.
         expect(
-          await secureStorage.read(key: 'oidc.secureTokens.access_token'),
+          await secureStorage.read('oidc.secureTokens.access_token'),
           'secret-value',
         );
 
@@ -135,10 +135,7 @@ void main() {
           OidcStoreNamespace.secureTokens,
           keys: {'access_token'},
         );
-        expect(
-          await secureStorage.read(key: 'oidc.secureTokens.access_token'),
-          isNull,
-        );
+        expect(secureStorage.values, isEmpty);
         expect(
           await store.get(OidcStoreNamespace.secureTokens, key: 'access_token'),
           isNull,
@@ -148,8 +145,9 @@ void main() {
       test(
         'secureTokens keys are still tracked in the namespace key index',
         () async {
-          const secureStorage = FlutterSecureStorage();
-          final store = OidcDefaultStore(secureStorageInstance: secureStorage);
+          final store = OidcDefaultStore(
+            secureStorageInstance: MapSecureStorage(),
+          );
           await store.init();
 
           await store.setMany(
@@ -182,7 +180,7 @@ void main() {
 
     test('the same key in different namespaces does not clash, and clearing '
         'one namespace does not affect another', () async {
-      final store = OidcDefaultStore();
+      final store = OidcDefaultStore()..testTokenFile = MemoryTokenFile();
       await store.init();
 
       await store.set(
@@ -217,7 +215,7 @@ void main() {
     test(
       'different managerIds keep fully isolated data and key indexes',
       () async {
-        final store = OidcDefaultStore();
+        final store = OidcDefaultStore()..testTokenFile = MemoryTokenFile();
         await store.init();
         const ns = OidcStoreNamespace.discoveryDocument;
 
@@ -259,7 +257,7 @@ void main() {
 
     test('removeMany only removes the requested keys from the index, leaving '
         'the rest intact', () async {
-      final store = OidcDefaultStore();
+      final store = OidcDefaultStore()..testTokenFile = MemoryTokenFile();
       await store.init();
       const ns = OidcStoreNamespace.stateResponse;
 

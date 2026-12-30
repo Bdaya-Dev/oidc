@@ -15,8 +15,10 @@ import 'dart:collection';
 import 'dart:io';
 
 import 'package:clock/clock.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc/oidc.dart';
+import 'package:oidc_default_store/oidc_default_store.dart';
 
 /// Starts the app (or pumps a placeholder widget) and settles it. Each runner
 /// supplies its own implementation.
@@ -183,8 +185,82 @@ Future<void> runOfflineEmitsWarning(LaunchApp launch, PumpFrame pump) async {
   await manager.dispose();
 }
 
+/// Asserts that a user stays signed in when the app stops passing a storage of
+/// its own to the default store, and that only the values of the app are left
+/// in that storage.
+Future<void> runDefaultStoreTakesOverAppStorage(LaunchApp launch) async {
+  await launch();
+
+  // A new one in every run: a session is taken over only once.
+  final id = 'takeover-${clock.now().microsecondsSinceEpoch}';
+  const plugin = FlutterSecureStorage();
+  final appName = 'app value next to $id';
+  const appValue = 'of the app';
+  await plugin.write(key: appName, value: appValue);
+  addTearDown(() => plugin.delete(key: appName));
+
+  /// The tokens of this manager that the plugin holds. The value of the app has
+  /// to be there every time.
+  Future<Iterable<String>> tokensInPlugin() async {
+    final values = await plugin.readAll();
+    expect(values[appName], appValue);
+    return values.keys.where((name) => name.contains('.$id.'));
+  }
+
+  final tokenQueue = Queue<dynamic>()
+    ..add(_buildTokenResponse('initial'))
+    ..add(_buildTokenResponse('refreshed'));
+  Future<OfflineTestUserManager> start(OidcStore store) async {
+    final manager = createManager(tokenQueue: tokenQueue, store: store, id: id);
+    await manager.init();
+    return manager;
+  }
+
+  final before = await start(
+    OidcDefaultStore(secureStorageInstance: const AppSecureStorage(plugin)),
+  );
+  final user = await before.loginPassword(username: 'user', password: 'pass');
+  expect(user?.token.accessToken, 'access-initial');
+  await before.dispose();
+  expect(await tokensInPlugin(), isNotEmpty);
+
+  final after = await start(OidcDefaultStore());
+  expect(after.currentUser?.uid, user!.uid);
+  expect(after.currentUser?.token.accessToken, 'access-initial');
+  expect(await tokensInPlugin(), isEmpty);
+  final refreshed = await after.refreshToken();
+  expect(refreshed?.token.accessToken, 'access-refreshed');
+  await after.forgetUser();
+  await after.dispose();
+
+  final last = await start(OidcDefaultStore());
+  expect(last.currentUser, isNull);
+  expect(await tokensInPlugin(), isEmpty);
+  await last.dispose();
+}
+
+/// The class for an app that keeps its storage, as in
+/// docs/oidc-migrating-to-6.md.
+class AppSecureStorage implements OidcSecureStorage {
+  const AppSecureStorage(this._storage);
+
+  final FlutterSecureStorage _storage;
+
+  @override
+  Future<String?> read(String name) => _storage.read(key: name);
+
+  @override
+  Future<void> write(String name, String value) =>
+      _storage.write(key: name, value: value);
+
+  @override
+  Future<void> delete(String name) => _storage.delete(key: name);
+}
+
 OfflineTestUserManager createManager({
   required Queue<dynamic> tokenQueue,
+  OidcStore? store,
+  String? id,
   int warningThreshold = 3,
   OidcOfflineRefreshRetryDelayCallback retryDelay =
       defaultOfflineRefreshRetryDelay,
@@ -242,9 +318,10 @@ OfflineTestUserManager createManager({
   return OfflineTestUserManager(
     discoveryDocument: metadata,
     clientCredentials: const OidcClientAuthentication.none(clientId: _audience),
-    store: OidcMemoryStore(),
+    store: store ?? OidcMemoryStore(),
     settings: settings,
     keyStore: JsonWebKeyStore()..addKey(_signingKey),
+    id: id,
   );
 }
 

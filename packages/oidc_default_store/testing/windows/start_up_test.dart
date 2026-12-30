@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
+import 'package:oidc_default_store/src/open_token_file_io.dart';
 
 import '../../test/support/signed_in_app.dart';
 import 'windows_app.dart';
@@ -26,7 +27,8 @@ void main() {
         final app = SignedInApp(
           mode,
           registersClient: registersClient,
-          newStore: () => OidcDefaultStore()..testUsesWindowsTokenFile = true,
+          newStore: () =>
+              OidcDefaultStore()..testTokenFile = openWindowsTokenFile(),
         );
         await app.start();
         addTearDown(() => app.manager.dispose());

@@ -59,6 +59,11 @@ runs:
     # Gradle file. Hash each plugin's name and path (the pub cache path carries
     # the version); date_created and the other fields change on every
     # `flutter pub get`, so they stay out.
+    #
+    # The last restore-key leaves this hash out, so that a pull request that
+    # adds or updates a plugin downloads only what is new, not the whole set.
+    # The price: main then saves the old plugin versions along with the new
+    # ones, and they stay in the entry until the next engine update.
     - name: Hash the resolved Flutter plugin versions
       id: flutter-plugins
       if: ${{ inputs.operation != 'save' }}
@@ -86,9 +91,10 @@ runs:
           ~/.gradle/caches/modules-2
           ~/.gradle/wrapper
           ~/.m2/repository
-        key: android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml', 'tool/ci/gradle/*.gradle') }}
+        key: android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml', 'packages/oidc_default_store/android/**/*.gradle*', 'tool/ci/gradle/*.gradle') }}
         restore-keys: |
           android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-
+          android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-
     # Saved only after the device tests: the androidTest and test-services
     # dependencies are only resolved by connectedDebugAndroidTest, so an
     # earlier save (run 51043682795: 1662 restored, 185 more downloaded) is

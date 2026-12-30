@@ -2,7 +2,6 @@ package com.bdayadev.oidc.example;
 
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.io.IOException;
-import io.flutter.embedding.android.FlutterFragmentActivity;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
@@ -19,9 +18,8 @@ import pl.leancode.patrol.PatrolJUnitRunner;
  * {@code listDartTests()} RPC is never reached: the run then reports success
  * having executed nothing.
  *
- * <p>{@link FlutterFragmentActivity} is passed because this example declares no
- * custom MainActivity and the manifest launches the Flutter activity directly.
- * It is only a fallback: {@code PatrolJUnitRunner.setUp} prefers
+ * <p>{@link MainActivity} is the activity that the manifest launches. Passing it
+ * is only a fallback: {@code PatrolJUnitRunner.setUp} prefers
  * {@code getLaunchIntentForPackage}, and the manifest declares a LAUNCHER
  * intent-filter.
  */
@@ -31,7 +29,7 @@ public class MainActivityTest {
     public static Object[] testCases() {
         PatrolJUnitRunner instrumentation =
                 (PatrolJUnitRunner) InstrumentationRegistry.getInstrumentation();
-        instrumentation.setUp(FlutterFragmentActivity.class);
+        instrumentation.setUp(MainActivity.class);
         instrumentation.waitForPatrolAppService();
         return instrumentation.listDartTests();
     }

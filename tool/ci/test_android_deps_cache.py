@@ -92,8 +92,10 @@ class NoPartialSet(unittest.TestCase):
         for steps in (ANDROID_STEPS, FILL_STEPS):
             runs = [str(s.get("run", "")) + str(s.get("with", {}).get("script", ""))
                     for s in steps]
-            self.assertTrue(
-                any(":oidc_android:testDebugUnitTest" in run for run in runs))
+            for package in ("oidc_android", "oidc_default_store"):
+                self.assertTrue(
+                    any(f":{package}:testDebugUnitTest" in run for run in runs),
+                    package)
 
     @unittest.skipUnless(os.name == "posix", "runs the step's bash script")
     def test_one_test_case_makes_the_set_complete(self):

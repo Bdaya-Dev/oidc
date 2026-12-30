@@ -9,8 +9,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
@@ -22,6 +20,9 @@ import 'package:shared_preferences_linux/shared_preferences_linux.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:shared_preferences_windows/shared_preferences_windows.dart';
+
+import 'support/map_secure_storage.dart';
+import 'support/memory_token_file.dart';
 
 class _WindowsDir extends PathProviderWindows {
   _WindowsDir(this.dir);
@@ -35,44 +36,6 @@ class _LinuxDir extends PathProviderLinux {
   final String dir;
   @override
   Future<String?> getApplicationSupportPath() async => dir;
-}
-
-class _MapSecureStorage extends FlutterSecureStorage {
-  final Map<String, String> data = {};
-
-  @override
-  Future<String?> read({
-    required String key,
-    AppleOptions? iOptions,
-    AndroidOptions? aOptions,
-    LinuxOptions? lOptions,
-    WebOptions? webOptions,
-    AppleOptions? mOptions,
-    WindowsOptions? wOptions,
-  }) async => data[key];
-
-  @override
-  Future<void> write({
-    required String key,
-    required String? value,
-    AppleOptions? iOptions,
-    AndroidOptions? aOptions,
-    LinuxOptions? lOptions,
-    WebOptions? webOptions,
-    AppleOptions? mOptions,
-    WindowsOptions? wOptions,
-  }) async => data[key] = value!;
-
-  @override
-  Future<void> delete({
-    required String key,
-    AppleOptions? iOptions,
-    AndroidOptions? aOptions,
-    LinuxOptions? lOptions,
-    WebOptions? webOptions,
-    AppleOptions? mOptions,
-    WindowsOptions? wOptions,
-  }) async => data.remove(key);
 }
 
 void _installWindows(String dir) {
@@ -131,7 +94,7 @@ void main() {
   for (final MapEntry(key: name, value: install) in platforms.entries) {
     group('unreadable shared_preferences.json on $name', () {
       late Directory dir;
-      late _MapSecureStorage secure;
+      late MapSecureStorage secure;
       late List<LogRecord> records;
 
       File file() => File('${dir.path}/shared_preferences.json');
@@ -141,6 +104,7 @@ void main() {
         bool strict = false,
         String prefix = 'flutter.',
         bool markerFails = false,
+        MemoryTokenFile? tokenFile,
       }) async {
         install(dir.path);
         if (markerFails) {
@@ -151,20 +115,27 @@ void main() {
         SharedPreferences.resetStatic();
         SharedPreferences.setPrefix(prefix);
         final store =
-            (strict
+            (tokenFile != null
+                  ? OidcDefaultStore()
+                  : strict
                   ? OidcDefaultStore.secure(secureStorageInstance: secure)
                   : OidcDefaultStore.insecure())
-              ..testHostSharesPrefsFile = true;
+              ..testHostSharesPrefsFile = true
+              ..testTokenFile = tokenFile;
         await store.init();
         return store;
       }
+
+      /// The same with the store's own storage.
+      Future<OidcDefaultStore> startDefault(MemoryTokenFile tokenFile) =>
+          start(tokenFile: tokenFile);
 
       List<LogRecord> warnings() =>
           records.where((r) => r.message.contains('cannot be read')).toList();
 
       setUp(() {
         dir = Directory.systemTemp.createTempSync('oidc_unreadable_');
-        secure = _MapSecureStorage();
+        secure = MapSecureStorage();
         records = [];
         final sub = Logger.root.onRecord.listen(records.add);
         addTearDown(sub.cancel);
@@ -208,7 +179,7 @@ void main() {
           test('removing tokens from a file $damage throws ($kind, two '
               'starts)', () async {
             file().writeAsStringSync(content);
-            secure.data['oidc.secureTokens.refresh_token'] = _secret;
+            secure.values['oidc.secureTokens.refresh_token'] = _secret;
 
             for (var run = 0; run < 2; run++) {
               final store = await start(strict: strict);
@@ -224,37 +195,60 @@ void main() {
               );
               expect(file().readAsStringSync(), content);
             }
-            expect(secure.data.isEmpty, strict);
+            expect(secure.values.isEmpty, strict);
           });
         }
 
+        test('a sign-out with a file $damage throws, and no token is used any '
+            'more, not even once the file is repaired', () async {
+          const token = 'currentToken';
+          for (final isStored in [true, false]) {
+            final tokenFile = MemoryTokenFile(
+              pluginValues: {'oidc.secureTokens.$token': _secret},
+              keepsPluginValues: true,
+            );
+            if (isStored) {
+              final store = await startDefault(tokenFile);
+              await store.set(_tokens, key: token, value: 'from 3.0');
+            }
+
+            file().writeAsStringSync(content);
+            for (var run = 0; run < 2; run++) {
+              final store = await startDefault(tokenFile);
+              await expectLater(
+                store.remove(_tokens, key: token),
+                throwsA(isA<OidcException>()),
+              );
+              expect(tokenFile.tokens, isEmpty);
+            }
+
+            file().writeAsStringSync(
+              '{"oidc.keys.secureTokens":["$token"],'
+              '"oidc.secureTokens.$token":"$_secret"}',
+            );
+            final store = await startDefault(tokenFile);
+            expect(await store.get(_tokens, key: token), isNull);
+
+            await store.remove(_tokens, key: token);
+            expect(file().readAsStringSync(), isNot(contains(_secret)));
+          }
+        });
+
         test('a file $damage deletes no token from an earlier version in '
             "secure storage, and doesn't hide one from 3.0", () async {
-          debugDefaultTargetPlatformOverride = name == 'Windows'
-              ? TargetPlatform.windows
-              : TargetPlatform.linux;
-          addTearDown(() => debugDefaultTargetPlatformOverride = null);
           const earlier = {'oidc.secureTokens.refresh_token': _secret};
-          final values = {...earlier};
-          FlutterSecureStorage.setMockInitialValues(values);
-          Future<OidcDefaultStore> startDefault() async {
-            install(dir.path);
-            SharedPreferences.resetStatic();
-            final store = OidcDefaultStore()..testHostSharesPrefsFile = true;
-            await store.init();
-            return store;
-          }
+          final tokenFile = MemoryTokenFile(pluginValues: {...earlier});
 
           file().writeAsStringSync(content);
-          final store = await startDefault();
+          final store = await startDefault(tokenFile);
           expect(await store.get(_tokens, key: 'refresh_token'), isNull);
-          expect(values, earlier);
+          expect(tokenFile.pluginValues, earlier);
           await store.set(_tokens, key: 'id_token', value: 'from 3.0');
 
           file().writeAsStringSync(
             '{"oidc.keys.secureTokens":["refresh_token"]}',
           );
-          final next = await startDefault();
+          final next = await startDefault(tokenFile);
           expect(
             await next.getMany(_tokens, keys: {'refresh_token', 'id_token'}),
             {'refresh_token': _secret, 'id_token': 'from 3.0'},
@@ -302,9 +296,13 @@ void main() {
         const whole =
             '{"flutter.oidc.keys.secureTokens":["refresh_token"],'
             '"flutter.oidc.secureTokens.refresh_token":"$_secret"}';
-        for (final strict in [false, true]) {
+        for (final (strict, tokenFile) in [
+          (false, null),
+          (true, null),
+          (true, MemoryTokenFile()),
+        ]) {
           file().writeAsStringSync(whole.substring(0, 10));
-          final store = await start(strict: strict);
+          final store = await start(strict: strict, tokenFile: tokenFile);
           final writer = Timer(
             const Duration(milliseconds: 10),
             () => file().writeAsStringSync(whole),
@@ -312,19 +310,31 @@ void main() {
           addTearDown(writer.cancel);
 
           await store.set(_tokens, key: 'nonce', value: 'n');
-          for (final opened in [store, await start(strict: strict)]) {
+          for (final opened in [
+            store,
+            await start(strict: strict, tokenFile: tokenFile),
+          ]) {
             expect(await opened.get(_tokens, key: 'refresh_token'), _secret);
           }
         }
       });
 
-      for (final strict in [false, true]) {
-        final kind = strict ? 'strict' : 'insecure';
+      for (final (strict, isOwn) in [
+        (false, false),
+        (true, false),
+        (true, true),
+      ]) {
+        final kind = isOwn
+            ? "the store's own storage"
+            : strict
+            ? 'strict'
+            : 'insecure';
 
         test('values of the wrong type do not keep the others from being '
             'copied, whatever prefix the app has set ($kind)', () async {
           for (final prefix in ['flutter.', 'app.']) {
-            secure.data.clear();
+            secure.values.clear();
+            final tokenFile = isOwn ? MemoryTokenFile() : null;
             file().writeAsStringSync(
               jsonEncode({
                 'oidc.state.s': 7,
@@ -334,7 +344,11 @@ void main() {
               }),
             );
             for (var run = 0; run < 2; run++) {
-              final store = await start(strict: strict, prefix: prefix);
+              final store = await start(
+                strict: strict,
+                prefix: prefix,
+                tokenFile: tokenFile,
+              );
               expect(await store.get(_tokens, key: 'refresh_token'), _secret);
               expect(await store.getAllKeys(_tokens), {'refresh_token'});
               expect(await store.get(_state, key: 's'), isNull);
@@ -352,12 +366,17 @@ void main() {
             '{"flutter.oidc.keys.secureTokens":["refresh_token"],'
             '"flutter.oidc.secureTokens.refresh_token":"$_secret"}',
           );
-          var store = await start(strict: strict, markerFails: true);
+          final tokenFile = isOwn ? MemoryTokenFile() : null;
+          var store = await start(
+            strict: strict,
+            markerFails: true,
+            tokenFile: tokenFile,
+          );
           await store.remove(_tokens, key: 'refresh_token');
           for (var run = 0; run < 2; run++) {
             expect(await store.get(_tokens, key: 'refresh_token'), isNull);
             expect(file().readAsStringSync(), isNot(contains(_secret)));
-            store = await start(strict: strict);
+            store = await start(strict: strict, tokenFile: tokenFile);
           }
         });
       }

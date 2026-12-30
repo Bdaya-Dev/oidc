@@ -6,9 +6,6 @@ library;
 import 'dart:convert';
 import 'dart:js_interop';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
-import 'package:flutter_secure_storage_web/flutter_secure_storage_web.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
@@ -18,47 +15,10 @@ import 'package:shared_preferences_platform_interface/in_memory_shared_preferenc
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:web/web.dart' as web;
 
+import 'support/map_secure_storage.dart';
+
 @JS('eval')
 external JSAny? _eval(String code);
-
-/// In-memory [FlutterSecureStorage] used to prove an injected one wins on web.
-class _MapSecureStorage extends FlutterSecureStorage {
-  final Map<String, String> data = {};
-
-  @override
-  Future<String?> read({
-    required String key,
-    AppleOptions? iOptions,
-    AndroidOptions? aOptions,
-    LinuxOptions? lOptions,
-    WebOptions? webOptions,
-    AppleOptions? mOptions,
-    WindowsOptions? wOptions,
-  }) async => data[key];
-
-  @override
-  Future<void> write({
-    required String key,
-    required String? value,
-    AppleOptions? iOptions,
-    AndroidOptions? aOptions,
-    LinuxOptions? lOptions,
-    WebOptions? webOptions,
-    AppleOptions? mOptions,
-    WindowsOptions? wOptions,
-  }) async => data[key] = value!;
-
-  @override
-  Future<void> delete({
-    required String key,
-    AppleOptions? iOptions,
-    AndroidOptions? aOptions,
-    LinuxOptions? lOptions,
-    WebOptions? webOptions,
-    AppleOptions? mOptions,
-    WindowsOptions? wOptions,
-  }) async => data.remove(key);
-}
 
 void main() {
   const tokens = OidcStoreNamespace.secureTokens;
@@ -66,7 +26,7 @@ void main() {
   const secret = 'super-secret-token-value';
   late SharedPreferencesAsync prefs;
 
-  OidcDefaultStore secureStore({FlutterSecureStorage? injected}) =>
+  OidcDefaultStore secureStore({OidcSecureStorage? injected}) =>
       OidcDefaultStore.secure(
         secureStorageInstance: injected,
         sharedPreferencesAsync: prefs,
@@ -94,7 +54,6 @@ void main() {
     test('encrypts secureTokens in localStorage and reads them back', () async {
       final store = secureStore();
       await store.init();
-      expect(store.secureStorage, isNull);
 
       await store.set(tokens, key: 'access_token', value: secret);
 
@@ -310,6 +269,7 @@ void main() {
         web.window.localStorage.setItem(rawKey, secret);
         web.window.localStorage.setItem(list, '["access_token"]');
         final (first, second) = (secureStore(), secureStore());
+        second.testAsAnotherCopy();
         await first.init();
         await second.init();
 
@@ -368,11 +328,9 @@ void main() {
     });
 
     test('before init() the default store has no secure backend, so it '
-        'throws instead of using flutter_secure_storage', () async {
+        'throws', () async {
       web.window.localStorage.setItem(rawKey, secret);
       final store = OidcDefaultStore(sharedPreferencesAsync: prefs);
-      // flutter_secure_storage only obfuscates on web.
-      expect(store.secureStorage, isNull);
       await expectLater(
         store.get(tokens, key: 'access_token'),
         throwsA(isA<OidcException>()),
@@ -422,54 +380,15 @@ void main() {
       expect(await store.get(tokens, key: 'access_token'), secret);
     });
 
-    test(
-      'an injected FlutterSecureStorage wins over the encrypted store',
-      () async {
-        final injected = _MapSecureStorage();
-        final store = secureStore(injected: injected);
-        await store.init();
-        expect(store.secureStorage, same(injected));
-
-        await store.set(tokens, key: 'access_token', value: secret);
-
-        expect(injected.data[rawKey], secret);
-        expect(web.window.localStorage.getItem(rawKey), isNull);
-      },
-    );
-
-    test('an app that stops passing its 2.x storage is signed out once, and '
-        'the code in the docs deletes the old tokens', () async {
-      // flutter test doesn't register the web plugin.
-      final plugin = FlutterSecureStoragePlatform.instance;
-      FlutterSecureStoragePlatform.instance = FlutterSecureStorageWeb();
-      addTearDown(() => FlutterSecureStoragePlatform.instance = plugin);
-
-      Iterable<String> oldTokens() => [
-        for (var i = 0; i < web.window.localStorage.length; i++)
-          web.window.localStorage.key(i)!,
-      ].where((key) => key.startsWith('FlutterSecureStorage.oidc.'));
-
-      final old = OidcDefaultStore.createHardenedSecureStorage();
-      final before = secureStore(injected: old);
-      await before.init();
-      await before.set(tokens, key: 'access_token', value: secret);
-      expect(oldTokens(), hasLength(1));
-
-      final store = secureStore();
+    test('an injected storage wins over the encrypted store', () async {
+      final injected = MapSecureStorage();
+      final store = secureStore(injected: injected);
       await store.init();
-      expect(await store.get(tokens, key: 'access_token'), isNull);
-      await store.set(tokens, key: 'access_token', value: 'new');
-      expect(oldTokens(), hasLength(1));
 
-      // As in docs/oidc_default_store.md, "Migrating from 2.x".
-      for (final key in (await old.readAll()).keys.where(
-        (key) => key.startsWith('oidc.'),
-      )) {
-        await old.delete(key: key);
-      }
+      await store.set(tokens, key: 'access_token', value: secret);
 
-      expect(oldTokens(), isEmpty);
-      expect(await store.get(tokens, key: 'access_token'), 'new');
+      expect(injected.values[rawKey], secret);
+      expect(web.window.localStorage.getItem(rawKey), isNull);
     });
 
     test('other namespaces are not encrypted', () async {

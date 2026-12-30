@@ -1,8 +1,8 @@
-// What the default store does with its token file on Windows, in random
-// histories: two copies of an app, two stores with two managers each, tokens of
-// older versions, files that can't be read, and stops at any change. A simple
-// model says which session a read may find. Everything is in memory; the real
-// file has its own tests in testing/windows/.
+// What the default store does with its token file, in random histories: two
+// copies of an app, two stores with two managers each, tokens of older versions,
+// storage that can't be read, and stops at any change. A simple model says which
+// session a read may find. Everything is in memory; the real file on Windows has
+// its own tests in testing/windows/.
 @TestOn('vm')
 library;
 
@@ -19,6 +19,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:shared_preferences_platform_interface/types.dart';
+
+import 'support/memory_token_file.dart';
 
 const _tokens = OidcStoreNamespace.secureTokens;
 const _token = 'currentToken';
@@ -52,18 +54,21 @@ class _Device {
   _Device(this.random);
 
   final Random random;
-  final Map<String, String> tokenFile = {};
-  final Map<String, String> pluginFile = {};
+  late final tokenFile = MemoryTokenFile(keepsPluginValues: random.nextBool())
+    ..beforeCall = call
+    ..onChange = change;
   late final prefs = _Prefs(this);
 
-  /// Why the plugin's file can't be read.
-  TokenFileException? pluginTrouble;
-  bool tokenFileLocked = false;
   bool prefsFail = false;
 
   /// The number of changes until both copies of the app are stopped.
   int? changesLeft;
   bool stopped = false;
+
+  /// Whether a session can be in a content that can't be read now.
+  bool get hidesSessions =>
+      tokenFile.trouble != null ||
+      (tokenFile.setAside.isNotEmpty && !tokenFile.canReadSetAside);
 
   /// Every call takes a while, so that calls overlap in all kinds of ways.
   Future<void> call() async {
@@ -90,53 +95,6 @@ class _Device {
       }
     }
     change();
-  }
-}
-
-class _TokenFile implements TokenFile {
-  _TokenFile(this.device);
-
-  final _Device device;
-
-  static const _locked = TokenFileException('locked');
-
-  @override
-  Future<Map<String, String>> read({bool patient = false}) async {
-    await device.call();
-    return device.tokenFileLocked ? throw _locked : {...device.tokenFile};
-  }
-
-  @override
-  Future<Map<String, String>> readPluginFile() async {
-    await device.call();
-    return switch (device.pluginTrouble) {
-      final trouble? => throw trouble,
-      null => {...device.pluginFile},
-    };
-  }
-
-  @override
-  Future<bool> change(
-    Map<String, String?> changes, {
-    String? unless,
-    bool startOver = false,
-  }) async {
-    await device.call();
-    if (device.tokenFileLocked) {
-      throw _locked;
-    }
-    if (!device.tokenFile.containsKey(unless)) {
-      device.change(() {
-        for (final MapEntry(:key, :value) in changes.entries) {
-          if (value == null) {
-            device.tokenFile.remove(key);
-          } else {
-            device.tokenFile[key] = value;
-          }
-        }
-      });
-    }
-    return false;
   }
 }
 
@@ -208,16 +166,27 @@ class _Session {
   /// no session without a token.
   Set<int> rest = {};
 
-  /// The copies of the app that wrote to it while the plugin's file could not
-  /// be read. An old session is back only at their next start.
-  final Set<int> waits = {};
-
   /// Whether a sign-in or sign-out is running. Then a read finds the old or the
   /// new session, and says nothing about what later ones find.
   bool isChanging = false;
 
   /// Whether the last thing that happened was a complete sign-out.
   bool signedOut = false;
+
+  /// Whether the store has lost its content after it had taken the session over.
+  /// Until a sign-in or sign-out, a read throws then or finds nothing.
+  bool isLost = false;
+
+  /// Who is signed in if the values of the plugin are damaged for good before
+  /// the store has taken the session over.
+  int? withoutPlugin;
+
+  /// The users whose session can lack a value: it is the older of two copies, and
+  /// deleting it broke off. Its token goes last.
+  final Set<int> mayLack = {};
+
+  /// Something that can delete the older copy has failed.
+  void brokeOff() => mayLack.addAll([?withoutPlugin]);
 
   String name(String key) => [prefix, managerId, key].nonNulls.join('.');
 
@@ -275,9 +244,10 @@ class _History {
     }
 
     device
-      ..pluginTrouble = null
-      ..tokenFileLocked = false
-      ..prefsFail = false;
+      ..prefsFail = false
+      ..tokenFile.trouble = null
+      ..tokenFile.canReadSetAside = true
+      ..tokenFile.pluginTrouble = null;
     await start();
     log.add('at the end:');
     for (final app in [0, 1, 0]) {
@@ -295,7 +265,7 @@ class _History {
     final signedOut = oneIn(4);
     final prefix = session.name('secureTokens.');
     for (final MapEntry(:key, :value) in {...?copies[inPlugin]}.entries) {
-      device.pluginFile['$prefix$key'] = value;
+      device.tokenFile.pluginValues['$prefix$key'] = value;
     }
     for (final MapEntry(:key, :value) in {...?copies[inPlaintext]}.entries) {
       await prefs.setString('$prefix$key', value);
@@ -318,6 +288,10 @@ class _History {
       if (signedOut) null else if (pluginIsNewer) inPlugin else inPlaintext,
     };
     if (inPlugin != null && inPlaintext != null) {
+      if (!signedOut) {
+        session.withoutPlugin = copies.length + 1;
+        copies[session.withoutPlugin!] = copies[inPlaintext]!;
+      }
       // A client registration outlives a session, so it isn't lost if only the
       // older copy has one.
       final (newer, older) = pluginIsNewer
@@ -347,6 +321,7 @@ class _History {
     }
     session
       ..possible = {user}
+      ..withoutPlugin = null
       ..signedOut = false;
     log.add('2.x signs in $session as $user');
   }
@@ -356,20 +331,19 @@ class _History {
     device
       ..stopped = false
       ..changesLeft = null;
-    for (final session in sessions) {
-      session.waits.clear();
-    }
     SharedPreferences.resetStatic();
     apps = [
       for (var i = 0; i < 2; i++)
         {
           for (final prefix in ['a', 'b'])
             prefix: OidcDefaultStore(storagePrefix: prefix)
-              ..testUsesWindowsTokenFile = true
               ..testHostSharesPrefsFile = true
-              ..testTokenFile = _TokenFile(device),
+              ..testTokenFile = device.tokenFile,
         },
     ];
+    for (final store in apps[1].values) {
+      store.testAsAnotherCopy();
+    }
     for (final app in apps) {
       for (final store in app.values) {
         await store.init();
@@ -377,14 +351,53 @@ class _History {
     }
   }
 
+  /// As on a new phone: the preferences and the plugin's values are there, the
+  /// store's own content isn't.
+  Future<void> loseContent() async {
+    // A start without trouble writes the notes that are missing because the app
+    // was stopped or could not write.
+    final file = device.tokenFile..trouble = null;
+    device.prefsFail = false;
+    await start();
+    for (final session in sessions) {
+      await read(0, session, {_token});
+    }
+    final inPrefs = await SharedPreferencesAsync().getKeys();
+    bool isNoted(_Session session) =>
+        inPrefs.contains(session.name('secureTokens taken over'));
+    for (final session in sessions.where((session) => !isNoted(session))) {
+      final mark = importMark(session.name('secureTokens.'));
+      if (file.values.containsKey(mark)) {
+        throw StateError('$session has a mark and no note');
+      }
+      // This start could not see that one.
+      if (file.setAside.any((content) => content.containsKey(mark))) {
+        return;
+      }
+    }
+    log.add('the content is lost');
+    file
+      ..values = {}
+      ..setAside = [];
+    for (final session in sessions.where(isNoted)) {
+      session
+        ..isLost = true
+        ..possible = {if (session.possible.contains(null)) null}
+        ..withoutPlugin = null
+        ..rest = {};
+    }
+    await start();
+  }
+
   Future<void> step() async {
-    switch (random.nextInt(8)) {
+    switch (random.nextInt(9)) {
       case 0:
         await start();
         for (final session in sessions) {
           if (session.signedOut &&
+              !session.isLost &&
               !device.prefsFail &&
-              !device.tokenFileLocked) {
+              device.tokenFile.trouble == null) {
             await signInWithOldVersion(session);
             // Both copies of the app find the plaintext at the same time.
             await Future.wait([
@@ -394,22 +407,46 @@ class _History {
           }
         }
       case 1:
-        device.pluginTrouble = any([
+        device.tokenFile.pluginTrouble = any([
           null,
-          const TokenFileException('locked'),
-          const TokenFileException('damaged', unreadable: true),
+          MemoryTokenFile.locked,
+          MemoryTokenFile.damaged,
         ]);
-        log.add("plugin's file: ${device.pluginTrouble}");
+        log.add("plugin's values: ${device.tokenFile.pluginTrouble}");
+        if (device.tokenFile.pluginTrouble == MemoryTokenFile.damaged) {
+          for (final session in sessions) {
+            if (session.withoutPlugin case final user?) {
+              session.possible = {...session.possible, user};
+            }
+          }
+        }
       case 2:
-        device
-          ..tokenFileLocked = oneIn(3)
-          ..prefsFail = oneIn(3);
+        final file = device.tokenFile;
+        file
+          ..trouble = any([
+            null,
+            MemoryTokenFile.locked,
+            // A fourth content that is set aside would cost the first one.
+            if (file.setAside.length < 3) MemoryTokenFile.damaged,
+          ])
+          ..canReadSetAside = oneIn(3);
+        device.prefsFail = oneIn(3);
         log.add(
-          'locked: ${device.tokenFileLocked}, prefs fail: ${device.prefsFail}',
+          'own: ${file.trouble}, set aside: ${file.setAside.length}, readable: '
+          '${file.canReadSetAside}, prefs fail: ${device.prefsFail}',
         );
+        if (file.trouble == MemoryTokenFile.damaged && oneIn(2)) {
+          // The store starts over.
+          await signIn(random.nextInt(2), any(sessions));
+          if (device.stopped) {
+            await start();
+          }
+        }
       case 3:
         device.changesLeft = random.nextInt(6);
         log.add('stops after ${device.changesLeft} changes');
+      case 4:
+        await loseContent();
       default:
         final (app, session) = (random.nextInt(2), any(sessions));
         // A call of the other copy at the same time. Two writes to one session
@@ -421,6 +458,7 @@ class _History {
               any([_token, _info, _registration]),
             }),
             () => signIn(app, session),
+            () => cancelSignIn(app, session),
             () => signOut(app, session),
           ])(),
           if (oneIn(2))
@@ -439,6 +477,7 @@ class _History {
     // A write at the same time can make both the old and the new one right.
     final before = session.possible;
     final wasChanging = session.isChanging;
+    final wasLost = session.isLost;
     final Map<String, String> found;
     try {
       found = await apps[app][session.prefix]!.getMany(
@@ -448,10 +487,12 @@ class _History {
       );
     } catch (e) {
       log.add('$app read $session -> $e');
+      session.brokeOff();
       if (!device.stopped &&
-          !device.tokenFileLocked &&
+          !wasLost &&
+          !device.hidesSessions &&
           !device.prefsFail &&
-          device.pluginTrouble == null) {
+          device.tokenFile.pluginTrouble == null) {
         rethrow;
       }
       return;
@@ -461,10 +502,13 @@ class _History {
     final right = {
       for (final user in possible)
         if (jsonEncode({
-              for (final key in keys)
-                if (copies[user]?[key] case final value?) key: value,
-            }) ==
-            jsonEncode(found))
+                  for (final key in keys)
+                    if (copies[user]?[key] case final value?) key: value,
+                }) ==
+                jsonEncode(found) ||
+            session.mayLack.contains(user) &&
+                keys.contains(_token) == found.containsKey(_token) &&
+                found.entries.every((e) => copies[user]![e.key] == e.value))
           user,
     };
     final isRest =
@@ -472,9 +516,9 @@ class _History {
         session.rest.any(
           (user) => found.entries.every((e) => copies[user]![e.key] == e.value),
         );
-    if (right.isEmpty &&
-        !isRest &&
-        !(found.isEmpty && session.waits.contains(app))) {
+    // The list can have the token and not the other keys.
+    final isOther = wasLost && found.isEmpty && !keys.contains(_token);
+    if (right.isEmpty && !isRest && !isOther) {
       throw StateError('$session: found $found, possible: $possible');
     }
     if (found.containsKey(_token) &&
@@ -482,7 +526,9 @@ class _History {
         !session.isChanging &&
         identical(before, session.possible) &&
         right.isNotEmpty) {
-      session.possible = right;
+      session
+        ..possible = right
+        ..withoutPlugin = null;
     }
   }
 
@@ -492,14 +538,12 @@ class _History {
     final before = session.possible;
     final store = apps[app][session.prefix]!;
     log.add('$app signs in $session as $user');
-    final hadTrouble = device.pluginTrouble != null;
-    if (hadTrouble) {
-      session.waits.add(app);
-    }
+    final hadTrouble =
+        device.hidesSessions || device.tokenFile.pluginTrouble != null;
     // While the write runs, a read can find either.
     session
       ..isChanging = true
-      ..possible = {...before, user, if (hadTrouble) null}
+      ..possible = {...before, user, if (hadTrouble || session.isLost) null}
       ..signedOut = false;
     try {
       await store.setMany(
@@ -514,12 +558,41 @@ class _History {
       );
       session
         ..possible = {user}
-        ..rest = {};
+        ..withoutPlugin = null
+        ..rest = {}
+        ..isLost = false;
       log.add('$app has signed in $session as $user');
     } catch (e) {
+      session.brokeOff();
+      // Before the new session is stored, the earlier one can have ended.
+      final values = device.tokenFile.values;
+      final hasEnded =
+          values.containsKey(importMark(session.name('secureTokens.'))) &&
+          !values.containsKey(session.name('secureTokens.$_token'));
+      if (!hasEnded && !before.contains(null)) {
+        session.possible = session.possible.difference({null});
+      }
       log.add('$app sign-in failed: $e');
     } finally {
       session.isChanging = false;
+    }
+  }
+
+  /// The user begins to sign in and cancels it. No session changes by that.
+  Future<void> cancelSignIn(int app, _Session session) async {
+    log.add('$app begins to sign in $session, and cancels it');
+    final store = apps[app][session.prefix]!;
+    try {
+      await store.set(
+        _tokens,
+        key: 'nonce',
+        value: 'cancelled',
+        managerId: session.managerId,
+      );
+      await store.remove(_tokens, key: 'nonce', managerId: session.managerId);
+    } catch (e) {
+      session.brokeOff();
+      log.add('$app could not cancel: $e');
     }
   }
 
@@ -543,10 +616,13 @@ class _History {
       );
       session
         ..possible = {null}
+        ..withoutPlugin = null
         ..rest = {}
+        ..isLost = false
         ..signedOut = true;
       log.add('$app has signed out $session');
     } catch (e) {
+      session.brokeOff();
       log.add('$app sign-out failed: $e');
     } finally {
       session.isChanging = false;

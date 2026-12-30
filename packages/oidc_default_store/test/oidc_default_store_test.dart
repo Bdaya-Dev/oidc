@@ -1,6 +1,5 @@
 // ignore_for_file: prefer_const_constructors
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
@@ -8,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 
+import 'support/memory_token_file.dart';
 import 'support/web_storage.dart';
 
 // These tests use test(), not testWidgets(): none of them builds a widget,
@@ -25,8 +25,6 @@ void main() {
       // The default (non-injected) backend is now SharedPreferencesAsync, so
       // register an in-memory async platform alongside the legacy mock.
       SharedPreferences.setMockInitialValues({});
-      // The default constructor keeps secureTokens in FlutterSecureStorage.
-      FlutterSecureStorage.setMockInitialValues({});
       SharedPreferencesAsyncPlatform.instance =
           InMemorySharedPreferencesAsync.empty();
     });
@@ -36,7 +34,7 @@ void main() {
 
     test('per-managerId key index survives multiple writes (register reads the '
         'managerId bucket, not the null bucket)', () async {
-      final store = OidcDefaultStore();
+      final store = OidcDefaultStore()..testTokenFile = MemoryTokenFile();
       await store.init();
       const ns = OidcStoreNamespace.state;
       const managerId = 'mgrA';
@@ -50,66 +48,12 @@ void main() {
       expect(keys, containsAll(<String>['k1', 'k2']));
     });
 
-    test('recommended secure-storage options expose the hardened posture', () {
-      // iOS/macOS: MSAL-style first_unlock_this_device, never iCloud-synced.
-      expect(
-        OidcDefaultStore.recommendedIOSOptions.accessibility,
-        KeychainAccessibility.first_unlock_this_device,
-      );
-      expect(OidcDefaultStore.recommendedIOSOptions.synchronizable, isFalse);
-      expect(
-        OidcDefaultStore.recommendedMacOsOptions.accessibility,
-        KeychainAccessibility.first_unlock_this_device,
-      );
-      expect(OidcDefaultStore.recommendedMacOsOptions.synchronizable, isFalse);
-
-      final secure = OidcDefaultStore.createHardenedSecureStorage();
-      expect(secure, isA<FlutterSecureStorage>());
-      expect(
-        secure.iOptions.accessibility,
-        KeychainAccessibility.first_unlock_this_device,
-      );
-      expect(
-        secure.mOptions.accessibility,
-        KeychainAccessibility.first_unlock_this_device,
-      );
-
-      // Passing the hardened instance must not break construction.
-      expect(OidcDefaultStore(secureStorageInstance: secure), isNotNull);
-    });
-
-    test('the hardened macOS options keep the data protection keychain, and '
-        'can be overridden for unsigned builds', () {
-      expect(
-        OidcDefaultStore.recommendedMacOsOptions.usesDataProtectionKeychain,
-        isTrue,
-      );
-      expect(
-        (OidcDefaultStore.createHardenedSecureStorage().mOptions
-                as MacOsOptions)
-            .usesDataProtectionKeychain,
-        isTrue,
-      );
-      final unsigned = OidcDefaultStore.createHardenedSecureStorage(
-        mOptions: const MacOsOptions(usesDataProtectionKeychain: false),
-      );
-      expect(
-        (unsigned.mOptions as MacOsOptions).usesDataProtectionKeychain,
-        isFalse,
-      );
-      // iOS stays hardened whatever the macOS override.
-      expect(
-        unsigned.iOptions.accessibility,
-        KeychainAccessibility.first_unlock_this_device,
-      );
-    });
-
     final storeConfigs = [
-      OidcDefaultStore(),
+      OidcDefaultStore()..testTokenFile = MemoryTokenFile(),
       OidcDefaultStore(
         webSessionManagementLocation:
             OidcDefaultStoreWebSessionManagementLocation.localStorage,
-      ),
+      )..testTokenFile = MemoryTokenFile(),
       OidcDefaultStore.insecure(),
       OidcDefaultStore.insecure(
         webSessionManagementLocation:

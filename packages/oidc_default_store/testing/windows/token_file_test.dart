@@ -39,6 +39,8 @@ void main() {
 
   const signedIn = {'token': 'secret-1', 'client': 'c'};
 
+  WindowsTokenFile open() => WindowsTokenFile(() async => app.folder.path);
+
   final damages = <String, Uint8List Function(Uint8List)>{
     'cut in half': (bytes) => bytes.sublist(0, bytes.length ~/ 2),
     'empty': (_) => Uint8List(0),
@@ -170,24 +172,40 @@ void main() {
         if (entry is File && entry.path.contains('.unreadable-')) entry,
     ];
 
-    /// Damages the file and gives it a later time than the last one.
+    File aside(int number) => File('${app.tokenFile.path}.unreadable-$number');
+
+    /// Makes Windows refuse the content of [file], or accept it again.
+    void flip(File file) =>
+        file.writeAsBytesSync(file.readAsBytesSync()..last ^= 1);
+
+    /// Damages the file and gives it an earlier time than the last one: the
+    /// clock can be set back.
     var age = 0;
     Uint8List damageAgain() {
       final file = app.tokenFile;
-      final damaged = file.readAsBytesSync()..last ^= 1;
-      file
-        ..writeAsBytesSync(damaged)
-        ..setLastModifiedSync(DateTime(2026).add(Duration(days: age++)));
-      return damaged;
+      flip(file);
+      file.setLastModifiedSync(DateTime(2026).subtract(Duration(days: age++)));
+      return file.readAsBytesSync();
     }
+
+    const a = 'oidc.a.secureTokens.';
+    const b = 'oidc.b.secureTokens.';
+    Map<String, String> session(String prefix, String user) => {
+      '${prefix}currentToken': user,
+      importMark(prefix): '',
+    };
 
     test('a sign-in works while the old content cannot be decrypted, and the '
         'old file is kept under another name', () async {
       final store = await startSignedIn();
       final damaged = damageAgain();
 
-      await store.set(_tokens, key: 'token', value: 'secret-2');
-      expect(await readAll(store), {'token': 'secret-2'});
+      await store.set(_tokens, key: 'currentToken', value: 'secret-2');
+      expect(await store.getMany(_tokens, keys: {'currentToken', 'client'}), {
+        'currentToken': 'secret-2',
+        // What this run knows of the client goes with the token.
+        'client': 'c',
+      });
       expect(kept().single.readAsBytesSync(), damaged);
     });
 
@@ -201,6 +219,216 @@ void main() {
       expect([
         for (final file in kept()) file.readAsBytesSync(),
       ], unorderedEquals(damaged.skip(2)));
+    });
+
+    test('once Windows can decrypt the old file again, the session of another '
+        'manager is back, and the next write deletes that file', () async {
+      const key = 'currentToken';
+      final store = await app.start();
+      await store.set(_tokens, key: key, value: 'old');
+      await store.set(_tokens, key: key, value: 'other', managerId: 'second');
+      damageAgain();
+      await store.set(_tokens, key: key, value: 'new');
+
+      Future<String?> other(OidcDefaultStore store) =>
+          store.get(_tokens, key: key, managerId: 'second');
+      await expectLater(
+        other(await app.start()),
+        throwsA(isA<OidcException>()),
+      );
+
+      flip(kept().single);
+      final next = await app.start();
+      expect(await other(next), 'other');
+      expect(await next.get(_tokens, key: key), 'new');
+      expect(kept(), hasLength(1), reason: 'a read deletes nothing');
+
+      await next.set(_tokens, key: 'nonce', value: 'n');
+      expect(kept(), isEmpty);
+      expect(await other(await app.start()), 'other');
+    });
+
+    test('what was set aside last counts as the newest, also after a file that '
+        'has a time in its name', () async {
+      for (final last in [9, 1767225600000]) {
+        app = WindowsApp();
+        final file = open();
+        await file.change(session(a, 'new'));
+        aside(
+          last,
+        ).writeAsBytesSync(dpapiProtect(encodeTokens(session(a, 'old'))));
+        flip(app.tokenFile);
+        await file.change(session(b, 'b'), startOver: true);
+
+        flip(aside(last + 1));
+        expect(await file.read(), {...session(a, 'new'), ...session(b, 'b')});
+      }
+    });
+
+    for (final MapEntry(key: name, value: damage) in damages.entries) {
+      test(
+        'a file that is $name is kept too, and nothing older counts, because '
+        'a sign-out can have been in it',
+        () async {
+          final file = open();
+          await file.change(session(a, 'a'));
+          app.tokenFile.copySync(aside(1).path);
+          final older = aside(1).readAsBytesSync();
+          app.tokenFile.writeAsBytesSync(
+            dpapiProtect(encodeTokens({importMark(a): ''})),
+          );
+          final damaged = damage(app.tokenFile.readAsBytesSync());
+          app.tokenFile.writeAsBytesSync(damaged);
+
+          expect(await file.change(session(b, 'b'), startOver: true), isTrue);
+          await file.change({'more': 'x'});
+
+          expect(await file.read(), {
+            ...session(b, 'b'),
+            'more': 'x',
+            TokenFile.startedOver: '',
+          });
+          expect(aside(2).readAsBytesSync(), damaged);
+          expect(aside(1).readAsBytesSync(), older);
+        },
+      );
+    }
+
+    test('a missing file next to one that was set aside is not an empty '
+        'one', () async {
+      final file = open();
+      await file.change(session(a, 'a'));
+      flip(app.tokenFile);
+      app.tokenFile.renameSync(aside(1).path);
+
+      expect(await file.read(), {TokenFile.startedOver: ''});
+      await file.change(session(b, 'b'));
+      expect(await file.read(), {
+        ...session(b, 'b'),
+        TokenFile.startedOver: '',
+      });
+
+      flip(aside(1));
+      expect(await file.read(), {...session(a, 'a'), ...session(b, 'b')});
+      app.tokenFile.deleteSync();
+      await file.change({'more': 'x'});
+      expect(await file.read(), {...session(a, 'a'), 'more': 'x'});
+      expect(kept(), isEmpty);
+    });
+
+    test('a change deletes only what it has merged', () async {
+      final file = open();
+      for (final (number, user) in [(1, 'a'), (2, 'b'), (3, 'c')]) {
+        aside(number).writeAsBytesSync(
+          dpapiProtect(encodeTokens(session('oidc.$user.secureTokens.', user))),
+        );
+      }
+      flip(aside(2));
+      const c = 'oidc.c.secureTokens.';
+
+      await file.change({'more': 'x'});
+      expect(
+        kept().map((file) => file.path),
+        unorderedEquals([aside(1).path, aside(2).path]),
+      );
+      expect(await file.read(), {
+        ...session(c, 'c'),
+        'more': 'x',
+        TokenFile.startedOver: '',
+      });
+
+      flip(aside(2));
+      await file.change({'more': null});
+      expect(kept(), isEmpty);
+      expect(await file.read(), {
+        ...session(a, 'a'),
+        ...session(b, 'b'),
+        ...session(c, 'c'),
+      });
+    });
+
+    test('a file that cannot be kept is not replaced', () async {
+      final file = open();
+      await file.change(session(a, 'a'));
+      final damaged = damageAgain();
+      final inTheWay = Directory(aside(1).path)..createSync();
+      await expectLater(
+        file.change(session(b, 'b'), startOver: true),
+        throwsA(
+          isA<TokenFileException>().having(
+            (e) => e.unreadable,
+            'unreadable',
+            isFalse,
+          ),
+        ),
+      );
+      expect(app.tokenFile.readAsBytesSync(), damaged);
+
+      inTheWay.deleteSync();
+      expect(await file.change(session(b, 'b'), startOver: true), isTrue);
+      expect(aside(1).readAsBytesSync(), damaged);
+    });
+
+    test('a write that fails deletes nothing that was set aside', () async {
+      final file = open();
+      await file.change(session(b, 'b'));
+      aside(1).writeAsBytesSync(dpapiProtect(encodeTokens(session(a, 'a'))));
+      final inTheWay = Directory('${app.tokenFile.path}.tmp')..createSync();
+      final fails = throwsA(isA<TokenFileException>());
+
+      // It would have merged that file.
+      await expectLater(file.change({'more': 'x'}), fails);
+      expect(aside(1).existsSync(), isTrue);
+
+      // It would have made a fourth one.
+      for (final number in [2, 3]) {
+        aside(number).writeAsBytesSync([number]);
+      }
+      app.tokenFile.writeAsStringSync('not encrypted');
+      await expectLater(file.change({'more': 'x'}, startOver: true), fails);
+      expect(
+        [for (var i = 1; i < 5; i++) aside(i).existsSync()],
+        [true, true, true, false],
+      );
+
+      inTheWay.deleteSync();
+      expect(await file.change({'more': 'x'}, startOver: true), isTrue);
+    });
+
+    test('is repeated without a second copy if the app was stopped before the '
+        'old file was replaced', () async {
+      final file = open();
+      await file.change(session(a, 'a'));
+      final damaged = damageAgain();
+      for (var i = 0; i < 2; i++) {
+        app.tokenFile.writeAsBytesSync(damaged);
+        await file.change(session(b, '$i'), startOver: true);
+        expect(kept().single.readAsBytesSync(), damaged);
+      }
+    });
+
+    test('does not wait for an old file that another program has locked, and '
+        'keeps it', () async {
+      final file = open();
+      await file.change(session(b, 'b'));
+      aside(1).writeAsBytesSync(dpapiProtect(encodeTokens(session(a, 'a'))));
+      final other = aside(1).openSync(mode: FileMode.append)..lockSync();
+      final waited = Stopwatch()..start();
+      await file.change({'more': 'x'});
+      // A write waits four seconds for its own file.
+      expect(waited.elapsed, lessThan(const Duration(seconds: 3)));
+      expect(await file.read(), {
+        ...session(b, 'b'),
+        'more': 'x',
+        TokenFile.startedOver: '',
+      });
+
+      other.closeSync();
+      expect(await file.read(), {
+        ...session(b, 'b'),
+        ...session(a, 'a'),
+        'more': 'x',
+      });
     });
 
     test('a sign-out does not start over: it throws, changes nothing and can '
@@ -240,18 +468,29 @@ void main() {
     });
 
     test('works in a folder whose path is too long to list', () async {
-      final parts = [app.folder.path, for (var i = 0; i < 6; i++) 'x' * 60];
-      final file = WindowsTokenFile(() async => parts.join(r'\'));
-      await file.change({'token': 'secret-1'});
-      File(
-        [...parts, WindowsTokenFile.fileName].join(r'\'),
-      ).writeAsStringSync('not encrypted');
+      // The second one is written in the form for long paths already.
+      for (final (start, name) in [('', 'x'), (r'\\?\', 'y')]) {
+        final parts = [
+          '$start${app.folder.path}',
+          for (var i = 0; i < 6; i++) name * 60,
+        ];
+        final file = WindowsTokenFile(() async => parts.join(r'\'));
+        await file.change({'token': 'secret-1'});
+        File(
+          [...parts, WindowsTokenFile.fileName].join(r'\'),
+        ).writeAsStringSync('not encrypted');
 
-      expect(await file.change({'token': 'secret-2'}, startOver: true), isTrue);
-      expect(await file.read(), {
-        'token': 'secret-2',
-        TokenFile.startedOver: '',
-      });
+        for (final startsOver in [true, false]) {
+          expect(
+            await file.change({'token': '$startsOver'}, startOver: true),
+            startsOver,
+          );
+          expect(await file.read(), {
+            'token': '$startsOver',
+            TokenFile.startedOver: '',
+          });
+        }
+      }
     });
   });
 
@@ -325,8 +564,18 @@ void main() {
       log.add('$e ${e.internalException}');
     }
     other.closeSync();
+    app.pluginFile.writeAsBytesSync(
+      dpapiProtect(utf8.encode('{"oidc.secureTokens.token":"secret-1')),
+    );
+    try {
+      await open().readPluginValues('oidc.secureTokens.');
+      fail('The read did not throw.');
+    } on Exception catch (e, st) {
+      log.add('$e $st');
+    }
+    expect(await open().removePluginValues('oidc.secureTokens.'), isFalse);
 
-    expect(log, hasLength(greaterThanOrEqualTo(7)));
+    expect(log, hasLength(greaterThanOrEqualTo(9)));
     expect(log.join(), isNot(contains('secret-1')));
     expect(log.join(), isNot(contains(app.folder.path)));
   });
@@ -337,13 +586,25 @@ void main() {
       '${File(Platform.resolvedExecutable).parent.path}'
       r'\..\..\..\dart-sdk\bin\dart.exe',
     ).absolute.path;
-    Future<Process> run(List<String> args) => Process.start(dart, [
-      r'testing\windows\token_file_process.dart',
-      app.folder.path,
-      ...args,
-    ]);
+    // Compiled once, because each start from the source would take seconds.
+    final folder = Directory.systemTemp.createTempSync('oidc_process');
+    tearDownAll(() => folder.deleteSync(recursive: true));
+    Future<String> compile() async {
+      final program = '${folder.path}\\process.dill';
+      final result = await Process.run(dart, [
+        'compile',
+        'kernel',
+        r'testing\windows\token_file_process.dart',
+        '-o',
+        program,
+      ]);
+      expect(result.exitCode, 0, reason: '${result.stdout}${result.stderr}');
+      return program;
+    }
 
-    WindowsTokenFile open() => WindowsTokenFile(() async => app.folder.path);
+    late final program = compile();
+    Future<Process> run(List<String> args) async =>
+        Process.start(dart, [await program, app.folder.path, ...args]);
 
     test('writing at the same time loses nothing, and a reader always finds '
         'the file', () async {

@@ -375,6 +375,9 @@ void main() {
       );
       const registration =
           'RunnerUITests/app_test+oidc_darwin+is+the+registered+OidcPlatform';
+      const keychain =
+          'RunnerUITests/app_test+the+store+takes+over+what+'
+          'flutter_secure_storage+left+in+the+keychain';
       const file = 'RunnerUITests/chain_503_test';
       // As the bundle names them: patrol_plus 6 writes + for each space.
       const endSession =
@@ -393,6 +396,7 @@ void main() {
           '(#503)';
       const chain = [
         registration,
+        keychain,
         endSession,
         twoManagers,
         roundTrip,
@@ -400,17 +404,17 @@ void main() {
         consent,
       ];
       final light = LegExpectations.parse(json, 'light');
-      expect(light.tests, 23);
+      expect(light.tests, 25);
       expect(light.requiredTests, chain);
       final heavy = LegExpectations.parse(json, 'heavy');
-      expect(heavy.tests, 9);
-      expect(heavy.requiredTests, [registration]);
+      expect(heavy.tests, 11);
+      expect(heavy.requiredTests, [registration, keychain]);
       final noTokenLight = LegExpectations.parse(json, 'no-token-light');
-      expect(noTokenLight.tests, 12);
+      expect(noTokenLight.tests, 14);
       expect(noTokenLight.requiredTests, chain);
       final noTokenHeavy = LegExpectations.parse(json, 'no-token-heavy');
-      expect(noTokenHeavy.tests, 8);
-      expect(noTokenHeavy.requiredTests, [registration]);
+      expect(noTokenHeavy.tests, 10);
+      expect(noTokenHeavy.requiredTests, [registration, keychain]);
     });
 
     test('rejects a missing leg, a bad count and a skip without a reason', () {

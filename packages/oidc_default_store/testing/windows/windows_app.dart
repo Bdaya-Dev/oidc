@@ -6,6 +6,8 @@ import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage
 import 'package:flutter_secure_storage_windows/flutter_secure_storage_windows.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
+import 'package:oidc_default_store/src/open_token_file_io.dart';
+import 'package:oidc_default_store/src/windows_token_file.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:path_provider_windows/path_provider_windows.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -53,19 +55,37 @@ class WindowsApp {
   );
 
   /// The store at the next start of the app: the default one, or one that uses
-  /// the plugin because the app passes a [storage].
+  /// a [storage] of the app.
   Future<OidcDefaultStore> start({
     String prefix = 'oidc',
-    FlutterSecureStorage? storage,
+    OidcSecureStorage? storage,
   }) async {
     SharedPreferences.resetStatic();
+    WindowsTokenFile.removedInThisRun.clear();
     final store = OidcDefaultStore(
       storagePrefix: prefix,
       secureStorageInstance: storage,
-    )..testUsesWindowsTokenFile = true;
+    )..testTokenFile = openWindowsTokenFile();
     await store.init();
     return store;
   }
+}
+
+/// How an app keeps using the plugin.
+class PluginStorage implements OidcSecureStorage {
+  const PluginStorage();
+
+  static const _storage = FlutterSecureStorage();
+
+  @override
+  Future<String?> read(String name) => _storage.read(key: name);
+
+  @override
+  Future<void> write(String name, String value) =>
+      _storage.write(key: name, value: value);
+
+  @override
+  Future<void> delete(String name) => _storage.delete(key: name);
 }
 
 /// `shared_preferences` in memory.
@@ -171,7 +191,7 @@ base class FaultyPrefs extends InMemorySharedPreferencesAsync {
     SharedPreferencesOptions options,
   ) async {
     final result = await super.setStringList(key, value, options);
-    if (stopsAfterList) {
+    if (stopsAfterList && key.contains('.keys.')) {
       stopsAfterList = false;
       throw const ProcessException('app', [], 'stopped');
     }

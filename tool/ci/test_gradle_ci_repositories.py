@@ -276,7 +276,7 @@ class InitScript(unittest.TestCase):
                               text=True, timeout=600)
         self.assertIn(f"\nGradle {wanted}\n", done.stdout)
 
-    def robolectric(self, contents, init):
+    def robolectric(self, contents, init, project="oidc_android"):
         publish(self.repository, "org.robolectric", "android-all-instrumented",
                 "13-robolectric-9030017-i7")
         (self.repository / "org/robolectric/android-all-instrumented"
@@ -295,9 +295,15 @@ class InitScript(unittest.TestCase):
                 }}
             }}
             """
-        return self.gradle(build, "report", name="oidc_android", init=init)
+        return self.gradle(build, "report", name=project, init=init)
 
     def test_robolectric_gets_its_jar_from_gradle_and_stays_offline(self):
+        self.gets_its_jar_from_gradle("oidc_android")
+
+    def test_the_default_store_gets_its_robolectric_jar_from_gradle(self):
+        self.gets_its_jar_from_gradle("oidc_default_store")
+
+    def gets_its_jar_from_gradle(self, project):
         # The same script, expecting the stand-in jar's checksum.
         script = INIT.read_text(encoding="utf-8")
         self.assertRegex(script, PIN_LINE)
@@ -305,7 +311,7 @@ class InitScript(unittest.TestCase):
         init = self.root / "pinned.init.gradle"
         init.write_text(PIN_LINE.sub(f"def androidAllSha512 = '{pinned}'", script),
                         encoding="utf-8")
-        done = self.robolectric(b"stand-in", init)
+        done = self.robolectric(b"stand-in", init, project)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout.split()[-2:], ["true", JAR])
 
