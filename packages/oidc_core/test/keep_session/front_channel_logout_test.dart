@@ -907,10 +907,13 @@ void main() {
         final s = _Setup(OidcInitMode.blockingValidate);
         await s.h.prepare(s.mode);
         s.h.keysGate = Completer();
-        final started = s.manager.init();
-        await s.h.settle();
+        var isStarted = false;
+        final started = s.manager.init().whenComplete(() => isStarted = true);
+        // Shorter than the timeout of the keys request: the start still waits.
+        await Future<void>.delayed(const Duration(seconds: 1));
         s.send(parameters);
-        await s.h.settle();
+        await Future<void>.delayed(const Duration(seconds: 1));
+        expect(isStarted, isFalse);
         s.h.keysGate!.complete();
         await started;
         await s.h.settle();

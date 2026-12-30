@@ -316,7 +316,10 @@ attributes.
 - The new session is saved first. Then you get an `OidcPreLogoutEvent` for the earlier user, and after that
   `userChanges()` reports the new one, without a `null` in between. If your app clears its data only when `userChanges()`
   reports `null`, compare `uid` as well.
-- If the sign-in fails, the earlier user stays signed in and there is no event.
+- If the sign-in fails before the new session is saved, the earlier user stays signed in and there is no event. A
+  `logout()`, or a logout by the provider, that arrives while the event is delivered can still undo the sign-in, and the
+  earlier user can then stay signed in. So delete data you can't get back only once `userChanges()` has reported
+  somebody else or `null`.
 - With `revokeTokensOnLogout` on, the default, the earlier user's tokens are revoked once the new session is saved.
   Nothing waits for that. Some providers end more than this session: with Google, the earlier user's access ends for all
   apps of your project, on every device. Nothing is revoked if the two users come from different issuers, or if your
@@ -332,8 +335,8 @@ attributes.
   signed in yet then, so the event has `unverifiedSubject` and `unverifiedIssuer` instead of `currentUser`. It is raised
   during `init()`, so listen to `events()` before you call that.
 - If your own manager class calls `saveUser()` or `validateAndSaveUser()` with a user who is signed in, the call works for
-  that user's session. It saves nothing, and `validateAndSaveUser()` returns `null`, if you call `logout()` or
-  `forgetUser()`, or somebody signs in, before it is done.
+  that user's session. It saves nothing, and `validateAndSaveUser()` returns `null`, once `logout()` or `forgetUser()`
+  has signed the user out, or somebody has signed in, before it is done.
 
 To keep users from switching, override `validateUser()` in your own manager class. Compare the new user with the last one
 you saw on `userChanges()`, and add an error if they differ. The sign-in then returns `null`, and the earlier user stays

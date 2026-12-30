@@ -4,7 +4,12 @@ import 'package:oidc_core/oidc_core.dart';
 /// somebody else has signed in and is about to replace the user.
 ///
 /// It is not raised when a session is kept, or when the sign-in of somebody else
-/// fails, so an app can safely remove the user's local data when it arrives.
+/// fails before the new session is saved.
+///
+/// A `logout()`, or a logout by the provider, that arrives while the event of a
+/// new sign-in is delivered can still undo that sign-in, and the earlier user can
+/// then stay signed in. So delete data you can't get back only once
+/// [OidcUserManagerBase.userChanges] has reported somebody else or `null`.
 ///
 /// After a sign-in of somebody else, the store already has the new session, and
 /// [OidcUserManagerBase.currentUser] is still the earlier user. The new one is

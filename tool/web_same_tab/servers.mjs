@@ -112,14 +112,14 @@ export async function startProvider({
   };
   let origin;
 
-  const idToken = (nonce) => {
+  const idToken = (sub, nonce) => {
     const now = Math.floor(Date.now() / 1000);
     const signingInput = [
       { alg: 'RS256', kid: 'k1' },
       {
         iss: origin,
         aud: clientId,
-        sub: person.subject,
+        sub,
         iat: now,
         exp: now + 3600,
         nonce,
@@ -135,7 +135,7 @@ export async function startProvider({
     const tokens = {
       access_token: `access-${randomUUID()}`,
       refresh_token: `refresh-${randomUUID()}`,
-      id_token: idToken(nonce),
+      id_token: idToken(session.subject, nonce),
       token_type: 'Bearer',
       expires_in: accessTokenSeconds,
     };
@@ -212,6 +212,7 @@ export async function startProvider({
       redirectUri: query.get('redirect_uri'),
       challenge: query.get('code_challenge'),
       nonce: query.get('nonce'),
+      subject: person.subject,
     });
     return redirect(res, query.get('redirect_uri'), {
       code,
@@ -273,7 +274,8 @@ export async function startProvider({
         ) {
           return json(res, 400, { error: 'invalid_grant' });
         }
-        return json(res, 200, issue({ ended: false }, grant.nonce));
+        const session = { ended: false, subject: grant.subject };
+        return json(res, 200, issue(session, grant.nonce));
       }
       case '/revoke': {
         let body = '';

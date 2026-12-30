@@ -447,7 +447,7 @@ A user doesn't have to sign out before signing in to another account. Pass `prom
 await manager.loginAuthorizationCodeFlow(promptOverride: ['select_account']);
 ```
 
-If somebody else signs in, they replace the current user. Your app gets an [OidcPreLogoutEvent](#listening-to-events) for the earlier user, and then `userChanges()` reports the new one. Nothing of the earlier user is carried over, and their tokens are revoked unless `revokeTokensOnLogout` is off. If the sign-in fails, or the user picks the same account, the current user stays signed in.
+If somebody else signs in, they replace the current user. Your app gets an [OidcPreLogoutEvent](#listening-to-events) for the earlier user, and then `userChanges()` reports the new one. Nothing of the earlier user is carried over. Their tokens are revoked if both users come from the same issuer, unless `revokeTokensOnLogout` is off. If the sign-in fails, or the user picks the same account, the current user stays signed in.
 
 ### Logout
 
