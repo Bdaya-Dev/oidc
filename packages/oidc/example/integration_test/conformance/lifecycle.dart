@@ -114,6 +114,10 @@ abstract final class LifecycleScenario {
   static const interruptedFailed =
       'an interrupted sign-in that fails leaves the earlier session';
 
+  /// Only Android has a tab that ends without telling the app.
+  static const closeRestartedTab =
+      'closing the tab of a sign-in started right after a cancel returns null';
+
   /// Only Android has a tab that covers part of the app.
   static const closePartialTab = 'closing a partial Custom Tab ends the call';
 
@@ -208,6 +212,7 @@ lifecycleExpectedFor(
           if (platform == 'android') ...[
             LifecycleScenario.interruptedInit,
             LifecycleScenario.interruptedAfterInit,
+            LifecycleScenario.closeRestartedTab,
             LifecycleScenario.closePartialTab,
             LifecycleScenario.interruptedFailed,
             LifecycleScenario.accountSwitch,

@@ -68,7 +68,20 @@ Future<ClosedCustomTab> _closeCustomTab(
     resourceName: 'com.android.chrome:id/close_button',
   );
   final android = $.platform.android;
-  await android.waitUntilVisible(button, timeout: const Duration(seconds: 60));
+  final search = Stopwatch()..start();
+  while ((await android.getNativeViews(button)).roots.isEmpty) {
+    if (search.elapsed > const Duration(seconds: 60)) {
+      // Patrol only sees the windows in Android's accessibility list. A dialog
+      // that covers the screen keeps the tab out of it.
+      final windows = (await android.getNativeViews(null)).roots.map(
+        (w) => '${w.applicationPackage} ${w.className} ${w.visibleBounds}',
+      );
+      throw StateError(
+        "Chrome's close button is missing. Windows: ${windows.join('; ')}",
+      );
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+  }
   // Longer than the second the plugin waits before it takes a tab for closed.
   await Future<void>.delayed(const Duration(seconds: 3));
   final top = (await android.getNativeViews(
