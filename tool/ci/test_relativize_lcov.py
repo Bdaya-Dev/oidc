@@ -100,6 +100,15 @@ class RelativizeLcovTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertRefused(path, LINUX)
 
+    def test_files_that_never_ran_are_dropped_on_request(self):
+        # Patrol's web report lists a file the browser never loaded with 0 on
+        # nearly every line, imports included, which no other platform counts.
+        hit = "SF:lib/a.dart\nDA:1,0\nDA:2,3\nend_of_record\n"
+        unhit = "SF:lib/b.dart\nDA:1,0\nDA:2,0\nLF:2\nLH:0\nend_of_record\n"
+        r, out = self.run_([unhit + hit + unhit], LINUX, "--drop-unhit")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(out, [hit.replace("lib/a.dart", BASE + "/lib/a.dart")])
+
     def test_a_missing_file_fails(self):
         r, _ = self.run_([None], LINUX)
         self.assertEqual(r.returncode, 1)

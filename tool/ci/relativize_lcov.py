@@ -6,13 +6,16 @@ place that knows where its checkout is, before the file is scrubbed and
 uploaded. tool/ci/coverage_flags.py refuses any path that was not rewritten.
 
 Usage:
-  relativize_lcov.py --workspace DIR --base DIR [--repo-rooted] FILE...
+  relativize_lcov.py --workspace DIR --base DIR [--repo-rooted]
+                     [--drop-unhit] FILE...
 
 --workspace      the job's $GITHUB_WORKSPACE.
 --base           the directory the tests ran in, relative to the workspace;
                  relative SF: paths (flutter test writes these) start there.
 --repo-rooted    a leading "/" that is not the workspace means the repository
                  root, which is what combine_coverage writes.
+
+--drop-unhit     leave out each file of which no line ran.
 
 A path that resolves outside the workspace, or does not name a .dart file
 (compiled JavaScript, say, which Codecov cannot map to a source), exits 1, and
@@ -69,11 +72,27 @@ def rewrite(lines, workspace, base, repo_rooted=False):
     return out
 
 
+def drop_unhit(lines):
+    """`lines` without the records that hold no line that ran."""
+    out, record, hit = [], [], False
+    for line in lines:
+        record.append(line)
+        key, _, value = line.strip().partition(":")
+        if key == "DA" and value.split(",")[1] != "0":
+            hit = True
+        if key == "end_of_record":
+            if hit:
+                out += record
+            record, hit = [], False
+    return out
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--workspace", required=True)
     parser.add_argument("--base", required=True)
     parser.add_argument("--repo-rooted", action="store_true")
+    parser.add_argument("--drop-unhit", action="store_true")
     parser.add_argument("files", nargs="+")
     args = parser.parse_args(argv)
 
@@ -88,6 +107,8 @@ def main(argv):
     if failed:
         return 1
     for path, lines in results.items():
+        if args.drop_unhit:
+            lines = drop_unhit(lines)
         with open(path, "w", encoding="utf-8", newline="") as f:
             f.writelines(lines)
         print(f"relativize_lcov: {path}: {sum(l.startswith('SF:') for l in lines)} source path(s)")

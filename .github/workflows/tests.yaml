@@ -2819,13 +2819,15 @@ jobs:
       # Patrol's web runner reports through Monocart, which writes
       # coverage/lcov.info; patrol_lcov.info is what the native platforms
       # write. A test run that passed has a report, so a missing one fails.
+      # It counts nearly every line of a file the browser never loaded (imports
+      # included), so those files would lower the combined coverage: dropped.
       - name: "[Coverage] Make source paths repository-relative"
         shell: bash
         working-directory: ${{ github.workspace }}
         run: |
           cp packages/oidc/example/coverage/lcov.info packages/oidc/example/coverage/web-coverage.info
           "$(command -v python3 || command -v python)" "$GITHUB_WORKSPACE/tool/ci/relativize_lcov.py" \
-            --workspace "$GITHUB_WORKSPACE" --base packages/oidc/example \
+            --workspace "$GITHUB_WORKSPACE" --base packages/oidc/example --drop-unhit \
             packages/oidc/example/coverage/web-coverage.info
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
         id: scrub_6
