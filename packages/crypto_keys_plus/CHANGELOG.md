@@ -1,3 +1,13 @@
+## 2.0.0
+
+> Note: This release has breaking changes.
+
+ - **DOCS**: add the changelogs of the 1.0.1, 4.0.1 and 1.1.2 releases ([#695](https://github.com/Bdaya-Dev/oidc/issues/695)). ([e06fe7d8](https://github.com/Bdaya-Dev/oidc/commit/e06fe7d8aff6da40320241d4b0aef3e3322d0518))
+ - **DOCS**: fix final-review findings (WASM claims, popup mode, fork metadata). ([824943de](https://github.com/Bdaya-Dev/oidc/commit/824943de353e22b3864367bd2133f5112c66f431))
+ - **DOCS**(jose_plus,crypto_keys_plus,x509_plus): rewrite READMEs as maintained forks. ([6de8ca1e](https://github.com/Bdaya-Dev/oidc/commit/6de8ca1ed35e8d3060f0718884b9467acf98a351))
+ - **BREAKING** **REFACTOR**(oidc_core,crypto_keys_plus,oidc_default_store): clean up the public API for 6.0 ([#708](https://github.com/Bdaya-Dev/oidc/issues/708)). ([adfcdeae](https://github.com/Bdaya-Dev/oidc/commit/adfcdeae70227e17371de6e74f233a98bd83939c))
+ - **BREAKING** **FEAT**(crypto_keys_plus): make the oidc packages WASM-ready ([#516](https://github.com/Bdaya-Dev/oidc/issues/516)). ([dc0ef808](https://github.com/Bdaya-Dev/oidc/commit/dc0ef8088842b8672ea2595bd44d8c553fea8d9b))
+
 ## 1.0.1
 
  - **FIX**(crypto_keys_plus): creating Ed25519 keys, and signing and verifying with them, works again on the web with newer Flutter versions. Keys and signatures you already have stay valid, and the same key and message still give the same signature.
