@@ -39,6 +39,13 @@ SAME_TAB = (
     "finishing after a minute back in the app signs in at the next start",
     "a new tab closes itself when the app stores its requests elsewhere",
 )
+# With the page of an earlier version, which apps may keep.
+OLDER_COPY = (
+    "sign-in returns to the app, signed in",
+    "sign-out returns with nobody signed in and nothing stored",
+    "an error from the provider reaches the app",
+    "a sign-in works after the tab of the one before was closed",
+)
 SEVERAL_TABS = (
     "tabs that refresh at the same moment stay signed in",
     "closing a tab while it refreshes lets another one refresh",
@@ -73,6 +80,7 @@ CASES = (
     *(("oidc", case) for case in SAME_TAB),
     *(("oidc_web_core", case) for case in SAME_TAB),
     *(("redirect_5x", case) for case in SAME_TAB),
+    *(("older_copy", case) for case in OLDER_COPY),
     *(("tabs", case) for case in SEVERAL_TABS),
     *(("session", case) for case in SESSION),
     *(("page", case) for case in PAGE),
