@@ -76,7 +76,8 @@ class OidcWebCore {
   /// open flow.
   ///
   /// A flow is open from [prepareForRedirectFlow] on. One whose request isn't
-  /// ready yet ends the same way as soon as it is, and nothing is loaded.
+  /// ready yet ends the same way as soon as it is, and nothing is loaded. Not
+  /// with `samePage`: the page still goes to the provider then.
   Future<void> cancelInteraction(String ownerId) async {
     _cancelled[ownerId] = ++_lastNumber;
     for (final flow in _openFlows.toList()) {

@@ -623,6 +623,59 @@ void main() {
     );
   }
 
+  test('a session expires, the app gets new tokens for it and signs out, and '
+      'then the first removal fails', () async {
+    await _run(_expired, (h) async {
+      final removing = h.slow.removing = Completer();
+      h
+        ..rotating = true
+        ..refreshGate = Completer();
+      await wait(const Duration(seconds: 50));
+      final refreshed = h.manager.refreshToken(overrideRefreshToken: 'rt-app');
+      await _expired.begin(h);
+      h.refreshGate!.complete();
+      h.refreshGate = null;
+      expect((await refreshed)?.uid, _first);
+
+      final signingOut = h.slow.removing = Completer();
+      _ignore(h.manager.forgetUser());
+      await wait(_limit * 2);
+      expect(h.signedIn, isFalse);
+      removing.completeError(StateError('remove'));
+      await wait(_moment);
+      expect(await h.storedSubject, _first);
+      expect(await h.manager.restoreSession(), isNull);
+      expect(h.signedIn, isFalse);
+      signingOut.complete();
+      await h.settle();
+      await h.expectNobody();
+    });
+  });
+
+  for (final isDisposed in [false, true]) {
+    test('a refresh of the next user brings only a new refresh token, which is '
+        'saved again${isDisposed ? ' after dispose()' : ''}', () async {
+      await _run(_ends['forgetUser()']!, (h) async {
+        final removing = h.slow.removing = Completer();
+        _ignore(h.manager.forgetUser());
+        await wait(_limit * 2);
+        await h.signInSecond();
+        h
+          ..rotating = true
+          ..scenario.refresh = Refresh.forgedSigner;
+        _ignore(h.manager.refreshToken());
+        await h.settle();
+        final rotated = await h.storedRefreshToken();
+        expect(rotated, isNot('rt-pw'));
+        if (isDisposed) await h.manager.dispose();
+        removing.complete();
+        await h.settle();
+        expect(await h.storedSubject, _second);
+        expect(await h.storedRefreshToken(), rotated);
+      });
+    });
+  }
+
   test('after a refused refresh, the app saves the user again', () async {
     await _run(_refused, (h) async {
       final user = h.manager.currentUser!;

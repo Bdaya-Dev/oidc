@@ -834,14 +834,18 @@ abstract class OidcUserManagerBase {
   /// delete what is saved now, see [_savedMeanwhile].
   int _removalsRunning = 0;
 
-  /// The sessions that are over although the store may still have them, by their
-  /// [_sessionInUse]: during a sign-out, and once another removal takes too
-  /// long. Work that begins for one of them is over as well. That says nothing
-  /// about whoever has signed in since, whose session has another number.
-  final List<int> _endedSessions = [];
+  /// The removals whose session is over although the store may still have it:
+  /// each sign-out, and any other one that takes too long. Work that begins for
+  /// such a session is over as well. That says nothing about whoever has signed
+  /// in since, whose session has another number.
+  final Set<_Removal> _endingRemovals = {};
 
-  /// Whether the session in use is one of the [_endedSessions].
-  bool get _isSessionEnded => _endedSessions.contains(_sessionInUse);
+  /// Whether one of the [_endingRemovals] is of [session], a [_sessionInUse].
+  bool _isEnded(int session) =>
+      _endingRemovals.any((it) => it.session == session);
+
+  /// Whether the session in use [_isEnded].
+  bool get _isSessionEnded => _isEnded(_sessionInUse);
 
   /// The background passes that are loading the stored session.
   final Set<_SessionAttempt> _loadsUnderWay = {};
@@ -3061,17 +3065,13 @@ abstract class OidcUserManagerBase {
   }) async {
     final session = _sessionInUse;
     final caller = _attempt;
-    final removal = _Removal();
-    var isEnded = endsWork;
-    if (isEnded) {
-      _endedSessions.add(session);
+    final removal = _Removal(session);
+    if (endsWork) {
+      _endingRemovals.add(removal);
     }
     _removalsRunning++;
     final limit = Timer(_storedStateCleanupBound, () {
-      if (!isEnded) {
-        isEnded = true;
-        _endedSessions.add(session);
-      }
+      _endingRemovals.add(removal);
       for (final load in _loadsUnderWay) {
         if (load.signedIn == session && !identical(load, caller)) {
           load.cleared = -1;
@@ -3084,9 +3084,7 @@ abstract class OidcUserManagerBase {
     } finally {
       limit.cancel();
       _removalsRunning--;
-      if (isEnded) {
-        _endedSessions.remove(session);
-      }
+      _endingRemovals.remove(removal);
       if (_savedMeanwhile != null) {
         // Not awaited: that write may have to wait for the app.
         unawaited(_saveAgain());
@@ -5106,17 +5104,24 @@ abstract class OidcUserManagerBase {
             !_isSessionOf(user, stored)) {
           return;
         }
+        final token = jsonEncode({
+          ...jsonDecode(stored) as Map<String, dynamic>,
+          OidcConstants_AuthParameters.refreshToken: rotated,
+        });
         await store.setMany(
           OidcStoreNamespace.secureTokens,
-          values: {
-            ...session,
-            OidcConstants_Store.currentToken: jsonEncode({
-              ...jsonDecode(stored) as Map<String, dynamic>,
-              OidcConstants_AuthParameters.refreshToken: rotated,
-            }),
-          },
+          values: {...session, OidcConstants_Store.currentToken: token},
           managerId: id,
         );
+        if (_savedMeanwhile case final saved?) {
+          // [_saveAgain] may come after [dispose], which forgets what replaced
+          // a refresh token.
+          _savedMeanwhile = (
+            values: {...saved.values, OidcConstants_Store.currentToken: token},
+            cleared: saved.cleared,
+            signedIn: saved.signedIn,
+          );
+        }
         await _undoWriteAfterSignOut(session.keys.toSet());
       });
     } on Object catch (e) {
@@ -6115,7 +6120,7 @@ abstract class OidcUserManagerBase {
     }
     final session = isSignIn ? _signedInCount + 1 : _sessionInUse;
     // From now on the store has one to work with again.
-    _endedSessions.removeWhere((ended) => ended == session);
+    _endingRemovals.removeWhere((it) => it.session == session);
     _savedMeanwhile = _removalsRunning == 0
         ? null
         : (values: values, cleared: _clearedCount, signedIn: session);
@@ -6255,7 +6260,7 @@ abstract class OidcUserManagerBase {
       _savedMeanwhile,
     );
     final rotated = {..._rotatedRefreshTokens};
-    final wasEnded = _endedSessions.contains(signedIn);
+    final wasEnded = _isEnded(signedIn);
     bool isSignedOut() => wasEnded || cleared != _clearedCount;
 
     // Returns whether the store holds the earlier session.
@@ -13869,6 +13874,11 @@ typedef _SavedMeanwhile = ({
 
 /// A removal of the stored session, see [OidcUserManagerBase._asRemoval].
 class _Removal {
+  _Removal(this.session);
+
+  /// The [OidcUserManagerBase._sessionInUse] when it began.
+  final int session;
+
   /// Runs when it has taken too long. It goes on after that.
   void Function()? atLimit;
 }
