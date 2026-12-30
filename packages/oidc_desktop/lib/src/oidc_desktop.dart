@@ -7,7 +7,6 @@ import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:window_to_front/window_to_front.dart';
 
 /// {@template oidc_desktop}
 /// Base Implementation for oidc_* desktop plugins (mainly windows/linux)
@@ -162,12 +161,31 @@ mixin OidcDesktop on OidcPlatform {
     if (responseUri == null) {
       return null;
     }
-    try {
-      await WindowToFront.activate();
-    } catch (e) {
-      //try bringing the window to front, swallow errors if it fails.
-    }
+    unawaited(_tryBringAppToFront(logRequestDesc));
     return responseUri;
+  }
+
+  /// Asks the system to put the app in front of the browser, once the user has
+  /// finished there.
+  ///
+  /// Called once per flow, after the redirect arrived. The flow doesn't wait
+  /// for it, and an error is only logged. This version does nothing;
+  /// `oidc_windows` and `oidc_linux` override it.
+  @protected
+  Future<void> bringAppToFront() async {}
+
+  Future<void> _tryBringAppToFront(String logRequestDesc) async {
+    try {
+      await bringAppToFront();
+    } on Object catch (e, st) {
+      logger.info(
+        'Could not bring the app to the front after the $logRequestDesc '
+        'request.',
+        // ignore: invalid_use_of_internal_member
+        OidcInternalUtilities.errorForLog(e),
+        st,
+      );
+    }
   }
 
   /// Stops the flow [listener] started and waits until its socket is released.

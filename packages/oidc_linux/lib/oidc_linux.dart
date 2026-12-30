@@ -1,9 +1,14 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_desktop/oidc_desktop.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
 final _logger = Logger('Oidc.Linux');
+
+/// Answered by `linux/oidc_linux_plugin.cc`.
+const _channel = MethodChannel('com.bdayadev.oidc/linux');
 
 /// The Linux implementation of [OidcPlatform].
 ///
@@ -26,4 +31,13 @@ class OidcLinux extends OidcPlatform with OidcDesktop {
 
   @override
   Logger get logger => _logger;
+
+  /// Asks the desktop to show the app's window in front of the browser.
+  ///
+  /// The desktop decides. Some, GNOME for example, only tell the user that the
+  /// app is ready.
+  @override
+  @protected
+  Future<void> bringAppToFront() =>
+      _channel.invokeMethod<bool>('bringAppToFront');
 }
