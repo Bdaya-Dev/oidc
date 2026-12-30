@@ -28,6 +28,8 @@ import posixpath
 import re
 import sys
 
+import merge_lcov
+
 DRIVE = re.compile(r"^[A-Za-z]:")
 
 
@@ -100,7 +102,11 @@ def main(argv):
     for path in args.files:
         try:
             with open(path, encoding="utf-8", newline="") as f:
-                results[path] = rewrite(f.readlines(), args.workspace, args.base, args.repo_rooted)
+                lines = f.readlines()
+            if args.drop_unhit:
+                # Dropping records must not hide what merge_lcov would refuse.
+                merge_lcov.read(lines, {})
+            results[path] = rewrite(lines, args.workspace, args.base, args.repo_rooted)
         except (OSError, ValueError) as e:
             print(f"::error::relativize_lcov: {path}: {e}")
             failed = True

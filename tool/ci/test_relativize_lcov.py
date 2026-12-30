@@ -109,6 +109,15 @@ class RelativizeLcovTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(out, [hit.replace("lib/a.dart", BASE + "/lib/a.dart")])
 
+    def test_a_malformed_report_is_refused_not_filtered(self):
+        hit = "SF:lib/a.dart\nDA:1,1\nend_of_record\n"
+        for bad in ["SF:lib/b.dart\nDA:1,1\n",
+                    "SF:lib/b.dart\nDA:1,0\nWHAT:1\nend_of_record\n"]:
+            with self.subTest(bad=bad):
+                r, out = self.run_([hit + bad], LINUX, "--drop-unhit")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertEqual(out, [hit + bad])
+
     def test_a_missing_file_fails(self):
         r, _ = self.run_([None], LINUX)
         self.assertEqual(r.returncode, 1)
