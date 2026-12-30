@@ -1,9 +1,14 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_desktop/oidc_desktop.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
 final _logger = Logger('Oidc.Windows');
+
+/// Answered by `windows/oidc_windows_plugin.cpp`.
+const _channel = MethodChannel('com.bdayadev.oidc/windows');
 
 /// The Windows implementation of [OidcPlatform].
 ///
@@ -27,6 +32,17 @@ class OidcWindows extends OidcPlatform with OidcDesktop {
 
   @override
   Logger get logger => _logger;
+
+  /// Asks Windows to show the app's window in front of the browser and to give
+  /// it the focus.
+  ///
+  /// Windows usually refuses the focus while the user is working in another
+  /// app. The window then comes to the front without it, and Windows marks its
+  /// taskbar button.
+  @override
+  @protected
+  Future<void> bringAppToFront() =>
+      _channel.invokeMethod<bool>('bringAppToFront');
 
   @override
   Stream<OidcMonitorSessionResult> monitorSessionStatus({

@@ -32,13 +32,16 @@ The `id` is the manager's name, and the library uses it in two places:
 - In store keys. Every value the manager saves (tokens, discovery document, state, a dynamic registration) is stored under a key that includes the `id`. With `OidcDefaultStore` the key looks like `<prefix>.<id>.<namespace>.<key>`.
 - In the OIDC `state`. The `id` is recorded in the `state` of every sign-in and sign-out request. When a redirect comes back, a manager checks the state's `id` and ignores a state that belongs to another manager.
 
-That has three consequences:
+That has these consequences:
 
 - Keep the `id` the same on every launch. If you change it, the manager looks for its saved session under the new name, doesn't find it, and the user appears signed out. The old data stays in the store, orphaned.
 - Don't reuse an `id`. Two managers with the same `id` on one store read and overwrite each other's tokens.
+- Two managers with the same `id`, issuer and client ID also take turns to refresh, as [the tabs of a web app](oidc-usage-accesstoken.md#several-tabs-or-windows) do, even if each has its own store.
 - Don't leave out the `id` on more than one. A manager with no `id` uses the keys without an `id` segment. At most one manager per store can do that safely.
 
-A stable value that describes what the manager is for (`'google'`, `'tenant-acme'`, `'work'`) works well. Don't derive it from something that changes, such as a user's email.
+A stable value that describes what the manager is for (`'google'`, `'tenant-acme'`, `'work'`) works well. Don't derive it from something that changes, such as a user's email. If your app runs on Linux and passes a storage of its own to `OidcDefaultStore`, the `id` must not contain quotes, backslashes or control characters ([why](oidc_default_store.md#platform-notes-for-secure-storage)).
+
+If your app also saves entries of its own in the store, under a manager's `id`, don't put a dot in the `id`, and don't use `keys`, `response` or the name of a namespace (`session`, `state`, `request`, `discoveryDocument`, `secureTokens`) as the `id`. Otherwise two entries can get the same name in the store.
 
 ### Call `init()` and `dispose()` on each manager
 
@@ -79,11 +82,11 @@ What gets closed depends on the platform:
 
 - Android, iOS and macOS: the running flow's browser session and any flow waiting in the queue. On Android the Custom Tab or Auth Tab is closed by bringing your app back to the front, so the next queued flow starts without the user closing a stale tab. On iOS a flow cancelled before its sign-in sheet is on screen is closed once the sheet appears, and the next flow starts after that (a little over a second later on the iOS simulator). The wait lasts at most 60 seconds, or until `flowTimeoutSeconds` runs out if that comes first.
 - Linux and Windows (and macOS in `loopbackSystemBrowser` mode): the flow's loopback listener, on a fixed port and on port `0`. The browser tab itself stays open, because the app didn't open it.
-- Web: the flow's popup, tab or hidden iframe.
+- Web: the flow's popup, tab or hidden iframe. A popup or tab stays open if a `Cross-Origin-Opener-Policy` header has [cut it off from the app](oidc-getting-started.md#when-the-user-cancels-goes-back-or-closes-the-tab). If the manager is still preparing the request, for example because it has to push it to the provider first, the empty popup or tab closes once the request is ready. The provider's page isn't loaded. With `samePage`, the page still goes to the provider.
 
 ### Set a timeout
 
-A flow that nobody finishes waits for ever, because there's no way to tell that the user closed the tab. Set `flowTimeoutSeconds` in the platform options so an abandoned flow ends with an `OidcFlowTimeoutException` instead. That is a different outcome from `null`, which means the user cancelled. On Linux and Windows nothing else notices that the tab was closed. The ways out are the timeout, `cancelInteraction()`, `dispose()`, and a new login from the same manager, which replaces its earlier flow on a fixed port and on port `0`. On the web a new login opens a second popup instead of replacing the first, so use `cancelInteraction()` or the timeout there.
+A flow that nobody finishes can wait for ever, because the app often can't tell that the user closed the tab. Set `flowTimeoutSeconds` in the platform options so an abandoned flow ends with an `OidcFlowTimeoutException` instead. That is a different outcome from `null`, which means the user cancelled. On Linux and Windows nothing else notices that the tab was closed. The ways out are the timeout, `cancelInteraction()`, `dispose()`, and a new login from the same manager, which replaces its earlier flow on a fixed port and on port `0`. On the web a new login opens a second tab or popup instead of replacing the first. If the user closed the first one, its flow ends [after they have been back in the app for 60 seconds](oidc-getting-started.md#when-the-user-cancels-goes-back-or-closes-the-tab).
 
 ### Desktop: several flows on one fixed port
 
@@ -113,7 +116,7 @@ frontChannelLogoutUri: htmlPageLink.replace(
 ),
 ```
 
-A front-channel logout request is handled only by the manager whose `id` matches its `managerId` parameter.
+Each manager handles only the requests that have the path and the query parameters of its own logout URI. A logout URI without a path matches any path. Add the `managerId` to all of them, also when only some of your managers use front-channel logout. Managers with the same URI all act on a request while the app is running, but one that arrives while it's closed reaches only the manager that starts first.
 
 ### Mobile: one redirect scheme is fine
 
@@ -139,9 +142,7 @@ Uri get redirectUri {
 }
 
 // One store, shared by both managers. Each manager's `id` keeps its data apart.
-final store = OidcDefaultStore(
-  secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-);
+final store = OidcDefaultStore();
 
 OidcUserManager createManager({
   required String id,

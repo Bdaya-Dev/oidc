@@ -272,6 +272,13 @@ class Repository(unittest.TestCase):
         self.assertTrue(used)
         self.assertEqual(set(used) - set(activation.findall(before_save)), set())
 
+    # A tested push to main runs no job, so the nightly has to save the pub
+    # cache as well.
+    def test_the_pub_cache_is_saved_by_any_run_on_main(self):
+        action = (REPO / ".github/actions/flutter_base/action.yaml").read_text(encoding="utf-8")
+        save = action.split("name: Activate the tools the pub cache should hold")[1]
+        self.assertNotIn("github.event_name", save)
+
     def test_no_files_is_a_failure(self):
         self.assertTrue(checker.check(REPO / "docs"))
 

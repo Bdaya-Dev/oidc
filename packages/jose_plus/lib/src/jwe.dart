@@ -4,8 +4,6 @@ library;
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:archive/archive.dart';
-
 import 'ecdh.dart';
 import 'jose.dart';
 import 'jwk.dart';
@@ -186,6 +184,27 @@ class JsonWebEncryption extends JoseObject {
     return Map.fromEntries(v.entries.where((e) => e.value != null));
   }
 
+  /// Decrypts this object, like [JoseObject.getPayload].
+  ///
+  /// Fails with a [JoseException] before anything is decrypted when a header
+  /// has a `zip` parameter. RFC 8725 section 3.6 says that data SHOULD NOT be
+  /// compressed before encryption, and this package doesn't do it.
+  @override
+  Future<JosePayload> getPayload(
+    JsonWebKeyStore keyStore, {
+    List<String>? allowedAlgorithms,
+  }) async {
+    final headers = [
+      sharedProtectedHeader?.toJson(),
+      sharedUnprotectedHeader?.toJson(),
+      for (final r in recipients) r.header.toJson(),
+    ];
+    if (headers.any((h) => h?.containsKey('zip') ?? false)) {
+      throw _compressionRefused();
+    }
+    return super.getPayload(keyStore, allowedAlgorithms: allowedAlgorithms);
+  }
+
   @override
   List<int>? getPayloadFor(
     JsonWebKey? key,
@@ -258,20 +277,11 @@ class JsonWebEncryption extends JoseObject {
       cek = key.unwrapKey(recipient.data, algorithm: header.algorithm);
     }
 
-    var uncompressed = cek.decrypt(data,
+    return cek.decrypt(data,
         initializationVector: initializationVector,
         additionalAuthenticatedData: Uint8List.fromList(aad.codeUnits),
         authenticationTag: authenticationTag,
         algorithm: header.encryptionAlgorithm);
-    switch (header.compressionAlgorithm) {
-      case null:
-        return uncompressed;
-      case 'DEF':
-        return Inflate(uncompressed).getBytes();
-      default:
-        throw JoseException(
-            'Unsupported compression algorithm ${header.compressionAlgorithm}');
-    }
   }
 }
 
@@ -297,10 +307,6 @@ class JsonWebEncryptionBuilder extends JoseObjectBuilder<JsonWebEncryption> {
   /// Authentication Tag.
   String? encryptionAlgorithm = 'A128CBC-HS256';
 
-  /// The compression algorithm to be used to compress the plaintext before
-  /// encryption.
-  String? compressionAlgorithm;
-
   @override
   JsonWebEncryption build() {
     if (encryptionAlgorithm == null) {
@@ -317,12 +323,15 @@ class JsonWebEncryptionBuilder extends JoseObjectBuilder<JsonWebEncryption> {
       throw StateError('No payload set');
     }
 
+    if (payload.protectedHeader?.toJson().containsKey('zip') ?? false) {
+      throw _compressionRefused();
+    }
+
     var compact = recipients.length == 1 && additionalAuthenticatedData == null;
 
     var cek = JsonWebKey.generate(encryptionAlgorithm);
     var sharedUnprotectedHeaderParams = <String, dynamic>{
       'enc': encryptionAlgorithm,
-      if (compressionAlgorithm != null) 'zip': compressionAlgorithm,
     };
 
     var recipientsMapped = recipients.map((r) {
@@ -422,20 +431,7 @@ class JsonWebEncryptionBuilder extends JoseObjectBuilder<JsonWebEncryption> {
             List.generate(12, (_) => Random.secure().nextInt(256)))
         : null;
 
-    var data = this.data!;
-
-    switch (compressionAlgorithm) {
-      case null:
-        break;
-      case 'DEF':
-        data = Deflate(data).getBytes();
-        break;
-      default:
-        throw JoseException(
-            'Unsupported compression algorithm $compressionAlgorithm');
-    }
-
-    var encryptedData = cek.encrypt(data,
+    var encryptedData = cek.encrypt(data!,
         initializationVector: iv,
         additionalAuthenticatedData: Uint8List.fromList(aad.codeUnits));
     return JsonWebEncryption._(encryptedData.data, recipientsMapped,
@@ -447,3 +443,7 @@ class JsonWebEncryptionBuilder extends JoseObjectBuilder<JsonWebEncryption> {
         additionalAuthenticatedData: additionalAuthenticatedData);
   }
 }
+
+JoseException _compressionRefused() => JoseException(
+    'Compression (the `zip` header parameter) is not supported: RFC 8725 '
+    'section 3.6 says that data SHOULD NOT be compressed before encryption');

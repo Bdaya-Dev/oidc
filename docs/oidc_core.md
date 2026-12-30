@@ -120,14 +120,20 @@ The base class for all events. Its `at` property records when the event occurred
 
 ### OidcPreLogoutEvent
 
-Occurs right before a stored session is deleted, for example by `forgetUser()` or `logout()`. It is not raised when a
-session is kept. `currentUser` is null for a session that never signed anybody in; `unverifiedSubject` and
-`unverifiedIssuer` then say whose local data to remove.
+Occurs right before a stored session is deleted, for example by `forgetUser()` or `logout()`, and when somebody else has
+signed in and is about to replace the user. It is not raised when a session is kept. `currentUser` is null for a session
+that never signed anybody in; `unverifiedSubject` and `unverifiedIssuer` then say whose local data to remove.
 
 ### OidcStoredSessionKeptEvent
 
 Occurs when a stored session couldn't be used at start-up, or by `restoreSession()`, and was kept with nobody signed in.
 `keptSession` holds the same value.
+
+### OidcRedirectSignInFailedEvent
+
+Occurs when a sign-in came back by redirect and failed, and no call is waiting for it: a sign-in in the same tab on the
+web, or one during which Android closed the app. `init()` doesn't throw for it, and the earlier session is restored.
+`failedRedirectSignIn` holds the same value until somebody signs in or out.
 
 ### OidcEndSessionConfirmationEvent
 
@@ -253,18 +259,21 @@ compares a hash the kept id_token carries, as before.
 a login or refresh response that fails validation leaves an already signed-in session in place.
 
 A stored session that can't be used during `init()` is handled by the cached-token loader. With
-`supportOfflineAuth` off it is deleted when it was refused, for example with `invalid_grant` or because of a wrong
-signature or claim, and when the ID token has expired and there is no refresh token. When there are no keys to check it
-with, the refresh fails for another reason, or the store or one of your callbacks throws, the session stays in the store,
-no user is signed in, and `keptSession` and `OidcStoredSessionKeptEvent` say why. When the provider no longer publishes
-the key that signed the ID token, the refresh token is used to get a new one. With `supportOfflineAuth` on, the session stays
-in the store in all of these cases. `OidcUserManagerSettings.shouldRemoveInvalidToken` can override the choice; it isn't
-asked when the keys couldn't be checked, or when the store or another callback threw.
-[Migrating to 6.0](oidc-migrating-to-6.md) lists each case. Either way, if `init()` had already signed a user in with
-that session (by refreshing it, or by cache-first restoring it), that user is signed out again.
+`supportOfflineAuth` off it is deleted only on a definite answer: `invalid_grant`, a wrong signature or claim in the stored
+ID token, or an expired ID token without a refresh token. When there are no keys to check it with, the refresh fails for
+another reason or its new ID token isn't accepted, or the store or one of your callbacks throws, the session stays in the
+store, no user is signed in, and `keptSession` and `OidcStoredSessionKeptEvent` say why. When the provider no longer
+publishes the key that signed the ID token, the refresh token is used to get a new one. With `supportOfflineAuth` on, only
+`invalid_grant` deletes the session. After `invalid_grant`, a newer session that another tab has saved is used instead.
+`OidcUserManagerSettings.shouldRemoveInvalidToken` can override the choice; it isn't asked when the keys couldn't be
+checked, or when the store or another callback threw. [Migrating to 6.0](oidc-migrating-to-6.md) lists each case. Either
+way, if `init()` had already signed a user in with that session (by refreshing it, or by cache-first restoring it), that
+user is signed out again.
 
 A key set that can't be loaded (a timeout, a connection error or an error status, with no usable stored copy) is reported
-as an `OidcKeySetUnavailableException`, whose `internalException` is what the fetch failed with.
+as an `OidcKeySetUnavailableException`, whose `internalException` is what the fetch failed with. A key set URL that is
+refused because of `http` is reported as its subclass `OidcKeySetUrlRefusedException`. See
+[Fetching the provider's keys](#fetching-the-providers-keys-jwks) for the limits.
 
 ### Migrating from 3.x
 
@@ -305,6 +314,21 @@ Behavior changes:
   kept from an earlier response.
 - When `init()` refreshes the stored session and the revalidation that follows fails, the refreshed user is now signed out
   even if `shouldRemoveInvalidToken` keeps the session in the store.
+
+## Fetching the provider's keys (JWKS)
+
+The keys at `jwks_uri` decide which signatures are trusted, so these limits apply to every fetch `oidc_core` makes:
+
+- The URL must use `https`, as OpenID Connect Discovery 1.0 §3 requires. `http` is accepted only for a loopback host (`localhost`, `127.0.0.0/8` or `::1`), for a test provider on your own machine. A refused URL gets no request, and a copy of its keys already in the store isn't used either. The error is an `OidcKeySetUrlRefusedException`.
+- Up to 5 redirects are followed (a browser applies its own limit), and each target must use `https`. Only an `http` loopback URL may redirect to an `http` loopback URL. A refused redirect isn't retried. Outside a browser, nothing is sent to a refused target. A browser follows redirects itself, so there only the URL the keys came from is checked, after the requests were made; browsers also block `http` requests from an `https` page as mixed content.
+- Each request is given 10 seconds. If you set `OidcUserManagerSettings.httpTimeout`, that value applies instead. With `httpRetry`, every attempt is a request of its own. So is every redirect, except in a browser, where a request and its redirects share the time.
+- A response larger than 1 MiB is refused and isn't retried.
+
+The manager takes keys from the `jwks_uri` of the discovery document it is using now. When a provider moves its keys to a new URL, the old URL is no longer read, and its keys are no longer trusted. Keys you add to your own `keyStore` stay. A key URL that can't be loaded, yours or the provider's, doesn't stop the others from being tried. If none of the keys that did load matches, the load error is thrown.
+
+When a fetch fails, the copy in the store is used until it is older than `jwksCacheMaxAge` (one day by default). Without such a copy, sign-in fails. A stored session is kept, and `keptSession` says why nobody is signed in.
+
+These limits are new in 6.0. If your provider doesn't meet them, see [Upgrading to 6.0](oidc-migrating-to-6.md#the-providers-keys-need-https).
 
 ## Discovery document issuer validation
 

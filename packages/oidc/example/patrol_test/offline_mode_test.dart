@@ -16,7 +16,6 @@
 import 'package:flutter/material.dart';
 import 'package:patrol_plus/patrol.dart';
 
-import '../integration_test/platform_semantics.dart';
 import '../integration_test/shared_offline.dart';
 
 Future<void> _launch(PatrolIntegrationTester $) async {
@@ -29,13 +28,16 @@ Future<void> _launch(PatrolIntegrationTester $) async {
 }
 
 void main() {
-  guardPlatformSemantics();
   patrolTest('enters offline mode after refresh failure', ($) async {
     await runOfflineEntersOfflineMode(() => _launch($), $.pump);
   });
 
   patrolTest('exits offline mode after subsequent success', ($) async {
     await runOfflineExitsAfterSuccess(() => _launch($), $.pump);
+  });
+
+  patrolTest('retries by itself and exits offline mode', ($) async {
+    await runOfflineRetriesByItself(() => _launch($), $.pump);
   });
 
   patrolTest('emits warning after repeated refresh failures', ($) async {

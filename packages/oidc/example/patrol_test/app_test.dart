@@ -10,13 +10,8 @@
 // programmatic (HTTP + OidcUserManager, whose web redirect rides on the engine's
 // browser plugins, not the widget tree), so a placeholder widget is sufficient.
 //
-// The placeholder MUST be wrapped with SharedValue.wrapApp(): on android/iOS the
-// native `$dartRunMain` runs the real main() (which already wraps), but the
-// linux/windows desktop backend does NOT run the real main(), so without this
-// the conformance flow throws "SharedValue was not initalized" at the first
-// app_state.*Rx update (shared_e2e.dart:193). Logic is shared in
-// ../integration_test/shared_e2e.dart, so the Patrol and flutter-test harnesses
-// run identical tests.
+// Logic is shared in ../integration_test/shared_e2e.dart, so the Patrol and
+// flutter-test harnesses run identical tests.
 //
 // CONFORMANCE_SHARD (CI sharding): the android/iOS/linux/windows CI jobs run
 // every `patrol_test/*_test.dart` file in one `patrol test` invocation, so the
@@ -42,31 +37,64 @@
 // that selects zero plans fails loudly at the end of main() instead of
 // letting `patrol test` report a quiet, empty green.
 
-import 'package:bdaya_shared_value/bdaya_shared_value.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 import 'package:patrol_plus/patrol.dart';
 
-import '../integration_test/platform_semantics.dart';
+import '../integration_test/e2e_events/recorder.dart';
 import '../integration_test/shared_e2e.dart';
 import '../integration_test/shared_lifecycle_e2e.dart';
 import '../integration_test/shared_registration.dart';
 
 Future<void> _launch(PatrolIntegrationTester $) async {
   // Mirror the part of example main() the OIDC flow relies on, without
-  // re-running runApp (Patrol already bootstrapped the engine). wrapApp() sets
-  // the static SharedValue.didWrap flag and installs the StateManagerWidget, so
-  // the conformance flow's app_state.managersRx/currentManagerRx updates work on
-  // the desktop backend too. Idempotent where the real main() already wrapped.
+  // re-running runApp (Patrol already bootstrapped the engine).
   usePathUrlStrategy();
   await $.pumpWidgetAndSettle(
-    SharedValue.wrapApp(
-      const MaterialApp(
-        debugShowCheckedModeBanner: false,
-        home: Scaffold(body: Center(child: Text('OIDC conformance harness'))),
-      ),
+    const MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: Scaffold(body: Center(child: Text('OIDC conformance harness'))),
     ),
+  );
+}
+
+/// A [CloseCustomTab]. Android only.
+Future<ClosedCustomTab> _closeCustomTab(
+  PatrolIntegrationTester $, {
+  required void Function() beforeTap,
+}) async {
+  const button = AndroidSelector(
+    resourceName: 'com.android.chrome:id/close_button',
+  );
+  final android = $.platform.android;
+  final search = Stopwatch()..start();
+  while ((await android.getNativeViews(button)).roots.isEmpty) {
+    if (search.elapsed > const Duration(seconds: 60)) {
+      // Patrol only sees the windows in Android's accessibility list. A dialog
+      // that covers the screen keeps the tab out of it.
+      final windows = (await android.getNativeViews(null)).roots.map(
+        (w) => '${w.applicationPackage} ${w.className} ${w.visibleBounds}',
+      );
+      throw StateError(
+        "Chrome's close button is missing. Windows: ${windows.join('; ')}",
+      );
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+  }
+  // Longer than the second the plugin waits before it takes a tab for closed.
+  await Future<void>.delayed(const Duration(seconds: 3));
+  final top = (await android.getNativeViews(
+    button,
+  )).roots.first.visibleBounds.minY;
+  beforeTap();
+  await android.tap(button);
+  return (
+    top: top,
+    // The API 35 image has Chrome 124. The API 33 image has Chrome 109, which
+    // opens the tab at full height until it has been restarted once. Its window
+    // is translucent all the same, so the app is only paused there too.
+    canBePartial: await $.platform.mobile.getOsVersion() >= 35,
   );
 }
 
@@ -119,10 +147,10 @@ void _registerPlan(
 }
 
 void main() {
-  guardPlatformSemantics();
   // Before any test can replace it.
   final registered = OidcPlatform.instance;
   ensureLoggingConfigured();
+  e2eHarness = 'patrol';
 
   // Every shard, with or without the conformance token: it needs no server.
   if (registersOidcDarwin) {
@@ -160,7 +188,11 @@ void main() {
     // signInSilent, cancelInteraction()/dispose() mid-flow). See
     // shared_lifecycle_e2e.dart. In the 'basic' shard, which is the shortest.
     _registerPlan('basic', 'OIDC Lifecycle: multiple managers', ($) async {
-      await runLifecycleConformanceTest(() => _launch($));
+      await runLifecycleConformanceTest(
+        () => _launch($),
+        closeCustomTab: ({required beforeTap}) =>
+            _closeCustomTab($, beforeTap: beforeTap),
+      );
     });
 
     // Config RP exercises the OP configuration the README lists as implemented

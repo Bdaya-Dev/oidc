@@ -100,13 +100,51 @@ abstract final class LifecycleScenario {
   static const cancelMidFlow = 'cancelInteraction() mid-flow';
   static const disposeMidFlow =
       'dispose() mid-flow, then another manager signs in';
+  static const refusedKeyUrl = 'a start-up with a refused key URL';
   static const handOver = 'cancelInteraction() hands over to a queued flow';
   static const cancelBeforeSheet = 'cancel before the sheet waits for it';
   static const unseenSheet = 'a flow that ends with its sheet unseen';
 
-  /// The web runs [cancelMidFlow] and [disposeMidFlow] again in a popup.
+  /// Only the web runs this one, where the store converts the tokens in place.
+  static const updateSignedIn = 'an update of the app keeps the user signed in';
+
+  /// Only Android runs these three: nowhere else does a redirect outlive the
+  /// app. The web's counterpart of [interruptedFailed], a failed return in the
+  /// same tab, needs a page load, which ends the test; tool/web_same_tab has it.
+  static const interruptedInit = 'an interrupted sign-in is finished by init()';
+  static const interruptedAfterInit =
+      'an interrupted sign-in is finished when its redirect comes after init()';
+  static const interruptedFailed =
+      'an interrupted sign-in that fails leaves the earlier session';
+
+  /// Only Android has a tab that ends without telling the app.
+  static const closeRestartedTab =
+      'closing the tab of a sign-in started right after a cancel returns null';
+
+  /// Only Android has a tab that covers part of the app.
+  static const closePartialTab = 'closing a partial Custom Tab ends the call';
+
+  /// Only the web runs these two: the app itself serves their sign-in page.
+  static const cancelledAtProvider =
+      'a Cancel at the provider leaves nothing for the next start';
+  static const newerSignIn =
+      'a sign-in that works ends an older one that is open in a popup';
+
+  /// Only the web has a page that the provider can load to sign the user out.
+  static const loggedOutWhileClosed =
+      'a logout by the provider while the app is closed ends the session';
+
+  /// Only [accountSwitchPlatforms] run this one.
+  static const accountSwitch = 'signing in to another account';
+
+  /// The web runs [cancelMidFlow], [disposeMidFlow] and [cancelledAtProvider]
+  /// again in a popup.
   static String popup(String name) => '$name (popup)';
 }
+
+/// The platforms that run [LifecycleScenario.accountSwitch]: one for each way
+/// to sign in and to store the session. The switch itself is in oidc_core.
+const accountSwitchPlatforms = {'android', 'linux', 'Web'};
 
 /// The platforms that run the lifecycle test, as `getPlatformName` names
 /// them.
@@ -144,6 +182,7 @@ lifecycleExpectedFor(
     LifecycleScenario.silentNoRefresh,
     LifecycleScenario.cancelMidFlow,
     LifecycleScenario.disposeMidFlow,
+    LifecycleScenario.refusedKeyUrl,
   ];
   const tail = [
     LifecycleScenario.handOver,
@@ -152,7 +191,12 @@ lifecycleExpectedFor(
   ];
   if (usesLoopbackRedirect(platform, browser: browser)) {
     return (
-      scenarios: const [...common, ...tail],
+      scenarios: [
+        ...common,
+        ...tail,
+        if (accountSwitchPlatforms.contains(platform))
+          LifecycleScenario.accountSwitch,
+      ],
       allowedSkips: const {
         LifecycleScenario.handOver: noQueue,
         LifecycleScenario.cancelBeforeSheet: sheetsOnlyIos,
@@ -165,7 +209,18 @@ lifecycleExpectedFor(
       return (scenarios: const [...common, ...tail], allowedSkips: const {});
     case 'android' || 'macos':
       return (
-        scenarios: const [...common, ...tail],
+        scenarios: [
+          ...common,
+          ...tail,
+          if (platform == 'android') ...[
+            LifecycleScenario.interruptedInit,
+            LifecycleScenario.interruptedAfterInit,
+            LifecycleScenario.closeRestartedTab,
+            LifecycleScenario.closePartialTab,
+            LifecycleScenario.interruptedFailed,
+            LifecycleScenario.accountSwitch,
+          ],
+        ],
         allowedSkips: const {
           LifecycleScenario.cancelBeforeSheet: sheetsOnlyIos,
           LifecycleScenario.unseenSheet: sheetsOnlyIos,
@@ -175,9 +230,15 @@ lifecycleExpectedFor(
       return (
         scenarios: [
           ...common,
+          LifecycleScenario.updateSignedIn,
           LifecycleScenario.popup(LifecycleScenario.cancelMidFlow),
           LifecycleScenario.popup(LifecycleScenario.disposeMidFlow),
           ...tail,
+          LifecycleScenario.cancelledAtProvider,
+          LifecycleScenario.popup(LifecycleScenario.cancelledAtProvider),
+          LifecycleScenario.newerSignIn,
+          LifecycleScenario.loggedOutWhileClosed,
+          LifecycleScenario.accountSwitch,
         ],
         allowedSkips: const {
           LifecycleScenario.silentNoRefresh:
@@ -240,10 +301,13 @@ List<String> lifecycleOutcomeProblems(
 /// `lifecycle_check` record with the verdict of [lifecycleOutcomeProblems].
 /// The problem texts stay out of the records, so each printed line stays
 /// short: platform logs cut long lines, and a cut marker line fails the job.
-/// The check record names [browser] as `native` or `devtools`.
+/// The check record names [browser] as `native` or `devtools`, and says how
+/// many scenarios ran again after a stalled sign-out ([signOutRepeats]);
+/// tool/conformance_reruns.dart holds that against the records of the repeats.
 List<Map<String, Object?>> lifecycleRecords(
   String platform,
   List<LifecycleOutcome> outcomes, {
+  int signOutRepeats = 0,
   ConformanceBrowser browser = ConformanceBrowser.native,
 }) {
   final expected = lifecycleExpectedFor(platform, browser: browser);
@@ -274,6 +338,7 @@ List<Map<String, Object?>> lifecycleRecords(
         outcomes,
         browser: browser,
       ).length,
+      'sign_out_repeats': signOutRepeats,
       'stale_allowed_skips': [
         for (final o in outcomes)
           if (!o.skipped &&

@@ -82,6 +82,18 @@ interface OidcAndroidHostApi {
   fun endSession(url: String, redirectUri: String?, callbackScheme: String?, options: Map<String, Any?>, callback: (Result<String?>) -> Unit)
   /** Cancels any in-flight native session. */
   fun cancel()
+  /**
+   * The redirects the native side captured with no flow waiting for them, by
+   * the `state` of the sign-in each one answers, oldest first. They stay
+   * stored until [forgetSignIns].
+   */
+  fun listPendingRedirects(callback: (Result<Map<String, String>>) -> Unit)
+  /**
+   * Forgets the sign-ins with these [states]: deletes their redirects, and
+   * doesn't keep one that arrives later. Answers the states whose redirect it
+   * still had, each to one caller only, whichever engine asks.
+   */
+  fun forgetSignIns(states: List<String>, callback: (Result<List<String>>) -> Unit)
 
   companion object {
     /** The codec used by OidcAndroidHostApi. */
@@ -154,6 +166,44 @@ interface OidcAndroidHostApi {
           channel.setMessageHandler(null)
         }
       }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.listPendingRedirects$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            api.listPendingRedirects{ result: Result<Map<String, String>> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(OidcNativePigeonUtils.wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(OidcNativePigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.forgetSignIns$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val statesArg = args[0] as List<String>
+            api.forgetSignIns(statesArg) { result: Result<List<String>> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(OidcNativePigeonUtils.wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(OidcNativePigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
     }
   }
 }
@@ -168,6 +218,11 @@ interface OidcAppleHostApi {
   fun authorizeApple(url: String, redirectUri: String?, callbackScheme: String?, preferEphemeral: Boolean, options: Map<String, Any?>, callback: (Result<String?>) -> Unit)
   fun endSessionApple(url: String, redirectUri: String?, callbackScheme: String?, preferEphemeral: Boolean, options: Map<String, Any?>, callback: (Result<String?>) -> Unit)
   fun cancelApple()
+  /**
+   * Asks macOS to make the app the active one, after a sign-in in the user's
+   * browser. macOS can say no without telling. Does nothing on iOS.
+   */
+  fun bringAppToFrontApple()
 
   companion object {
     /** The codec used by OidcAppleHostApi. */
@@ -232,6 +287,22 @@ interface OidcAppleHostApi {
           channel.setMessageHandler { _, reply ->
             val wrapped: List<Any?> = try {
               api.cancelApple()
+              listOf(null)
+            } catch (exception: Throwable) {
+              OidcNativePigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.oidc_platform_interface.OidcAppleHostApi.bringAppToFrontApple$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              api.bringAppToFrontApple()
               listOf(null)
             } catch (exception: Throwable) {
               OidcNativePigeonUtils.wrapError(exception)

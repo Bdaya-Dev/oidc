@@ -34,7 +34,8 @@ void main() {
     final subscription = Logger.root.onRecord.listen(records.add);
     addTearDown(subscription.cancel);
 
-    await OidcDefaultStore().init();
+    // Android, iOS and macOS: a separate legacy store.
+    await (OidcDefaultStore()..testHostSharesPrefsFile = false).init();
 
     final logged = records
         .map((r) => '${r.message} ${r.error ?? ''}')

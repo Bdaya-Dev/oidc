@@ -32,8 +32,8 @@ on:
         description: "iOS job: stream simulator logs and record the screen (adds load)"
         type: boolean
         default: false
-      ios_force_stall_module:
-        description: "iOS job, test-only: conformance module whose first attempt is forced to stall, to prove the gated rerun (empty = off)"
+      force_stall_module:
+        description: "Android and iOS jobs, test-only: conformance module whose first attempt is forced to stall, to prove the gated rerun and its record (empty = off)"
         type: string
         default: ""
 
@@ -130,10 +130,11 @@ jobs:
   #         every queued entry main does not have yet. Not base_sha: with
   #         stacked entries that is the previous entry's head. Everything
   #         when that range cannot be computed or is empty.
-  #   push to main: no E2E group when a merge_group run of this workflow
-  #         already passed for this exact commit with ci-gate green (the
-  #         queue lands the commit it tested); everything otherwise,
-  #         including when the API call fails.
+  #   push to main: nothing when a merge_group run of this workflow already
+  #         passed for this exact commit with ci-gate green (the queue lands
+  #         the commit it tested, and it sent Codecov that commit's
+  #         coverage); everything otherwise, including when the API call
+  #         fails.
   #   schedule (nightly), workflow_dispatch, tags, and any other
   #         pull_request activity (a `labeled` event): everything.
   # Analyze, format and the unit tests still run on comment-only changes.
@@ -302,7 +303,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           if ! python3 tool/ci/job_select.py queue-tested "$SHA" > "$RUNNER_TEMP/queue.json"; then
-            echo "::warning::job_select.py queue-tested failed; running every E2E job"
+            echo "::warning::job_select.py queue-tested failed; running every job"
             rm -f "$RUNNER_TEMP/queue.json"
           fi
           if [ -f "$RUNNER_TEMP/queue.json" ]; then
@@ -426,6 +427,10 @@ jobs:
         include:
           - group: core
             packages: oidc_core oidc_loopback_listener oidc_test_support
+            # Seconds per package. oidc_core is expected to take 4-5.5m, worked
+            # out from the times of its 181 test files in this job's logs, so
+            # it gets about twice that. The other legs keep the script's 480.
+            package_timeout: 600
           - group: crypto
             packages: pointycastle_plus x509_plus crypto_keys_plus
           - group: cli-jose
@@ -501,7 +506,7 @@ jobs:
           cache-disabled: true
       - name: "[Verify step] Artifact scrubber and SDK tool self-tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
-        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_host_probe.py tool/ci/test_relativize_lcov.py tool/ci/test_merge_lcov.py tool/ci/test_junit_tally.py tool/ci/test_android_manifest_redirects.py tool/ci/test_host_sampler.py tool/ci/test_check_swift_tests_ran.py tool/ci/test_android_patrol_watchdog.py tool/ci/test_android_network_wait.py tool/ci/test_ios_webkit_log.py
+        run: python3 -m unittest tool/ci/test_scrub_artifacts.py tool/ci/test_scrub_host_identity.py tool/ci/test_plist_has_keys.py tool/ci/test_sdk_package_revision.py tool/ci/test_check_workflow_caches.py tool/ci/test_gradle_ci_repositories.py tool/ci/test_system_image_revision.py tool/ci/test_adb_wait_after_root.py tool/ci/test_stop_logcat_stream.py tool/ci/test_check_workflow_tool_paths.py tool/ci/test_host_probe.py tool/ci/test_relativize_lcov.py tool/ci/test_merge_lcov.py tool/ci/test_junit_tally.py tool/ci/test_android_manifest_redirects.py tool/ci/test_host_sampler.py tool/ci/test_check_swift_tests_ran.py tool/ci/test_android_patrol_watchdog.py tool/ci/test_android_network_wait.py tool/ci/test_android_clear_error_dialogs.py tool/ci/test_ios_webkit_log.py tool/ci/test_ios_sim_levers.py tool/ci/test_check_test_reports.py tool/ci/test_check_podfile_lock.py
       - name: "[Verify step] Self-hosted Mac runner config tests"
         if: ${{ matrix.sdk == 'stable' && matrix.group == 'cli-jose' }}
         run: bash tool/ci/test_self_hosted_mac.sh
@@ -516,17 +521,39 @@ jobs:
         # Each file by name: tool/ci/dart_tokens is its own package, with its own
         # dependencies and its tests run from there, and job_select.py finds what
         # a CI script's test covers by its file name.
-        run: dart test tool/ci/firebase_channel_deploy_test.dart tool/ci/lcov_guard_test.dart tool/ci/pana_gate_test.dart
+        run: dart test tool/ci/firebase_channel_delete_test.dart tool/ci/firebase_channel_deploy_test.dart tool/ci/lcov_guard_test.dart tool/ci/pana_gate_test.dart
       # A plain loop with a per-package `timeout`, not `melos exec`: a package
       # whose `dart test` never exits used to hold the whole step until its
       # bound, hiding the other results. The script records every package's exit code and fails at the
       # end naming the packages that failed. It also prints per-package wall
       # time and the peak memory over the run.
       - name: "[Verify step] Test Dart packages [VM]"
-        # 3 packages x the 480s per-package bound = 24m worst case on the
-        # crypto leg; normal runs take 1.5-3m.
-        timeout-minutes: 30
+        # 3 packages x the 600s per-package bound = 30m worst case on the core
+        # leg; normal runs take 1.5-6m.
+        timeout-minutes: 32
+        env:
+          PACKAGE_TIMEOUT: ${{ matrix.package_timeout }}
         run: bash tool/ci/run_vm_tests.sh ${{ matrix.packages }}
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/vm.json' --package ${{ matrix.packages }}
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-unit-core-${{ matrix.sdk }}-${{ matrix.group }}
+          path: |
+            packages/*/build/test-reports
+          if-no-files-found: error
       - name: "[Coverage] Format VM coverage for each package"
         if: ${{ matrix.sdk == 'stable' }}
         run: |
@@ -602,7 +629,7 @@ jobs:
         run: |
           set +e
           for attempt in 1 2 3; do
-            timeout --foreground -k 10 300 dart test --suite-load-timeout 4m --concurrency=1 --platform chrome --chain-stack-traces
+            timeout --foreground -k 10 300 dart test --suite-load-timeout 4m --concurrency=1 --platform chrome --chain-stack-traces --file-reporter json:build/test-reports/chrome.json
             rc=$?
             [ "$rc" -eq 0 ] && break
             echo "chrome PR-scope attempt $attempt exited rc=$rc; retrying" || true
@@ -616,7 +643,7 @@ jobs:
         if: ${{ github.event_name == 'pull_request' }}
         timeout-minutes: 8
         working-directory: packages/oidc_core
-        run: timeout --foreground -k 10 300 dart test --suite-load-timeout 4m --platform chrome --chain-stack-traces test/offline_retry_delay_test.dart
+        run: timeout --foreground -k 10 300 dart test --suite-load-timeout 4m --platform chrome --chain-stack-traces --file-reporter json:build/test-reports/chrome-retry-delay.json test/offline_retry_delay_test.dart
       # Push scope: full multi-package sweep (all web-tested Dart packages
       # except jose_plus/oidc_cli -- see test:web:single's packageFilters).
       # timeout-minutes is the backstop of last resort -- a browser wedge
@@ -628,12 +655,39 @@ jobs:
         if: ${{ github.event_name != 'pull_request' }}
         timeout-minutes: 150
         run: melos run test:web:chrome
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet 'pyyaml==6.0.2'
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            expected=(--melos-script test:web:pr:single --package oidc_core)
+          else
+            expected=(--melos-script test:web:single)
+          fi
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/chrome*.json' "${expected[@]}"
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-unit-chrome-${{ matrix.sdk }}
+          path: |
+            packages/*/build/test-reports
+          if-no-files-found: error
       # Sign-in and sign-out in the same tab leave the page and start the app
       # again, which no in-app test survives: Playwright drives a small app
-      # from outside, against a provider the test runs itself. The browser is
-      # the runner's Chrome, so nothing is downloaded. The same run tests the
-      # redirect page's script on its own (page.spec.mjs).
-      - name: "[Verify step] Same-tab sign-in and sign-out [Chrome]"
+      # from outside, against a provider the test runs itself. It also opens the
+      # app in several tabs, which share one session, and tests the redirect
+      # page's script on its own (page.spec.mjs). The browser is the runner's
+      # Chrome, so nothing is downloaded.
+      - name: "[Verify step] Same-tab flows and several tabs [Chrome]"
         id: same_tab
         if: ${{ matrix.sdk == 'stable' && !cancelled() }}
         timeout-minutes: 10
@@ -686,6 +740,7 @@ jobs:
       - run: |
           echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
       - name: "[Verify step] Test Dart packages [Firefox, PR scope]"
+        id: firefox_pr
         if: ${{ github.event_name == 'pull_request' }}
         timeout-minutes: 18
         continue-on-error: true
@@ -695,7 +750,7 @@ jobs:
         run: |
           set +e
           for attempt in 1 2 3; do
-            timeout --foreground -k 10 300 dart test --suite-load-timeout 4m --concurrency=1 --platform firefox --chain-stack-traces
+            timeout --foreground -k 10 300 dart test --suite-load-timeout 4m --concurrency=1 --platform firefox --chain-stack-traces --file-reporter json:build/test-reports/firefox.json
             rc=$?
             [ "$rc" -eq 0 ] && break
             echo "firefox PR-scope attempt $attempt exited rc=$rc; retrying" || true
@@ -705,6 +760,37 @@ jobs:
         if: ${{ github.event_name != 'pull_request' }}
         timeout-minutes: 150
         run: melos run test:web:firefox
+      # The PR-scope Firefox step is advisory: when it did not pass, this still
+      # says what is wrong with its report, without failing the job.
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        continue-on-error: ${{ github.event_name == 'pull_request' && steps.firefox_pr.outcome != 'success' }}
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet 'pyyaml==6.0.2'
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            expected=test:web:pr:single
+          else
+            expected=test:web:single
+          fi
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/firefox*.json' --melos-script "$expected"
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          # The advisory PR step may die before it writes a report.
+          allow-empty: ${{ github.event_name == 'pull_request' }}
+          paths: |
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-unit-firefox-${{ matrix.sdk }}
+          path: |
+            packages/*/build/test-reports
+          if-no-files-found: ${{ github.event_name == 'pull_request' && 'warn' || 'error' }}
 
   # jose_plus per-file Chrome runs, sharded N=4 ways. jose's multi-suite
   # `dart test` completes every suite then never exits on Firefox/Chrome
@@ -787,8 +873,28 @@ jobs:
           done
           echo "Shard $MY_SHARD/$SHARDS running ${#MY_FILES[@]} file(s): ${MY_FILES[*]}"
           for f in "${MY_FILES[@]}"; do
-            dart test "$f" --timeout 60m --suite-load-timeout 2h --platform chrome --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
+            dart test "$f" --timeout 60m --suite-load-timeout 2h --platform chrome --chain-stack-traces --file-reporter "json:build/test-reports/chrome-$(basename "$f" .dart).json" ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
           done
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_test_reports.py" --root "$GITHUB_WORKSPACE" --reports 'packages/{package}/build/test-reports/chrome-*.json' --package jose_plus
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-unit-jose-chrome-${{ matrix.sdk }}-${{ matrix.shard }}
+          path: |
+            packages/*/build/test-reports
+          if-no-files-found: error
 
   # Mirrors unit_jose_chrome for Firefox. No continue-on-error (unchanged --
   # only the PR-scope oidc_web_core Firefox step in unit_firefox is
@@ -858,8 +964,28 @@ jobs:
           done
           echo "Shard $MY_SHARD/$SHARDS running ${#MY_FILES[@]} file(s): ${MY_FILES[*]}"
           for f in "${MY_FILES[@]}"; do
-            dart test "$f" --timeout 60m --suite-load-timeout 2h --platform firefox --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
+            dart test "$f" --timeout 60m --suite-load-timeout 2h --platform firefox --chain-stack-traces --file-reporter "json:build/test-reports/firefox-$(basename "$f" .dart).json" ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
           done
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_test_reports.py" --root "$GITHUB_WORKSPACE" --reports 'packages/{package}/build/test-reports/firefox-*.json' --package jose_plus
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-unit-jose-firefox-${{ matrix.sdk }}-${{ matrix.shard }}
+          path: |
+            packages/*/build/test-reports
+          if-no-files-found: error
 
   # oidc_web_core browser coverage (per-file, hang-safe): the only package
   # whose browser coverage isn't a duplicate of its VM coverage, so the only
@@ -887,8 +1013,28 @@ jobs:
           set -e
           rm -rf coverage/chrome
           for f in test/*_test.dart; do
-            dart test "$f" --suite-load-timeout 4m --platform chrome --coverage=coverage/chrome --chain-stack-traces
+            dart test "$f" --suite-load-timeout 4m --platform chrome --coverage=coverage/chrome --chain-stack-traces --file-reporter "json:build/test-reports/chrome-$(basename "$f" .dart).json"
           done
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/chrome-*.json' --package oidc_web_core
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-unit-webcore-stable
+          path: |
+            packages/*/build/test-reports
+          if-no-files-found: error
       - name: "[Coverage] Format oidc_web_core coverage"
         run: |
           set -e
@@ -939,21 +1085,32 @@ jobs:
       - name: "[Verify step] Test oidc_web [Chrome]"
         timeout-minutes: 10
         run: melos run test:oidc_web:chrome:ci
-      - name: "[Security] Scrub secrets before: Upload oidc_web Chrome diagnostics"
-        id: scrub_web_chrome
-        if: failure()
+      - name: "[Verify step] Test oidc_default_store web secure storage [Chrome]"
+        # The real WebCrypto/IndexedDB path of the default OidcDefaultStore()
+        # only exists in a browser; the VM suite cannot cover it.
+        timeout-minutes: 10
+        run: melos run test:oidc_default_store:web:chrome:ci
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet 'pyyaml==6.0.2'
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/chrome.json' --melos-script test:oidc_web:chrome:ci --melos-script test:oidc_default_store:web:chrome:ci
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
-            packages/oidc_web/build/test-reports
-      - name: Upload oidc_web Chrome diagnostics
-        if: failure() && steps.scrub_web_chrome.outcome == 'success'
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: oidc-web-chrome-${{ matrix.sdk }}-diagnostics
-          path: packages/oidc_web/build/test-reports
-          if-no-files-found: warn
+          path: |
+            packages/*/build/test-reports
+          if-no-files-found: error
 
   # dart2wasm leg. Every other web job compiles tests with dart2js, which
   # hides wasm-only breakage: a conditional import on a legacy
@@ -976,6 +1133,10 @@ jobs:
       fail-fast: false
       matrix:
         sdk: [stable, beta]
+    # What the three test steps run, and what the report check expects.
+    env:
+      WASM_DART_PACKAGES: pointycastle_plus crypto_keys_plus x509_plus oidc_core oidc_web_core
+      WASM_FLUTTER_PACKAGES: oidc_default_store oidc oidc_web
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
@@ -987,12 +1148,15 @@ jobs:
       - run: |
           echo TARGET_DART_SDK=${{ matrix.sdk }} >> $GITHUB_ENV
       - name: "[Verify step] Test Dart packages [Chrome, dart2wasm]"
-        timeout-minutes: 25
+        # About twice the expected 14-17m: 5-6m for the crypto packages, 7-9m for
+        # oidc_core (103 test files, most of it compiling them) and 2m for
+        # oidc_web_core, worked out from the times per file in this job's logs.
+        timeout-minutes: 30
         run: |
           set -e
-          for pkg in pointycastle_plus crypto_keys_plus x509_plus oidc_core oidc_web_core; do
+          for pkg in $WASM_DART_PACKAGES; do
             echo "::group::$pkg"
-            (cd "packages/$pkg" && dart test --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces)
+            (cd "packages/$pkg" && dart test --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces --file-reporter json:build/test-reports/wasm.json)
             echo "::endgroup::"
           done
       - name: "[Verify step] Test jose_plus [Chrome, dart2wasm]"
@@ -1003,12 +1167,15 @@ jobs:
           for f in test/*_test.dart; do
             echo "::group::$f"
             rc=0
-            dart test "$f" --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"} || rc=$?
+            report="build/test-reports/wasm-$(basename "$f" .dart).json"
+            dart test "$f" --file-reporter "json:$report" --platform chrome --compiler dart2wasm --timeout 10m --suite-load-timeout 10m --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"} || rc=$?
             echo "::endgroup::"
-            # dart test exits 79 when every test in the file is excluded by
-            # tag, which happens for the files tagged slow-web-crypto on PRs.
-            if [ "$rc" -eq 79 ] && [ -n "$WEB_EXCLUDE_TAGS" ]; then
+            # dart test exits 79 when no test in the file ran. On PRs that is
+            # expected for the files tagged slow-web-crypto, and an error for
+            # every other file: the merge queue would stop at it.
+            if [ "$rc" -eq 79 ] && [ -n "$WEB_EXCLUDE_TAGS" ] && grep -q "^@Tags(.*['\"]$WEB_EXCLUDE_TAGS['\"]" "$f"; then
               echo "$f: every test is tagged $WEB_EXCLUDE_TAGS; skipped on this event"
+              rm -f "$report"
             elif [ "$rc" -ne 0 ]; then
               (exit "$rc")
             fi
@@ -1020,7 +1187,7 @@ jobs:
         timeout-minutes: 15
         run: |
           set -e
-          for pkg in oidc_default_store oidc oidc_web; do
+          for pkg in $WASM_FLUTTER_PACKAGES; do
             echo "::group::$pkg"
             # run_tallied.sh: `flutter test` exits 0 when killed; see the macos job.
             # A suite normally starts within 15s; see the oidc_web Chrome job
@@ -1034,26 +1201,27 @@ jobs:
               -- flutter test --platform chrome --wasm -v)
             echo "::endgroup::"
           done
-      - name: "[Security] Scrub secrets before: Upload wasm Chrome diagnostics"
-        id: scrub_wasm_chrome
-        if: failure()
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          # shellcheck disable=SC2086 # the lists are meant to split into names
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/wasm*.json' --package $WASM_DART_PACKAGES jose_plus $WASM_FLUTTER_PACKAGES
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
         uses: ./.github/actions/scrub_artifacts
         with:
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
-            packages/oidc_default_store/build/test-reports
-            packages/oidc/build/test-reports
-            packages/oidc_web/build/test-reports
-      - name: Upload wasm Chrome diagnostics
-        if: failure() && steps.scrub_wasm_chrome.outcome == 'success'
+            packages/*/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: wasm-chrome-${{ matrix.sdk }}-diagnostics
           path: |
-            packages/oidc_default_store/build/test-reports
-            packages/oidc/build/test-reports
-            packages/oidc_web/build/test-reports
-          if-no-files-found: warn
+            packages/*/build/test-reports
+          if-no-files-found: error
 
   # Flutter-package unit tests + the example's own unit tests (the latter is
   # test signal only, not part of CI's coverage upload -- unchanged from the
@@ -1100,6 +1268,30 @@ jobs:
         working-directory: packages/oidc/example
         # run_tallied.sh: `flutter test` exits 0 when killed; see the macos job.
         run: bash tool/run_tallied.sh json 1 build/test-reports/unit.json -- flutter test
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet 'pyyaml==6.0.2'
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/flutter.json' --melos-script test:flutter:ci
+          python3 tool/ci/check_test_reports.py --reports 'packages/{package}/build/test-reports/unit.json' --package oidc/example
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/*/build/test-reports
+            packages/oidc/example/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-unit-flutter-${{ matrix.sdk }}
+          path: |
+            packages/*/build/test-reports
+            packages/oidc/example/build/test-reports
+          if-no-files-found: error
       - name: "[Coverage] Flatten Flutter package coverage for upload"
         if: ${{ matrix.sdk == 'stable' }}
         run: |
@@ -1132,6 +1324,39 @@ jobs:
   # generous margin given the artifact download and dart pub global
   # activate steps are network-dependent and not purely CPU-bound like the
   # measured samples.
+  # Every published package against the lowest dependency versions it allows
+  # (tool/ci/check_lower_bounds.py). Pull requests only: the job answers early
+  # unless a pubspec or lib/ of a published package changed, and the release
+  # pull request always runs it, taking our own packages from pub.dev.
+  lower_bounds:
+    needs: changes
+    if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.code == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      RELEASE: ${{ startsWith(github.head_ref, 'release-') }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Is there anything to check?
+        id: need
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 tool/ci/check_lower_bounds.py needed "$BASE"
+      - name: Set up Environment
+        if: steps.need.outputs.needed == 'true' || env.RELEASE == 'true'
+        uses: ./.github/actions/flutter_base
+      - name: "[Verify step] Lowest allowed dependency versions"
+        if: steps.need.outputs.needed == 'true' || env.RELEASE == 'true'
+        run: |
+          python3 -m unittest tool/ci/test_check_lower_bounds.py
+          python3 tool/ci/check_lower_bounds.py --workspace "$([ "$RELEASE" = true ] && echo published || echo local)"
+
   unit_tests_coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1399,118 +1624,23 @@ jobs:
           gradle-home-cache-excludes: caches/modules-2
       - name: Run flutter precache
         run: flutter precache -v
-      # Two SDK packages are not on the runner image (ubuntu-26.04 carries NDK
-      # 27.3, 29.0 and 30.0, CMake 3.31.5 and 4.1.2) and AGP downloads them
-      # itself, during configuration or the native build, and unzips them
-      # without checking the archive:
-      #  - the NDK Flutter pins (`ndkVersion = flutter.ndkVersion`, 28.2.13676358
-      #    on Flutter 3.50). A truncated download failed jobs 157969677336 and
-      #    157836677891 with "Error on ZipFile unknown archive" and "Failed to
-      #    install ndk;28.2.13676358". A newer preinstalled NDK is not a drop-in:
-      #    the version is Flutter's pinned minimum for the plugins' native code.
-      #  - CMake 3.22.1, AGP's built-in default for jni's externalNativeBuild
-      #    (jni 1.3.0 names no version; its `version` line is commented out).
-      #    Neither the plugins nor Flutter state it, so it is pinned here, and the
-      #    tripwire after the first Gradle step fails with a clear message if AGP
-      #    ever installs a package this step did not.
-      # Install exactly these two first, from a cache or with sdkmanager, which
-      # verifies the archive checksum and stops with a clear error. No retry: a
-      # failed download fails the step.
-      - name: Read the NDK version Flutter wants
+      # The NDK and CMake that AGP would otherwise download and unzip unchecked
+      # (see the action).
+      - name: Set up the NDK and CMake
         id: ndk
-        shell: bash
-        env:
-          CMAKE_VERSION: "3.22.1"
-        run: |
-          file="$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt"
-          version=""
-          if [ -r "$file" ]; then
-            version="$(sed -n 's/.*val ndkVersion: String = "\([0-9.]*\)".*/\1/p' "$file" | head -1)"
-          fi
-          if [ -z "$version" ]; then
-            echo "::error::could not read the default ndkVersion from $file"
-            exit 1
-          fi
-          # These values become a directory name that the install step removes.
-          for v in "$version" "$CMAKE_VERSION"; do
-            if ! printf '%s' "$v" | grep -Eq '^[0-9]+(\.[0-9]+)+$'; then
-              echo "::error::refusing the version string '$v': not dotted numbers"
-              exit 1
-            fi
-          done
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "dir=$ANDROID_HOME/ndk/$version" >> "$GITHUB_OUTPUT"
-          echo "cmake_version=$CMAKE_VERSION" >> "$GITHUB_OUTPUT"
-          echo "cmake_dir=$ANDROID_HOME/cmake/$CMAKE_VERSION" >> "$GITHUB_OUTPUT"
-      - name: Restore the NDK and CMake
-        id: ndk-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ steps.ndk.outputs.dir }}
-            ${{ steps.ndk.outputs.cmake_dir }}
-          key: android-sdk-pkgs-${{ runner.os }}-ndk${{ steps.ndk.outputs.version }}-cmake${{ steps.ndk.outputs.cmake_version }}
-      - name: Install the NDK and CMake (cache miss only)
-        if: steps.ndk-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 15
-        shell: bash
-        env:
-          NDK_DIR: ${{ steps.ndk.outputs.dir }}
-          NDK_VERSION: ${{ steps.ndk.outputs.version }}
-          CMAKE_DIR: ${{ steps.ndk.outputs.cmake_dir }}
-          CMAKE_VERSION: ${{ steps.ndk.outputs.cmake_version }}
-        run: |
-          set -eo pipefail
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$sdkmanager" ]; then
-            sdkmanager="$(command -v sdkmanager || true)"
-          fi
-          if [ -z "$sdkmanager" ]; then
-            echo "::error::sdkmanager not found under $ANDROID_HOME/cmdline-tools"
-            exit 1
-          fi
-          # Remove whatever is there first: a partial restore or an earlier
-          # failed install must not survive into the check below.
-          for dir in "$NDK_DIR" "$CMAKE_DIR"; do
-            case "$dir" in
-              "$ANDROID_HOME"/ndk/?*|"$ANDROID_HOME"/cmake/?*) rm -rf -- "$dir" ;;
-              *) echo "::error::refusing to remove unexpected path $dir"; exit 1 ;;
-            esac
-          done
-          "$sdkmanager" --install "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION"
-      - name: Check the NDK and CMake
-        shell: bash
-        env:
-          NDK_DIR: ${{ steps.ndk.outputs.dir }}
-          NDK_VERSION: ${{ steps.ndk.outputs.version }}
-          CMAKE_DIR: ${{ steps.ndk.outputs.cmake_dir }}
-          CMAKE_VERSION: ${{ steps.ndk.outputs.cmake_version }}
-        run: |
-          fail() {
-            echo "::error::$1"
-            exit 1
-          }
-          grep -q "Pkg.Revision *= *$NDK_VERSION" "$NDK_DIR/source.properties" 2>/dev/null \
-            || fail "$NDK_DIR is not NDK $NDK_VERSION (missing or wrong source.properties)"
-          [ -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] \
-            || fail "NDK $NDK_VERSION is incomplete: toolchains/llvm/prebuilt/linux-x86_64/bin/clang is missing"
-          grep -q "Pkg.Revision *= *$CMAKE_VERSION" "$CMAKE_DIR/source.properties" 2>/dev/null \
-            || fail "$CMAKE_DIR is not CMake $CMAKE_VERSION (missing or wrong source.properties)"
-          [ -x "$CMAKE_DIR/bin/cmake" ] \
-            || fail "CMake $CMAKE_VERSION is incomplete: bin/cmake is missing"
-          echo "NDK $NDK_VERSION: $(du -sm "$NDK_DIR" | cut -f1) MB unpacked; CMake $CMAKE_VERSION: $(du -sm "$CMAKE_DIR" | cut -f1) MB unpacked"
+        uses: ./.github/actions/android_ndk
       # Saved right after the check, on main by the basic leg only (like the
       # other Android caches), so a later test failure does not lose it.
       # Eviction is least-recently-used. The restore step logs the
       # entry's compressed size ("Cache Size") on every later run.
       - name: Save the NDK and CMake
-        if: steps.ndk-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
+        if: steps.ndk.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && matrix.shard == 'basic'
         uses: actions/cache/save@v6
         with:
           path: |
             ${{ steps.ndk.outputs.dir }}
-            ${{ steps.ndk.outputs.cmake_dir }}
-          key: android-sdk-pkgs-${{ runner.os }}-ndk${{ steps.ndk.outputs.version }}-cmake${{ steps.ndk.outputs.cmake_version }}
+            ${{ steps.ndk.outputs.cmake-dir }}
+          key: ${{ steps.ndk.outputs.cache-primary-key }}
       # The Android Emulator package. reactivecircus/android-emulator-runner runs
       # `sdkmanager --install emulator` on every job (the action has no input to
       # skip it), and sdkmanager downloads a package it finds out of date: a
@@ -1644,6 +1774,26 @@ jobs:
           flutter build apk --config-only 2>&1 | tee "$RUNNER_TEMP/first-gradle.log"
           cd android
           ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests 2>&1 | tee -a "$RUNNER_TEMP/first-gradle.log"
+      - name: "[Verify step] Every expected suite ran and passed"
+        if: ${{ !cancelled() }}
+        run: |
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_test_reports.py" --root "$GITHUB_WORKSPACE" --reports 'packages/oidc/example/build/oidc_android/test-results/testDebugUnitTest/*.xml' --package oidc_android
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/build/oidc_android/test-results/testDebugUnitTest/*.xml
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-android-native-${{ matrix.shard }}-api${{ matrix.api-level }}
+          path: |
+            packages/oidc/example/build/oidc_android/test-results/testDebugUnitTest/*.xml
+          if-no-files-found: error
       # Tripwire, not a test-result gate: when AGP downloads an SDK package
       # itself, a new <package>/source.properties appears under $ANDROID_HOME.
       # Everything this job needs is installed above, so a new one means a
@@ -1735,7 +1885,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 6.0.0
+        run: dart pub global activate patrol_cli_plus 6.1.0
       - name: Prepare Android integration script
         run: |
           cat <<'EOF' > android_emulator_ci.sh
@@ -1776,6 +1926,9 @@ jobs:
           fi
 
           echo "Using device: $EMU_ID"
+          # An "app isn't responding" dialog from the boot would cover every tab
+          # the tests open (tested in tool/ci/test_android_clear_error_dialogs.py).
+          python3 "$GITHUB_WORKSPACE/tool/ci/android_clear_error_dialogs.py" "$EMU_ID"
           flutter devices
 
           # The conformance leg needs a browser that lacks Auth Tab support to
@@ -1962,6 +2115,7 @@ jobs:
             --dart-define=CI=true \
             --dart-define=CONFORMANCE_SHARD=${CONFORMANCE_SHARD} \
             --dart-define=OIDC_CONFORMANCE_TOKEN=${OIDC_CONFORMANCE_TOKEN} \
+            "--dart-define=CONFORMANCE_FORCE_STALL_MODULE=${FORCE_STALL_MODULE:-}" \
             2>&1 | tee patrol-android.log || PATROL_RC=$?
           # Let the stream drain the last lines, then stop it.
           sleep 2
@@ -2040,14 +2194,19 @@ jobs:
           # The floors are what make a green job mean the tests ran, since a
           # run that executes nothing also exits 0. They are per file, because
           # desktop_shared_port_test's placeholder passes on every shard and
-          # with the 3 offline tests would meet a plain floor of 4 with no
+          # with the 4 offline tests would meet a plain floor of 5 with no
           # conformance plan at all. Every shard registers at least one
           # app_test plan (app_test.dart fails a shard that selects none).
+          # A test that skipped itself is a <skipped> case there, and the leg in
+          # tool/patrol_expected_tests.json names the ones it allows.
+          EXPECTED_LEG="android-${CONFORMANCE_SHARD}"
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG=android-no-token; fi
           TALLY_RC=0
           python3 "$GITHUB_WORKSPACE/tool/ci/junit_tally.py" \
-            --min-tests 4 \
+            --expectations tool/patrol_expected_tests.json --leg "$EXPECTED_LEG" \
+            --min-tests 5 \
             --min-file app_test=1 \
-            --min-file offline_mode_test=3 \
+            --min-file offline_mode_test=4 \
             --json junit-tally.json \
             build/app/outputs/androidTest-results || TALLY_RC=$?
 
@@ -2081,6 +2240,9 @@ jobs:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           CONFORMANCE_SHARD: ${{ matrix.shard }}
           API_LEVEL: ${{ matrix.api-level }}
+          # Test-only; empty (off) unless set by hand on a workflow_dispatch
+          # run (input force_stall_module, see the ios job).
+          FORCE_STALL_MODULE: ${{ github.event_name == 'workflow_dispatch' && inputs.force_stall_module || '' }}
         with:
           working-directory: packages/oidc/example
           api-level: ${{ matrix.api-level }}
@@ -2093,6 +2255,20 @@ jobs:
           emulator-boot-timeout: 900
           target: ${{ matrix.target }}
           script: ./android_emulator_ci.sh
+      # Each conformance module rerun (conformanceRerunReason, api.dart) is
+      # printed by the harness as one OIDC_E2E_EVENT line. This reads them
+      # back from the log, annotates each one with its reason and timing,
+      # adds the count to the step summary, and fails the job past
+      # max_reruns_per_job (tool/conformance_rerun_policy.json).
+      - name: Check conformance reruns
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        shell: bash
+        run: |
+          dart run tool/conformance_reruns.dart \
+            --policy tool/conformance_rerun_policy.json \
+            --json-out conformance-reruns.json \
+            logcat-android.txt logcat-android-dump.txt
       # A manager's GET that stalls is sent again (ConformanceHttpClient); this
       # annotates each request that failed in transport and fails the job past
       # this platform's budget (tool/conformance_http_policy.json).
@@ -2152,6 +2328,42 @@ jobs:
           pwd
           echo "$GITHUB_WORKSPACE"
           find "$GITHUB_WORKSPACE" \( -name "*.info" -o -path "*/coverage/*" \) -type f -exec ls -l {} +
+      # The harness's structured event files (integration_test/e2e_events/).
+      # Collected and uploaded only, for now; the gate that reads them comes
+      # next.
+      - name: Collect E2E events
+        if: always()
+        working-directory: packages/oidc/example
+        run: |
+          set -euo pipefail
+          # MainActivityTest copies each Dart test's event file into
+          # TestStorage, and Gradle pulls TestStorage into this directory.
+          src=build/app/outputs/connected_android_test_additional_output
+          mkdir -p e2e-events
+          if [ -d "$src" ]; then
+            find "$src" -path '*/oidc_e2e/*.jsonl' -exec cp {} e2e-events/ \;
+          else
+            echo "no TestStorage output at $src"
+          fi
+          ls -l e2e-events
+      - name: "[Security] Scrub secrets before: Upload E2E events"
+        id: scrub_events_android
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          # An empty e2e-events directory is a valid result (a run that wrote
+          # no events); the upload below only warns then.
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/e2e-events
+      - name: Upload E2E events
+        if: always() && steps.scrub_events_android.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-events-android-${{ matrix.shard }}-api${{ matrix.api-level }}
+          path: packages/oidc/example/e2e-events
+          if-no-files-found: warn
       # Same role as the iOS diagnostics artifact: the patrol log, the full
       # logcat (where the Dart exception and stack live) and gradle's own
       # per-test report, kept whether the run passed or not.
@@ -2173,6 +2385,7 @@ jobs:
             packages/oidc/example/patrol-hang-diagnostics
             packages/oidc/example/logcat-android-network.txt
             packages/oidc/example/logcat-android-network.txt.after-reset
+            packages/oidc/example/conformance-reruns.json
             packages/oidc/example/build/app/reports/androidTests/**/*.html
       - name: Upload Android diagnostics
         if: always() && steps.scrub_1.outcome == 'success'
@@ -2190,6 +2403,7 @@ jobs:
             packages/oidc/example/patrol-hang-diagnostics
             packages/oidc/example/logcat-android-network.txt
             packages/oidc/example/logcat-android-network.txt.after-reset
+            packages/oidc/example/conformance-reruns.json
             packages/oidc/example/build/app/reports/androidTests/**/*.html
           if-no-files-found: warn
       - name: "[Coverage] Make source paths repository-relative"
@@ -2248,13 +2462,30 @@ jobs:
         run: |
           set -euo pipefail
           packages/oidc_darwin/darwin/coordinator_tests/tool/sync.sh
-          swift test --parallel --xunit-output "$RUNNER_TEMP/coordinator-xunit.xml" \
+          mkdir -p packages/oidc_darwin/build/test-reports
+          swift test --parallel --xunit-output "$PWD/packages/oidc_darwin/build/test-reports/coordinator.xml" \
             --package-path packages/oidc_darwin/darwin/coordinator_tests
       - name: "[Verify step] Every declared Swift test ran"
         run: >-
           python3 tool/ci/check_swift_tests_ran.py
-          "$RUNNER_TEMP/coordinator-xunit.xml"
+          packages/oidc_darwin/build/test-reports/coordinator.xml
           packages/oidc_darwin/darwin/coordinator_tests/Tests
+      - name: "[Security] Scrub secrets before: Upload test reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc_darwin/build/test-reports
+      - name: Upload test reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-darwin-coordinator
+          path: |
+            packages/oidc_darwin/build/test-reports
+          if-no-files-found: error
 
   ios:
     # The called workflow's guard asks for these.
@@ -2272,7 +2503,7 @@ jobs:
       shard: ${{ matrix.shard }}
       runs_on: ${{ needs.apple-runner.outputs.self_hosted == 'true' && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-26"' }}
       heavy_diagnostics: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_heavy_diagnostics }}
-      force_stall_module: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_force_stall_module || '' }}
+      force_stall_module: ${{ github.event_name == 'workflow_dispatch' && inputs.force_stall_module || '' }}
     secrets: inherit
 
   # The merge queue's copy of `ios`: dispatches it on a hosted Mac, adds a copy
@@ -2386,7 +2617,7 @@ jobs:
         # supplied certificate in its own Dart-side readiness probe
         # (Bdaya-Dev/patrol#44). All three are needed to serve the RP at the
         # conformant origin the step below builds; 5.4.1 has none of them.
-        run: dart pub global activate patrol_cli_plus 6.0.0
+        run: dart pub global activate patrol_cli_plus 6.1.0
       # ubuntu-latest is 24.04, which restricts unprivileged user namespaces via
       # AppArmor; re-allow them so Playwright's Chromium sandbox can initialize.
       # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
@@ -2480,51 +2711,11 @@ jobs:
           # conformance flow timeouts fit inside it (48 hybrid modules x 10s +
           # setup < 600s). Inheriting a number a pub package can change would
           # let that arithmetic silently stop holding.
-          set +e
-          patrol_plus test \
-            --target patrol_test/app_test.dart \
-            --web-port 22433 \
-            --web-hostname rp.oidc.test \
-            --web-tls-cert-path "$PWD/.ci/tls/rp.pem" \
-            --web-tls-cert-key-path "$PWD/.ci/tls/rp.key" \
-            --web-browser-args '["--ignore-certificate-errors"]' \
-            --coverage \
-            --coverage-ignore="**/*.g.dart" \
-            --coverage-package oidc \
-            -d chrome \
-            --web-headless true \
-            --web-workers 1 \
-            --web-timeout 900000 \
-            --show-flutter-logs \
-            --verbose \
-            --dart-define=CI=true \
-            --dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN \
-            2>&1 | tee patrol-web.log
-          PATROL_RC=${PIPESTATUS[0]}
-          set -e
-          echo "patrol exit status: $PATROL_RC"
-
-          # Best-effort: web V8->lcov path differs from native; don't fail the
-          # job if the file isn't produced.
-          cp coverage/patrol_lcov.info coverage/web-coverage.info || \
-            echo "No web lcov produced (V8 coverage may be unavailable)."
-
-          # A test that starts and never reports is counted in patrol's `Total`
-          # and in NONE of successful/failed/skipped, because an unclosed entry
-          # keeps `start` status and no counter matches it
-          # (patrol_single_test_entry.dart:33). That is how this job printed
-          # "Total: 13, Successful: 11, Failed: 0, Skipped: 0" and exited 1
-          # without naming either lost profile, and why the terminal message was
-          # the misleading "Playwright process exited unexpectedly with code 1"
-          # rather than "Some tests failed." (web_test_backend.dart:649-654
-          # keys on failedTestsCount > 0).
-          #
-          # Nothing in patrol asserts successful + failed + skipped == total.
-          # Do it here, over patrol's own output, so a vanished test is a NAMED
-          # failure. It also holds the run to its leg in
-          # tool/patrol_expected_tests.json: the exact test count, and no skip
-          # the leg doesn't allow. Which leg depends on which path the harness
-          # took:
+          # tool/run_tallied.sh tees the output to patrol-web.log and fails the
+          # step unless the file patrol wrote with --results-json holds exactly
+          # the leg's number of tests, none failed or unfinished, and no skip
+          # tool/patrol_expected_tests.json doesn't allow for the leg, even if
+          # patrol exits 0. Which leg depends on which path the harness took:
           #   * token present  -> web: every conformance plan.
           #   * token absent   -> web-no-token: the harness runs its smoke path
           #     ("Running smoke test path (no OIDC token supplied)"). This is
@@ -2538,17 +2729,35 @@ jobs:
             echo "::notice::OIDC_CONFORMANCE_TOKEN is not available in this trigger context (e.g. a dependabot PR). Live conformance did not run; the harness ran its smoke path and the tally checks leg $EXPECTED_LEG."
           fi
           set +e
-          dart run tool/patrol_tally.dart patrol-web.log \
-            --expectations tool/patrol_expected_tests.json --leg "$EXPECTED_LEG"
-          TALLY_RC=$?
+          bash tool/run_tallied.sh patrol "$EXPECTED_LEG" patrol-web.log \
+            --expectations tool/patrol_expected_tests.json -- \
+            patrol_plus test \
+              --target patrol_test/app_test.dart \
+              --web-port 22433 \
+              --web-hostname rp.oidc.test \
+              --web-tls-cert-path "$PWD/.ci/tls/rp.pem" \
+              --web-tls-cert-key-path "$PWD/.ci/tls/rp.key" \
+              --web-browser-args '["--ignore-certificate-errors"]' \
+              --coverage \
+              --coverage-ignore="**/*.g.dart" \
+              --coverage-package oidc \
+              -d chrome \
+              --web-headless true \
+              --web-workers 1 \
+              --web-timeout 900000 \
+              --show-flutter-logs \
+              --verbose \
+              --dart-define=CI=true \
+              --dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN
+          RUN_RC=$?
           set -e
+          echo "patrol run exit status: $RUN_RC"
 
-          # Deferred so the tally always runs and always names what it found.
-          if [ "$PATROL_RC" -ne 0 ]; then
-            echo "::error::patrol reported failure (exit $PATROL_RC); see the test output above."
-            exit "$PATROL_RC"
-          fi
-          exit "$TALLY_RC"
+          # Best-effort: web V8->lcov path differs from native; don't fail the
+          # job if the file isn't produced.
+          cp coverage/patrol_lcov.info coverage/web-coverage.info || \
+            echo "No web lcov produced (V8 coverage may be unavailable)."
+          exit "$RUN_RC"
         shell: bash
 
       # A manager's GET that stalls is sent again (ConformanceHttpClient); this
@@ -2568,6 +2777,20 @@ jobs:
           dart run tool/conformance_http.dart \
             --policy tool/conformance_http_policy.json --platform web \
             patrol-web.log
+      # Each conformance module rerun (conformanceRerunReason, api.dart) is
+      # printed by the harness as one OIDC_E2E_EVENT line. This reads them
+      # back from the log, annotates each one with its reason and timing,
+      # adds the count to the step summary, and fails the job past
+      # max_reruns_per_job (tool/conformance_rerun_policy.json).
+      - name: Check conformance reruns
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: ${{ matrix.working-directory }}
+        shell: bash
+        run: |
+          dart run tool/conformance_reruns.dart \
+            --policy tool/conformance_rerun_policy.json \
+            --json-out conformance-reruns.json \
+            patrol-web.log
       # if: always() -- these exist to explain a FAILED run, so the step that
       # uploads them must survive the failure. Without it the job went straight
       # from "##[error]Process completed with exit code 1" to "Post job
@@ -2585,6 +2808,7 @@ jobs:
             packages/oidc/example/patrol-web.log
             packages/oidc/example/playwright-report
             packages/oidc/example/test-results
+            packages/oidc/example/conformance-reruns.json
       - name: Upload Web Test Diagnostics
         if: always() && steps.scrub_5.outcome == 'success'
         uses: actions/upload-artifact@v7
@@ -2594,6 +2818,7 @@ jobs:
             packages/oidc/example/patrol-web.log
             packages/oidc/example/playwright-report
             packages/oidc/example/test-results
+            packages/oidc/example/conformance-reruns.json
           include-hidden-files: true
           if-no-files-found: warn
 
@@ -2665,6 +2890,7 @@ jobs:
     uses: ./.github/workflows/macos_integration.yaml
     with:
       runs_on: ${{ needs.apple-runner.outputs.macos_self_hosted == 'true' && '["self-hosted","macOS","ARM64","bdaya-mac"]' || '"macos-latest"' }}
+      cocoapods: ${{ fromJSON(needs.changes.outputs.selection).cocoapods }}
     secrets: inherit
     # The called workflow's guard asks for these.
     permissions:
@@ -2697,7 +2923,7 @@ jobs:
           REF: ${{ github.ref }}
           WORKFLOW: macos_integration.yaml
           JOB_NAME: macos
-          INPUTS: '{"parent_run":"${{ github.run_id }}"}'
+          INPUTS: '{"parent_run":"${{ github.run_id }}","cocoapods":"${{ fromJSON(needs.changes.outputs.selection).cocoapods }}"}'
           MAC_ALLOWED: ${{ needs.apple-runner.outputs.macos_self_hosted }}
           QUEUE_RUNNER: ${{ vars.OIDC_QUEUE_APPLE_RUNNER }}
           WAIT_MINUTES: ${{ vars.OIDC_APPLE_HOSTED_WAIT_MINUTES }}
@@ -2744,12 +2970,12 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb libsecret-1-dev libgtk-3-dev libx11-dev pkg-config cmake ninja-build libblkid-dev liblzma-dev xdg-utils libvulkan1 fonts-liberation libatspi2.0-dev xdotool
+          sudo apt-get install -y xvfb gnome-keyring dbus python3-gi libsecret-1-dev libsecret-tools libgtk-3-dev libx11-dev pkg-config cmake ninja-build libblkid-dev liblzma-dev xdg-utils libvulkan1 fonts-liberation libatspi2.0-dev xdotool
         shell: bash
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 6.0.0
+        run: dart pub global activate patrol_cli_plus 6.1.0
       - name: Integration Tests (Patrol)
         id: integration
         working-directory: packages/oidc/example
@@ -2773,6 +2999,46 @@ jobs:
           # default: a failing test reports only "1 test(s) failed", with the
           # reason, the module name, and even plain print() output all dropped.
           # The ios job already runs verbose for the same reason.
+          # The example stores tokens with OidcDefaultStore.secure(), which on
+          # Linux talks to the Secret Service over D-Bus (libsecret) and throws
+          # instead of falling back to plaintext. A CI runner has no session bus
+          # or keyring, so run everything inside a private D-Bus session (under
+          # the virtual display) with gnome-keyring running and unlocked.
+          #
+          # gnome-keyring 50 (Ubuntu 26.04) does not create a keyring on --unlock:
+          # the first write opens a graphical "choose a password" prompt, which
+          # cannot work on a headless runner (libsecret then fails with "Object
+          # does not exist at path /org/freedesktop/secrets/collection/login").
+          # So seed an unencrypted login keyring and mark it the default before
+          # the daemon starts; the daemon then loads it and needs no prompt.
+          #
+          # The script's first argument is the shard. run_tallied.sh appends
+          # --results-json to its command, so the rest has to reach patrol.
+          cat > "$RUNNER_TEMP/run_patrol_in_keyring.sh" <<'KEYRING_EOF'
+          set -eo pipefail
+          shard="$1"
+          shift
+          mkdir -p ~/.local/share/keyrings
+          chmod 700 ~/.local/share/keyrings
+          printf '[keyring]\ndisplay-name=login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' > ~/.local/share/keyrings/login.keyring
+          printf login > ~/.local/share/keyrings/default
+          chmod 600 ~/.local/share/keyrings/login.keyring ~/.local/share/keyrings/default
+          eval "$(printf '' | gnome-keyring-daemon --unlock --components=secrets)"
+          export GNOME_KEYRING_CONTROL SSH_AUTH_SOCK
+          printf 'ci-probe' | timeout 30 secret-tool store --label=oidc-ci-probe oidc-ci probe
+          test "$(secret-tool lookup oidc-ci probe)" = ci-probe
+          echo "Secret Service reachable: tokens will be stored with OidcDefaultStore.secure()"
+          exec patrol_plus test \
+            --coverage \
+            --coverage-ignore="**/*.g.dart" \
+            --coverage-workspace \
+            -d linux \
+            --verbose \
+            --dart-define=CI=true \
+            --dart-define=CONFORMANCE_SHARD="$shard" \
+            --dart-define=OIDC_CONFORMANCE_TOKEN="$OIDC_CONFORMANCE_TOKEN" \
+            "$@"
+          KEYRING_EOF
           # run_tallied.sh: see the ios job. The leg in
           # tool/patrol_expected_tests.json is <os>-<shard>, or <os>-no-token
           # when the token is absent (the harness then ignores the shard).
@@ -2780,16 +3046,36 @@ jobs:
           if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then EXPECTED_LEG=linux-no-token; fi
           bash tool/run_tallied.sh patrol "$EXPECTED_LEG" patrol-linux.log \
             --expectations tool/patrol_expected_tests.json -- \
-            xvfb-run --auto-servernum patrol_plus test \
-              --coverage \
-              --coverage-ignore="**/*.g.dart" \
-              --coverage-workspace \
-              -d linux \
-              --verbose \
-              --dart-define=CI=true \
-              --dart-define=CONFORMANCE_SHARD=${{ matrix.shard }} \
-              --dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN
+            xvfb-run --auto-servernum dbus-run-session -- \
+              bash "$RUNNER_TEMP/run_patrol_in_keyring.sh" "${{ matrix.shard }}"
           cp coverage/patrol_lcov.info "coverage/linux-${{ matrix.shard }}-coverage.info"
+      # The daemon can lose a token without a restart: it reads its file again
+      # when a write has changed the time of the file, in whole seconds. So the
+      # run above notices a loss only sometimes. This one reads the session back
+      # in the same process, and again after a restart of the daemon. It also
+      # starts the app without a keyring service and with a locked keyring:
+      # storing and signing in must fail with an OidcException, not end the app.
+      - name: Keep a session in the keyring, and go on without one
+        if: ${{ !cancelled() && matrix.shard == 'basic' && steps.integration.outcome != 'skipped' }}
+        timeout-minutes: 10
+        run: |
+          flutter build linux --debug --target integration_test/keyring_restart_app.dart
+          xvfb-run --auto-servernum /usr/bin/python3 tool/keyring_restart.py \
+            build/linux/x64/debug/bundle/example
+      # Each conformance module rerun (conformanceRerunReason, api.dart) is
+      # printed by the harness as one OIDC_E2E_EVENT line. This reads them
+      # back from the log, annotates each one with its reason and timing,
+      # adds the count to the step summary, and fails the job past
+      # max_reruns_per_job (tool/conformance_rerun_policy.json).
+      - name: Check conformance reruns
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        shell: bash
+        run: |
+          dart run tool/conformance_reruns.dart \
+            --policy tool/conformance_rerun_policy.json \
+            --json-out conformance-reruns.json \
+            patrol-linux.log
       # A manager's GET that stalls is sent again (ConformanceHttpClient); this
       # annotates each request that failed in transport and fails the job past
       # this platform's budget (tool/conformance_http_policy.json).
@@ -2807,6 +3093,41 @@ jobs:
           dart run tool/conformance_http.dart \
             --policy tool/conformance_http_policy.json --platform linux \
             patrol-linux.log
+      # The harness's structured event files (integration_test/e2e_events/).
+      # Collected and uploaded only, for now; the gate that reads them comes
+      # next.
+      - name: Collect E2E events
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Directory.systemTemp is $TMPDIR, or /tmp when it is unset.
+          src="${TMPDIR:-/tmp}/oidc_e2e"
+          mkdir -p e2e-events
+          if [ -d "$src" ]; then
+            find "$src" -maxdepth 1 -name '*.jsonl' -exec cp {} e2e-events/ \;
+          else
+            echo "no event directory at $src"
+          fi
+          ls -l e2e-events
+      - name: "[Security] Scrub secrets before: Upload E2E events"
+        id: scrub_events_linux
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          # An empty e2e-events directory is a valid result (a run that wrote
+          # no events); the upload below only warns then.
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/e2e-events
+      - name: Upload E2E events
+        if: always() && steps.scrub_events_linux.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-events-linux-${{ matrix.shard }}
+          path: packages/oidc/example/e2e-events
+          if-no-files-found: warn
       - name: "[Coverage] Make source paths repository-relative"
         shell: bash
         working-directory: ${{ github.workspace }}
@@ -2843,6 +3164,24 @@ jobs:
           path: packages/oidc/example/client-logs/final.zip
           include-hidden-files: true
           if-no-files-found: warn
+      - name: "[Security] Scrub secrets before: Upload conformance reruns"
+        id: scrub_11
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/conformance-reruns.json
+      # The check's structured record, kept on success too so rerun rates can
+      # be counted across runs.
+      - name: Upload conformance reruns
+        if: ${{ !cancelled() && steps.scrub_11.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.shard }}-conformance-reruns
+          path: packages/oidc/example/conformance-reruns.json
+          if-no-files-found: warn
   windows:
     needs: changes
     if: ${{ needs.changes.outputs.windows == 'true' }}
@@ -2866,7 +3205,7 @@ jobs:
       - name: Run flutter precache
         run: flutter precache -v
       - name: Activate Patrol CLI (patrol_cli_plus)
-        run: dart pub global activate patrol_cli_plus 6.0.0
+        run: dart pub global activate patrol_cli_plus 6.1.0
       - name: Integration Tests (Patrol)
         id: integration
         working-directory: packages/oidc/example
@@ -2904,6 +3243,33 @@ jobs:
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
         shell: bash
+      # The default store's token file on Windows uses the real DPAPI and file
+      # locks, so no unit job can run these tests. One shard is enough.
+      # run_tallied.sh: `flutter test` exits 0 when killed; see the macos job.
+      # check_test_reports.py: the tally also counts skipped tests.
+      - name: "[Verify step] Test the Windows token file"
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' && matrix.shard == 'rest' }}
+        working-directory: packages/oidc_default_store
+        run: |
+          bash ../oidc/example/tool/run_tallied.sh json 40 build/test-reports/windows.json -- \
+            flutter test testing/windows
+          "$(command -v python3 || command -v python)" "$GITHUB_WORKSPACE/tool/ci/check_test_reports.py" \
+            --root "$GITHUB_WORKSPACE" --package oidc_default_store \
+            --reports 'packages/{package}/build/test-reports/windows.json'
+      # Each conformance module rerun (conformanceRerunReason, api.dart) is
+      # printed by the harness as one OIDC_E2E_EVENT line. This reads them
+      # back from the log, annotates each one with its reason and timing,
+      # adds the count to the step summary, and fails the job past
+      # max_reruns_per_job (tool/conformance_rerun_policy.json).
+      - name: Check conformance reruns
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        shell: bash
+        run: |
+          dart run tool/conformance_reruns.dart \
+            --policy tool/conformance_rerun_policy.json \
+            --json-out conformance-reruns.json \
+            patrol-windows.log
       # A manager's GET that stalls is sent again (ConformanceHttpClient); this
       # annotates each request that failed in transport and fails the job past
       # this platform's budget (tool/conformance_http_policy.json).
@@ -2921,6 +3287,42 @@ jobs:
           dart run tool/conformance_http.dart \
             --policy tool/conformance_http_policy.json --platform windows \
             patrol-windows.log
+      # The harness's structured event files (integration_test/e2e_events/).
+      # Collected and uploaded only, for now; the gate that reads them comes
+      # next.
+      - name: Collect E2E events
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Directory.systemTemp on Windows is GetTempPath(), which .NET also
+          # returns here.
+          $src = Join-Path ([IO.Path]::GetTempPath()) 'oidc_e2e'
+          New-Item -ItemType Directory -Force e2e-events | Out-Null
+          if (Test-Path $src) {
+            Get-ChildItem -Path $src -Filter '*.jsonl' | Copy-Item -Destination e2e-events
+          } else {
+            Write-Output "no event directory at $src"
+          }
+          Get-ChildItem e2e-events
+      - name: "[Security] Scrub secrets before: Upload E2E events"
+        id: scrub_events_windows
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          # An empty e2e-events directory is a valid result (a run that wrote
+          # no events); the upload below only warns then.
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/e2e-events
+      - name: Upload E2E events
+        if: always() && steps.scrub_events_windows.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-events-windows-${{ matrix.shard }}
+          path: packages/oidc/example/e2e-events
+          if-no-files-found: warn
       - name: "[Coverage] Make source paths repository-relative"
         shell: bash
         working-directory: ${{ github.workspace }}
@@ -2942,6 +3344,24 @@ jobs:
           path: packages/oidc/example/coverage/windows-${{ matrix.shard }}-coverage.info
           include-hidden-files: true
           if-no-files-found: error
+      - name: "[Security] Scrub secrets before: Upload conformance reruns"
+        id: scrub_12
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/conformance-reruns.json
+      # The check's structured record, kept on success too so rerun rates can
+      # be counted across runs.
+      - name: Upload conformance reruns
+        if: ${{ !cancelled() && steps.scrub_12.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-${{ matrix.shard }}-conformance-reruns
+          path: packages/oidc/example/conformance-reruns.json
+          if-no-files-found: warn
 
   upload-coverage:
     runs-on: ubuntu-latest
@@ -3236,6 +3656,7 @@ jobs:
         unit_wasm,
         unit_flutter,
         unit_tests_coverage,
+        lower_bounds,
         ci_selection_tests,
         android,
         darwin-coordinator,

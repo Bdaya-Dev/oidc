@@ -1,5 +1,8 @@
 import { defineConfig } from '@playwright/test';
 
+const redirectPageOf = (name) =>
+  `../../packages/${name}/example/web/redirect.html`;
+
 export default defineConfig({
   testDir: '.',
   forbidOnly: true,
@@ -18,14 +21,28 @@ export default defineConfig({
     // take: the two that load the package's script, and the self-contained one
     // an app may still hold from an earlier version.
     ...[
-      ['oidc', 'oidc/example/web/redirect.html'],
-      ['oidc_web_core', 'oidc_web_core/example/web/redirect.html'],
-      ['redirect_5x', 'oidc_web_core/example/web/redirect_5x.html'],
-    ].map(([name, page]) => ({
+      ['oidc', redirectPageOf('oidc')],
+      ['oidc_web_core', redirectPageOf('oidc_web_core')],
+      [
+        'redirect_5x',
+        '../../packages/oidc_web_core/example/web/redirect_5x.html',
+      ],
+    ].map(([name, redirectPage]) => ({
       name,
       testMatch: 'flows.spec.mjs',
-      use: { redirectPage: `../../packages/${page}` },
+      use: { redirectPage },
     })),
+    // What several tabs do doesn't depend on the page.
+    {
+      name: 'tabs',
+      testMatch: 'tabs.spec.mjs',
+      use: { redirectPage: redirectPageOf('oidc_web_core') },
+    },
+    {
+      name: 'session',
+      testMatch: 'session.spec.mjs',
+      use: { redirectPage: redirectPageOf('oidc_web_core') },
+    },
     // The shipped page and script on their own.
     { name: 'page', testMatch: 'page.spec.mjs' },
   ],

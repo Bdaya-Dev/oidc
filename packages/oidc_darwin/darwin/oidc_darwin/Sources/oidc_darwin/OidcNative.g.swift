@@ -117,6 +117,14 @@ protocol OidcAndroidHostApi {
   func endSession(url: String, redirectUri: String?, callbackScheme: String?, options: [String: Any?], completion: @escaping (Result<String?, Error>) -> Void)
   /// Cancels any in-flight native session.
   func cancel() throws
+  /// The redirects the native side captured with no flow waiting for them, by
+  /// the `state` of the sign-in each one answers, oldest first. They stay
+  /// stored until [forgetSignIns].
+  func listPendingRedirects(completion: @escaping (Result<[String: String], Error>) -> Void)
+  /// Forgets the sign-ins with these [states]: deletes their redirects, and
+  /// doesn't keep one that arrives later. Answers the states whose redirect it
+  /// still had, each to one caller only, whichever engine asks.
+  func forgetSignIns(states: [String], completion: @escaping (Result<[String], Error>) -> Void)
 }
 
 /// Generated setup class from Pigeon to handle messages through the `binaryMessenger`.
@@ -190,6 +198,44 @@ class OidcAndroidHostApiSetup {
     } else {
       cancelChannel.setMessageHandler(nil)
     }
+    /// The redirects the native side captured with no flow waiting for them, by
+    /// the `state` of the sign-in each one answers, oldest first. They stay
+    /// stored until [forgetSignIns].
+    let listPendingRedirectsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.listPendingRedirects\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      listPendingRedirectsChannel.setMessageHandler { _, reply in
+        api.listPendingRedirects { result in
+          switch result {
+          case .success(let res):
+            reply(wrapResult(res))
+          case .failure(let error):
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      listPendingRedirectsChannel.setMessageHandler(nil)
+    }
+    /// Forgets the sign-ins with these [states]: deletes their redirects, and
+    /// doesn't keep one that arrives later. Answers the states whose redirect it
+    /// still had, each to one caller only, whichever engine asks.
+    let forgetSignInsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.forgetSignIns\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      forgetSignInsChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let statesArg = args[0] as! [String]
+        api.forgetSignIns(states: statesArg) { result in
+          switch result {
+          case .success(let res):
+            reply(wrapResult(res))
+          case .failure(let error):
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      forgetSignInsChannel.setMessageHandler(nil)
+    }
   }
 }
 /// iOS / macOS `ASWebAuthenticationSession` host API (implemented by
@@ -201,6 +247,9 @@ protocol OidcAppleHostApi {
   func authorizeApple(url: String, redirectUri: String?, callbackScheme: String?, preferEphemeral: Bool, options: [String: Any?], completion: @escaping (Result<String?, Error>) -> Void)
   func endSessionApple(url: String, redirectUri: String?, callbackScheme: String?, preferEphemeral: Bool, options: [String: Any?], completion: @escaping (Result<String?, Error>) -> Void)
   func cancelApple() throws
+  /// Asks macOS to make the app the active one, after a sign-in in the user's
+  /// browser. macOS can say no without telling. Does nothing on iOS.
+  func bringAppToFrontApple() throws
 }
 
 /// Generated setup class from Pigeon to handle messages through the `binaryMessenger`.
@@ -263,6 +312,21 @@ class OidcAppleHostApiSetup {
       }
     } else {
       cancelAppleChannel.setMessageHandler(nil)
+    }
+    /// Asks macOS to make the app the active one, after a sign-in in the user's
+    /// browser. macOS can say no without telling. Does nothing on iOS.
+    let bringAppToFrontAppleChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.oidc_platform_interface.OidcAppleHostApi.bringAppToFrontApple\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      bringAppToFrontAppleChannel.setMessageHandler { _, reply in
+        do {
+          try api.bringAppToFrontApple()
+          reply(wrapResult(nil))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      bringAppToFrontAppleChannel.setMessageHandler(nil)
     }
   }
 }

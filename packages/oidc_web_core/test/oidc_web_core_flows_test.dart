@@ -5,7 +5,10 @@ library;
 
 import 'dart:async';
 import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_web_core/oidc_web_core.dart';
 import 'package:test/test.dart';
@@ -15,12 +18,9 @@ import 'package:web/web.dart' as web;
 // intentionally does NOT cover because they can't be exercised
 // deterministically in a headless, same-origin package:test harness:
 //
-//  * The COOP fall-through in the newPage/popup window-closed detector (the
-//    `!canDetectPreparedWindowClosure` branch that cancels the poll instead of
-//    erroring) only fires when a WindowProxy reports `closed == true` before it
-//    was ever observed open -- a Cross-Origin-Opener-Policy severance a
-//    same-origin test window never reproduces. Its counterpart (observe open,
-//    then close -> window_closed OidcException) IS covered below.
+//  * A window that reads as closed while it is open, because a page in it sent a
+//    Cross-Origin-Opener-Policy header. The test server sends none.
+//    tool/web_same_tab/flows.spec.mjs has such pages.
 //  * `sendCheckSession`'s `catch` (postMessage to the OP iframe throwing) and
 //    its `contentWindow == null` early return: a same-origin, successfully
 //    loaded iframe never throws there and always exposes a contentWindow.
@@ -63,6 +63,34 @@ OidcAuthorizeRequest _authRequest({String? state, List<String>? prompt}) =>
       state: state,
       prompt: prompt,
     );
+
+/// Stands in for the window of a flow, because browsers open none without a
+/// click.
+class _FakeWindow {
+  /// The window that the app opens from now on, until the test ends.
+  _FakeWindow.opened() {
+    final location = JSObject()
+      ..['replace'] = ((JSString address) {
+        loaded.add(address.toDart);
+      }).toJS;
+    final window = JSObject()
+      ..['closed'] = false.toJS
+      ..['location'] = location;
+    window['close'] = (() {
+      isClosed = true;
+      window['closed'] = true.toJS;
+    }).toJS;
+    final open = globalContext['open'];
+    globalContext['open'] =
+        (([JSAny? address, JSAny? name, JSAny? features]) => window).toJS;
+    addTearDown(() => globalContext['open'] = open);
+  }
+
+  bool isClosed = false;
+
+  /// The addresses that the app has sent it to.
+  final List<String> loaded = [];
+}
 
 void main() {
   const core = OidcWebCore();
@@ -156,6 +184,115 @@ void main() {
       await core.cancelInteraction('m1');
       expect(await future.timeout(const Duration(seconds: 5)), isNull);
       expect(win.closed, isTrue);
+    });
+
+    for (final mode in [
+      OidcPlatformSpecificOptions_Web_NavigationMode.popup,
+      OidcPlatformSpecificOptions_Web_NavigationMode.newPage,
+      OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame,
+    ]) {
+      for (final (name, cancel, ends) in [
+        ('ends', () => core.cancelInteraction('m1'), true),
+        ('for all owners ends', core.cancelAllInteractions, true),
+        (
+          'for another owner leaves alone',
+          () => core.cancelInteraction('m2'),
+          false,
+        ),
+      ]) {
+        test('$name a ${mode.name} flow whose request is not ready '
+            'yet', () async {
+          final window = _FakeWindow.opened();
+          final options = OidcPlatformSpecificOptions_Web(
+            navigationMode: mode,
+            broadcastChannel: 'cancel-unready',
+            hiddenIframeTimeout: const Duration(seconds: 30),
+          );
+          // These came before the flow, so they are not about it.
+          await core.cancelInteraction('m1');
+          await core.cancelAllInteractions();
+          final preparation = const OidcInteractiveFlowContext(
+            ownerId: 'm1',
+          ).attachTo(core.prepareForRedirectFlow(options));
+          await cancel();
+
+          var isOver = false;
+          final flow = core
+              .getAuthorizationResponse(
+                _authMetadata(),
+                _authRequest(state: 'unready', prompt: const ['none']),
+                options,
+                preparation,
+              )
+              .whenComplete(() => isOver = true);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          final isHidden =
+              mode ==
+              OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame;
+          expect(isOver, ends);
+          expect(window.isClosed, ends && !isHidden);
+          expect(window.loaded, hasLength(ends || isHidden ? 0 : 1));
+          expect(_redirectIframes(), hasLength(!ends && isHidden ? 1 : 0));
+
+          await core.cancelInteraction('m1');
+          expect(await flow, isNull);
+        });
+      }
+    }
+
+    test('ends a sign-in of a manager that is pushing its request, and not the '
+        'one after that', () async {
+      var pushed = Completer<void>();
+      final manager = OidcUserManagerWeb(
+        discoveryDocument: OidcProviderMetadata.fromJson({
+          ..._authMetadata().src,
+          'pushed_authorization_request_endpoint': 'https://op.example.com/par',
+        }),
+        clientCredentials: const OidcClientAuthentication.none(
+          clientId: 'client-1',
+        ),
+        store: OidcMemoryStore(),
+        settings: OidcUserManagerSettings(
+          redirectUri: Uri.parse('https://app.example.com/cb'),
+          pushedAuthorizationRequestsMode:
+              OidcPushedAuthorizationRequestsMode.always,
+          options: const OidcPlatformSpecificOptions(
+            web: OidcPlatformSpecificOptions_Web(
+              navigationMode:
+                  OidcPlatformSpecificOptions_Web_NavigationMode.popup,
+              broadcastChannel: 'cancel-pushing',
+            ),
+          ),
+        ),
+        httpClient: MockClient((request) async {
+          await pushed.future;
+          return http.Response(
+            '{"request_uri":"urn:example:request","expires_in":60}',
+            201,
+            headers: const {'content-type': 'application/json'},
+          );
+        }),
+      );
+      await manager.init();
+      addTearDown(manager.dispose);
+
+      final first = _FakeWindow.opened();
+      final signIn = manager.loginAuthorizationCodeFlow();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await manager.cancelInteraction();
+      pushed.complete();
+      expect(await signIn.timeout(const Duration(seconds: 5)), isNull);
+      expect(first.isClosed, isTrue);
+      expect(first.loaded, isEmpty);
+
+      pushed = Completer()..complete();
+      final second = _FakeWindow.opened();
+      final next = manager.loginAuthorizationCodeFlow();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(second.isClosed, isFalse);
+      expect(second.loaded.single, startsWith('https://op.example.com/'));
+      await manager.cancelInteraction();
+      expect(await next, isNull);
     });
   });
 
@@ -429,13 +566,14 @@ void main() {
       expect(win.closed, isTrue);
     });
 
-    test('closing the prepared window before the flow completes surfaces an '
-        'OidcException with reason window_closed (skips when window.open is '
-        'blocked)', () async {
+    test('with closedWindowEndsFlow, closing the prepared window before the '
+        'flow completes surfaces an OidcException with reason window_closed '
+        '(skips when window.open is blocked)', () async {
       const channelName = 'flows-window-closed';
       // Default navigation mode is newPage.
       final options = OidcPlatformSpecificOptions_Web(
         broadcastChannel: channelName,
+        closedWindowEndsFlow: true,
       );
       final preparation = core.prepareForRedirectFlow(options);
       final win = preparation['web_window'] as web.Window?;
@@ -444,18 +582,20 @@ void main() {
         return;
       }
 
+      final signInPage = Uri.base.resolve('fixtures/session_iframe_echo.html');
       final future = core.getAuthorizationResponse(
-        _authMetadata(),
+        OidcProviderMetadata.fromJson({
+          ..._authMetadata().src,
+          'authorization_endpoint': '$signInPage',
+        }),
         _authRequest(state: 'closed-state'),
         options,
         preparation,
       );
-      // The detector polls every 250ms; it only treats `closed == true` as a
-      // real closure after it has first observed the window OPEN (to survive a
-      // COOP-severed WindowProxy). Wait past one poll so that observation is
-      // made, then close the window ourselves.
-      await Future<void>.delayed(const Duration(milliseconds: 450));
-      if (!win.closed) win.close();
+      while (!win.location.href.startsWith('$signInPage')) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      win.close();
 
       await expectLater(
         future,
@@ -471,11 +611,11 @@ void main() {
 
     test('flowTimeoutSeconds bounds a login nobody ever completes '
         '(skips when window.open is blocked)', () async {
-      // The window-closed detector above is the ONLY other way out of this
-      // await, and it disarms itself when COOP severs the WindowProxy. So a
-      // user who opens the login and walks away leaves a future pending for
-      // the lifetime of the tab. hiddenIframeTimeout does not apply here --
-      // it bounds the iframe mode only.
+      // By default a closed window doesn't end this await, because one that a
+      // page has cut off from the app reads as closed too. So a user who opens
+      // the login and walks away leaves a future pending until the flow is
+      // cancelled. hiddenIframeTimeout does not apply here -- it bounds the
+      // iframe mode only.
       //
       // Note what failure looks like without the fix: this test does not
       // fail, it HANGS, until the runner gives up. That is precisely the

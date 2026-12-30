@@ -27,9 +27,7 @@ final manager = OidcUserManager.lazy(
   clientCredentials: const OidcClientAuthentication.none(
     clientId: 'interactive.public',
   ),
-  store: OidcDefaultStore(
-    secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-  ),
+  store: OidcDefaultStore(),
   settings: OidcUserManagerSettings(
     // Port 0 binds a free port and writes it into the request.
     redirectUri: Uri.parse('http://127.0.0.1:0/callback'),
@@ -48,9 +46,10 @@ Future<void> signIn() async {
 }
 ```
 
-Writing your own desktop implementation of `OidcPlatform`? Mix in `OidcDesktop` and say which options it reads. This is `oidc_windows`, without its `registerWith`:
+Writing your own desktop implementation of `OidcPlatform`? Mix in `OidcDesktop` and say which options it reads. Override `bringAppToFront` too, or the app stays behind the browser after a sign-in. This is `oidc_windows`, without its `registerWith`:
 
 ```dart
+import 'package:flutter/services.dart';
 import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_desktop/oidc_desktop.dart';
@@ -64,6 +63,12 @@ class OidcWindows extends OidcPlatform with OidcDesktop {
 
   @override
   Logger get logger => Logger('Oidc.Windows');
+
+  // Answered by the plugin's native code.
+  @override
+  Future<void> bringAppToFront() => const MethodChannel(
+    'com.bdayadev.oidc/windows',
+  ).invokeMethod<bool>('bringAppToFront');
 
   // No check_session_iframe outside a browser.
   @override

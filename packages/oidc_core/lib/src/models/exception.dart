@@ -111,13 +111,15 @@ class OidcException implements Exception {
   /// decide "re-authenticate now" vs. "retry later" WITHOUT string-comparing
   /// RFC 6749 §5.2 error codes:
   ///
-  /// * [OidcTokenRefreshFailureKind.terminal] — the grant is dead
-  ///   (`invalid_grant`, or a `prompt=none` attempt that came back
-  ///   `login_required` / `interaction_required` / `consent_required`).
-  ///   Re-authentication is required; such failures are thrown as
-  ///   [OidcInteractionRequiredException].
+  /// * [OidcTokenRefreshFailureKind.terminal] — the provider refused
+  ///   (`invalid_grant` or another OAuth error, or a `prompt=none` attempt that
+  ///   came back `login_required` / `interaction_required` /
+  ///   `consent_required`). Such failures are thrown as
+  ///   [OidcInteractionRequiredException]. Only `invalid_grant` signs the user
+  ///   out.
   /// * [OidcTokenRefreshFailureKind.transient] — the liveness of the grant is
-  ///   unknown (network / timeout / TLS / 5xx). Retrying can succeed.
+  ///   unknown (network / timeout / TLS / 408 / 429 / 5xx), or the new ID token
+  ///   wasn't accepted. Retrying can succeed.
   ///
   /// `null` on the many paths that raise an [OidcException] without any
   /// refresh-failure classification (validation errors, misconfiguration, …),
@@ -387,8 +389,9 @@ class OidcInteractionSupersededException extends OidcException {
 /// example `flowTimeoutSeconds` on Android, iOS and macOS) before the browser
 /// returned a redirect.
 ///
-/// A user who closes the browser still ends the flow with a `null` result;
-/// this exception exists so that a timeout is not mistaken for that.
+/// A user who closes the browser ends the flow in another way, so that a timeout
+/// is not mistaken for that: with a `null` result, or on the web with an
+/// [OidcException] whose `extra['reason']` is `window_closed`.
 ///
 /// {@category Errors}
 class OidcFlowTimeoutException extends OidcException {
@@ -543,6 +546,12 @@ class OidcJarmResponseMissingException extends OidcException {
 /// that is not a key set) and no stored copy could be used. It says nothing
 /// about the token, so a session restored during `init()` is kept in the store.
 ///
+/// It needs a store for the key sets, which the user manager always has.
+/// Without a `cacheStore`, [OidcUser.fromIdToken] throws the error the fetch
+/// failed with, and [OidcEndpoints.validateLogoutToken] throws an
+/// [OidcException] with that error as its [internalException]. The same goes for
+/// [OidcKeySetUrlRefusedException].
+///
 /// The message shows the URL without its query, fragment or user info; [uri]
 /// keeps the full URL. [internalException] is the error the fetch failed with.
 /// [kind] is [OidcTokenRefreshFailureKind.transient].
@@ -565,4 +574,25 @@ class OidcKeySetUnavailableException extends OidcException {
 
   /// The key set URL that was requested.
   final Uri uri;
+}
+
+/// Thrown when a key set URL is not requested at all, because it uses `http`
+/// and its host is not loopback (`localhost`, `127.0.0.0/8` or `::1`).
+///
+/// Trying again doesn't help: the key set has to be served over `https`. A
+/// redirect to such a URL is a failed fetch instead, which is reported as an
+/// [OidcKeySetUnavailableException]. So is a failed fetch of another key set
+/// that was needed as well.
+///
+/// {@category Errors}
+class OidcKeySetUrlRefusedException extends OidcKeySetUnavailableException {
+  /// Wraps [cause], which says why [uri] was refused.
+  OidcKeySetUrlRefusedException({
+    required super.uri,
+    required super.cause,
+    super.causeStackTrace,
+  });
+
+  @override
+  String get _label => 'OidcKeySetUrlRefusedException';
 }

@@ -680,9 +680,11 @@ void main() {
     });
 
     test('matches what each CI platform ran (main run 52018479338)', () {
-      // The summaries printed on main, plus L10, which skips off iOS. The
-      // three-manager logout skipped on the native platforms in that run; their
-      // redirect URI has a host now, so it must run.
+      // The summaries printed on main, plus L10, which skips off iOS, and what
+      // the web got later: a Cancel at the provider, in a new tab and in a
+      // popup, and a sign-in while an older popup is open. The three-manager
+      // logout skipped on the native platforms in that run; their redirect URI
+      // has a host now, so it must run.
       expect(lifecycleExpectedFor('android')!.allowedSkips.keys.toSet(), {
         LifecycleScenario.cancelBeforeSheet,
         LifecycleScenario.unseenSheet,
@@ -712,8 +714,91 @@ void main() {
           '${LifecycleScenario.disposeMidFlow} (popup)',
         ]),
       );
-      expect(lifecycleExpectedFor('ios')!.scenarios, hasLength(10));
-      expect(web.scenarios, hasLength(12));
+      expect(lifecycleExpectedFor('ios')!.scenarios, hasLength(11));
+      expect(web.scenarios, hasLength(19));
+    });
+
+    test('only the web runs those with a page of the app itself, and may not '
+        'skip them', () {
+      final own = [
+        LifecycleScenario.cancelledAtProvider,
+        LifecycleScenario.popup(LifecycleScenario.cancelledAtProvider),
+        LifecycleScenario.newerSignIn,
+        LifecycleScenario.loggedOutWhileClosed,
+      ];
+      for (final platform in lifecyclePlatforms) {
+        final expected = lifecycleExpectedFor(platform)!;
+        expect(
+          expected.scenarios.where(own.contains),
+          platform == 'Web' ? own : isEmpty,
+          reason: platform,
+        );
+        expect(expected.allowedSkips.keys.where(own.contains), isEmpty);
+      }
+    });
+
+    test('an account switch runs on Android, Linux and the web, and may not '
+        'be skipped', () {
+      for (final platform in lifecyclePlatforms) {
+        final expected = lifecycleExpectedFor(platform)!;
+        expect(
+          expected.scenarios.contains(LifecycleScenario.accountSwitch),
+          const {'android', 'linux', 'Web'}.contains(platform),
+          reason: platform,
+        );
+        expect(
+          expected.allowedSkips.keys,
+          isNot(contains(LifecycleScenario.accountSwitch)),
+        );
+      }
+    });
+
+    test('only Android finishes interrupted sign-ins, and may not skip it', () {
+      const interrupted = [
+        LifecycleScenario.interruptedInit,
+        LifecycleScenario.interruptedAfterInit,
+        LifecycleScenario.interruptedFailed,
+      ];
+      for (final platform in lifecyclePlatforms) {
+        final expected = lifecycleExpectedFor(platform)!;
+        expect(
+          expected.scenarios.where(interrupted.contains),
+          platform == 'android' ? interrupted : isEmpty,
+          reason: platform,
+        );
+        expect(expected.allowedSkips.keys.where(interrupted.contains), isEmpty);
+      }
+    });
+
+    test('only Android closes a Custom Tab, and may not skip it', () {
+      const closed = [
+        LifecycleScenario.closeRestartedTab,
+        LifecycleScenario.closePartialTab,
+      ];
+      for (final platform in lifecyclePlatforms) {
+        final expected = lifecycleExpectedFor(platform)!;
+        expect(
+          expected.scenarios.where(closed.contains),
+          platform == 'android' ? closed : isEmpty,
+          reason: platform,
+        );
+        expect(expected.allowedSkips.keys.where(closed.contains), isEmpty);
+      }
+    });
+
+    test('only the web updates a signed-in app, and may not skip it', () {
+      for (final platform in lifecyclePlatforms) {
+        final expected = lifecycleExpectedFor(platform)!;
+        expect(
+          expected.scenarios.contains(LifecycleScenario.updateSignedIn),
+          platform == 'Web',
+          reason: platform,
+        );
+        expect(
+          expected.allowedSkips.keys,
+          isNot(contains(LifecycleScenario.updateSignedIn)),
+        );
+      }
     });
 
     test('passes a run of exactly the expected scenarios', () {
@@ -787,14 +872,15 @@ void main() {
       final records = lifecycleRecords(
         'ios',
         outcomes.where((o) => o.name != LifecycleScenario.handOver).toList(),
+        signOutRepeats: 1,
       );
-      expect(records, hasLength(10));
+      expect(records, hasLength(11));
       for (final r in records) {
         expect(r['schema'], 'oidc.e2e_event/1');
         expect(r['platform'], 'ios');
         expect(jsonEncode(r).length, lessThan(1000));
       }
-      final perScenario = records.take(9).toList();
+      final perScenario = records.take(10).toList();
       expect(perScenario.map((r) => r['type']).toSet(), {'lifecycle_outcomes'});
       final timeout = perScenario.firstWhere(
         (r) => r['name'] == LifecycleScenario.flowTimeout,
@@ -813,9 +899,10 @@ void main() {
         'type': 'lifecycle_check',
         'platform': 'ios',
         'browser': 'native',
-        'expected': 10,
-        'ran': 9,
+        'expected': 11,
+        'ran': 10,
         'problems': 1,
+        'sign_out_repeats': 1,
         'stale_allowed_skips': <String>[],
       });
     });

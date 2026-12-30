@@ -49,6 +49,10 @@ EXAMPLE = "packages/oidc/example/"
 # Files that match MACOS_DART but can't break only the native sheet, and why.
 # Everything else that matches must be under NATIVE_MACOS_PATHS.
 NOT_NATIVE_ONLY = {
+    EXAMPLE + "integration_test/e2e_events/recorder.dart":
+        "names the platform in the harness's events; opens no sheet",
+    EXAMPLE + "integration_test/e2e_events/schema.dart":
+        "lists the platform names an event may carry",
     "packages/oidc_core/lib/src/managers/user_manager_base.dart":
         "iOS runs its native event plumbing; dropping the macos option it "
         "carries over breaks the Mac's loopback run",
@@ -69,6 +73,9 @@ NOT_NATIVE_ONLY = {
         "opts in to loopbackSystemBrowser, never the native sheet",
     EXAMPLE + "integration_test/shared_registration.dart":
         "checks which class is registered, without opening a sheet",
+    EXAMPLE + "lib/screenshot_app.dart":
+        "the screenshot workflow's entry point, which has no macOS job; it "
+        "sets only an iOS option",
 }
 
 
@@ -170,7 +177,15 @@ class MergeGroupTest(unittest.TestCase):
 class NativeMacosTest(unittest.TestCase):
     NATIVE = [
         "packages/oidc_darwin/darwin/oidc_darwin/Sources/oidc_darwin/A.swift",
+        "packages/oidc_darwin/darwin/oidc_darwin/Package.swift",
+        "packages/oidc_darwin/darwin/oidc_darwin.podspec",
+        "packages/oidc_darwin/darwin/oidc_darwin/Package.resolved",
         "packages/oidc_darwin/pubspec.yaml",
+        "packages/oidc_darwin/pubspec.lock",
+        "packages/oidc_platform_interface/pubspec.yaml",
+        "packages/oidc/example/macos/Podfile",
+        "packages/oidc/example/macos/Podfile.lock",
+        "packages/oidc_darwin/pigeons/messages.dart",
         "packages/oidc_platform_interface/lib/src/platform.dart",
         "packages/oidc/example/macos/Runner/AppDelegate.swift",
         "packages/oidc/example/integration_test/conformance/browser.dart",
@@ -183,7 +198,31 @@ class NativeMacosTest(unittest.TestCase):
         "packages/oidc/example/lib/pages/auth.dart",
         "packages/oidc_core/lib/src/models/settings/platform_options.dart",
         "packages/oidc_core/lib/src/models/settings/platform_options.g.dart",
+        # The Mac's run doesn't use the keychain.
+        "packages/oidc_default_store/lib/src/oidc_default_store.dart",
+        "packages/oidc_default_store/pubspec.yaml",
+        "packages/oidc/example/lib/example_store.dart",
+        "packages/oidc/example/lib/host_os_io.dart",
     ]
+
+    # Under a listed directory, but nothing the sheet is built from.
+    NOT_THE_SHEET = [
+        "packages/oidc_default_store/test/a_test.dart",
+        "packages/oidc_darwin/README.md",
+        "packages/oidc_darwin/CHANGELOG.md",
+        "packages/oidc_darwin/LICENSE",
+        "packages/oidc_darwin/test/oidc_darwin_test.dart",
+        "packages/oidc_darwin/example/lib/main.dart",
+        "packages/oidc_darwin/example/pubspec.yaml",
+        "packages/oidc_platform_interface/test/a_test.dart",
+    ]
+
+    def test_files_the_sheet_ignores_put_macos_on_the_mac(self):
+        for path in self.NOT_THE_SHEET:
+            with self.subTest(path=path):
+                self.assertFalse(apple_runner.touches_native_macos([path]))
+                self.assertEqual(picks(queue(), files=[*OTHER, path]),
+                                 (True, True))
 
     def test_darwin_diff_keeps_only_macos_hosted(self):
         for path in self.NATIVE:
@@ -300,7 +339,7 @@ class DispatchGuardTest(unittest.TestCase):
 
     def test_switch_and_native_paths(self):
         self.assertFalse(dispatched(QUEUE_RUNNER="hosted"))
-        native = ["packages/oidc_darwin/pubspec.yaml"]
+        native = ["packages/oidc_darwin/darwin/oidc_darwin.podspec"]
         self.assertTrue(dispatched("ios", files=native))
         self.assertFalse(dispatched("macos", files=native))
 
@@ -486,6 +525,47 @@ class MacJobRecheckTest(unittest.TestCase):
 
 class IosJobRecheckTest(MacJobRecheckTest):
     name = "ios"
+
+
+@unittest.skipIf(os.name == "nt", "runs the workflow's bash step; CI is Linux")
+class KeychainOfTheMacTest(unittest.TestCase):
+    """A self-hosted Mac's login keychain belongs to the person who owns it."""
+
+    def run_step(self, runner, browser):
+        """The arguments of each test run, and the job summary."""
+        steps = DispatchedWorkflowTest.load(self, "macos_integration.yaml")[
+            "jobs"]["macos"]["steps"]
+        step = next(s for s in steps if s.get("id") == "integration")
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "tool"))
+            with open(os.path.join(d, "tool", "run_tallied.sh"), "w") as f:
+                f.write('printf "%s\\n" "$*" >> "$RUNS"\n')
+            runs, summary = (os.path.join(d, name) for name in ("runs", "summary"))
+            open(summary, "w").close()
+            subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
+                 step["run"]],
+                cwd=d, check=True, capture_output=True,
+                env={**os.environ, "RUNS": runs, "GITHUB_STEP_SUMMARY": summary,
+                     "RUNNER_ENVIRONMENT": runner, "CONFORMANCE_BROWSER": browser,
+                     "OIDC_CONFORMANCE_TOKEN": ""})
+            with open(runs) as f, open(summary) as s:
+                return f.read().splitlines(), s.read()
+
+    def test_every_run_on_it_keeps_the_tokens_in_memory(self):
+        runs, summary = self.run_step("self-hosted", "devtools:http://x")
+        self.assertEqual(len(runs), 3)
+        for run in runs:
+            self.assertIn(" --dart-define=EXAMPLE_STORE=memory ", run)
+        self.assertIn("did not test the keychain", summary)
+
+    def test_a_hosted_run_uses_the_keychain(self):
+        runs, summary = self.run_step("github-hosted", "native")
+        self.assertEqual(len(runs), 3)
+        for run in runs:
+            self.assertNotIn("EXAMPLE_STORE", run)
+        self.assertEqual(summary, "")
+
 
 class DispatchedWorkflowTest(unittest.TestCase):
     """A dispatched run is a way onto the Mac: it decides for itself."""

@@ -7,18 +7,13 @@ import 'dart:convert';
 import 'package:test/test.dart';
 import 'package:web/web.dart' as web;
 
-// Loads the real redirect pages with a JARM response. A JARM
-// redirect carries `state` only inside the `response` JWT, so the page reads
-// that claim (unverified) to find the flow's stored state and stores the
-// response under it. The app then verifies the JWT and requires its `state`
-// to equal the key (covered in oidc_core).
+import 'support/redirect_page.dart';
 
-/// The page apps take now, which loads the package's script, and the
-/// self-contained one an app may still hold.
-const _redirectPages = [
-  '../example/web/redirect.html',
-  '../example/web/redirect_5x.html',
-];
+// Loads the real redirect pages with a JARM response. A JARM redirect carries
+// `state` only inside the `response` JWT, so the page reads that claim
+// (unverified) to find the flow's stored state and stores the response under
+// it. The app then verifies the JWT and requires its `state` to equal the key
+// (covered in oidc_core).
 
 /// An unsigned-looking JWT is enough here: the page never verifies, it only
 /// reads the payload as a lookup key.
@@ -62,7 +57,7 @@ void _forget(String state) {
 }
 
 void main() {
-  for (final page in _redirectPages) {
+  for (final page in redirectPages) {
     group(page, () {
       for (final location in ['?', '#']) {
         test('stores a JARM response under the JWT state '
@@ -70,17 +65,12 @@ void main() {
           final state = 'jarm-page-${location == '?' ? 'q' : 'f'}';
           addTearDown(() => _forget(state));
           final jwt = _jwtWithState(state);
-          // A test file running alongside may clear localStorage between the
-          // write and the page load; a few attempts make that race harmless.
-          String? stored;
-          for (var attempt = 0; attempt < 3 && stored == null; attempt++) {
-            web.window.localStorage.setItem(
-              'oidc.state.$state',
-              jsonEncode({'options': <String, Object?>{}}),
-            );
-            _loadRedirectPage(page, '${location}response=$jwt');
-            stored = await _awaitStoredResponse(state);
-          }
+          web.window.localStorage.setItem(
+            'oidc.state.$state',
+            jsonEncode({'options': <String, Object?>{}}),
+          );
+          _loadRedirectPage(page, '${location}response=$jwt');
+          final stored = await _awaitStoredResponse(state);
           expect(stored, isNotNull);
           expect(stored, contains('response=$jwt'));
         });
@@ -95,17 +85,14 @@ void main() {
             _forget('jwt-key');
           });
           final jwt = _jwtWithState('jwt-key');
-          String? stored;
-          for (var attempt = 0; attempt < 3 && stored == null; attempt++) {
-            for (final key in ['plain-key', 'jwt-key']) {
-              web.window.localStorage.setItem(
-                'oidc.state.$key',
-                jsonEncode({'options': <String, Object?>{}}),
-              );
-            }
-            _loadRedirectPage(page, '?state=plain-key&response=$jwt');
-            stored = await _awaitStoredResponse('jwt-key');
+          for (final key in ['plain-key', 'jwt-key']) {
+            web.window.localStorage.setItem(
+              'oidc.state.$key',
+              jsonEncode({'options': <String, Object?>{}}),
+            );
           }
+          _loadRedirectPage(page, '?state=plain-key&response=$jwt');
+          final stored = await _awaitStoredResponse('jwt-key');
           expect(stored, isNotNull);
           expect(
             web.window.localStorage.getItem('oidc.response.state.plain-key'),

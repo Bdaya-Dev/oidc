@@ -6,8 +6,9 @@ import 'package:http/http.dart' as http;
 import 'package:jose_plus/jose.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_core/src/utils/nonce.dart';
-import 'package:uuid/uuid.dart';
 
+import '../models/key_verdict.dart';
+import '../utils/jwks_http_client.dart';
 import '../utils/retry_http_client.dart';
 
 const _authorizationHeaderKey = 'Authorization';
@@ -191,7 +192,7 @@ class OidcEndpoints {
     final hashedNonce = sha256.convert(bytes).toString();
 
     final stateData = OidcAuthorizeState(
-      id: const Uuid().v4(),
+      id: oidcGenerateNonce(),
       createdAt: clock.now(),
       codeChallenge: codeChallenge,
       redirectUri: input.redirectUri,
@@ -217,13 +218,16 @@ class OidcEndpoints {
       // rest on web, secure-storage-backed on mobile/desktop) keyed by the
       // state id; `handleSuccessfulAuthResponse` reads it back from there, and
       // from nowhere else.
-      await store.setStateCodeVerifier(
-        state: stateData.id,
-        codeVerifier: codeVerifier,
-      );
+      //
+      // The state goes first: a sign-out that is deleting at this moment reads
+      // from it when the sign-in began, and leaves the verifier of a later one.
       await store.setStateData(
         state: stateData.id,
         stateData: stateData.toStorageString(),
+      );
+      await store.setStateCodeVerifier(
+        state: stateData.id,
+        codeVerifier: codeVerifier,
       );
       // store the current state and nonce.
       // await store.setCurrentState(stateData.id);
@@ -308,7 +312,7 @@ class OidcEndpoints {
     //
     final nonce = oidcGenerateNonce();
     final stateData = OidcAuthorizeState(
-      id: const Uuid().v4(),
+      id: oidcGenerateNonce(),
       createdAt: clock.now(),
       codeChallenge: null,
       redirectUri: input.redirectUri,
@@ -645,11 +649,13 @@ class OidcEndpoints {
             ? (client == null
                   ? null
                   : DefaultJsonWebKeySetLoader(
-                      httpClient: OidcRetryHttpClient.safeGetsOf(client),
+                      httpClient: oidcJwksHttpClient(client),
+                      timeout: null,
                     ))
             : OidcJwksStoreLoader(
                 store: cacheStore,
-                httpClient: OidcRetryHttpClient.safeGetsOf(client),
+                httpClient: oidcJwksHttpClient(client),
+                timeout: null,
                 staleCacheMaxAge: jwksCacheMaxAge,
               ),
       );
@@ -702,11 +708,40 @@ class OidcEndpoints {
   /// `fragment.jwt` the fragment, and `jwt`/`form_post.jwt` resolve the
   /// location by the `response` key (a `form_post` body has already been
   /// folded into the query by the time a Uri exists).
+  ///
+  /// Throws an [OidcException] when the parameters aren't there, or when they
+  /// can't be decoded. `extra['reason']` is `unreadable_response` then.
   static ({Map<String, dynamic> parameters, String responseMode})
   resolveAuthorizeResponseParameters({
     required Uri responseUri,
     String? responseMode,
     String? resolveResponseModeByKey,
+  }) {
+    try {
+      return _resolveAuthorizeResponseParameters(
+        responseUri: responseUri,
+        responseMode: responseMode,
+        resolveResponseModeByKey: resolveResponseModeByKey,
+      );
+    } on OidcException {
+      rethrow;
+    } on Object catch (e, st) {
+      throw OidcException(
+        "The parameters of the authorization response can't be decoded.",
+        internalException: e,
+        internalStackTrace: st,
+        extra: const {'reason': _unreadableResponse},
+      );
+    }
+  }
+
+  static const _unreadableResponse = 'unreadable_response';
+
+  static ({Map<String, dynamic> parameters, String responseMode})
+  _resolveAuthorizeResponseParameters({
+    required Uri responseUri,
+    required String? responseMode,
+    required String? resolveResponseModeByKey,
   }) {
     final (String? mode, String? byKey) = switch (responseMode) {
       'query.jwt' => (
@@ -845,8 +880,8 @@ class OidcEndpoints {
         // A JARM mode pins the location (see the resolver).
         responseMode: requireJarm ? requestedResponseMode : responseMode,
       );
-    } on OidcException {
-      if (!requireJarm) {
+    } on OidcException catch (e) {
+      if (!requireJarm || e.extra['reason'] == _unreadableResponse) {
         rethrow;
       }
       // Neither location holds a `response` (or `error`) key.
@@ -938,7 +973,8 @@ class OidcEndpoints {
       : JsonWebKeySetLoader.runZoned(
           verify,
           loader: DefaultJsonWebKeySetLoader(
-            httpClient: OidcRetryHttpClient.safeGetsOf(client),
+            httpClient: oidcJwksHttpClient(client),
+            timeout: null,
           ),
         );
 
@@ -1080,26 +1116,35 @@ class OidcEndpoints {
     // `JsonWebToken.unverified`: a logout_token must never be accepted
     // unverified. A bad signature / unsigned token / disallowed alg throws.
     final JsonWebToken jwt;
+    final seen = OidcKeyAttempt();
     try {
       jwt = await JsonWebKeySetLoader.runZoned(
         () => JsonWebToken.decodeAndVerify(
           logoutToken,
-          keyStore,
+          OidcRecordingKeyStore(keyStore, seen),
           allowedArguments: algs,
         ),
-        loader: cacheStore == null
-            ? null
-            : OidcJwksStoreLoader(
-                store: cacheStore,
-                staleCacheMaxAge: jwksCacheMaxAge,
-              ),
+        loader: OidcRecordingKeySetLoader(
+          cacheStore == null
+              ? null
+              : OidcJwksStoreLoader(
+                  store: cacheStore,
+                  httpClient: oidcJwksHttpClient(null),
+                  timeout: null,
+                  staleCacheMaxAge: jwksCacheMaxAge,
+                  onStoredCopyUsed: () => seen.storedCopyUsed = true,
+                ),
+          seen,
+        ),
       );
-    } on OidcException {
-      rethrow;
-    } catch (e, st) {
+    } on Object catch (e, st) {
+      final error = seen.errorToReport(e);
+      if (error is OidcException) {
+        Error.throwWithStackTrace(error, st);
+      }
       throw OidcException(
         'Failed to verify the logout_token signature.',
-        internalException: e,
+        internalException: error,
         internalStackTrace: st,
       );
     }

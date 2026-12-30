@@ -29,14 +29,14 @@ def report(results=None, errors=()):
                             }
                         ],
                     }
-                    for project, case in sorted(gate.EXPECTED)
+                    for project, case in gate.CASES
                 ]
             }
         ],
     }
 
 
-KEY = ("oidc", gate.FLOW_CASES[0])
+KEY = gate.CASES[0]
 
 
 class CheckWebSameTabReportTest(unittest.TestCase):
@@ -55,7 +55,7 @@ class CheckWebSameTabReportTest(unittest.TestCase):
         self.assertEqual(len(gate.problems(short)), 1)
 
     def test_an_empty_report_fails(self):
-        self.assertEqual(len(gate.problems({})), len(gate.EXPECTED))
+        self.assertEqual(len(gate.problems({})), len(gate.CASES))
 
     def test_an_unlisted_case_fails(self):
         extra = report()

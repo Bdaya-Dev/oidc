@@ -8,6 +8,8 @@ import 'package:test/test.dart';
 
 import 'harness.dart';
 
+bool _isTokenRequest(String request) => request == 'POST /token';
+
 /// Holds a write of the session while [gate] is set.
 class _GatedStore extends OidcMemoryStore {
   Completer<void>? gate;
@@ -53,6 +55,72 @@ void main() {
     });
   });
 
+  test('a sign-in that logout() ends while it is saved is not stored, also '
+      'when no browser can be opened', () async {
+    await inFakeTime(() async {
+      final store = _GatedStore();
+      final h = Harness(Scenario(), store: store)..signInSubject = 'user-1';
+      await h.start(OidcInitMode.blockingValidate);
+
+      store.gate = Completer();
+      final signingIn = h.signInAsOther();
+      await Future<void>.delayed(const Duration(seconds: 1));
+      h.manager.endSessionError = Exception('no browser');
+      await expectLater(
+        h.manager.logout(
+          postLogoutRedirectUriOverride: Uri.parse('app://out'),
+        ),
+        throwsA(isA<Exception>()),
+      );
+      store.gate!.complete();
+
+      expect(await signingIn, isNull);
+      expect(h.manager.currentUser?.token.accessToken, 'at');
+      // The logout failed, so the user stays, also after a restart.
+      expect(await h.storedRefreshToken(), 'rt');
+      await h.restart(OidcInitMode.blockingValidate);
+      expect(h.manager.currentUser?.token.accessToken, 'at');
+      await h.manager.dispose();
+    });
+  });
+
+  test('a sign-in that ends while a user signs out brings neither of the two '
+      'sessions back', () async {
+    await inFakeTime(() async {
+      final store = _GatedStore();
+      final h = Harness(Scenario(), store: store)..signInSubject = 'user-1';
+      await h.start(OidcInitMode.blockingValidate);
+
+      final signInWrite = store.gate = Completer();
+      final signingIn = h.signInAsOther();
+      await Future<void>.delayed(const Duration(seconds: 1));
+      final revocation = Completer<void>();
+      h.onRequest = (request) async {
+        if (request.url.path == '/revoke') await revocation.future;
+      };
+      final signedOut = h.manager.logout();
+      await Future<void>.delayed(const Duration(seconds: 1));
+
+      // The earlier session is written back, and forgotten meanwhile.
+      final writeBack = store.gate = Completer();
+      signInWrite.complete();
+      await Future<void>.delayed(const Duration(seconds: 1));
+      final forgotten = h.manager.forgetUser();
+      await Future<void>.delayed(const Duration(seconds: 1));
+      writeBack.complete();
+      await forgotten;
+      expect(h.signedIn, isFalse);
+      revocation.complete();
+      await signedOut;
+
+      expect(await signingIn, isNull);
+      await h.settle();
+      expect(await h.storedRefreshToken(), isNull);
+      expect(h.signedIn, isFalse);
+      await h.manager.dispose();
+    });
+  });
+
   for (final (name, signOut) in [
     ('nothing', null),
     ('forgetUser()', (OidcUserManagerBase m) => m.forgetUser()),
@@ -77,6 +145,33 @@ void main() {
           user?.token.accessToken,
         );
         expect(await h.storedRefreshToken(), signsIn ? 'rt-pw' : null);
+        // After a sign-out the code stays unused, so there are no new tokens.
+        expect(h.requests.where(_isTokenRequest), hasLength(signsIn ? 1 : 0));
+        expect(h.revoked, isNot(anyOf(contains('rt-pw'), contains('at-pw'))));
+      });
+    });
+
+    test('$name while the code of a sign-in is being exchanged', () async {
+      await withStarted(Scenario(), OidcInitMode.blockingValidate, (h) async {
+        h
+          ..signInSubject = 'user-1'
+          ..signInGate = Completer();
+        h.manager.authorizationGate = Completer()..complete();
+        final signingIn = h.manager.loginAuthorizationCodeFlow();
+        await Future<void>.delayed(const Duration(seconds: 1));
+        expect(h.requests.where(_isTokenRequest), hasLength(1));
+        await signOut?.call(h.manager);
+        h.signInGate!.complete();
+        final user = await signingIn;
+        await h.settle();
+
+        final signsIn = signOut == null;
+        expect(user?.token.accessToken, signsIn ? 'at-pw' : null);
+        expect(
+          h.manager.currentUser?.token.accessToken,
+          user?.token.accessToken,
+        );
+        expect(await h.storedRefreshToken(), signsIn ? 'rt-pw' : null);
         // After a sign-out nobody holds what the sign-in got.
         expect(
           h.revoked,
@@ -86,7 +181,8 @@ void main() {
     });
   }
 
-  test('logout() revokes what a refresh got while it ran', () async {
+  test('a refresh that answers while logout() runs signs nobody in, and its '
+      'tokens are revoked', () async {
     await inFakeTime(() async {
       final h = Harness(Scenario());
       await h.start(OidcInitMode.blockingValidate);
@@ -99,14 +195,17 @@ void main() {
       final loggedOut = h.manager.logout();
       await Future<void>.delayed(const Duration(seconds: 1));
       h.refreshGate!.complete();
-      await refreshed;
+      await Future<void>.delayed(const Duration(seconds: 1));
 
+      // logout() is still revoking, so the user is still signed in.
+      expect(h.manager.currentUser?.token.accessToken, 'at-2');
       h.revocationGate!.complete();
+      await refreshed;
       await loggedOut;
       expect(h.signedIn, isFalse);
       expect(await h.sessionKept, isFalse);
       // The tokens the refresh got are nobody's.
-      expect(h.revoked, containsAll(['rt', 'at', 'rt-2', 'at-2']));
+      expect(h.revoked, ['rt', 'at', 'rt-2', 'at-2']);
       await h.manager.dispose();
     });
   });

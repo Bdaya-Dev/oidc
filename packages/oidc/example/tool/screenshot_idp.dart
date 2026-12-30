@@ -4,15 +4,19 @@
 //
 //   dart run tool/screenshot_idp.dart --port 8765 \
 //     [--issuer http://127.0.0.1:8765] [--capture-shell /bin/bash --capture-script tool/capture_screenshot.sh]
+//     [--failure-file <path>] [--capture-timeout <seconds>]
 //
 // What it does beyond a plain provider, so every platform's capture works the
 // same way:
-//   * GET /authorize shows a sign-in page and, after [_shotDelay], runs the
-//     capture command with the name "provider-page". The page submits itself
-//     after [_submitDelay], so the shot always lands before the redirect.
+//   * GET /authorize shows a sign-in page. With a capture command, the page asks
+//     for GET /capture/provider-page once it has rendered and submits itself
+//     when that has answered, so the shot shows the page and lands before the
+//     redirect. Without one it waits for a click.
 //   * GET /capture/<name> runs the capture command with <name> and answers once
 //     it has finished. The app under test calls it to ask for a screenshot of
 //     the screen it is on.
+//   * A capture command that fails writes its name to --failure-file, which
+//     tool/run_screenshots.sh fails on.
 //
 // Pure Dart (dart:io + jose_plus), so it runs unchanged on every runner OS.
 import 'dart:async';
@@ -23,8 +27,8 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:jose_plus/jose_plus.dart';
 
-const _shotDelay = Duration(milliseconds: 2500);
-const _submitDelay = Duration(milliseconds: 7000);
+/// Time for a browser sheet or tab to finish sliding in after its page loaded.
+const _transition = Duration(seconds: 1);
 
 /// The one fictional user. `.test` never resolves publicly (RFC 6761).
 const _claims = <String, Object>{
@@ -37,9 +41,11 @@ const _claims = <String, Object>{
   'email_verified': true,
 };
 
+late Duration _captureTimeout;
 late final JsonWebKey _key;
 late final String _issuer;
 late final List<String> _captureCommand;
+late final String? _failureFile;
 final _random = Random.secure();
 final _codes = <String, Map<String, String>>{};
 final _refreshTokens = <String>{};
@@ -61,6 +67,10 @@ Future<void> main(List<String> args) async {
   _captureCommand = script == null
       ? const []
       : [arg('capture-shell') ?? 'bash', script];
+  _failureFile = arg('failure-file');
+  _captureTimeout = Duration(
+    seconds: int.parse(arg('capture-timeout') ?? '90'),
+  );
 
   final generated = JsonWebKey.generate('RS256');
   _key = JsonWebKey.fromJson({
@@ -159,14 +169,34 @@ Future<bool> _capture(String name) async {
     stdout.writeln('capture "$name": no --capture-script, skipped');
     return true;
   }
-  final result = await Process.run(_captureCommand.first, [
+  final process = await Process.start(_captureCommand.first, [
     ..._captureCommand.skip(1),
     name,
   ]);
-  stdout.writeln(
-    'capture "$name": exit ${result.exitCode} ${result.stdout} ${result.stderr}',
-  );
-  return result.exitCode == 0;
+  final out = StringBuffer();
+  for (final stream in [process.stdout, process.stderr]) {
+    // Only for the log: a Windows tool writes in its code page, and bytes
+    // that are not UTF-8 must not take the provider down.
+    stream.transform(const Utf8Decoder(allowMalformed: true)).listen(out.write);
+  }
+  // The provider's page signs in only once this has answered, so a command
+  // that hangs must not hold it for ever.
+  var exitCode = -1;
+  try {
+    exitCode = await process.exitCode.timeout(_captureTimeout);
+    stdout.writeln('capture "$name": exit $exitCode $out');
+  } on TimeoutException {
+    process.kill();
+    stdout.writeln('capture "$name": no end after $_captureTimeout $out');
+  }
+  if (exitCode == 0) return true;
+  final failureFile = _failureFile;
+  if (failureFile != null) {
+    File(
+      failureFile,
+    ).writeAsStringSync('$name ', mode: FileMode.append, flush: true);
+  }
+  return false;
 }
 
 Future<void> _json(HttpRequest request, Object body) async {
@@ -193,8 +223,13 @@ Future<void> _authorize(HttpRequest request) async {
     'challenge': q['code_challenge'] ?? '',
     'scope': q['scope'] ?? 'openid',
   };
-  // The capture of this very page; the page below submits itself later.
-  unawaited(Future<void>.delayed(_shotDelay, () => _capture('provider-page')));
+  // The page has its own picture taken, then signs in.
+  final script = _captureCommand.isEmpty
+      ? ''
+      : '''
+<script>addEventListener('load',function(){requestAnimationFrame(function(){
+setTimeout(function(){fetch('/capture/provider-page').finally(function(){
+document.getElementById('f').submit()})},${_transition.inMilliseconds})})});</script>''';
   final html =
       '''
 <!doctype html>
@@ -216,7 +251,7 @@ font-size:16px;width:100%}
 <form method="post" action="/authorize/submit" id="f">
 <input type="hidden" name="code" value="$code">
 <button type="submit">Continue as Demo User</button></form>
-<script>setTimeout(function(){document.getElementById('f').submit()},${_submitDelay.inMilliseconds});</script>
+$script
 </main></body></html>''';
   request.response
     ..headers.contentType = ContentType.html

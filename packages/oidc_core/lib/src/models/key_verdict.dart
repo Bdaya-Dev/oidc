@@ -1,5 +1,6 @@
 // Whether a failed signature check says anything about the token. Not exported.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:jose_plus/jose.dart';
@@ -10,6 +11,15 @@ import 'exception.dart';
 /// hand were out of date, or that there were none. Read it with [oidcIsMarked].
 final Expando<bool> oidcKeysNotCurrent = Expando<bool>();
 
+/// Holds true for an error that says an ID token failed a check: its
+/// signature with current keys, its encoding or a claim. An error that stopped
+/// the check from happening is not one.
+final Expando<bool> oidcTokenRejected = Expando<bool>();
+
+/// Holds true for the error of a refresh answer that failed verification. The
+/// provider could be reached, and the refresh token was not refused.
+final Expando<bool> oidcAnswerRejected = Expando<bool>();
+
 /// Holds true for those of [oidcKeysNotCurrent] where there was no key at all.
 /// Read it with [oidcIsMarked].
 final Expando<bool> oidcNoKeys = Expando<bool>();
@@ -19,14 +29,22 @@ final Expando<bool> oidcNoKeys = Expando<bool>();
 /// [oidcUnknownSignerOf].
 final Expando<String> _unknownSigner = Expando<String>();
 
+/// Holds, for a verification error, the key set URLs that were refused, if any.
+/// Read it with [oidcMarkOf].
+final Expando<Set<Uri>> oidcRefusedKeyUrls = Expando<Set<Uri>>();
+
 /// Whether [error] can carry a mark. An [Expando] refuses strings, numbers,
 /// booleans and records.
 bool _canMark(Object error) =>
     error is! String && error is! num && error is! bool && error is! Record;
 
+/// The mark that [error] carries in [marks], if any.
+T? oidcMarkOf<T extends Object>(Expando<T> marks, Object error) =>
+    _canMark(error) ? marks[error] : null;
+
 /// Whether [error] carries a mark in [marks].
 bool oidcIsMarked(Expando<bool> marks, Object error) =>
-    _canMark(error) && (marks[error] ?? false);
+    oidcMarkOf(marks, error) ?? false;
 
 /// The ID token that [error] says was signed with a key other than those at
 /// hand, or null when [error] says something else.
@@ -54,8 +72,19 @@ class OidcKeyAttempt {
   /// Whether a stored key set stood in for a fetch that failed.
   bool storedCopyUsed = false;
 
-  /// Whether a key source failed.
+  /// Whether a key source failed. A refused URL doesn't count, see [refusals].
   bool failed = false;
+
+  /// The key set URLs that were refused, with their errors. Their keys stay
+  /// unknown, and loading them again would not help.
+  final Map<Uri, Object> refusals = {};
+
+  /// Whether the last lookup ended without a key that fits. It is stopped at the
+  /// first key that does.
+  bool noKeyFits = false;
+
+  /// Whether a key set without any key was loaded.
+  bool emptyKeySet = false;
 
   /// Whether there was any key, also one that doesn't fit the token, such as a
   /// key of another type. If only those are left, the key that signed the token
@@ -68,36 +97,51 @@ class OidcKeyAttempt {
   bool get _signerUnknown =>
       consulted && !failed && !storedCopyUsed && !offered && anyKey;
 
+  /// The first of the [refusals], when only those can explain why no key fits.
+  ///
+  /// A load that fails ends the lookup, and its error is thrown. A stored copy or
+  /// an empty key set may be replaced, so a later attempt may work without the
+  /// refused URLs.
+  Object? get _refusalToBlame =>
+      noKeyFits && !storedCopyUsed && !(emptyKeySet && !offered && !anyKey)
+      ? refusals.values.firstOrNull
+      : null;
+
+  /// The error to report for this attempt, which ended with [error].
+  Object errorToReport(Object error) => _refusalToBlame ?? error;
+
   /// Whether a failed check of this attempt is a definite answer, given
   /// whether it was the forced refetch.
   ///
   /// A token that never needed a key is wrong by itself. Otherwise the keys
   /// must be current, and either one of them was tried against the token or a
   /// forced refetch showed that none matches. Without any key there was nothing
-  /// to match.
+  /// to match, and the keys of a refused URL might have matched.
   bool isDefinite({required bool refetched}) =>
       !consulted ||
-      (!failed && !storedCopyUsed && offered) ||
-      (_signerUnknown && refetched);
+      (_refusalToBlame == null &&
+          ((!failed && !storedCopyUsed && offered) ||
+              (_signerUnknown && refetched)));
 
-  /// [error], which ended this attempt to check [idToken], with the marks that
-  /// say what it means.
+  /// The [errorToReport] for [error], which ended this attempt to check
+  /// [idToken], with the marks that say what it means.
   Object mark(
     Object error,
     StackTrace stackTrace, {
     required String idToken,
     required bool refetched,
   }) {
-    final definite = isDefinite(refetched: refetched);
-    if (definite && !_signerUnknown) {
-      return error;
-    }
-    final marked = oidcMarkable(error, stackTrace);
-    if (!definite) {
+    final marked = oidcMarkable(errorToReport(error), stackTrace);
+    if (isDefinite(refetched: refetched)) {
+      oidcTokenRejected[marked] = true;
+    } else {
       oidcKeysNotCurrent[marked] = true;
       if (!failed && !storedCopyUsed && !offered && !anyKey) {
         oidcNoKeys[marked] = true;
       }
+    }
+    if (refusals.isNotEmpty) {
+      oidcRefusedKeyUrls[marked] = refusals.keys.toSet();
     }
     if (_signerUnknown) {
       _unknownSigner[marked] = idToken;
@@ -159,7 +203,9 @@ class OidcRecordingKeyStore extends JsonWebKeyStore {
 
   @override
   Stream<JsonWebKey?> findJsonWebKeys(JoseHeader header, String operation) {
-    attempt.consulted = true;
+    attempt
+      ..consulted = true
+      ..noKeyFits = false;
     _lookup = (header, operation);
     return inner
         .findJsonWebKeys(header, operation)
@@ -170,11 +216,23 @@ class OidcRecordingKeyStore extends JsonWebKeyStore {
         .map((key) {
           attempt.offered = true;
           return key;
-        });
+        })
+        .transform(
+          StreamTransformer.fromHandlers(
+            handleDone: (sink) {
+              attempt.noKeyFits = true;
+              sink.close();
+            },
+          ),
+        );
   }
 }
 
-/// Loads key sets with [inner] and records in [attempt] whether one has a key.
+/// Loads key sets with [inner] and records in [attempt] what came of it.
+///
+/// A refused URL is recorded and then read as a key set without keys, so that it
+/// doesn't hide what happens to the others. Report
+/// [OidcKeyAttempt.errorToReport] when no key fits.
 class OidcRecordingKeySetLoader extends JsonWebKeySetLoader {
   /// Records the key sets of [inner] in [attempt].
   OidcRecordingKeySetLoader(this.inner, this.attempt);
@@ -193,12 +251,20 @@ class OidcRecordingKeySetLoader extends JsonWebKeySetLoader {
     if (_loaded[uri] case final keySet?) {
       return keySet;
     }
-    final keySet = await JsonWebKeySetLoader.runZoned(
-      () => JsonWebKeySetLoader.current.read(uri),
-      loader: inner,
-    );
+    final JsonWebKeySet keySet;
+    try {
+      keySet = await JsonWebKeySetLoader.runZoned(
+        () => JsonWebKeySetLoader.current.read(uri),
+        loader: inner,
+      );
+    } on OidcKeySetUrlRefusedException catch (e) {
+      attempt.refusals[uri] = e;
+      return _loaded[uri] = JsonWebKeySet.fromKeys(const []);
+    }
     if (keySet.keys.isNotEmpty) {
       attempt.anyKey = true;
+    } else {
+      attempt.emptyKeySet = true;
     }
     return _loaded[uri] = keySet;
   }

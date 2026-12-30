@@ -9,6 +9,7 @@ import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.PluginRegistry
 import org.junit.After
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.mock
@@ -39,6 +40,8 @@ import kotlin.test.assertTrue
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class OidcPluginRedirectTest {
+    @get:Rule
+    val process = FreshProcess()
 
     private lateinit var plugin: OidcPlugin
     private lateinit var host: ActivityController<Activity>
@@ -84,11 +87,20 @@ class OidcPluginRedirectTest {
         newIntentListener!!.onNewIntent(intent)
     }
 
+    /**
+     * The next flow's tab covers the host right after the relaunch resumed it,
+     * and stays open for longer than the plugin waits after a resume.
+     */
+    private fun nextTabCoversHost() {
+        host.pause().stop()
+        idleFor(5_000)
+    }
+
     private fun startAuthorize(
         redirectUri: String = "com.example.app://callback",
     ): MutableList<Result<String?>> {
         val results = mutableListOf<Result<String?>>()
-        plugin.authorize(
+        plugin.signIn(
             "https://op.example.com/authorize?client_id=c&state=s",
             redirectUri,
             Uri.parse(redirectUri).scheme,
@@ -128,7 +140,7 @@ class OidcPluginRedirectTest {
         // assertion below reads the redirect's own re-launch and not that.
         assertNotNull(shadowOf(activity).nextStartedActivity, "sanity: the browser was launched")
 
-        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c")))
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c&state=s")))
 
         val started = shadowOf(activity).nextStartedActivity
         assertNotNull(started, "the host must be re-launched to clear the browser above it")
@@ -147,7 +159,7 @@ class OidcPluginRedirectTest {
     fun `a redirect for a different scheme is not consumed`() {
         val results = startAuthorize()
 
-        val consumed = OidcPlugin.handleRedirect(Uri.parse("com.other.app://callback?code=x"))
+        val consumed = OidcPlugin.handleRedirect(Uri.parse("com.other.app://callback?code=x&state=s"))
 
         assertFalse(consumed, "an unrelated deep link must not resolve this flow")
         assertTrue(results.isEmpty(), "the flow must still be pending")
@@ -155,7 +167,7 @@ class OidcPluginRedirectTest {
 
     @Test
     fun `a redirect with no flow in flight is not consumed`() {
-        assertFalse(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=x")))
+        assertFalse(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=x&state=s")))
     }
 
     @Test
@@ -200,15 +212,15 @@ class OidcPluginRedirectTest {
         assertTrue(second.isEmpty())
 
         assertTrue(
-            OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=code-2")),
+            OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=code-2&state=s")),
         )
-        assertEquals("com.example.app://callback?code=code-2", second.single().getOrNull())
+        assertEquals("com.example.app://callback?code=code-2&state=s", second.single().getOrNull())
     }
 
     @Test
     fun `flowTimeoutSeconds expiry ends the flow with TIMEOUT, not USER_CANCELLED`() {
         val results = mutableListOf<Result<String?>>()
-        plugin.authorize(
+        plugin.signIn(
             "https://op.example.com/authorize?client_id=c&state=s",
             "com.example.app://callback",
             "com.example.app",
@@ -222,7 +234,7 @@ class OidcPluginRedirectTest {
         assertEquals(1, results.size)
         assertEquals("TIMEOUT", (results.single().exceptionOrNull() as? FlutterError)?.code)
         assertFalse(
-            OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=late")),
+            OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=late&state=s")),
             "a timed-out flow no longer consumes its redirect",
         )
     }
@@ -271,10 +283,11 @@ class OidcPluginRedirectTest {
         val second = startAuthorize()
         deliverRelaunch()
         host.restart().start().resume() // the relaunch lands
+        nextTabCoversHost()
 
         assertTrue(second.isEmpty(), "the next flow must survive the cancel's resume")
-        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b")))
-        assertEquals("com.example.app://callback?code=b", second.single().getOrNull())
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b&state=s")))
+        assertEquals("com.example.app://callback?code=b&state=s", second.single().getOrNull())
     }
 
     @Test
@@ -301,7 +314,8 @@ class OidcPluginRedirectTest {
     @Test
     fun `a relaunch that resumes late does not cancel the next flow`() {
         // On a slow device the relaunch can reach the host long after the next
-        // flow started. Its resume is still ours, whatever the delay.
+        // flow started. Its resume is still ours, whatever the delay, as long as
+        // the next tab then covers the host.
         val first = startAuthorize()
         host.pause().stop()
         plugin.cancel()
@@ -311,10 +325,11 @@ class OidcPluginRedirectTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(30))
         deliverRelaunch()
         host.restart().start().resume()
+        nextTabCoversHost()
 
         assertTrue(second.isEmpty(), "the late relaunch's resume must not end the next flow")
-        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b")))
-        assertEquals("com.example.app://callback?code=b", second.single().getOrNull())
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b&state=s")))
+        assertEquals("com.example.app://callback?code=b&state=s", second.single().getOrNull())
     }
 
     @Test
@@ -349,6 +364,7 @@ class OidcPluginRedirectTest {
         // onNewIntent is never delivered to the plugin.
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(4_999))
         host.restart().start().resume()
+        nextTabCoversHost()
 
         assertTrue(second.isEmpty(), "the relaunch's resume must not end the next flow")
     }
@@ -416,14 +432,14 @@ class OidcPluginRedirectTest {
     @Test
     fun `a flow with no redirect_uri cannot be resolved by an arbitrary deep link`() {
         val results = mutableListOf<Result<String?>>()
-        plugin.authorize(
+        plugin.signIn(
             "https://op.example.com/authorize",
             null,
             null,
             emptyMap(),
         ) { results.add(it) }
 
-        assertFalse(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=x")))
+        assertFalse(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=x&state=s")))
         assertTrue(results.isEmpty())
     }
 
@@ -482,12 +498,12 @@ class OidcPluginRedirectTest {
         val results = startAuthorize()
         host.pause().stop()
 
-        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c")))
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c&state=s")))
         deliverRelaunch()
         host.restart().start().resume()
 
         assertEquals(1, results.size)
-        assertEquals("com.example.app://callback?code=c", results.single().getOrNull())
+        assertEquals("com.example.app://callback?code=c&state=s", results.single().getOrNull())
     }
 
     @Test
@@ -497,18 +513,19 @@ class OidcPluginRedirectTest {
         // closed tab, so it must not cancel B, and B's redirect must land.
         val first = startAuthorize()
         host.pause().stop() // A's tab covers the host
-        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=a")))
-        assertEquals("com.example.app://callback?code=a", first.single().getOrNull())
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=a&state=s")))
+        assertEquals("com.example.app://callback?code=a&state=s", first.single().getOrNull())
 
         val second = startAuthorize() // before the relaunch resumes the host
         deliverRelaunch()
         host.restart().start().resume() // the relaunch lands
+        nextTabCoversHost()
 
         assertTrue(second.isEmpty(), "flow B must survive the dismissal resume")
         assertTrue(
-            OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b")),
+            OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b&state=s")),
         )
-        assertEquals("com.example.app://callback?code=b", second.single().getOrNull())
+        assertEquals("com.example.app://callback?code=b&state=s", second.single().getOrNull())
     }
 
     @Test
@@ -601,9 +618,9 @@ class OidcPluginRedirectTest {
         minimize()
         idleFor(5000)
 
-        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c")))
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c&state=s")))
 
-        assertEquals("com.example.app://callback?code=c", results.single().getOrNull())
+        assertEquals("com.example.app://callback?code=c&state=s", results.single().getOrNull())
     }
 
     @Test
@@ -626,12 +643,12 @@ class OidcPluginRedirectTest {
         bindSession()
         val results = startAuthorize()
         host.pause().stop()
-        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c")))
+        assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c&state=s")))
         deliverRelaunch()
         host.restart().start().resume()
         idleFor(5000)
 
-        assertEquals("com.example.app://callback?code=c", results.single().getOrNull())
+        assertEquals("com.example.app://callback?code=c&state=s", results.single().getOrNull())
     }
 
     @Test
@@ -640,7 +657,7 @@ class OidcPluginRedirectTest {
         val first = startAuthorize()
         host.pause().stop()
         host.restart().start().resume() // schedules the check for the first flow
-        OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=a"))
+        OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=a&state=s"))
         assertEquals(1, first.size)
 
         val second = startAuthorize()
@@ -799,7 +816,7 @@ class OidcPluginRedirectTest {
 
     private fun startWith(options: Map<String, Any?>): MutableList<Result<String?>> {
         val results = mutableListOf<Result<String?>>()
-        plugin.authorize(
+        plugin.signIn(
             "https://op.example.com/authorize?client_id=c&state=s",
             "com.example.app://callback",
             "com.example.app",
@@ -967,6 +984,99 @@ class OidcPluginRedirectTest {
         assertTrue(results.isEmpty(), "the minimized tab is still open")
     }
 
+    // Android hands a new intent to a stopped activity only just before that
+    // activity resumes. When the next tab opens before our relaunch could resume
+    // the host, the relaunch waits until the user closes that tab.
+
+    @Test
+    fun `a relaunch held back by the next tab does not hide its close`() {
+        for (hasSession in listOf(false, true)) for (redirected in listOf(false, true)) {
+            val case = "session: $hasSession, first flow redirected: $redirected"
+            plugin.tabSessionFactory = if (hasSession) sessionFactory() else null
+            val first = startAuthorize()
+            host.pause().stop()
+            if (redirected) {
+                assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=a&state=s")), case)
+            } else {
+                plugin.cancel()
+            }
+            assertEquals(1, first.size, case)
+
+            val second = startAuthorize()
+            idleFor(5000)
+            assertTrue(second.isEmpty(), "$case: the second tab is open")
+            deliverRelaunch()
+            host.restart().start().resume() // the user closed the second tab
+            idleFor(5000)
+
+            assertEquals(listOf<String?>("USER_CANCELLED"), second.map(::cancelledCode), case)
+        }
+    }
+
+    @Test
+    fun `a relaunch that lands before the next tab covers the host does not end its flow`() {
+        for (hasSession in listOf(false, true)) {
+            val case = "session: $hasSession"
+            plugin.tabSessionFactory = if (hasSession) sessionFactory() else null
+            startAuthorize()
+            host.pause().stop()
+            plugin.cancel()
+            val second = startAuthorize()
+            deliverRelaunch()
+            host.restart().start().resume() // the relaunch lands
+            host.pause() // the second tab covers the host
+            idleFor(5000)
+            assertTrue(second.isEmpty(), "$case: the second tab is opening")
+            host.stop()
+            idleFor(5000)
+            assertTrue(second.isEmpty(), "$case: the second tab is open")
+
+            host.restart().start().resume() // the user closed it
+            idleFor(5000)
+            assertEquals(listOf<String?>("USER_CANCELLED"), second.map(::cancelledCode), case)
+        }
+    }
+
+    @Test
+    fun `a relaunch that lands before the next tab opens says nothing about that tab`() {
+        plugin.startBind = { _, _ -> true }
+        startAuthorize()
+        idleFor(600) // the browser never connects, so the tab opens without a session
+        host.pause().stop()
+        plugin.cancel()
+        val second = startAuthorize()
+        deliverRelaunch()
+        host.restart().start().resume()
+
+        idleFor(600) // the second tab opens
+        assertTrue(browserLaunched())
+        host.pause() // it covers the host, which stops once the page is drawn
+        idleFor(5000)
+        assertTrue(second.isEmpty(), "the second tab is open")
+
+        host.resume() // for example after a dialog of the system
+        idleFor(5000)
+        assertTrue(second.isEmpty(), "a pause is no sign of a closed full tab")
+    }
+
+    @Test
+    fun `a dialog right after the close does not hide it`() {
+        startAuthorize()
+        host.pause().stop()
+        plugin.cancel()
+        val second = startAuthorize()
+        deliverRelaunch()
+        host.restart().start().resume() // the user closed the second tab
+        host.pause() // a dialog of the system
+        idleFor(5000)
+        assertTrue(second.isEmpty(), "the host is not in front")
+
+        host.resume()
+        idleFor(5000)
+
+        assertEquals(listOf<String?>("USER_CANCELLED"), second.map(::cancelledCode))
+    }
+
     @Test
     fun `a bind timer from an earlier flow does not drop the next flow's hook`() {
         plugin.startBind = { _, _ -> true }
@@ -1065,7 +1175,7 @@ class OidcPluginRedirectTest {
         val other = OidcPlugin()
         other.onAttachedToActivity(activityBinding)
         val results = mutableListOf<Result<String?>>()
-        other.authorize(
+        other.signIn(
             "https://op.example.com/authorize?client_id=c&state=s",
             "com.example.app://callback",
             "com.example.app",
@@ -1074,8 +1184,8 @@ class OidcPluginRedirectTest {
         try {
             plugin.detachFromEngine(engine) // this plugin has no flow
 
-            assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c")))
-            assertEquals("com.example.app://callback?code=c", results.single().getOrNull())
+            assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=c&state=s")))
+            assertEquals("com.example.app://callback?code=c&state=s", results.single().getOrNull())
         } finally {
             other.onDetachedFromActivity()
         }

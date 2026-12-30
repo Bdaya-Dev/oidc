@@ -1,4 +1,3 @@
-import 'package:bdaya_shared_value/bdaya_shared_value.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
@@ -6,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:logging/logging.dart';
 import 'package:oidc/oidc.dart';
 import 'package:oidc_example/app_state.dart' as app_state;
+import 'package:oidc_example/failed_sign_in_notice.dart';
 import 'package:oidc_example/pages/add_manager_dialog.dart';
 import 'package:oidc_example/pages/auth.dart';
 import 'package:oidc_example/pages/home.dart';
@@ -28,24 +28,37 @@ void main() {
 /// The whole example app, so a test harness that has already started the
 /// engine (Patrol on the desktop backends) can pump it without calling
 /// [runApp] a second time.
-Widget buildExampleApp() {
-  return SharedValue.wrapApp(
-    MaterialApp.router(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(useMaterial3: true),
-      scrollBehavior: const MaterialScrollBehavior().copyWith(
-        dragDevices: {
-          PointerDeviceKind.touch,
-          PointerDeviceKind.mouse,
-          PointerDeviceKind.stylus,
-          PointerDeviceKind.trackpad,
-        },
-      ),
-      routerConfig: GoRouter(
-        routes: [
-          ShellRoute(
-            builder: (context, state, child) {
-              final selectedManager = app_state.currentManagerRx.of(context);
+///
+/// [initialLocation] and [extraRoutes] are for the screenshot entry point
+/// (screenshot_app.dart); the example itself passes neither.
+Widget buildExampleApp({
+  String? initialLocation,
+  List<RouteBase> extraRoutes = const [],
+}) {
+  return MaterialApp.router(
+    debugShowCheckedModeBanner: false,
+    theme: ThemeData(useMaterial3: true),
+    scrollBehavior: const MaterialScrollBehavior().copyWith(
+      dragDevices: {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.trackpad,
+      },
+    ),
+    routerConfig: GoRouter(
+      initialLocation: initialLocation,
+      // Runs the redirects again when somebody signs in or out.
+      refreshListenable: app_state.cachedAuthedUser,
+      routes: [
+        ShellRoute(
+          builder: (context, state, child) => ListenableBuilder(
+            listenable: Listenable.merge([
+              app_state.currentManagerRx,
+              app_state.managersRx,
+            ]),
+            builder: (context, _) {
+              final selectedManager = app_state.currentManagerRx.value;
               return FutureBuilder<void>(
                 future: selectedManager.init(),
                 builder: (context, asyncSnapshot) {
@@ -82,15 +95,13 @@ Widget buildExampleApp() {
                               style: TextStyle(fontSize: 16),
                             ),
                           ),
-                          for (final manager in app_state.managersRx.of(
-                            context,
-                          )) ...[
+                          for (final manager in app_state.managersRx.value) ...[
                             ListTile(
                               selected: manager == selectedManager,
                               leading: const Icon(Icons.account_circle),
                               title: Text(manager.id ?? '<No Id>'),
                               onTap: () {
-                                app_state.currentManagerRx.$ = manager;
+                                app_state.currentManagerRx.value = manager;
                               },
                             ),
                           ],
@@ -110,11 +121,11 @@ Widget buildExampleApp() {
                               if (newManager == null) {
                                 return;
                               }
-                              app_state.managersRx.update((managers) {
-                                managers.add(newManager);
-                                return managers;
-                              });
-                              app_state.currentManagerRx.$ = newManager;
+                              app_state.managersRx.value = [
+                                ...app_state.managersRx.value,
+                                newManager,
+                              ];
+                              app_state.currentManagerRx.value = newManager;
                             },
                           ),
                           const Divider(),
@@ -154,74 +165,80 @@ Widget buildExampleApp() {
                       ),
                     ),
                     body: asyncSnapshot.connectionState == ConnectionState.done
-                        ? child
+                        ? Column(
+                            children: [
+                              FailedSignInNotice(manager: selectedManager),
+                              Expanded(child: child),
+                            ],
+                          )
                         : null,
                   );
                 },
               );
             },
-            routes: [
-              GoRoute(path: '/', builder: (context, state) => const HomePage()),
-              GoRoute(
-                path: '/managers',
-                builder: (context, state) => const ManagersPage(),
-              ),
-              GoRoute(
-                path: '/secret-route',
-                redirect: (context, state) {
-                  final user = app_state.cachedAuthedUser.of(context);
-
-                  if (user == null) {
-                    return Uri(
-                      path: '/auth',
-                      queryParameters: {
-                        // Note that this requires usePathUrlStrategy(); from `package:flutter_web_plugins/url_strategy.dart`
-                        OidcConstants_Store.originalUri: state.uri.toString(),
-                      },
-                    ).toString();
-                  }
-                  return null;
-                },
-                builder: (context, state) => const SecretPage(),
-              ),
-              GoRoute(
-                path: '/auth',
-                redirect: (context, state) {
-                  //
-                  final user = app_state.cachedAuthedUser.of(context);
-                  if (user != null) {
-                    final originalUri = state
-                        .uri
-                        .queryParameters[OidcConstants_Store.originalUri];
-                    if (originalUri != null) {
-                      return originalUri;
-                    }
-                    return '/secret-route';
-                  }
-                  return null;
-                },
-                builder: (context, state) => const AuthPage(),
-              ),
-            ],
           ),
-        ],
-      ),
-      builder: (context, child) {
-        /// A platform-agnostic way to initialize
-        /// the app state before displaying the routes.
-        return FutureBuilder(
-          future: app_state.initApp(),
-          builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const Center(child: CircularProgressIndicator.adaptive());
-            }
-            if (snapshot.hasError) {
-              return Center(child: Text(snapshot.error.toString()));
-            }
-            return child!;
-          },
-        );
-      },
+          routes: [
+            ...extraRoutes,
+            GoRoute(path: '/', builder: (context, state) => const HomePage()),
+            GoRoute(
+              path: '/managers',
+              builder: (context, state) => const ManagersPage(),
+            ),
+            GoRoute(
+              path: '/secret-route',
+              redirect: (context, state) {
+                final user = app_state.cachedAuthedUser.value;
+
+                if (user == null) {
+                  return Uri(
+                    path: '/auth',
+                    queryParameters: {
+                      // Note that this requires usePathUrlStrategy(); from `package:flutter_web_plugins/url_strategy.dart`
+                      OidcConstants_Store.originalUri: state.uri.toString(),
+                    },
+                  ).toString();
+                }
+                return null;
+              },
+              builder: (context, state) => const SecretPage(),
+            ),
+            GoRoute(
+              path: '/auth',
+              redirect: (context, state) {
+                //
+                final user = app_state.cachedAuthedUser.value;
+                if (user != null) {
+                  final originalUri = state
+                      .uri
+                      .queryParameters[OidcConstants_Store.originalUri];
+                  if (originalUri != null) {
+                    return originalUri;
+                  }
+                  return '/secret-route';
+                }
+                return null;
+              },
+              builder: (context, state) => const AuthPage(),
+            ),
+          ],
+        ),
+      ],
     ),
+    builder: (context, child) {
+      /// A platform-agnostic way to initialize
+      /// the app state before displaying the routes.
+      return FutureBuilder(
+        future: app_state.initApp(),
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator.adaptive());
+          }
+          if (snapshot.hasError) {
+            return Center(child: Text(snapshot.error.toString()));
+          }
+          return child!;
+        },
+      );
+    },
   );
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:oidc/src/facade.dart';
 import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
 /// The flutter implementation of [OidcUserManagerBase].
 ///
@@ -23,9 +24,7 @@ import 'package:oidc_core/oidc_core.dart';
 ///   clientCredentials: const OidcClientAuthentication.none(
 ///     clientId: 'my_client_id',
 ///   ),
-///   store: OidcDefaultStore(
-///     secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-///   ),
+///   store: OidcDefaultStore(),
 ///   settings: OidcUserManagerSettings(
 ///     redirectUri: Uri.parse('com.my.app://oauth2redirect'),
 ///     postLogoutRedirectUri: Uri.parse('com.my.app://logout'),
@@ -162,6 +161,20 @@ class OidcUserManager extends OidcUserManagerBase {
     return OidcFlutter.prepareForRedirectFlow(options);
   }
 
+  @override
+  Future<T> runExclusively<T>(
+    String name,
+    Future<T> Function(bool Function() isExclusive) action, {
+    required Duration takeOverAfter,
+  }) =>
+      // Released together with it.
+      // ignore: experimental_member_use
+      OidcPlatform.instance.runExclusively(
+        name,
+        action,
+        takeOverAfter: takeOverAfter,
+      );
+
   /// The native browser events of this manager's own flows: the platform
   /// tags each event with the owner of the flow that produced it (see
   /// `OidcNativeBrowserEvent.ownerId`), and events of other managers' flows,
@@ -172,6 +185,18 @@ class OidcUserManager extends OidcUserManagerBase {
       OidcFlutter.nativeBrowserEvents().where(
         (e) => e.ownerId == interactionOwnerId,
       );
+
+  @override
+  Future<Map<String, Uri>> interruptedRedirects() =>
+      OidcPlatform.instance.pendingRedirects();
+
+  @override
+  Future<Set<String>> forgetInterruptedSignIns(Set<String> states) =>
+      OidcPlatform.instance.forgetSignIns(states);
+
+  @override
+  Stream<void> interruptedRedirectArrivals() =>
+      OidcPlatform.instance.pendingRedirectArrivals();
 
   @override
   Future<void> cancelPlatformInteraction(String ownerId) =>

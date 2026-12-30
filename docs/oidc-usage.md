@@ -111,9 +111,7 @@ How you create the JWT is up to you; [![package:jose_plus][jose_plus_image]][jos
         clientId: 'my_client_id',
       ),
       httpClient: mtlsClient,
-      store: OidcDefaultStore(
-        secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-      ),
+      store: OidcDefaultStore(),
       settings: OidcUserManagerSettings(
         redirectUri: redirectUri,
         // Use the provider's `mtls_endpoint_aliases` when it publishes them.
@@ -133,7 +131,7 @@ How you create the JWT is up to you; [![package:jose_plus][jose_plus_image]][jos
 An instance of `OidcStore`. Three stores are available, depending on your use case:
 
 1. `OidcMemoryStore` from [package:oidc_core](oidc_core.md). It keeps the auth state in memory, which suits CLI apps and tests.
-2. `OidcDefaultStore` from [package:oidc_default_store](oidc_default_store.md). It persists the auth state on disk, or in `localStorage` on web, and encrypts tokens only when you pass a `FlutterSecureStorage` instance; otherwise they are stored unencrypted.
+2. `OidcDefaultStore` from [package:oidc_default_store](oidc_default_store.md). It persists the auth state on disk, or in `localStorage` on web, and by default encrypts tokens (platform secure storage on native, AES-GCM on web). `OidcDefaultStore.insecure()` stores them unencrypted.
 3. `OidcWebStore` from [package:oidc_web_core](oidc_web_core.md). It persists the auth state in `localStorage` or `sessionStorage` on web.
 
 #### settings
@@ -169,7 +167,7 @@ Settings that control the behavior of the instance.
         HS256-signed id_token cannot be verified and login will fail-closed.
 - `Uri redirectUri`: the redirect URI you registered with the provider.
 - `Uri? postLogoutRedirectUri`: the post-logout redirect URI you registered with the provider.
-- `Uri? frontChannelLogoutUri`: the URI the provider calls to sign the user out (front-channel logout). Register it with the provider first. Front-channel logout works on web only.
+- `Uri? frontChannelLogoutUri`: the URI the provider calls to sign the user out (front-channel logout). Register it with the provider first. It works on web only, see [Logout by the provider](#logout-by-the-provider).
 - `Future<String?> Function(OidcToken token) getIdToken`: pass this function to control how the ID token is read from a token response. For example, you can make the manager treat a JWT `access_token` as the `id_token`.
 - `frontChannelRequestListeningOptions`: the options for listening to front-channel logout requests.
     ```dart
@@ -192,18 +190,18 @@ Settings that control the behavior of the instance.
 
     By default it returns `Duration(minutes: 1)` for every token, so tokens are refreshed 1 minute before they expire.
 
-- `Duration? Function(OidcTokenResponse tokenResponse)? getExpiresIn`: a function that overrides a token's `expires_in` value. It exists for testing; leave it alone otherwise.
+- `Duration? Function(OidcTokenResponse tokenResponse)? getExpiresIn`: a function that overrides a token's `expires_in` value. Use it when your provider doesn't send one but you know how long its access tokens live, or in tests.
 
-- `Duration? httpTimeout`: the longest the manager waits for one HTTP request, from sending it to the end of the response body. It covers every request the manager makes: discovery, JWKS, token, UserInfo, revocation, pushed authorization requests, dynamic client registration and the other back-channel calls. A request that takes longer is cancelled and fails with `OidcHttpTimeoutException`, which names the method and the URL. When a wrapping call fails because of it (for example `init()` failing to fetch the discovery document), that exception is the cause. The default is `null`, which means no timeout. See [httpClient](#httpclient) for how it works with your own client.
+- `Duration? httpTimeout`: the longest the manager waits for one HTTP request, from sending it to the end of the response body. It covers every request the manager makes: discovery, JWKS, token, UserInfo, revocation, pushed authorization requests, dynamic client registration and the other back-channel calls. A request that takes longer is cancelled and fails with `OidcHttpTimeoutException`, which names the method and the URL. When a wrapping call fails because of it (for example `init()` failing to fetch the discovery document), that exception is the cause. The default is `null`, which means no timeout, except for JWKS requests, which are given 10 seconds. See [httpClient](#httpclient) for how it works with your own client.
 
     !!! Warning "Keep it generous"
         A timeout only stops the manager waiting; the server may still have processed the request. If a refresh-token request times out after the server already rotated the refresh token, the manager keeps the old one, the next refresh fails with `invalid_grant`, and the user has to sign in again. Use tens of seconds, not a few.
 
-- `OidcHttpRetrySettings? httpRetry`: sends the discovery and JWKS fetches again when they fail before a response arrives. The default is `null`, which sends every request once.
+- `OidcHttpRetrySettings? httpRetry`: sends the discovery and JWKS fetches again when they fail before the whole response has arrived. The default is `null`, which sends every request once.
 
     Only those two requests are retried. Both are `GET`s, which are safe to repeat (RFC 9110, section 9.2.2). The token request, revocation and every other `POST` are sent once. So is every other `GET`, UserInfo included.
 
-    A request is retried after a timeout from `httpTimeout`, a `TimeoutException`, a `SocketException`, or a package:http `ClientException` (how the package:http clients report a failed connection). An aborted request (`RequestAbortedException`) is not retried. An HTTP response is never retried, whatever its status, 5xx included, because the provider was reached and answered.
+    A request is retried after a timeout from `httpTimeout`, a `TimeoutException`, a `SocketException`, or a package:http `ClientException` (how the package:http clients report a failed connection). An aborted request (`RequestAbortedException`) is not retried. A complete HTTP response is never retried, whatever its status, 5xx included, because the provider was reached and answered. A response that breaks off partway, or that a timeout cuts off, counts as a failed request and is retried. The one exception is a discovery fetch through your own `httpClient` without `httpTimeout`: if its response breaks off, it fails at once.
 
     Whether a TLS failure, such as a rejected certificate, is retried depends on the client, because the retry only sees the error type:
 
@@ -236,7 +234,7 @@ Settings that control the behavior of the instance.
     The constructor throws an `ArgumentError` if `maxAttempts` is below 1, `initialDelay` is negative or `maxDelay` is not positive.
 
     !!! Note "Set httpTimeout too"
-        Each attempt gets its own `httpTimeout`. Without a timeout, a request that stalls never ends, so it is never retried; only failed connections are. The longest one fetch can take is `maxAttempts` times `httpTimeout`, plus the waits in between. Retries also delay the fallbacks that run after a failed fetch: a cached discovery document, and a stored JWKS within `jwksCacheMaxAge`.
+        Each attempt gets its own `httpTimeout`. Without one, a JWKS request is still cut off after 10 seconds and retried, but a discovery request that stalls never ends, so it is never retried; only failed connections are. The longest one fetch can take is `maxAttempts` times `httpTimeout`, plus the waits in between. Outside a browser, each redirect of a JWKS fetch (up to 5) is a request of its own with the same limit, so the whole fetch can take six times as long. In a browser, a request and its redirects share one `httpTimeout`. Retries also delay the fallbacks that run after a failed fetch: a cached discovery document, and a stored JWKS within `jwksCacheMaxAge`.
 
     With your own [httpClient](#httpclient), every attempt goes through it. Without one, each attempt uses a new client and so a new connection, which is what gets past a connection that stalled.
 
@@ -259,7 +257,7 @@ Settings that control the behavior of the instance.
         - `useAuthTab`: `OidcAuthTabMode.auto` (default) uses the Auth Tab API when the browser supports it (Chrome 137 or newer) and a Custom Tab otherwise. `force` always uses Auth Tab and fails when it's unavailable. `never` always uses a Custom Tab.
         - `ephemeralBrowsing` (default `false`): ask for a private session that doesn't share cookies. Ignored when the browser doesn't support it.
         - `flowTimeoutSeconds` (default `null`, no timeout): if no redirect arrives in time, the call throws an `OidcFlowTimeoutException` (an `OidcException`, not `null`, which means the user cancelled). Mainly useful for CI and unattended runs. It also bounds the wait for a Custom Tab the user minimized into Chrome's floating window and closed from there, which Chrome reports only to users who allow usage reporting.
-        - Appearance of the Custom Tab: `colorSchemes`, `shareState`, `showTitle`, `urlBarHidingEnabled`, `closeButtonPosition`, `partialCustomTabs` (a bottom-sheet tab), and `rawIntentExtras` for serializable extras the plugin forwards to the intent.
+        - Appearance of the Custom Tab: `colorSchemes`, `shareState`, `showTitle`, `urlBarHidingEnabled`, `closeButtonPosition`, `partialCustomTabs` (a bottom-sheet tab), and `rawIntentExtras` for serializable extras the plugin forwards to the intent. An Auth Tab ignores these settings.
         - `allowInsecureConnections` has no effect on the default Custom Tabs transport, because the browser decides what TLS to accept.
         - `preferredBrowserPackages` and `warmup` are declared but not wired up yet; setting them does nothing today.
     - iOS and macOS, `OidcNativeOptionsApple` (set on `ios` and `macos` separately):
@@ -281,7 +279,8 @@ Settings that control the behavior of the instance.
             - `samePage`: navigates the current tab. Not recommended: your app reloads and loses its UI state.
             - `hiddenIFrame`: loads the request in a hidden iframe. For silent `prompt=none` renewal only; `hiddenIframeTimeout` (default 10 seconds) bounds the wait.
         - `String broadcastChannel`: the channel the app listens on for the redirect page's message; defaults to `oidc_flutter_web/redirect`. It must match the channel your [redirect.html](oidc-getting-started.md#web) uses; if you change it, set `data-redirect-channel` on the page's `oidc-card` element.
-        - `int? flowTimeoutSeconds`: for `popup` and `newPage`, fail with an `OidcFlowTimeoutException` (an `OidcException`) after this many seconds if no redirect comes back.
+        - `int? flowTimeoutSeconds`: for `popup` and `newPage`, fail with an `OidcFlowTimeoutException` (an `OidcException`) after this many seconds if no redirect comes back. Without it, the call waits until the user finishes or cancels at the provider, or `cancelInteraction()` or `dispose()` ends it. After the tab or popup was closed, it also ends once the user has been back in your app for 60 seconds.
+        - `bool closedWindowEndsFlow` (default `false`): for `popup` and `newPage`, don't wait for those 60 seconds. The call fails with an `OidcException` whose `extra['reason']` is `window_closed` as soon as the browser reports the tab or popup as closed. Set it only if neither your app nor any sign-in page sends a `Cross-Origin-Opener-Policy` header. See [when the user cancels, goes back or closes the tab](oidc-getting-started.md#when-the-user-cancels-goes-back-or-closes-the-tab).
 
 ##### Hooks
 
@@ -387,6 +386,7 @@ If you set `settings.httpTimeout`, it applies to your client too. The manager se
 
 A custom keystore from [![package:jose_plus][jose_plus_image]][jose_plus_link], if you want to maintain your own store.
 this is used for validating the JWT signature.
+The provider's keys are used as well, but the manager doesn't add them to your store. Use `manager.keyStore` to look up both.
 
 ### Initialization
 
@@ -394,11 +394,11 @@ After constructing the manager with the proper settings, you need to call `manag
 
 1. If `init()` has already run (the `hasInit` flag), it returns immediately.
 2. It initializes the store you passed (`OidcStore.init()`).
-3. It retrieves the discovery document, if you used the lazy constructor.
-4. It adds the discovery document's `jwks_uri`, if there is one, to the keystore.
-5. It loads pending logout requests and state results (from `samePage` redirects). If there are none, it tries to load cached tokens.
-6. If the loaded ID token or access token has expired, it refreshes them when a refresh token exists. Without one, it removes the session from the store when the ID token has expired. With `supportOfflineAuth` on, it keeps the session.
-7. It starts listening for incoming front-channel logout requests.
+3. It starts listening for front-channel logout requests, and carries out one that arrived while the app was closed.
+4. It retrieves the discovery document, if you used the lazy constructor.
+5. It takes the `jwks_uri` from the discovery document, if there is one. The keys are loaded from there when a signature has to be checked.
+6. It loads state results (from `samePage` redirects, or from a sign-in during which Android closed the app). If there are none, or [the sign-in failed](#sign-ins-that-failed-after-a-redirect), it tries to load cached tokens.
+7. If the loaded ID token or access token has expired, it refreshes them when a refresh token exists. Without one, it removes the session from the store when the ID token has expired. With `supportOfflineAuth` on, it keeps the session.
 8. It starts listening for token expiry events, to refresh the token automatically.
 
 ### Login
@@ -439,6 +439,16 @@ and any combination of them.
 
 Pass the `username` and `password`. You can also pass `scopeOverride` to override `settings.scope`.
 
+#### Switching to another account
+
+A user doesn't have to sign out before signing in to another account. Pass `promptOverride: ['select_account']` if your provider supports it, so that it asks which account to use:
+
+```dart
+await manager.loginAuthorizationCodeFlow(promptOverride: ['select_account']);
+```
+
+If somebody else signs in, they replace the current user. Your app gets an [OidcPreLogoutEvent](#listening-to-events) for the earlier user, and then `userChanges()` reports the new one. Nothing of the earlier user is carried over. Their tokens are revoked if both users come from the same issuer, unless `revokeTokensOnLogout` is off. If the sign-in fails, or the user picks the same account, the current user stays signed in.
+
 ### Logout
 
 The word "Logout" can have different behaviors depending on the context:
@@ -464,6 +474,16 @@ This can be done by calling `logout` with the following optional parameters:
 - `uiLocalesOverride`: overrides the value passed in `settings.uiLocales`.
 - `options`: platform-specific navigation options, which are the same as `settings.options`.
 - `extraParameters`: extra parameters to pass to the logout request.
+
+#### Logout by the provider
+
+On web, the provider can sign the user out by loading your `frontChannelLogoutUri`, for example when they sign out in another app. The manager then deletes the stored session, unless the request names another `iss` or `sid` than the session has. A request that names neither of them deletes it too.
+
+A request that arrives while the app is closed waits for the next `init()`, or until somebody signs in. The tokens are deleted on the device without being revoked.
+
+A sign-in that is still open in the browser goes on. One that has already come back but isn't finished yet is over, unless its ID token names another session. The user then has to sign in again. A `signInSilent()` under way is over as well, unless the request is about another session.
+
+If your provider has the setting `frontchannel_logout_session_required`, turn it on. The provider then sends `iss` and `sid`, and a logout ends only the session it is meant for. That matters most when a user signs out at the provider and signs in with another account in one go.
 
 ### Session management
 
@@ -495,7 +515,7 @@ If `init()` fails, `userChangesAfterInit()` emits the error and closes. If the m
 
 Events are an advanced form of user changes, since they occur in more places than the `currentUser` stream, and help the developer hook into every flow.
 
-For example, to make an API call before the user is logged out:
+For example, to make an API call before the user is logged out, or replaced by [another account](#switching-to-another-account):
 
 ```dart
 manager.events().listen((event) {
@@ -508,6 +528,42 @@ manager.events().listen((event) {
   }
 });
 ```
+
+#### Sign-ins that Android interrupted
+
+If Android closes the app while the user is in the browser, the manager finishes the sign-in when the app runs again: during `init()` if the redirect is already there, or later, when the user returns from the browser. In the second case `currentUser` is still `null` after `init()`, so listen to `userChanges()`.
+
+#### Sign-ins that failed after a redirect
+
+With `samePage` navigation on the web, or when Android closed the app meanwhile, the user comes back to an app that has just started. No login call is waiting there any more, so `init()` finishes the sign-in. When that fails, for example because the user cancelled or the authorization code expired, `init()` doesn't throw. It loads and checks the session from before as on any other start. Read the failure from `failedRedirectSignIn`:
+
+```dart
+await manager.init();
+if (manager.failedRedirectSignIn case final failure?) {
+  if (failure.isTemporary) {
+    // The network or the provider had a problem. Offer "Try again", which
+    // starts a new sign-in.
+  } else {
+    // `failure.error` says why. `failure.oauthErrorCode` is the error code of
+    // the provider, if it sent one.
+  }
+}
+```
+
+If a user was signed in and tried to switch to another account, the earlier user is signed in again after such a failure. So check `failedRedirectSignIn` before you treat `currentUser` as the result of the new sign-in.
+
+`access_denied` can mean that the user cancelled, or that the provider doesn't let them in.
+
+You can log `failure.toString()`: it has no tokens, codes or complete redirect URLs. Other fields of `failure.error`, such as `rawRequest`, can have them.
+
+`events()` emits the same object as an `OidcRedirectSignInFailedEvent`. Listen for it on Android, where the user can come back after `init()`. To get the one from `init()` too, subscribe before you call it.
+
+`init()` still throws in these cases:
+
+- The configuration is wrong.
+- The discovery document can't be loaded and no copy of it is stored.
+- You use dynamic client registration, no usable registration is stored, and the provider refuses a new one or can't be reached.
+- The store can't be opened, or it can't read something other than the session or a sign-in, for example its list of the answers that came back.
 
 #### Confirming logout at the OP (session management)
 
@@ -573,7 +629,7 @@ Parameters:
 - `extraBodyFields`: Additional fields to include in the revocation request body
 - `headers`: Additional HTTP headers to include in the request
 
-Both methods return early if there's no current user, if the token isn't available to revoke, or if the authorization server doesn't provide a revocation endpoint. After a successful revocation they call `forgetUser()` when `forgetUser` is `true`. Both run through the hooks system, so you can customize the revocation.
+Both methods return early if there's no current user, if the token isn't available to revoke, or if the authorization server doesn't provide a revocation endpoint. After a successful revocation they call `forgetUser()` when `forgetUser` is `true`. That also ends every sign-in that began before your call. One that began after it isn't affected. Both run through the hooks system, so you can customize the revocation.
 
 !!! Note
     Token revocation is a best-effort operation. Some authorization servers may not support token revocation, in which case these methods will return without error. Always check your authorization server's capabilities before relying on token revocation.
@@ -591,6 +647,17 @@ It will either return `OidcUser` with the new token, `null` or throw an [OidcExc
 - The discovery document doesn't have `grant_types_supported` include `refresh_token` 
 - The current user is null.
 - The current user's refresh token is null.
+
+If a refresh of the same token is already running, for example the automatic one, `refreshToken()` waits for it and returns its user or throws its error. The refresh token is sent once.
+
+Calls with `overrideRefreshToken`, `extraBodyFields` or `discoveryDocumentOverride` send their own request:
+
+- With `extraBodyFields`, or a `discoveryDocumentOverride` of the same provider, the request goes out when the running refresh has ended and has the refresh token the session has by then.
+- An `overrideRefreshToken` is sent as you pass it, also right after the provider has refused it. It only waits when a refresh with the same token is running.
+
+A call that waits returns `null` without a request if nobody or somebody else is signed in by the time it goes on. If the provider refuses the refresh token with `invalid_grant` in the meantime, the call throws the same error and doesn't send that token again.
+
+Set `httpTimeout` in the settings to end requests without an answer. Without it, a call that has joined a refresh waits as long as the provider takes. A call that sends its own request goes ahead after 30 seconds. If that request is refused, it may wait for the earlier one for another 30 seconds.
 
 ### Overriding the discovery document
 
@@ -655,7 +722,7 @@ A subclass of `OidcUserManagerBase` that implements only `getAuthorizationRespon
 
 If you aren't maintaining a single instance of the `OidcUserManager` class, you might want to `dispose()` it when you are done with the instance.
 
-This will stop refreshing the tokens, and stop listening to logout requests.
+This will stop refreshing the tokens, and stop listening to logout requests. It doesn't sign the user out: the stored session stays for the next manager.
 
 It will also raise a `done` event in the `userChanges()` stream.
 

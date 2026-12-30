@@ -416,6 +416,8 @@ void main() {
         });
 
         await manager.init();
+        // Another tab may save a newer session for up to ten seconds.
+        await manager.userChanges().firstWhere((user) => user == null);
         await pumpEventQueue();
 
         // Exactly ONE token exchange (the background-owned refresh); the
@@ -555,6 +557,92 @@ void main() {
         expect(manager.discoveryDocument.issuer.toString(), _issuer);
         await manager.dispose();
       });
+    });
+  });
+
+  group('a discovery timestamp that cannot be right', () {
+    final t0 = DateTime.utc(2026, 1, 1, 12);
+    final fetchedAtKey = '$_wellKnown::oidc_discovery_fetched_at';
+    final cases = {
+      'past the DateTime range': 9000000000000000,
+      'before the DateTime range': -9000000000000000,
+      'in the future': t0
+          .add(const Duration(days: 3650))
+          .millisecondsSinceEpoch,
+    };
+
+    Future<Object?> fetchedAt(OidcStore store) => store.get(
+      OidcStoreNamespace.discoveryDocument,
+      key: fetchedAtKey,
+    );
+
+    cases.forEach((name, value) {
+      for (final mode in OidcInitMode.values) {
+        for (final offline in [false, true]) {
+          final network = offline ? 'offline' : 'online';
+
+          test(
+            '$name, ${mode.name}, $network: every start works and asks '
+            'for the document again',
+            () => withClock(Clock.fixed(t0), () async {
+              final store = await _seededStore(
+                discoveryMetadata: jsonEncode(_metadataJson()),
+                discoveryTimestampMs: value,
+              );
+
+              for (var start = 1; start <= 2; start++) {
+                final net = <String>[];
+                final manager = _lazyManager(
+                  store: store,
+                  client: _client(net, failDiscovery: offline),
+                  settings: OidcUserManagerSettings(
+                    redirectUri: Uri.parse('app://cb'),
+                    initMode: mode,
+                  ),
+                );
+
+                await manager.init();
+                await pumpEventQueue();
+
+                expect(manager.discoveryDocument.issuer.toString(), _issuer);
+                expect(
+                  net.where((p) => p.endsWith('openid-configuration')),
+                  // Online, the first start replaces the bad timestamp.
+                  hasLength(offline || start == 1 ? 1 : 0),
+                  reason: 'start $start',
+                );
+                await manager.dispose();
+              }
+              expect(
+                await fetchedAt(store),
+                offline ? '$value' : '${t0.millisecondsSinceEpoch}',
+              );
+            }),
+          );
+        }
+      }
+
+      test(
+        '$name with a stored user: the background refresh replaces it',
+        () => withClock(Clock.fixed(t0), () async {
+          final store = await _seededStore(
+            discoveryMetadata: jsonEncode(_metadataJson()),
+            discoveryTimestampMs: value,
+            tokenJson: _tokenJson(),
+          );
+
+          for (var start = 1; start <= 2; start++) {
+            final manager = _lazyManager(store: store, client: _client([]));
+
+            await manager.init();
+            await pumpEventQueue();
+
+            expect(manager.currentUser, isNotNull, reason: 'start $start');
+            await manager.dispose();
+          }
+          expect(await fetchedAt(store), '${t0.millisecondsSinceEpoch}');
+        }),
+      );
     });
   });
 

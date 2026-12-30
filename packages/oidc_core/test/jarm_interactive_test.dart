@@ -384,6 +384,35 @@ void main() {
       expect(op.tokenRequests, isEmpty);
     });
 
+    test(
+      "a verified JARM error without a state is the provider's error too",
+      () async {
+        final m = await rawManager(
+          (request) async => OidcAuthorizeRedirect.uri(
+            _jarmRedirect(
+              _sign({
+                'iss': _issuer,
+                'aud': _clientId,
+                'exp': _epoch(const Duration(minutes: 5)),
+                'error': 'access_denied',
+              }),
+            ),
+          ),
+        );
+        await expectLater(
+          m.loginAuthorizationCodeFlow(),
+          throwsA(
+            isA<OidcException>().having(
+              (e) => e.errorResponse?.error,
+              'error',
+              'access_denied',
+            ),
+          ),
+        );
+        expect(op.tokenRequests, isEmpty);
+      },
+    );
+
     test('a JWT whose inner iss is another issuer is rejected', () async {
       final m = await rawManager(
         (request) async => OidcAuthorizeRedirect.uri(
@@ -711,9 +740,10 @@ void main() {
 
       test('refuses a plain response and removes it with its state', () async {
         final (m, state) = await stored('jwt', plain);
-        await expectLater(
-          m.init(),
-          throwsA(isA<OidcJarmResponseMissingException>()),
+        await m.init();
+        expect(
+          m.failedRedirectSignIn?.error,
+          isA<OidcJarmResponseMissingException>(),
         );
         expect(op.tokenRequests, isEmpty);
         expect(await store.getStateResponseData(state), isNull);
@@ -795,7 +825,8 @@ void main() {
             onRedirect: (_) async => null,
           );
           addTearDown(second.dispose);
-          await expectLater(second.init(), throwsA(isA<OidcException>()));
+          await second.init();
+          expect(second.failedRedirectSignIn?.error, isA<OidcException>());
           expect(op.tokenRequests, isEmpty);
           expect(await store.getStateResponseData(state), isNull);
         });
@@ -1053,13 +1084,12 @@ void main() {
         onRedirect: (_) async => null,
       );
       addTearDown(second.dispose);
-      await expectLater(
-        second.init(),
-        throwsA(
-          isA<OidcException>()
-              .having((e) => e.errorResponse, 'errorResponse', isNull)
-              .having((e) => e.message, 'message', contains('does not match')),
-        ),
+      await second.init();
+      expect(
+        second.failedRedirectSignIn?.error,
+        isA<OidcException>()
+            .having((e) => e.errorResponse, 'errorResponse', isNull)
+            .having((e) => e.message, 'message', contains('does not match')),
       );
       expect(await store.getStateResponseData(a), isNull);
       expect(await store.getStateData(b), isNotNull);
@@ -1095,14 +1125,13 @@ void main() {
         onRedirect: (_) async => null,
       );
       addTearDown(second.dispose);
-      await expectLater(
-        second.init(),
-        throwsA(
-          isA<OidcException>().having(
-            (e) => e.message,
-            'message',
-            contains('does not match'),
-          ),
+      await second.init();
+      expect(
+        second.failedRedirectSignIn?.error,
+        isA<OidcException>().having(
+          (e) => e.message,
+          'message',
+          contains('does not match'),
         ),
       );
       expect(op.tokenRequests, isEmpty);

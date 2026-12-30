@@ -9,14 +9,10 @@ import 'dart:js_interop_unsafe';
 import 'package:test/test.dart';
 import 'package:web/web.dart' as web;
 
+import 'support/redirect_page.dart';
+
 /// Where a same-tab sign-in ends: the page sends the tab back to the stored
 /// `original_uri`, and only to an address of its own site.
-/// The page apps take now, which loads the package's script, and the
-/// self-contained one an app may still hold.
-const _redirectPages = [
-  '../example/web/redirect.html',
-  '../example/web/redirect_5x.html',
-];
 const _state = 'state-original-uri';
 
 /// Loads the real page, stores a pending same-tab request for [originalUri],
@@ -51,22 +47,8 @@ Future<({String destination, String console})> _return(
   }
 
   final loaded = iframe.onLoad.first;
-  final frameDocument = iframe.contentDocument!;
-  final scripts = frameDocument.querySelectorAll('script');
-  for (var i = 0; i < scripts.length; i++) {
-    final original = scripts.item(i)! as web.HTMLScriptElement;
-    final copy = frameDocument.createElement('script') as web.HTMLScriptElement;
-    if (original.src.isEmpty) {
-      copy.textContent = original.textContent;
-      frameDocument.body!.append(copy);
-    } else {
-      copy.src = original.src;
-      final run = copy.onLoad.first;
-      frameDocument.body!.append(copy);
-      // The script may have left the page by the time this completes.
-      unawaited(run);
-    }
-  }
+  // The script may have left the page by the time this completes.
+  unawaited(runPageScripts(iframe.contentDocument!));
   await loaded;
 
   String destination;
@@ -79,7 +61,7 @@ Future<({String destination, String console})> _return(
 }
 
 void main() {
-  for (final redirectPage in _redirectPages) {
+  for (final redirectPage in redirectPages) {
     group(redirectPage, () {
       final page = Uri.base.resolve(redirectPage);
       final startPage = page.resolve('./').toString();

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
@@ -29,5 +31,25 @@ void main() {
         );
       },
     );
+
+    test('runExclusively runs the code at once by default', () async {
+      final platform = NoOpOidcPlatform();
+      final hangs = Completer<void>();
+      final first = platform.runExclusively(
+        'name',
+        (_) => hangs.future,
+        takeOverAfter: const Duration(minutes: 1),
+      );
+      expect(
+        await platform.runExclusively(
+          'name',
+          (isExclusive) async => isExclusive(),
+          takeOverAfter: const Duration(minutes: 1),
+        ),
+        isTrue,
+      );
+      hangs.complete();
+      await first;
+    });
   });
 }

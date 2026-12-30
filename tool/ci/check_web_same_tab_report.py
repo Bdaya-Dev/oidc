@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Gate on the JSON report of tool/web_same_tab (Playwright's json reporter).
 
-Every case must have passed, once, in every project: a case that was skipped,
-renamed, deleted or filtered out fails as much as a failed one.
+Every case must have passed, once, in each of its projects: a case that was
+skipped, renamed, deleted or filtered out fails as much as a failed one.
 
 Usage: check_web_same_tab_report.py <results.json>
 """
@@ -10,15 +10,47 @@ Usage: check_web_same_tab_report.py <results.json>
 import json
 import sys
 
-FLOW_CASES = (
+SAME_TAB = (
     "sign-in returns to the app, signed in",
     "a second load keeps the session",
     "sign-out returns with nobody signed in and nothing stored",
+    "a logout by the provider while the app is closed ends the session",
+    "a logout by the provider while the app runs ends the session",
+    "a logout by another provider changes nothing",
     "an error from the provider reaches the app",
+    "a cancelled second sign-in keeps the earlier session",
+    "signing in to another account replaces the user",
     "an answer with a state the app didn't issue signs nobody in",
     "coming back without finishing leaves nobody signed in",
+    "going back after a Cancel and finishing signs in",
+    "finishing after a Cancel and a sign-out signs nobody in",
+    "finishing a second time returns to the app",
+    "finishing after a Cancel and another sign-in changes nothing",
+    "a sign-in that works ends one that is open in a popup",
+    "an older sign-in that finishes late leaves a newer popup open",
+    "a sign-in without a page leaves a popup open",
+    "finishing a sign-out after a newer sign-in signs nobody out",
+    "a Cancel in a new tab is reported once when that tab is slow",
+    "a Cancel in a new tab is reported once when its message is lost",
+    "a sign-in works after the tab of the one before was closed",
+    "a new tab whose sign-in page takes its time signs in",
+    "a new tab that only a later page separates signs in",
+    "an app that separates itself from its tabs signs in",
+    "finishing after a minute back in the app signs in at the next start",
+    "a new tab closes itself when the app stores its requests elsewhere",
 )
-PAGE_CASES = (
+SEVERAL_TABS = (
+    "tabs that refresh at the same moment stay signed in",
+    "closing a tab while it refreshes lets another one refresh",
+    "a tab that hangs keeps nobody from refreshing",
+    "signing out in one tab wins over a refresh in another",
+    "a tab whose refresh came second uses the session of the first",
+)
+SESSION = (
+    "a session that start-up can't check is kept, and restored later",
+    "two refresh calls at the same time send the refresh token once",
+)
+PAGE = (
     "relays the whole address and closes once the app says ok",
     "shows the app's error and stays open",
     "ignores what it does not know, in a message and beside it",
@@ -37,14 +69,13 @@ PAGE_CASES = (
     "speaks on the channels the page names",
     "uses its own texts when the attributes are gone",
 )
-CASES = {
-    "oidc": FLOW_CASES,
-    "oidc_web_core": FLOW_CASES,
-    "redirect_5x": FLOW_CASES,
-    "page": PAGE_CASES,
-}
-EXPECTED = frozenset(
-    (project, case) for project, cases in CASES.items() for case in cases
+CASES = (
+    *(("oidc", case) for case in SAME_TAB),
+    *(("oidc_web_core", case) for case in SAME_TAB),
+    *(("redirect_5x", case) for case in SAME_TAB),
+    *(("tabs", case) for case in SEVERAL_TABS),
+    *(("session", case) for case in SESSION),
+    *(("page", case) for case in PAGE),
 )
 
 
@@ -67,9 +98,9 @@ def problems(report):
             results.setdefault(key, []).extend(
                 result.get("status") for result in test.get("results", [])
             )
-    for key in sorted(EXPECTED | set(results)):
+    for key in sorted(set(CASES) | set(results)):
         name = f"[{key[0]}] {key[1]}"
-        if key not in EXPECTED:
+        if key not in CASES:
             found.append(f"{name}: not listed in {__file__}")
         elif results.get(key) != ["passed"]:
             found.append(f"{name}: results {results.get(key)}, not one pass")
@@ -82,7 +113,7 @@ def main(argv):
     for problem in found:
         print(f"::error::{problem}")
     if not found:
-        print(f"{len(EXPECTED)} same-tab and redirect page cases passed.")
+        print(f"{len(CASES)} browser cases passed.")
     return 1 if found else 0
 
 

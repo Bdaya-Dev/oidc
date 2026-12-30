@@ -55,6 +55,18 @@ abstract class OidcAndroidHostApi {
 
   /// Cancels any in-flight native session.
   void cancel();
+
+  /// The redirects the native side captured with no flow waiting for them, by
+  /// the `state` of the sign-in each one answers, oldest first. They stay
+  /// stored until [forgetSignIns].
+  @asyncCallback
+  Map<String, String> listPendingRedirects();
+
+  /// Forgets the sign-ins with these [states]: deletes their redirects, and
+  /// doesn't keep one that arrives later. Answers the states whose redirect it
+  /// still had, each to one caller only, whichever engine asks.
+  @asyncCallback
+  List<String> forgetSignIns(List<String> states);
 }
 
 /// iOS / macOS `ASWebAuthenticationSession` host API (implemented by
@@ -84,6 +96,10 @@ abstract class OidcAppleHostApi {
   );
 
   void cancelApple();
+
+  /// Asks macOS to make the app the active one, after a sign-in in the user's
+  /// browser. macOS can say no without telling. Does nothing on iOS.
+  void bringAppToFrontApple();
 }
 
 /// Native browser observability event stream. The native side streams event

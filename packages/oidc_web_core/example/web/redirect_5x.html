@@ -143,6 +143,16 @@
                     }
                 }
 
+                // Before the app hears of the answer: it deletes the request
+                // when it is done with it.
+                let returnTo = null;
+                try {
+                    returnTo = storeAnswer();
+                } catch (e) {
+                    // The error may quote a stored value.
+                    console.error('the answer could not be stored');
+                }
+
                 // Open the channel BEFORE posting so an immediate ack isn't
                 // missed; a BroadcastChannel never receives its own messages, so
                 // our own "redirect" post won't come back to us.
@@ -174,10 +184,8 @@
                 // If this is a same-page launch, the SPA is navigated back to
                 // its original url and reads the response from storage; the page
                 // unloads, so there is no ack to await.
-                if (maybeSelfNavigate()) {
-                    if (timer !== null) {
-                        clearTimeout(timer);
-                    }
+                if (returnTo) {
+                    window.location.assign(returnTo);
                     render('status', messages.redirecting, '');
                     return;
                 }
@@ -225,10 +233,11 @@
                 return true;
             }
 
-            // Handles the same-page launch mode: stores the response for the app
-            // and, when webLaunchMode == samePage, navigates back to the
-            // original url. Returns true if it navigated the page away.
-            function maybeSelfNavigate() {
+            // Stores the response for the app. Returns the address to go to when
+            // this tab has to return to the app: the original url when
+            // webLaunchMode == samePage, and the start page when the app knows no
+            // such request (any more). Otherwise returns null.
+            function storeAnswer() {
                 // A JARM response carries `state` only inside the signed
                 // `response` JWT, and the app ignores plain parameters next to
                 // it, so when there is one its unverified `state` is the
@@ -244,35 +253,59 @@
                     }
                 }
                 if (!state) {
-                    return false;
+                    return null;
                 }
                 const stateDataRaw = getLocalStorage(stateNamespace, state);
                 if (!stateDataRaw) {
                     console.error('state not found');
-                    return false;
+                    // The person went back and finished once more, for example.
+                    return isOpenedByApp() || !storesRequestsHere() ? null : startPage();
                 }
                 setLocalStorage(stateResponseNamespace, state, window.location.toString());
                 const parsedStateString = parseStored(stateDataRaw);
                 if (!parsedStateString) {
                     console.error('parsed state is null');
-                    return false;
+                    return null;
                 }
                 const webLaunchMode = parsedStateString.options?.webLaunchMode;
                 if (webLaunchMode !== 'samePage') {
-                    return false;
+                    return null;
                 }
                 const original_uri = parsedStateString.original_uri;
                 if (!original_uri) {
                     console.warn("it's preferred that original_uri is used when webLaunchMode is samePage.");
-                    return false;
+                    return null;
                 }
-                window.location.assign(sameSiteAddress(original_uri));
-                return true;
+                return sameSiteAddress(original_uri);
+            }
+
+            // Whether a running app has opened this window, and closes it: a
+            // popup, a new tab or a hidden frame.
+            function isOpenedByApp() {
+                if (window.parent !== window) {
+                    return true;
+                }
+                try {
+                    return !!window.opener && window.opener.location.origin === window.location.origin;
+                } catch (e) {
+                    return false; // opened by another site
+                }
+            }
+
+            // Whether the app has ever stored a request where this page looks.
+            // Otherwise none can be found here, and an app may still be waiting.
+            function storesRequestsHere() {
+                return localStorage.getItem('oidc.keys.' + stateNamespace) !== null;
+            }
+
+            // The app's start page: the folder this page is in.
+            function startPage() {
+                return new URL('./', window.location.href).href;
             }
 
             // The page returns only to addresses of the same site: http(s) on
-            // its own origin. Anything else goes to the app's start page, the
-            // folder this page is in. The message names no address.
+            // its own origin. Anything else goes to the app's start page. The
+            // message names no address.
             function sameSiteAddress(address) {
                 try {
                     const url = new URL(address, window.location.href);
@@ -282,7 +315,7 @@
                     }
                 } catch (e) { /* not an address */ }
                 console.warn('original_uri is not an address of this site; going to the start page.');
-                return new URL('./', window.location.href).href;
+                return startPage();
             }
 
             // Whether the query or the fragment carries a JARM `response`.

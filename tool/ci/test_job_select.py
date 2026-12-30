@@ -136,8 +136,10 @@ def adversarial_cases(scratch):
         core_lib: None, "packages/oidc_core/test/moved.dart": s.read(head, core_lib)}, ALL)
     case("rename from oidc_android lib into its test", {
         android_lib: None, "packages/oidc_android/test/moved.dart": s.read(head, android_lib)}, ["android"])
+    # oidc_web_core selects every group: oidc_default_store, which every
+    # platform builds, lists it as a dependency.
     case("rename from oidc_web_core test into its lib", {
-        "packages/oidc_web_core/lib/src/moved.dart": "int moved = 1;\n"}, ["web"])
+        "packages/oidc_web_core/lib/src/moved.dart": "int moved = 1;\n"}, ALL)
     # Names git quotes without -z, non-ASCII names, a newline in a name.
     case("quoted and tab names under oidc_android", {
         'packages/oidc_android/lib/src/a "q".dart': "int q = 1;\n",
@@ -170,7 +172,7 @@ def adversarial_cases(scratch):
     case("oidc_linux lib", {linux_lib: edit(s, head, linux_lib)}, ["linux"])
     case("oidc_windows lib", {windows_lib: edit(s, head, windows_lib)}, ["windows"])
     case("oidc_android lib", {android_lib: edit(s, head, android_lib)}, ["android"])
-    case("oidc_web_core lib", {web_core_lib: edit(s, head, web_core_lib)}, ["web"])
+    case("oidc_web_core lib", {web_core_lib: edit(s, head, web_core_lib)}, ALL)
     case("oidc_android and oidc_web lib", {android_lib: edit(s, head, android_lib),
                                            web_lib: edit(s, head, web_lib)}, ["android", "web"])
     case("oidc_core lib", {core_lib: edit(s, head, core_lib)}, ALL)
@@ -195,6 +197,9 @@ def adversarial_cases(scratch):
                                       "export 'package:oidc_web/oidc_web.dart';\n"})
     case("oidc_web lib while the oidc package imports it", {web_lib: edit(s, oidc_web_import, web_lib)},
          ALL, base=oidc_web_import)
+    # Unit tests run on Ubuntu, except the ones that need Windows.
+    case("a member's Windows tests",
+         {"packages/oidc_default_store/testing/windows/zz_test.dart": "void main() {}\n"}, ["windows"])
     # The example: unit tests, harness, platform runners.
     case("example unit test", {"packages/oidc/example/test/zz_test.dart": "void main() {}\n"}, [])
     case("example integration_test file", {"packages/oidc/example/integration_test/zz.dart":
@@ -777,11 +782,11 @@ class DecideTest(unittest.TestCase):
                 self.assertEqual(out, {k: "true" for k in out})
                 self.assertEqual(s["mode"], "full")
 
-    def test_main_push_skips_heavy_jobs_only_when_the_queue_tested_it(self):
+    def test_main_push_skips_every_job_only_when_the_queue_tested_it(self):
         push = dict(EVENT="push", ACTION="", REF="refs/heads/main", SELECT=sel("web"))
         out, s = self.answers(QUEUE=json.dumps({"tested": True, "run_id": 7}), **push)
-        self.assertEqual({g: out[g] for g in job_select.GROUPS}, {g: "false" for g in job_select.GROUPS})
-        self.assertEqual(out["code"], "true")
+        self.assertEqual({k: out[k] for k in ("code", "e2e", *job_select.GROUPS)},
+                         {k: "false" for k in ("code", "e2e", *job_select.GROUPS)})
         self.assertEqual(s["mode"], "tested")
         for queue in ["", json.dumps({"tested": False, "reason": "HTTPError"}), json.dumps({}),
                       json.dumps({"tested": "true"})]:
@@ -802,6 +807,41 @@ class DecideTest(unittest.TestCase):
             with self.subTest(**kw):
                 with self.assertRaises(ValueError):
                     job_select.decide(env(**kw))
+
+    def test_cocoapods_runs_when_the_pod_build_can_have_changed(self):
+        def cocoapods(path, **kw):
+            selected = json.loads(sel(*job_select.GROUPS))
+            selected["paths"] = [{"path": path}]
+            kw = {"EVENT": "merge_group", "SELECT": json.dumps(selected), **kw}
+            return self.answers(**kw)[1]["cocoapods"]
+
+        for path in [
+            "packages/oidc_darwin/darwin/oidc_darwin.podspec",
+            "packages/oidc_darwin/darwin/oidc_darwin/Package.swift",
+            "packages/oidc_darwin/darwin/oidc_darwin/Sources/a.swift",
+            "packages/oidc_darwin/pubspec.yaml",
+            "packages/oidc/example/macos/Podfile",
+            "packages/oidc/example/macos/Runner.xcodeproj/project.pbxproj",
+            "packages/oidc/example/ios/Runner.xcodeproj/project.pbxproj",
+            "packages/oidc/example/pubspec.yaml",
+            ".github/workflows/macos_integration.yaml",
+            "tool/ci/check_podfile_lock.py",
+        ]:
+            with self.subTest(path=path):
+                self.assertIs(cocoapods(path), True)
+        for path in [
+            "packages/oidc_darwin/lib/oidc_darwin.dart",
+            "packages/oidc_darwin/darwin/coordinator_tests/Package.swift",
+            "packages/oidc_darwin/darwin/oidc_darwin.podspec.bak",
+            "packages/oidc_core/lib/oidc_core.dart",
+        ]:
+            with self.subTest(path=path):
+                self.assertIs(cocoapods(path), False)
+
+    def test_cocoapods_runs_on_every_full_run(self):
+        for event in ["schedule", "workflow_dispatch", "merge_group"]:
+            with self.subTest(event=event):
+                self.assertIs(self.answers(EVENT=event, SELECT="")[1]["cocoapods"], True)
 
     def test_cli_decide_writes_outputs(self):
         e = dict(os.environ, **env(SELECT=sel("linux")))

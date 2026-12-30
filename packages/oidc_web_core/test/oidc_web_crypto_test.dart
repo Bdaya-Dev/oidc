@@ -1,15 +1,17 @@
 @TestOn('browser')
 library;
 
+import 'dart:js_interop';
+
+import 'package:logging/logging.dart';
 import 'package:oidc_web_core/src/oidc_web_crypto.dart';
 import 'package:test/test.dart';
-import 'package:web/web.dart' as web;
+
+@JS('eval')
+external JSAny? _eval(String code);
 
 void main() {
-  setUp(() {
-    web.window.localStorage.clear();
-    OidcWebCrypto.debugReset();
-  });
+  setUp(OidcWebCrypto.debugReset);
 
   group('OidcWebCrypto.isEncryptedEnvelope', () {
     test('is true for a well-formed envelope prefix', () {
@@ -19,6 +21,10 @@ void main() {
         ),
         isTrue,
       );
+    });
+
+    test('is true for an envelope of a version this build cannot read', () {
+      expect(OidcWebCrypto.isEncryptedEnvelope('oidcenc.v2.a.b'), isTrue);
     });
 
     test('is false for plain JSON/JWT-shaped values', () {
@@ -36,21 +42,24 @@ void main() {
       final result = await OidcWebCrypto.decryptEnvelope(
         'not-an-envelope-at-all',
         recordKey: 'malformed-prefix',
+        name: 'n',
       );
       expect(result, isNull);
     });
 
-    test('returns null when the envelope does not have exactly two '
-        'dot-separated segments after the prefix', () async {
+    test('returns null when the envelope has too few segments, or a third one '
+        'that it does not know', () async {
       final tooFew = await OidcWebCrypto.decryptEnvelope(
         '${oidcWebCryptoEnvelopePrefixV1}onlyonepart',
         recordKey: 'malformed-parts',
+        name: 'n',
       );
       expect(tooFew, isNull);
 
       final tooMany = await OidcWebCrypto.decryptEnvelope(
         '${oidcWebCryptoEnvelopePrefixV1}a.b.c',
         recordKey: 'malformed-parts',
+        name: 'n',
       );
       expect(tooMany, isNull);
     });
@@ -59,6 +68,7 @@ void main() {
       final result = await OidcWebCrypto.decryptEnvelope(
         '${oidcWebCryptoEnvelopePrefixV1}not-base64!!.also-not-base64!!',
         recordKey: 'malformed-base64',
+        name: 'n',
       );
       expect(result, isNull);
     });
@@ -71,6 +81,7 @@ void main() {
       final result = await OidcWebCrypto.decryptEnvelope(
         '${oidcWebCryptoEnvelopePrefixV1}AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
         recordKey: 'bogus-ciphertext',
+        name: 'n',
       );
       expect(result, isNull);
     });
@@ -83,6 +94,7 @@ void main() {
       final result = await OidcWebCrypto.encrypt(
         'secret',
         recordKey: 'unavailable-encrypt',
+        name: 'n',
       );
       expect(result, isNull);
     });
@@ -93,6 +105,7 @@ void main() {
       final result = await OidcWebCrypto.decryptEnvelope(
         '${oidcWebCryptoEnvelopePrefixV1}AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
         recordKey: 'unavailable-decrypt',
+        name: 'n',
       );
       expect(result, isNull);
     });
@@ -130,12 +143,64 @@ void main() {
   });
 
   group('OidcWebCrypto key persistence/reuse', () {
+    test('a new key that IndexedDB did not keep encrypts nothing, and the next '
+        'write makes another one', () async {
+      final recordKey = 'not-kept-${DateTime.now().microsecondsSinceEpoch}';
+      // What a full disk does: storing the key succeeds, then the transaction
+      // is aborted.
+      _eval('''
+        window.oidcRealAdd = IDBObjectStore.prototype.add;
+        IDBObjectStore.prototype.add = function (...args) {
+          const request = window.oidcRealAdd.apply(this, args);
+          request.addEventListener('success', () => this.transaction.abort());
+          return request;
+        };
+      ''');
+      void restore() =>
+          _eval('IDBObjectStore.prototype.add = window.oidcRealAdd;');
+      addTearDown(restore);
+
+      final warnings = <LogRecord>[];
+      final logs = Logger.root.onRecord
+          .where((record) => record.level >= Level.WARNING)
+          .listen(warnings.add);
+      addTearDown(logs.cancel);
+
+      expect(
+        await OidcWebCrypto.encrypt('v', recordKey: recordKey, name: 'n'),
+        isNull,
+      );
+      expect(
+        await OidcWebCrypto.encrypt('v', recordKey: recordKey, name: 'n'),
+        isNull,
+      );
+      // Each write tries again, but only the first one says so.
+      expect(warnings, hasLength(1));
+
+      restore();
+      final envelope = await OidcWebCrypto.encrypt(
+        'v',
+        recordKey: recordKey,
+        name: 'n',
+      );
+      OidcWebCrypto.debugReset();
+      expect(
+        await OidcWebCrypto.decryptEnvelope(
+          envelope!,
+          recordKey: recordKey,
+          name: 'n',
+        ),
+        'v',
+      );
+    });
+
     test('a key generated for a recordKey is reused (loaded from IndexedDB) '
         'after the in-memory cache is cleared via debugReset', () async {
       const recordKey = 'reuse-across-reset';
       final envelope = await OidcWebCrypto.encrypt(
         'hello-world',
         recordKey: recordKey,
+        name: 'n',
       );
       expect(envelope, isNotNull);
 
@@ -148,6 +213,7 @@ void main() {
       final decrypted = await OidcWebCrypto.decryptEnvelope(
         envelope!,
         recordKey: recordKey,
+        name: 'n',
       );
       expect(decrypted, 'hello-world');
     });
@@ -158,6 +224,7 @@ void main() {
       final envelope = await OidcWebCrypto.encrypt(
         plaintext,
         recordKey: recordKey,
+        name: 'n',
       );
       expect(envelope, isNotNull);
       expect(OidcWebCrypto.isEncryptedEnvelope(envelope!), isTrue);
@@ -165,6 +232,7 @@ void main() {
       final decrypted = await OidcWebCrypto.decryptEnvelope(
         envelope,
         recordKey: recordKey,
+        name: 'n',
       );
       expect(decrypted, plaintext);
     });

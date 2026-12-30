@@ -108,22 +108,41 @@ void main() {
       final hashed = sha256.convert(utf8.encode(raw!)).toString();
       expect(container.request.nonce, hashed);
       expect(container.stateData.nonce, hashed);
-    });
+      expect(container.stateData.id, matches(_alphanumeric32));
+      expect(container.stateData.id, isNot(raw));
 
-    test('the implicit flow sends the nonce it stores', () async {
-      final request = await OidcEndpoints.prepareImplicitFlowRequest(
+      final next = await OidcEndpoints.prepareAuthorizationCodeFlowRequest(
         metadata: metadata,
-        input: OidcSimpleImplicitFlowRequest(
-          responseType: [
-            OidcConstants_AuthorizationEndpoint_ResponseType.idToken,
-          ],
+        store: store,
+        input: OidcSimpleAuthorizationCodeFlowRequest(
           scope: [OidcConstants_Scopes.openid],
           clientId: 'abc',
           redirectUri: redirectUri,
         ),
       );
+      expect(next.stateData.id, isNot(container.stateData.id));
+    });
+
+    test('the implicit flow sends the nonce it stores', () async {
+      Future<OidcAuthorizeRequest> prepare() =>
+          OidcEndpoints.prepareImplicitFlowRequest(
+            metadata: metadata,
+            input: OidcSimpleImplicitFlowRequest(
+              responseType: [
+                OidcConstants_AuthorizationEndpoint_ResponseType.idToken,
+              ],
+              scope: [OidcConstants_Scopes.openid],
+              clientId: 'abc',
+              redirectUri: redirectUri,
+            ),
+          );
+
+      final request = await prepare();
 
       expect(request.nonce, matches(_alphanumeric32));
+      expect(request.state, matches(_alphanumeric32));
+      expect(request.state, isNot(request.nonce));
+      expect((await prepare()).state, isNot(request.state));
     });
   });
 }

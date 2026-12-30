@@ -146,6 +146,52 @@ class OidcAndroidHostApi {
       isNullValid: true,
     );
   }
+
+  /// The redirects the native side captured with no flow waiting for them, by
+  /// the `state` of the sign-in each one answers, oldest first. They stay
+  /// stored until [forgetSignIns].
+  Future<Map<String, String>> listPendingRedirects() async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.listPendingRedirects$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: false,
+    );
+    return (pigeonVar_replyValue! as Map<Object?, Object?>)
+        .cast<String, String>();
+  }
+
+  /// Forgets the sign-ins with these [states]: deletes their redirects, and
+  /// doesn't keep one that arrives later. Answers the states whose redirect it
+  /// still had, each to one caller only, whichever engine asks.
+  Future<List<String>> forgetSignIns(List<String> states) async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.oidc_platform_interface.OidcAndroidHostApi.forgetSignIns$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture =
+        pigeonVar_channel.send(<Object?>[states]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: false,
+    );
+    return (pigeonVar_replyValue! as List<Object?>).cast<String>();
+  }
 }
 
 /// iOS / macOS `ASWebAuthenticationSession` host API (implemented by
@@ -220,6 +266,26 @@ class OidcAppleHostApi {
   Future<void> cancelApple() async {
     final pigeonVar_channelName =
         'dev.flutter.pigeon.oidc_platform_interface.OidcAppleHostApi.cancelApple$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: true,
+    );
+  }
+
+  /// Asks macOS to make the app the active one, after a sign-in in the user's
+  /// browser. macOS can say no without telling. Does nothing on iOS.
+  Future<void> bringAppToFrontApple() async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.oidc_platform_interface.OidcAppleHostApi.bringAppToFrontApple$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,

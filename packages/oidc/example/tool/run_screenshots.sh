@@ -22,14 +22,21 @@ here="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 export CAPTURE_PLATFORM="$platform" CAPTURE_DIR="$out"
+# Only this run's pictures count: an earlier run's must not stand in for one
+# that was not taken now.
+failed_capture="$out.capture-failed"
+rm -f "$out/sign-in.png" "$out/provider-page.png" "$out/signed-in.png" \
+  "$failed_capture"
 
 # The provider is a native program: on Windows a bare "bash" there is WSL's, not
 # the Git Bash running this script, so hand it full paths.
 shell="$BASH"
 capture="$here/capture_screenshot.sh"
+failure_file="$failed_capture"
 if command -v cygpath >/dev/null 2>&1; then
   shell="$(cygpath -m "$BASH")"
   capture="$(cygpath -m "$capture")"
+  failure_file="$(cygpath -m "$failed_capture")"
 fi
 
 # The Patrol CLI only bundles tests from patrol_test/ (see the test's header).
@@ -45,7 +52,8 @@ cleanup() {
 trap cleanup EXIT
 
 dart run "$here/screenshot_idp.dart" --port "$port" \
-  --capture-shell "$shell" --capture-script "$capture" >"$out.idp.log" 2>&1 &
+  --capture-shell "$shell" --capture-script "$capture" \
+  --failure-file "$failure_file" >"$out.idp.log" 2>&1 &
 idp=$!
 
 up=""
@@ -72,6 +80,12 @@ for shot in sign-in provider-page signed-in; do
     missing=1
   fi
 done
+# The provider takes provider-page on its own, so no request reports its
+# failure; a partial file would pass the check above.
+if [ -e "$failed_capture" ]; then
+  echo "::error::a capture command failed: $(cat "$failed_capture")"
+  missing=1
+fi
 echo "--- provider log ---"
 cat "$out.idp.log"
 if [ "$rc" -ne 0 ]; then

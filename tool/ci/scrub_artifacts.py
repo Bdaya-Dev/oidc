@@ -95,6 +95,15 @@ LINK_PATTERNS = [
     ),
     # The first parameter of a form body, which no separator precedes.
     re.compile(rb"(\b(?:code|state)=)" + _KEPT + rb"[^&\s\"'<>\\]+(?=&)"),
+    # A sign-in parameter that no separator precedes and no `&` follows, such as
+    # the last word of a log line. The value must look opaque (12 characters or
+    # more, with a digit or a capital), so that a diagnostic like
+    # `state=running-active` stays.
+    re.compile(
+        rb"(\b(?:code|state|nonce|session_state|sid|token|assertion|"
+        rb"client_assertion|code_challenge)(?:=|\\u003[dD]))" + _KEPT
+        + rb"(?=[a-z._~+/%\-]*[A-Z0-9])[A-Za-z0-9._~+/%\-]{12,}=*"
+    ),
     # A token or secret by name, as JSON, a map or an assignment.
     re.compile(
         rb"(\b" + _SECRET_NAMES + rb"[\"']?[ \t]*[=:][ \t]*[\"']?)" + _KEPT

@@ -80,6 +80,13 @@ abstract interface class OidcReadOnlyStore {
 ///
 /// or `OidcMemoryStore` for a memory-only store (for CI/CD or CLI apps).
 ///
+/// The `managerId` of its methods is the `id` of an `OidcUserManager`. A store
+/// can build the names of its entries from it, as `OidcDefaultStore` and
+/// `OidcWebStore` do. If your app saves entries of its own under a manager id,
+/// choose one without a dot that isn't `keys`, `response` or the
+/// [value][OidcStoreNamespace.value] of an [OidcStoreNamespace]. Otherwise two
+/// entries can get the same name.
+///
 /// {@category Storage}
 abstract interface class OidcStore extends OidcReadOnlyStore {
   /// Saves each entry of [values] in [namespace], replacing any value already
@@ -337,7 +344,7 @@ extension OidcStoreExt on OidcStore {
 /// The [OidcStoreNamespace.secureTokens] key under which the PKCE
 /// `code_verifier` for an in-flight authorization [state] is persisted.
 ///
-/// The state id (a UUID) namespaces the entry so concurrent authorization
+/// The state id (random) namespaces the entry so concurrent authorization
 /// flows never collide, and the `code_verifier.` prefix keeps it distinct from
 /// the token/nonce entries that share the namespace.
 String _stateCodeVerifierKey(String state) =>

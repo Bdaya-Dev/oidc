@@ -38,16 +38,14 @@ import 'package:oidc_core/oidc_core.dart';
 /// refresh-token grant (reusing the same machinery that powers
 /// [OidcTokenRefreshFailedEvent]) and retries UserInfo once — a revoked access
 /// token paired with a still-valid refresh token is recoverable without
-/// re-authentication. This event is emitted only when that recovery is not
-/// possible or does not succeed; on a successful recovery no failure event is
-/// emitted. When the recovery refresh itself fails, an
-/// [OidcTokenRefreshFailedEvent] is also emitted (by the refresh path).
+/// re-authentication. This event is emitted when there is no refresh token to
+/// try that with; on a successful recovery no failure event is emitted.
 ///
-/// At start-up with `supportOfflineAuth` off, a refresh that fails does not
-/// raise this event, and nobody is signed in. The stored session is deleted
-/// when the provider answers `invalid_grant` or when the new ID token is
-/// refused, for example because its signature is wrong. After any other failure
-/// it is kept, which raises [OidcStoredSessionKeptEvent].
+/// A refresh that fails doesn't raise this event. It raises an
+/// [OidcTokenRefreshFailedEvent] and ends like the refresh of an access token
+/// that had expired: the stored session is deleted, kept with nobody signed in
+/// ([OidcStoredSessionKeptEvent]), or used offline when `supportOfflineAuth` is
+/// on.
 ///
 /// The manager deliberately does **not** call `forgetUser` in reaction to this
 /// event: the cached session is retained and the decision — sign the user out,
