@@ -21,14 +21,14 @@ dependencies:
   logging: ^1.2.0
   oidc:
     path: ../
-  oidc_core: ^4.0.0
-  oidc_default_store: ^2.0.0
-  oidc_platform_interface: ^1.0.4
+  oidc_core: ^5.0.0
+  oidc_default_store: ^3.0.0
+  oidc_platform_interface: ^2.0.0
 dev_dependencies:
   archive: ^4.0.7
   # tool/screenshot_idp.dart, the throwaway provider of the screenshot workflow.
   crypto: ^3.0.3
-  jose_plus: ^1.0.1
+  jose_plus: ^2.0.0
   fake_async: ^1.3.3
   # integration_test + flutter_test back the macOS e2e job only
   # (`flutter test integration_test`); Patrol coverage is unsupported on macOS.
@@ -42,7 +42,7 @@ dev_dependencies:
   # The macOS harness swaps in a host API and a url_launcher backend that refuse
   # to open the default browser when the run uses the CI-owned one
   # (integration_test/conformance/macos_browser_guard.dart).
-  oidc_darwin: ^1.1.3
+  oidc_darwin: ^2.0.0
   # The folder of the token file that the lifecycle test looks at on Windows.
   path_provider: ^2.1.5
   # patrol_plus: published fork of Patrol (pub.dev) that adds desktop
