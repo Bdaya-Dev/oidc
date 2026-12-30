@@ -7,9 +7,13 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import apple_queue  # noqa: E402
+
 WORKFLOWS = os.path.join(HERE, os.pardir, os.pardir, ".github", "workflows")
 CALLED = {"ios": "ios_integration.yaml", "macos": "macos_integration.yaml"}
 # What the called job runs on. The ios27 shard's image is fixed in the workflow:
@@ -26,6 +30,18 @@ def load(name):
     r = subprocess.run([yq, "-o=json", ".", os.path.join(WORKFLOWS, name)],
                        capture_output=True, check=True)
     return json.loads(r.stdout)
+
+
+class HungRunnerStepTest(unittest.TestCase):
+    def test_the_ios_job_names_the_hang_as_the_waiter_reads_it(self):
+        steps = load(CALLED["ios"])["jobs"]["ios"]["steps"]
+        step = next(s for s in steps if s.get("name") == apple_queue.HUNG_STEP)
+        source = next(s for s in steps if s.get("id") == "integration")
+        self.assertIn("run_tallied.sh xcresult", source["run"])
+        self.assertIn(
+            "steps.integration.outputs.runner_hung_before_tests == 'true'",
+            step["if"])
+        self.assertLess(steps.index(source), steps.index(step))
 
 
 class CalledWorkflowTest(unittest.TestCase):

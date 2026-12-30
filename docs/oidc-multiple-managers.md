@@ -105,7 +105,7 @@ The default `newPage` mode opens a new tab per flow. Popup mode gives every flow
 
 ### Web: one `redirect.html` is enough
 
-On web, all managers can share the same `redirect.html` and the same broadcast channel. The page broadcasts every redirect it receives, and each manager keeps only the responses whose `state` carries its own `id`. For front-channel logout, add the manager's id to the logout URI so the right manager handles it:
+On web, all managers can share the same [`redirect.html`](oidc-getting-started.md#web) and the same broadcast channel. The page broadcasts every redirect it receives, and each manager keeps only the responses whose `state` carries its own `id`. For front-channel logout, add the manager's id to the logout URI so the right manager handles it:
 
 ```dart
 frontChannelLogoutUri: htmlPageLink.replace(

@@ -44,7 +44,7 @@ Future<void> main() async {
 
 ## Web setup
 
-The login redirect lands on a small `redirect.html` page that you serve from your own site. Copy [`redirect.html`](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_web_core/example/web/redirect.html) from the example app, serve it at your `redirect_uri`, and register that URL with your provider. Copy it again whenever you upgrade this package, because the page and the package share a message format.
+The login redirect lands on a small `redirect.html` page that you serve from your own site. Copy [`redirect.html`](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_web_core/example/web/redirect.html) from the example app, serve it at your `redirect_uri`, and register that URL with your provider. The page holds your texts and style and, from `oidc_web_core` 2.0.0 on, loads its script from `packages/oidc_web_core/redirect.js`, so a package upgrade updates the logic and your page stays as it is.
 
 The [docs page](https://bdaya-dev.github.io/oidc/oidc_web_core/) covers the setup in full, and there is a [working example app](https://github.com/Bdaya-Dev/oidc/tree/main/packages/oidc_web_core/example).
 

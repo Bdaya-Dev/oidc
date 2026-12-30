@@ -873,8 +873,8 @@ Future<void> runOidcConformanceTest(
         testPlanModule['variant'] as Map<String, dynamic>? ??
         <String, dynamic>{};
     // Set when an earlier instance of this module was discarded because its
-    // browser never reached the suite (conformanceRerunReason,
-    // api.dart). Carried into this module's verdict line so a rerun is never
+    // browser or token request never reached the suite
+    // (conformanceRerunReason, api.dart). Carried into this module's verdict line so a rerun is never
     // invisible.
     String? rerunNote;
 
@@ -1325,6 +1325,7 @@ Future<void> runOidcConformanceTest(
           clientReceivedRedirect: nativeFlow.receivedRedirect,
           loginStartedAtMs: loginStartedAtMs,
           flowTimeout: flowTimeoutFor(manager.settings.options, platform),
+          tokenEndpoint: manager.discoveryDocument.tokenEndpoint,
         );
         if (rerunReason != null) {
           final arrival = switch (rerunReason) {
@@ -1333,6 +1334,8 @@ Future<void> runOidcConformanceTest(
                   'gave up (${gaveUp?.source})',
             ConformanceRerunReason.noRequest =>
               'NO authorization request arriving',
+            ConformanceRerunReason.lostTokenRequest =>
+              'the authorization request but NO token request arriving',
           };
           rerunNote =
               'RERUN: instance $testInstanceId (suite status=$suiteStatus, '
@@ -1370,6 +1373,10 @@ Future<void> runOidcConformanceTest(
               firstRequestAtMs: firstAuthorizationRequestAtMs(suiteLog),
               gaveUp: gaveUp,
               flowTimeout: flowTimeoutFor(manager.settings.options, platform),
+              requestPhase: switch (loginException) {
+                ConformanceHttpTimeoutException(:final phase) => phase,
+                _ => null,
+              },
             ),
           );
           logger.warning(rerunNote);

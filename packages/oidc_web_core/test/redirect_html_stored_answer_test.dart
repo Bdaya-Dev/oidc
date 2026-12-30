@@ -9,24 +9,25 @@ import 'package:oidc_web_core/oidc_web_core.dart';
 import 'package:test/test.dart';
 import 'package:web/web.dart' as web;
 
+import 'support/redirect_page.dart';
+
 /// The page stores the answer before it tells the app. The app deletes the
 /// request when it is done with it, and an answer stored after that would be
 /// left behind.
-const _redirectPage = '../example/web/redirect.html';
 const _state = 'state-stored-answer';
 const _answerKey = 'oidc.response.state.$_state';
 
 typedef _Sent = ({String message, String? stored});
 
-/// Runs the script of the real page, and returns the messages it sent with what
-/// was stored at that moment, and what it wrote to the console. [setUp] is a
-/// script that runs in the page before.
-Future<({List<_Sent> sent, String console, web.HTMLIFrameElement frame})> _run({
+/// Runs the script of the real page at [address], and returns the messages it
+/// sent with what was stored at that moment, and what it wrote to the console.
+/// [setUp] is a script that runs in the page before.
+Future<({List<_Sent> sent, String console, web.HTMLIFrameElement frame})> _run(
+  String address, {
   String? setUp,
 }) async {
   final storage = web.window.localStorage;
-  final frame = web.HTMLIFrameElement()
-    ..src = '$_redirectPage?error=access_denied&state=$_state';
+  final frame = web.HTMLIFrameElement()..src = address;
   web.document.body!.append(frame);
   // `remove` is an external interop member and can't be torn off.
   // ignore: unnecessary_lambdas
@@ -35,7 +36,6 @@ Future<({List<_Sent> sent, String console, web.HTMLIFrameElement frame})> _run({
   storage.removeItem(_answerKey);
 
   final sent = <_Sent>[];
-  final logged = <String>[];
   final page = frame.contentWindow! as JSObject;
   page
       .getProperty<JSObject>('BroadcastChannel'.toJS)
@@ -49,33 +49,14 @@ Future<({List<_Sent> sent, String console, web.HTMLIFrameElement frame})> _run({
           ));
         }).toJS,
       );
-  final console = page.getProperty<JSObject>('console'.toJS);
-  for (final method in ['log', 'info', 'warn', 'error']) {
-    console.setProperty(
-      method.toJS,
-      ((JSString message) => logged.add(message.toDart)).toJS,
-    );
-  }
+  final logged = captureConsole(frame.contentWindow!);
 
-  final document = frame.contentDocument!;
-  final scripts = document.querySelectorAll('script');
-  final sources = [
-    ?setUp,
-    for (var i = 0; i < scripts.length; i++) scripts.item(i)!.textContent,
-  ];
-  for (final source in sources) {
-    document.body!.append(
-      document.createElement('script')..textContent = source,
-    );
-  }
+  await runPageScripts(frame.contentDocument!, setUp: setUp);
   return (sent: sent, console: logged.join('\n'), frame: frame);
 }
 
 void main() {
   const store = OidcWebStore();
-  final answer = Uri.base
-      .resolve('$_redirectPage?error=access_denied&state=$_state')
-      .toString();
 
   setUp(() => store.setStateData(state: _state, stateData: '{"options":{}}'));
   tearDown(() async {
@@ -83,38 +64,47 @@ void main() {
     await store.setStateData(state: _state, stateData: null);
   });
 
-  test('the answer is stored when the app hears of it', () async {
-    final result = await _run();
+  for (final page in redirectPages) {
+    final answer = Uri.base
+        .resolve('$page?error=access_denied&state=$_state')
+        .toString();
 
-    expect(result.sent, hasLength(1));
-    expect(result.sent.single.message, contains('"type":"redirect"'));
-    expect(result.sent.single.stored, answer);
-    expect(result.console, isEmpty);
-  });
+    group(page, () {
+      test('the answer is stored when the app hears of it', () async {
+        final result = await _run(answer);
 
-  test('the app hears of an answer that can not be stored', () async {
-    // Only in this page: the test files share the browser's storage.
-    final result = await _run(
-      setUp:
-          '''
-        Storage.prototype.setItem = () => {
-          throw new Error('$_state');
-        };
-      ''',
-    );
+        expect(result.sent, hasLength(1));
+        expect(result.sent.single.message, contains('"type":"redirect"'));
+        expect(result.sent.single.stored, answer);
+        expect(result.console, isEmpty);
+      });
 
-    expect(result.sent, hasLength(1));
-    expect(result.sent.single.stored, isNull);
-    expect(result.console, 'the answer could not be stored');
-  });
+      test('the app hears of an answer that can not be stored', () async {
+        // Only in this page: the test files share the browser's storage.
+        final result = await _run(
+          answer,
+          setUp:
+              '''
+            Storage.prototype.setItem = () => {
+              throw new Error('$_state');
+            };
+          ''',
+        );
 
-  test('a window of the app stays when there is no such request', () async {
-    await store.setStateData(state: _state, stateData: null);
+        expect(result.sent, hasLength(1));
+        expect(result.sent.single.stored, isNull);
+        expect(result.console, 'the answer could not be stored');
+      });
 
-    final result = await _run();
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+      test('a window of the app stays when there is no such request', () async {
+        await store.setStateData(state: _state, stateData: null);
 
-    expect(result.sent, hasLength(1));
-    expect(result.frame.contentWindow!.location.href, answer);
-  });
+        final result = await _run(answer);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+
+        expect(result.sent, hasLength(1));
+        expect(result.frame.contentWindow!.location.href, answer);
+      });
+    });
+  }
 }

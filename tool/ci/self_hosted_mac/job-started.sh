@@ -21,6 +21,16 @@ acquire_lock || exit 1
 # job-completed, or until its worker process is gone.
 trap '[ $? -eq 0 ] || release_lock' EXIT
 
+# Checked before the cleanup: an iOS job can't run here in this state, and only
+# root or a restart can end it.
+if is_ios_job; then
+  stale="$(stale_servicehub_pid)"
+  if [ -n "$stale" ]; then
+    echo "::error::Self-hosted Mac: Xcode's DTServiceHub pid file holds ${stale%% *}, which is now ${stale#* }, so the iOS test runner would hang; refusing this job. Remove $SERVICEHUB_DIR/com.apple.dt.instruments.servicehub_*_$(id -u).pid as root, or restart the Mac."
+    exit 1
+  fi
+fi
+
 # Leftovers from a job whose completed hook never ran (crash, reboot, cancel).
 delete_ci_simulators
 kill_ci_browsers "$rd"

@@ -531,6 +531,11 @@ jobs:
         working-directory: packages/oidc/example
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+      # tool/ci/apple_queue.py reads this step's name and conclusion: a Mac
+      # copy that ran no test is replaced by a hosted one. The job still fails.
+      - name: Test runner hung before any test
+        if: always() && steps.integration.outputs.runner_hung_before_tests == 'true'
+        run: echo "::warning::XCTest's runner hung before it connected, so no test started."
       - name: Check the simulator load levers held
         # A lever that came undone during the tests (apsd started again, or
         # Reduce Motion reset or turned on where the leg expects it off) fails

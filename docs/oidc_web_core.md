@@ -18,7 +18,7 @@ dart pub add oidc_web_core oidc_core
 
 The provider sends the user back to a small HTML page that you serve from your own site, and that page hands the response to your app. The setup is the same as in `package:oidc`, so it is described once in the [web section of the getting started guide](oidc-getting-started.md#web). That section covers where to get the page, how the page and the app talk to each other, what to do when you upgrade, and troubleshooting.
 
-Use the copy in this package's example: [redirect.html](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_web_core/example/web/redirect.html).
+Use the copy in this package's example: [redirect.html](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc_web_core/example/web/redirect.html). It needs `oidc_web_core` 2.0.0 or newer, and loads its script from `packages/oidc_web_core/redirect.js`, which `webdev serve` and `webdev build` provide; see [where the script comes from](oidc-getting-started.md#where-the-script-comes-from).
 
 In a pure Dart app there is no `kDebugMode`. The simplest option is to build the URL from the page the app is served from, so the same code works in development and production. If you serve the app from a subpath, put the subpath in the path, for example `Uri.base.resolve('/app/redirect.html')`. Don't use a relative path such as `'redirect.html'`: `Uri.base` is the current page, so on a deep route like `/app/settings/profile` it resolves to `/app/settings/redirect.html`.
 
