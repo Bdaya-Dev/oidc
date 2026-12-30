@@ -80,12 +80,14 @@ List<String> _check(
   OidcNativeSessionType sessionType = OidcNativeSessionType.ephemeral,
   ExpectedRedirect? redirect = _code,
   bool? queued,
+  bool observesSheets = true,
 }) => flowEventProblems(
   events,
   end: end,
   sessionType: sessionType,
   redirect: end == FlowEnd.redirect ? redirect : null,
   queued: queued,
+  observesSheets: observesSheets,
 );
 
 void main() {
@@ -397,6 +399,62 @@ void main() {
     });
   });
 
+  group('flowEventProblems on macOS, which observes no sheets', () {
+    test('accepts a redirect with neither sheetSeen nor settled', () {
+      expect(
+        _check([
+          _opening('1'),
+          _opened('1'),
+          _redirect('1'),
+        ], observesSheets: false),
+        isEmpty,
+      );
+    });
+
+    test('accepts a cancel and a timeout with neither', () {
+      expect(
+        _check(
+          [_opening('1'), _opened('1'), _cancelled('1')],
+          end: FlowEnd.cancelled,
+          observesSheets: false,
+        ),
+        isEmpty,
+      );
+      expect(
+        _check(
+          [_opening('1'), _opened('1'), _timedOut('1')],
+          end: FlowEnd.timedOut,
+          observesSheets: false,
+        ),
+        isEmpty,
+      );
+    });
+
+    test('reports a sheetSeen warning', () {
+      expect(
+        _check([
+          _opening('1'),
+          _opened('1'),
+          _sheetSeen('1'),
+          _redirect('1'),
+        ], observesSheets: false),
+        contains(contains('sheetSeen')),
+      );
+    });
+
+    test('reports a settled warning', () {
+      expect(
+        _check([
+          _opening('1'),
+          _opened('1'),
+          _redirect('1'),
+          _settled('1'),
+        ], observesSheets: false),
+        contains(contains('settled')),
+      );
+    });
+  });
+
   group('outcomeProblem', () {
     // The events of a call cancelled by mistake are consistent, so only the
     // outcome shows the fault.
@@ -430,6 +488,21 @@ void main() {
   });
 
   group('flowFinished', () {
+    test('ends at the terminal event when no sheets are observed', () {
+      expect(
+        flowFinished([_opening('1'), _opened('1')], observesSheets: false),
+        isFalse,
+      );
+      expect(
+        flowFinished([
+          _opening('1'),
+          _opened('1'),
+          _redirect('1'),
+        ], observesSheets: false),
+        isTrue,
+      );
+    });
+
     test('waits for settled once the flow opened', () {
       expect(
         flowFinished([_opening('1'), _opened('1'), _redirect('1')]),
