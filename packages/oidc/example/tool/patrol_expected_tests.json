@@ -51,23 +51,23 @@
       "allowed_skips": {}
     },
     "windows-basic": {
-      "comment": "CONFORMANCE_SHARD=basic: Basic RP and the lifecycle test, the desktop shared-port test, 4 offline-mode tests, the #503 chain placeholder.",
-      "tests": 8,
+      "comment": "CONFORMANCE_SHARD=basic: Basic RP and the lifecycle test, the desktop shared-port test, 4 offline-mode tests, the storage takeover test, the #503 chain placeholder.",
+      "tests": 9,
       "allowed_skips": {}
     },
     "windows-implicit": {
-      "comment": "CONFORMANCE_SHARD=implicit: Implicit RP, the desktop shared-port test, 4 offline-mode tests, the #503 chain placeholder.",
-      "tests": 7,
+      "comment": "CONFORMANCE_SHARD=implicit: Implicit RP, the desktop shared-port test, 4 offline-mode tests, the storage takeover test, the #503 chain placeholder.",
+      "tests": 8,
       "allowed_skips": {}
     },
     "windows-hybrid": {
-      "comment": "CONFORMANCE_SHARD=hybrid: Hybrid RP, the desktop shared-port test, 4 offline-mode tests, the #503 chain placeholder.",
-      "tests": 7,
+      "comment": "CONFORMANCE_SHARD=hybrid: Hybrid RP, the desktop shared-port test, 4 offline-mode tests, the storage takeover test, the #503 chain placeholder.",
+      "tests": 8,
       "allowed_skips": {}
     },
     "windows-rest": {
-      "comment": "CONFORMANCE_SHARD=rest: the remaining conformance plans, the desktop shared-port test, 4 offline-mode tests, the #503 chain placeholder.",
-      "tests": 19,
+      "comment": "CONFORMANCE_SHARD=rest: the remaining conformance plans, the desktop shared-port test, 4 offline-mode tests, the storage takeover test, the #503 chain placeholder.",
+      "tests": 20,
       "allowed_skips": {
         "app_test OIDC Conformance: Front-Channel Logout": "package:oidc handles front-channel logout on the web only.",
         "app_test OIDC Conformance: Back-Channel Logout": "The OP posts the logout token to the RP, and a CI runner on loopback can't be reached.",
@@ -77,28 +77,28 @@
       }
     },
     "windows-no-token": {
-      "comment": "Any shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the desktop shared-port test, 4 offline-mode tests, the #503 chain placeholder.",
-      "tests": 7,
-      "allowed_skips": {}
-    },
-    "android-basic": {
-      "comment": "CONFORMANCE_SHARD=basic on every API level: Basic RP and the lifecycle test, the desktop shared-port placeholder, 4 offline-mode tests, the #503 chain placeholder.",
+      "comment": "Any shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the desktop shared-port test, 4 offline-mode tests, the storage takeover test, the #503 chain placeholder.",
       "tests": 8,
       "allowed_skips": {}
     },
+    "android-basic": {
+      "comment": "CONFORMANCE_SHARD=basic on every API level: Basic RP and the lifecycle test, the desktop shared-port placeholder, 4 offline-mode tests, the storage takeover test, the #503 chain placeholder.",
+      "tests": 9,
+      "allowed_skips": {}
+    },
     "android-implicit": {
-      "comment": "CONFORMANCE_SHARD=implicit: Implicit RP, the desktop shared-port placeholder, 4 offline-mode tests, the #503 chain placeholder.",
-      "tests": 7,
+      "comment": "CONFORMANCE_SHARD=implicit: Implicit RP, the desktop shared-port placeholder, 4 offline-mode tests, the storage takeover test, the #503 chain placeholder.",
+      "tests": 8,
       "allowed_skips": {}
     },
     "android-hybrid": {
-      "comment": "CONFORMANCE_SHARD=hybrid: Hybrid RP, the desktop shared-port placeholder, 4 offline-mode tests, the #503 chain placeholder.",
-      "tests": 7,
+      "comment": "CONFORMANCE_SHARD=hybrid: Hybrid RP, the desktop shared-port placeholder, 4 offline-mode tests, the storage takeover test, the #503 chain placeholder.",
+      "tests": 8,
       "allowed_skips": {}
     },
     "android-rest": {
-      "comment": "CONFORMANCE_SHARD=rest: the 10 remaining conformance plans, the desktop shared-port placeholder, 4 offline-mode tests, the #503 chain placeholder.",
-      "tests": 16,
+      "comment": "CONFORMANCE_SHARD=rest: the 10 remaining conformance plans, the desktop shared-port placeholder, 4 offline-mode tests, the storage takeover test, the #503 chain placeholder.",
+      "tests": 17,
       "allowed_skips": {
         "app_test OIDC Conformance: Front-Channel Logout": "package:oidc handles front-channel logout on the web only.",
         "app_test OIDC Conformance: Back-Channel Logout": "The OP posts the logout token to the RP, and a CI runner on loopback can't be reached.",
@@ -111,8 +111,8 @@
       }
     },
     "android-no-token": {
-      "comment": "Any shard without OIDC_CONFORMANCE_TOKEN: the manager smoke test instead of any plan, the desktop shared-port placeholder, 4 offline-mode tests, the #503 chain placeholder.",
-      "tests": 7,
+      "comment": "Any shard without OIDC_CONFORMANCE_TOKEN: the manager smoke test instead of any plan, the desktop shared-port placeholder, 4 offline-mode tests, the storage takeover test, the #503 chain placeholder.",
+      "tests": 8,
       "allowed_skips": {}
     }
   }

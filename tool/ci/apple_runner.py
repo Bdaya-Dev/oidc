@@ -40,6 +40,8 @@ NATIVE_MACOS_PATHS = (
     # The options, redirect URI and queue expectations the native run uses.
     "packages/oidc/example/integration_test/conformance/",
     "packages/oidc/example/integration_test/helpers.dart",
+    # Only a hosted runner tests the keychain.
+    "packages/oidc/example/integration_test/shared_apple_keychain.dart",
     "packages/oidc/example/lib/app_state.dart",
     "packages/oidc/example/lib/pages/auth.dart",
     # The default navigation mode and the JSON keys the Swift side decodes.

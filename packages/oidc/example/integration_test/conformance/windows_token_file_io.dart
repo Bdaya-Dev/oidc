@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:oidc/oidc.dart';
-import 'package:oidc_default_store/oidc_default_store.dart';
+// ignore: implementation_imports
+import 'package:oidc_default_store/src/open_token_file_io.dart';
 import 'package:path_provider/path_provider.dart';
 
 /// What is wrong with the file in which the default store keeps tokens on
@@ -32,7 +33,7 @@ Future<List<String>> windowsTokenFileProblems(
   ];
   if (readable.isNotEmpty) return readable;
   // Without this, a file that never got the tokens would pass.
-  final stored = await (manager.store as OidcDefaultStore).testTokenFile.read();
+  final stored = await openWindowsTokenFile().read();
   return [
     if (tokens['access token'] == null) 'the sign-in got no access token',
     for (final MapEntry(key: name, :value) in tokens.entries)

@@ -5,6 +5,11 @@ analyzer:
     depend_on_referenced_packages: error
   exclude:
     - build/**
+    - android/**
+    # Pigeon schema (parsed by the pigeon tool, not part of the package) and
+    # what it generates.
+    - pigeons/**
+    - lib/src/android_keystore.g.dart
 linter:
   rules:
     lines_longer_than_80_chars: false

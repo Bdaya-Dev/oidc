@@ -26,7 +26,7 @@ oidc 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the
 - [oidc](oidc-getting-started.md): the Flutter plugin, with `OidcUserManager` for login, logout, token refresh and session restore. ([pub.dev](https://pub.dev/packages/oidc))
 - [oidc_core](oidc_core.md): pure Dart models, endpoint helpers and `OidcUserManagerBase`. ([pub.dev](https://pub.dev/packages/oidc_core))
 - [oidc_web_core](oidc_web_core.md): a Flutter-free alternative to `oidc` for Dart web apps, built on [package:web](https://pub.dev/packages/web). ([pub.dev](https://pub.dev/packages/oidc_web_core))
-- [oidc_default_store](oidc_default_store.md): an `OidcStore` that encrypts tokens, on Android, iOS, macOS and Linux with [flutter_secure_storage](https://pub.dev/packages/flutter_secure_storage), and keeps everything else in [shared_preferences](https://pub.dev/packages/shared_preferences). ([pub.dev](https://pub.dev/packages/oidc_default_store))
+- [oidc_default_store](oidc_default_store.md): an `OidcStore` that keeps tokens in the secure storage of each platform, and everything else in [shared_preferences](https://pub.dev/packages/shared_preferences). ([pub.dev](https://pub.dev/packages/oidc_default_store))
 - [oidc_loopback_listener](oidc_loopback_listener.md): a small HTTP server on the loopback address that receives an authorization response. ([pub.dev](https://pub.dev/packages/oidc_loopback_listener))
 - [oidc_cli](oidc_cli.md): a provider-agnostic CLI for signing in to an OIDC provider, useful for local development and scripting. ([pub.dev](https://pub.dev/packages/oidc_cli))
 

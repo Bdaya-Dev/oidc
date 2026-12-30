@@ -11,7 +11,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
@@ -22,6 +21,8 @@ import 'package:shared_preferences_linux/shared_preferences_linux.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:shared_preferences_windows/shared_preferences_windows.dart';
+
+import 'support/map_secure_storage.dart';
 
 class _WindowsDir extends PathProviderWindows {
   _WindowsDir(this.dir);
@@ -35,44 +36,6 @@ class _LinuxDir extends PathProviderLinux {
   final String dir;
   @override
   Future<String?> getApplicationSupportPath() async => dir;
-}
-
-class _MapSecureStorage extends FlutterSecureStorage {
-  final Map<String, String> data = {};
-
-  @override
-  Future<String?> read({
-    required String key,
-    AppleOptions? iOptions,
-    AndroidOptions? aOptions,
-    LinuxOptions? lOptions,
-    WebOptions? webOptions,
-    AppleOptions? mOptions,
-    WindowsOptions? wOptions,
-  }) async => data[key];
-
-  @override
-  Future<void> write({
-    required String key,
-    required String? value,
-    AppleOptions? iOptions,
-    AndroidOptions? aOptions,
-    LinuxOptions? lOptions,
-    WebOptions? webOptions,
-    AppleOptions? mOptions,
-    WindowsOptions? wOptions,
-  }) async => data[key] = value!;
-
-  @override
-  Future<void> delete({
-    required String key,
-    AppleOptions? iOptions,
-    AndroidOptions? aOptions,
-    LinuxOptions? lOptions,
-    WebOptions? webOptions,
-    AppleOptions? mOptions,
-    WindowsOptions? wOptions,
-  }) async => data.remove(key);
 }
 
 void _installWindows(String dir) {
@@ -100,7 +63,7 @@ void main() {
   for (final MapEntry(key: name, value: install) in platforms.entries) {
     group('shared shared_preferences.json on $name', () {
       late Directory dir;
-      late _MapSecureStorage secure;
+      late MapSecureStorage secure;
 
       Map<String, Object?> disk() =>
           (jsonDecode(
@@ -129,7 +92,7 @@ void main() {
         dir = Directory.systemTemp.createTempSync('oidc_shared_file_');
         install(dir.path);
         SharedPreferences.resetStatic();
-        secure = _MapSecureStorage();
+        secure = MapSecureStorage();
       });
 
       tearDown(() {
@@ -161,7 +124,7 @@ void main() {
           isFalse,
         );
         expect(d.containsKey('oidc.secureTokens.access_token'), isFalse);
-        expect(secure.data['oidc.secureTokens.access_token'], 'new');
+        expect(secure.values['oidc.secureTokens.access_token'], 'new');
       });
 
       test('a secure removal keeps async-written data', () async {
@@ -176,7 +139,7 @@ void main() {
         final d = disk();
         expect(d['oidc.state.s1'], 'state-1');
         expect(d['app.setting'], 'x');
-        expect(secure.data, isEmpty);
+        expect(secure.values, isEmpty);
       });
 
       test('migrating a plaintext token keeps async data and removes both '
@@ -191,7 +154,7 @@ void main() {
         final read = await store.get(tokens, key: 'refresh_token');
 
         expect(read, 'rt');
-        expect(secure.data['oidc.secureTokens.refresh_token'], 'rt');
+        expect(secure.values['oidc.secureTokens.refresh_token'], 'rt');
         final d = disk();
         expect(d['oidc.state.s1'], 'state-1');
         expect(d['app.setting'], 'x');
@@ -201,6 +164,62 @@ void main() {
           isFalse,
         );
         expect(d.containsKey('oidc.secureTokens.refresh_token'), isFalse);
+      });
+
+      // docs/oidc_default_store.md, "Tokens from earlier versions".
+      test('an app with a prefix of its own can delete the old copies that '
+          'stay', () async {
+        void startApp() {
+          install(dir.path);
+          SharedPreferences.resetStatic();
+          SharedPreferences.setPrefix('app.');
+        }
+
+        const id = 'some.id';
+        Future<void> expectSignedIn(OidcDefaultStore store) async {
+          for (final (managerId, value) in [(null, 'a'), (id, 'b')]) {
+            expect(
+              await store.get(
+                tokens,
+                key: 'currentToken',
+                managerId: managerId,
+              ),
+              value,
+            );
+          }
+        }
+
+        bool isOldCopy(String name) => name.contains('secureTokens.');
+
+        startApp();
+        var legacy = await SharedPreferences.getInstance();
+        for (final (prefix, value) in [('oidc.', 'a'), ('oidc.$id.', 'b')]) {
+          await legacy.setString('${prefix}secureTokens.currentToken', value);
+          await legacy.setStringList('${prefix}keys.secureTokens', [
+            'currentToken',
+          ]);
+        }
+        await legacy.setString('setting', 'x');
+
+        startApp();
+        var store = newStore();
+        await store.init();
+        await expectSignedIn(store);
+        expect(disk().keys.where(isOldCopy), hasLength(2));
+
+        startApp();
+        legacy = await SharedPreferences.getInstance();
+        for (final name in legacy.getKeys()) {
+          if (name.startsWith('oidc.') && isOldCopy(name)) {
+            await legacy.remove(name);
+          }
+        }
+        store = newStore();
+        await store.init();
+        await store.set(OidcStoreNamespace.state, key: 's1', value: 'state-1');
+        await expectSignedIn(store);
+        expect(disk().keys.where(isOldCopy), isEmpty);
+        expect(disk(), containsPair('app.setting', 'x'));
       });
 
       test('the tokens of a user who signed out in 2.x are deleted, and '
@@ -259,7 +278,7 @@ void main() {
       SharedPreferences.resetStatic();
       debugDefaultTargetPlatformOverride = fake;
 
-      final secure = _MapSecureStorage();
+      final secure = MapSecureStorage();
       final store = OidcDefaultStore.secure(secureStorageInstance: secure);
       await store.init();
       await store.set(OidcStoreNamespace.state, key: 's1', value: 'state-1');

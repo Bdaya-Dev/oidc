@@ -16,7 +16,7 @@ When you're done, continue with the [usage guide](oidc-usage.md).
 flutter pub add oidc oidc_default_store
 ```
 
-`oidc` is the package you code against. `oidc_default_store` persists the session on disk (or in browser storage on web) and, by default, encrypts tokens through [![flutter_secure_storage][flutter_secure_storage_image]][flutter_secure_storage_link] on native, DPAPI on Windows and AES-GCM on web. The platform-specific packages (`oidc_android`, `oidc_darwin`, `oidc_desktop`, `oidc_web`) come in automatically; you don't add them yourself.
+`oidc` is the package you code against. `oidc_default_store` persists the session on disk (or in browser storage on web) and, by default, keeps tokens encrypted: with a Keystore key on Android, in the keychain on iOS and macOS, in the keyring on Linux, with DPAPI on Windows and with AES-GCM on web. The platform-specific packages (`oidc_android`, `oidc_darwin`, `oidc_desktop`, `oidc_web`) come in automatically; you don't add them yourself.
 
 Sign-in uses the system browser on every platform:
 
@@ -112,7 +112,7 @@ defaultConfig {
 
 - Set `oidcRedirectScheme` to the scheme of your `redirect_uri`: a reverse-DNS string you own, per [RFC 8252 §7.1](https://datatracker.ietf.org/doc/html/rfc8252#section-7.1). With `com.my.app`, the redirect URI is `com.my.app://oauth2redirect`.
 - If the scheme would contain an underscore, use a dot instead. Schemes can't contain underscores.
-- Keep `minSdkVersion` at `flutter.minSdkVersion`, which is 24 on the Flutter versions this package supports. `oidc_android` needs 23 or higher (it depends on `androidx.browser:browser:1.10.0`), and `flutter_secure_storage` 11, which `oidc_default_store` uses, needs 24. If you're upgrading from `oidc_android` 1.0.1 or earlier, whose floor was 21, check that you haven't pinned a lower value.
+- Keep `minSdkVersion` at `flutter.minSdkVersion`, which is 24 on the Flutter versions this package supports. `oidc_android` needs 23 or higher (it depends on `androidx.browser:browser:1.10.0`), and `oidc_default_store` needs 24. If you're upgrading from `oidc_android` 1.0.1 or earlier, whose floor was 21, check that you haven't pinned a lower value.
 - Don't add an `<intent-filter>`, `launchMode` or `taskAffinity` to `MainActivity`. The plugin delivers the redirect itself.
 
 Auth Tab returns the redirect through the Activity Result API, which needs Chrome 137 or newer and a host activity that extends `ComponentActivity` (`FlutterFragmentActivity`, not the default `FlutterActivity`). Without both, sign-in falls back to a plain Custom Tab and the plugin's receiver catches the redirect instead. Either way, the placeholder above is what makes login work.
@@ -125,9 +125,9 @@ If you're upgrading from a `flutter_appauth`-based setup, delete the old `appAut
 
 ### Secure storage: disable backup
 
-[Source](https://pub.dev/packages/flutter_secure_storage#configure-android-version)
+The store keeps its tokens in a folder that Android never backs up, so there is nothing to do for them.
 
-Android can back up app data, and restoring it on another device leaves you with encrypted tokens that can't be decrypted. Exclude the secure-storage preferences from backup. The files with `oidc_default_store` in their name belong to `OidcDefaultStore()`, the other two to any storage that uses the defaults of `flutter_secure_storage`:
+Versions before 3.0 of `oidc_default_store` could keep tokens with [`flutter_secure_storage`](https://pub.dev/packages/flutter_secure_storage#configure-android-version). Its files are backed up by default, and they hold the old tokens until the first start after the update. Restoring them on another device leaves you with encrypted values that can't be decrypted. If your app used such a version, or uses the plugin itself, exclude its preferences from backup:
 
 1. Create `android/app/src/main/res/xml/backup_rules.xml`:
 
@@ -136,8 +136,6 @@ Android can back up app data, and restoring it on another device leaves you with
     <full-backup-content>
         <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
         <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml"/>
-        <exclude domain="sharedpref" path="oidc_default_store.xml"/>
-        <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store.xml"/>
     </full-backup-content>
     ```
 
@@ -149,14 +147,10 @@ Android can back up app data, and restoring it on another device leaves you with
         <cloud-backup>
             <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
             <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml"/>
-            <exclude domain="sharedpref" path="oidc_default_store.xml"/>
-            <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store.xml"/>
         </cloud-backup>
         <device-transfer>
             <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
             <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml"/>
-            <exclude domain="sharedpref" path="oidc_default_store.xml"/>
-            <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store.xml"/>
         </device-transfer>
     </data-extraction-rules>
     ```
@@ -206,8 +200,6 @@ Signed and notarized builds also need the [Hardened Runtime](https://docs.flutte
 
 ### Secure storage: keychain sharing
 
-[Source](https://pub.dev/packages/flutter_secure_storage#configure-macos-version)
-
 `OidcDefaultStore` uses the data protection keychain on macOS, which needs Keychain Sharing and a provisioning profile. Add it to both entitlements files:
 
 ```xml
@@ -215,14 +207,10 @@ Signed and notarized builds also need the [Hardened Runtime](https://docs.flutte
 <array/>
 ```
 
-If you can't sign with that entitlement (an unsigned build, or a free developer account), use the legacy keychain instead. Per the `flutter_secure_storage` README it needs neither the entitlement nor a profile:
+If you can't sign with that entitlement (an unsigned build, or a free developer account), use the login keychain instead, which needs neither the entitlement nor a profile:
 
 ```dart
-final store = OidcDefaultStore(
-  secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(
-    mOptions: const MacOsOptions(usesDataProtectionKeychain: false),
-  ),
-);
+final store = OidcDefaultStore(macOsDataProtectionKeychain: false);
 ```
 
 ## Web
@@ -341,9 +329,7 @@ On Linux, secure storage needs extra system packages; see below.
 
 ### Secure storage on Linux
 
-[Source](https://pub.dev/packages/flutter_secure_storage#configure-linux-version). See also [flutter_secure_storage#545](https://github.com/mogol/flutter_secure_storage/issues/545).
-
-You need `libsecret-1-dev` and `libjsoncpp-dev` to build, and `libsecret-1-0` and `libjsoncpp1` to run (add them as dependencies when you package the app). With snapcraft:
+The store needs nothing extra to build. To run, it needs `libsecret-1-0`, which it loads only when it needs it, so add it as a dependency when you package the app. With snapcraft:
 
 ```yaml
 parts:
@@ -351,12 +337,8 @@ parts:
     source: .
     plugin: flutter
     flutter-target: lib/main.dart
-    build-packages:
-      - libsecret-1-dev
-      - libjsoncpp-dev
     stage-packages:
       - libsecret-1-0
-      - libjsoncpp-dev
 ```
 
 You also need a keyring service: `gnome-keyring` on GNOME, `ksecretsservice` on KDE, or a lightweight provider such as [secret-service](https://github.com/yousefvand/secret-service). On a headless machine the keyring also has to exist before the app starts; the [store page](oidc_default_store.md) has a recipe that seeds one.
@@ -365,10 +347,7 @@ Windows needs no extra setup.
 
 ## If the store throws
 
-`OidcDefaultStore` never falls back to plaintext. If secure storage can't be read or written, it throws an `OidcException` that names the likely platform cause: an unsigned macOS build using the data protection keychain, a Linux machine without an unlocked keyring, or an Android device below `minSdk` 24. Fix the setup above, or use `OidcDefaultStore.insecure()` if you accept plaintext tokens at rest.
+`OidcDefaultStore` never falls back to plaintext. If secure storage can't be read or written, it throws an `OidcException` that names the likely platform causes, such as an unsigned macOS build using the data protection keychain, or a Linux machine without an unlocked keyring. Fix the setup above, or use `OidcDefaultStore.insecure()` if you accept plaintext tokens at rest.
 
 [package_link]: https://pub.dev/packages/oidc
 [package_image]: https://img.shields.io/badge/package-oidc-0175C2?logo=dart&logoColor=white
-
-[flutter_secure_storage_link]: https://pub.dev/packages/flutter_secure_storage
-[flutter_secure_storage_image]: https://img.shields.io/badge/package-flutter__secure__storage-0175C2?logo=dart&logoColor=white

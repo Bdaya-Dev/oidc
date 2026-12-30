@@ -95,13 +95,14 @@ jobs:
       - name: Run flutter precache
         if: steps.lookup.outputs.cache-hit != 'true'
         run: flutter precache -v
-      # Fetches the unit tests' dependencies and Robolectric's jar.
-      - name: Native Android unit tests (oidc_android)
+      # Fetches the unit tests' dependencies and Robolectric's jar, and what the
+      # device tests of oidc_default_store need.
+      - name: Native Android unit tests
         if: steps.lookup.outputs.cache-hit != 'true'
         run: |
           flutter build apk --config-only
           cd android
-          ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests
+          ./gradlew :oidc_android:testDebugUnitTest :oidc_default_store:testDebugUnitTest :oidc_default_store:assembleDebugAndroidTest -PoidcNativeTests
       - name: Activate Patrol CLI (patrol_cli_plus)
         if: steps.lookup.outputs.cache-hit != 'true'
         run: dart pub global activate patrol_cli_plus 6.1.1

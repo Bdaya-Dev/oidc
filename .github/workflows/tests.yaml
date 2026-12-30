@@ -1745,8 +1745,10 @@ jobs:
           echo "exact cache hit: ${{ steps.android-deps-cache.outputs.cache-hit }}"
       # Native (Kotlin/Robolectric) tests for the oidc_android plugin, covering
       # the redirect-capture path the Dart suite cannot reach: it mocks the
-      # Pigeon channel, so OidcPlugin.kt never executes there. JVM-only, so it
-      # needs no emulator and fails fast, ahead of one.
+      # Pigeon channel, so OidcPlugin.kt never executes there. The ones of
+      # oidc_default_store cover how the Android Keystore can fail, which an
+      # emulator can't show. JVM-only, so it needs no emulator and fails fast,
+      # ahead of one.
       - name: "[Guard] a failing command in a pipe fails the step"
         run: |
           # If this job's shell lost pipefail, the `| tee` steps below would
@@ -1763,7 +1765,7 @@ jobs:
           set -eo pipefail
           find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-before-gradle.txt"
           echo "$(wc -l < "$RUNNER_TEMP/sdk-packages-before-gradle.txt") SDK packages installed"
-      - name: "[Verify step] Native Android unit tests (oidc_android)"
+      - name: "[Verify step] Native Android unit tests"
         # gradlew / gradle-wrapper.jar are gitignored repo-wide (only
         # gradle-wrapper.properties is tracked), so a fresh checkout has no
         # wrapper to invoke. --config-only generates the android build files
@@ -1771,11 +1773,11 @@ jobs:
         run: |
           flutter build apk --config-only 2>&1 | tee "$RUNNER_TEMP/first-gradle.log"
           cd android
-          ./gradlew :oidc_android:testDebugUnitTest -PoidcNativeTests 2>&1 | tee -a "$RUNNER_TEMP/first-gradle.log"
+          ./gradlew :oidc_android:testDebugUnitTest :oidc_default_store:testDebugUnitTest -PoidcNativeTests 2>&1 | tee -a "$RUNNER_TEMP/first-gradle.log"
       - name: "[Verify step] Every expected suite ran and passed"
         if: ${{ !cancelled() }}
         run: |
-          python3 "$GITHUB_WORKSPACE/tool/ci/check_test_reports.py" --root "$GITHUB_WORKSPACE" --reports 'packages/oidc/example/build/oidc_android/test-results/testDebugUnitTest/*.xml' --package oidc_android
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_test_reports.py" --root "$GITHUB_WORKSPACE" --reports 'packages/oidc/example/build/{package}/test-results/testDebugUnitTest/*.xml' --package oidc_android oidc_default_store
       - name: "[Security] Scrub secrets before: Upload test reports"
         id: scrub_reports
         if: always()
@@ -1784,6 +1786,7 @@ jobs:
           token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
           paths: |
             packages/oidc/example/build/oidc_android/test-results/testDebugUnitTest/*.xml
+            packages/oidc/example/build/oidc_default_store/test-results/testDebugUnitTest/*.xml
       - name: Upload test reports
         if: always() && steps.scrub_reports.outcome == 'success'
         uses: actions/upload-artifact@v7
@@ -1791,6 +1794,7 @@ jobs:
           name: test-reports-android-native-${{ matrix.shard }}-api${{ matrix.api-level }}
           path: |
             packages/oidc/example/build/oidc_android/test-results/testDebugUnitTest/*.xml
+            packages/oidc/example/build/oidc_default_store/test-results/testDebugUnitTest/*.xml
           if-no-files-found: error
       # Tripwire, not a test-result gate: when AGP downloads an SDK package
       # itself, a new <package>/source.properties appears under $ANDROID_HOME.
@@ -2094,6 +2098,14 @@ jobs:
           # before patrol builds the app (the emulator action's installs are
           # done by now).
           find "$ANDROID_HOME" -maxdepth 3 -name source.properties | LC_ALL=C sort > "$RUNNER_TEMP/sdk-packages-before-patrol.txt"
+          # The Kotlin code of oidc_default_store with the real Android Keystore.
+          # On one shard, because it has nothing to do with the plans.
+          if [ "$CONFORMANCE_SHARD" = basic ]; then
+            (cd android && ./gradlew :oidc_default_store:connectedDebugAndroidTest)
+            python3 "$GITHUB_WORKSPACE/tool/ci/check_test_reports.py" \
+              --root "$GITHUB_WORKSPACE" --package oidc_default_store \
+              --reports 'packages/oidc/example/build/oidc_default_store/outputs/androidTest-results/connected/debug/*.xml'
+          fi
           # patrol's status is recorded instead of letting `set -e` stop the
           # script here: the diagnostics below matter most when the run failed.
           # It decides the result at the end. With pipefail the pipeline's
@@ -2192,7 +2204,7 @@ jobs:
           # The floors are what make a green job mean the tests ran, since a
           # run that executes nothing also exits 0. They are per file, because
           # desktop_shared_port_test's placeholder passes on every shard and
-          # with the 4 offline tests would meet a plain floor of 5 with no
+          # with the 5 offline tests would meet a plain floor of 6 with no
           # conformance plan at all. Every shard registers at least one
           # app_test plan (app_test.dart fails a shard that selects none).
           # A test that skipped itself is a <skipped> case there, and the leg in
@@ -2202,9 +2214,9 @@ jobs:
           TALLY_RC=0
           python3 "$GITHUB_WORKSPACE/tool/ci/junit_tally.py" \
             --expectations tool/patrol_expected_tests.json --leg "$EXPECTED_LEG" \
-            --min-tests 5 \
+            --min-tests 6 \
             --min-file app_test=1 \
-            --min-file offline_mode_test=4 \
+            --min-file offline_mode_test=5 \
             --json junit-tally.json \
             build/app/outputs/androidTest-results || TALLY_RC=$?
 
@@ -3057,6 +3069,23 @@ jobs:
           flutter build linux --debug --target integration_test/keyring_restart_app.dart
           xvfb-run --auto-servernum /usr/bin/python3 tool/keyring_restart.py \
             build/linux/x64/debug/bundle/example
+      # The unit test jobs skip this file, because they have no libsecret. With
+      # KEYRING_KIND a missing libsecret is a failure. The script sets it too.
+      - name: Test the entry in the keyring
+        if: ${{ !cancelled() && matrix.shard == 'basic' && steps.integration.outcome != 'skipped' }}
+        timeout-minutes: 15
+        working-directory: packages/oidc_default_store
+        run: |
+          failed=0
+          echo "The file that libsecret has for Flatpak and Snap"
+          KEYRING_KIND=file G_DEBUG=fatal-criticals \
+            flutter test test/linux_token_file_test.dart || failed=1
+          for kind in test lookalike; do
+            echo "keyring_restart.py $kind"
+            /usr/bin/python3 ../oidc/example/tool/keyring_restart.py $kind \
+              flutter test test/linux_token_file_test.dart || failed=1
+          done
+          exit $failed
       # Each conformance module rerun (conformanceRerunReason, api.dart) is
       # printed by the harness as one OIDC_E2E_EVENT line. This reads them
       # back from the log, annotates each one with its reason and timing,

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:oidc/oidc.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
 
@@ -17,7 +18,9 @@ import 'package:oidc_default_store/oidc_default_store.dart';
 /// it finds.
 ///
 /// With `unavailable`, the keyring can't be used. The app reads, saves, starts a
-/// manager and signs in, and `RESULT` gets what each of these ends with.
+/// manager and signs in, and `RESULT` gets what each of these ends with. It also
+/// calls `flutter_secure_storage`, which an app can use itself: that throws in
+/// C++, and must not end the app.
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const SizedBox());
@@ -66,6 +69,7 @@ Future<Map<String, String?>> _withoutKeyring(
   Map<String, String> values,
 ) async {
   const tokens = OidcStoreNamespace.secureTokens;
+  const plugin = FlutterSecureStorage();
   final manager = OidcUserManager(
     // The sign-in has to end before it opens a browser.
     discoveryDocument: OidcProviderMetadata.fromJson({
@@ -91,17 +95,20 @@ Future<Map<String, String?>> _withoutKeyring(
     'start': await _outcome(manager.init),
     'session': manager.keptSession?.reason.name,
     'sign-in': await _outcome(manager.loginAuthorizationCodeFlow),
+    'plugin read': await _outcome(() => plugin.read(key: 'a')),
+    'plugin save': await _outcome(() => plugin.write(key: 'a', value: 'b')),
   };
 }
 
-/// `done`, or the error of [call] with the code that the storage plugin gave it.
+/// `done`, or the error of [call] with its cause or code.
 Future<String> _outcome(Future<Object?> Function() call) async {
   try {
     await call();
     return 'done';
   } on OidcException catch (error) {
-    final cause = error.internalException;
-    return 'OidcException, ${cause is PlatformException ? cause.code : cause}';
+    return 'OidcException, ${error.internalException}';
+  } on PlatformException catch (error) {
+    return 'PlatformException, ${error.code}';
   } on Object catch (error) {
     return '${error.runtimeType}';
   }

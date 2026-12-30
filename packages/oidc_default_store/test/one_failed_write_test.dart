@@ -8,18 +8,17 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jose_plus/jose.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
-import 'package:oidc_default_store/src/keyring_value.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 
+import 'support/map_secure_storage.dart';
+import 'support/memory_token_file.dart';
 import 'support/signed_in_app.dart';
 
 const _secure = OidcStoreNamespace.secureTokens;
@@ -113,7 +112,41 @@ class _PlainStore extends OidcMemoryStore {
   }
 }
 
-/// The values that `flutter_secure_storage` keeps.
+/// The store's own storage. It changes everything in one step or nothing.
+class _OwnStorage extends MemoryTokenFile {
+  _OwnStorage(this.faults);
+
+  final _Faults faults;
+
+  @override
+  Future<Map<String, String>> read({bool patient = false}) {
+    faults.onRead();
+    return super.read(patient: patient);
+  }
+
+  @override
+  Future<bool> change(
+    Map<String, String?> changes, {
+    String? unless,
+    bool startOver = false,
+  }) async {
+    for (final MapEntry(:key, :value) in changes.entries) {
+      if (value != null) faults.onWrite(key);
+    }
+    final startedOver = await super.change(
+      changes,
+      unless: unless,
+      startOver: startOver,
+    );
+    faults.check({
+      for (final MapEntry(:key, :value) in tokens.entries)
+        if (_session.any(key.endsWith)) key: value,
+    });
+    return startedOver;
+  }
+}
+
+/// The values in a storage of the app.
 class _Values extends MapBase<String, String> {
   _Values(this.faults);
 
@@ -132,7 +165,7 @@ class _Values extends MapBase<String, String> {
     _values[key] = value;
     faults.check({
       for (final MapEntry(:key, :value) in _values.entries)
-        if (_session.any(key.endsWith)) key: fromKeyringValue(value)!,
+        if (_session.any(key.endsWith)) key: value,
     });
   }
 
@@ -168,13 +201,10 @@ void main() {
 
   setUp(() {
     faults = _Faults();
-    FlutterSecureStorage.setMockInitialValues(_Values(faults));
     SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.empty();
     SharedPreferences.setMockInitialValues({});
   });
-
-  tearDown(() => debugDefaultTargetPlatformOverride = null);
 
   /// Starts the app and runs [signIn], while one write fails.
   Future<void> run(SignedInApp app, _Earlier earlier, _SignIn signIn) async {
@@ -216,10 +246,30 @@ void main() {
     expect(user?.attributes['of'], 'A');
   }
 
-  for (final platform in [null, TargetPlatform.linux, TargetPlatform.windows]) {
-    final store = platform == null
-        ? 'a plain store'
-        : 'the default store on ${platform.name}';
+  OidcStore Function() plainStore() {
+    final store = _PlainStore(faults);
+    return () => store;
+  }
+
+  OidcStore Function() defaultStore() {
+    final file = _OwnStorage(faults);
+    return () => OidcDefaultStore()
+      ..testHostSharesPrefsFile = false
+      ..testTokenFile = file;
+  }
+
+  OidcStore Function() appStorage() {
+    final storage = MapSecureStorage(_Values(faults));
+    return () =>
+        OidcDefaultStore(secureStorageInstance: storage)
+          ..testHostSharesPrefsFile = false;
+  }
+
+  for (final (store, newStore) in [
+    ('a plain store', plainStore),
+    ('the default store', defaultStore),
+    ("the default store with the app's own storage", appStorage),
+  ]) {
     for (final earlier in _Earlier.values) {
       for (final signIn in _SignIn.values) {
         for (final key in _session) {
@@ -232,15 +282,11 @@ void main() {
                   ? ' after the token'
                   : ' before the token'}',
               () async {
-                debugDefaultTargetPlatformOverride = platform;
-                final plain = _PlainStore(faults);
                 final app = SignedInApp(
                   OidcInitMode.blockingValidate,
                   registersClient: false,
                   hasUserInfo: true,
-                  newStore: () => platform == null
-                      ? plain
-                      : (OidcDefaultStore()..testHostSharesPrefsFile = false),
+                  newStore: newStore(),
                 )..subject = 'A';
                 Future<Map<String, String>> stored() =>
                     app.manager.store.getMany(_secure, keys: _session);

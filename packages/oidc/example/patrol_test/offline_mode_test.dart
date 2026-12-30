@@ -3,15 +3,17 @@
 // runs the same assertions through integration_test via
 // ../integration_test/offline_mode_test.dart. Shared logic lives in
 // ../integration_test/shared_offline.dart, so both harnesses run identical
-// tests.
+// tests, except for the last one below.
 //
 // IMPORTANT: Patrol already bootstraps the app (runs `main` via
 // `$dartRunMain`), so we must NOT call the example's main()/runApp here. The
-// offline-mode flow is programmatic (it drives OidcUserManager directly with an
-// in-memory store), so pumping a minimal placeholder widget is sufficient.
+// flows are programmatic (they drive OidcUserManager directly), so pumping a
+// minimal placeholder widget is sufficient.
 //
 // This entrypoint is intentionally NOT run on web: shared_offline.dart imports
 // `dart:io`, and the web Patrol job targets only patrol_test/app_test.dart.
+
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:patrol_plus/patrol.dart';
@@ -43,4 +45,16 @@ void main() {
   patrolTest('emits warning after repeated refresh failures', ($) async {
     await runOfflineEmitsWarning(() => _launch($), $.pump);
   });
+
+  // Not on Linux: flutter_secure_storage loses its values in the keyring of the
+  // job, which has no password (tool/keyring_restart.py). On macOS, which
+  // doesn't run this file, integration_test/shared_apple_keychain.dart tests it
+  // on GitHub's runners. On the web the default store doesn't take them over yet.
+  if (!Platform.isLinux) {
+    patrolTest('keeps a user who signed in with a storage of the app', (
+      $,
+    ) async {
+      await runDefaultStoreTakesOverAppStorage(() => _launch($));
+    });
+  }
 }

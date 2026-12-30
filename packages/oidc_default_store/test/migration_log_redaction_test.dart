@@ -9,6 +9,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 
+import 'support/memory_token_file.dart';
+
 const _secret = 'secret-marker-2f7b';
 
 /// Refuses writes, quoting what it was asked to write.
@@ -35,7 +37,10 @@ void main() {
     addTearDown(subscription.cancel);
 
     // Android, iOS and macOS: a separate legacy store.
-    await (OidcDefaultStore()..testHostSharesPrefsFile = false).init();
+    final store = OidcDefaultStore()
+      ..testTokenFile = MemoryTokenFile()
+      ..testHostSharesPrefsFile = false;
+    await store.init();
 
     final logged = records
         .map((r) => '${r.message} ${r.error ?? ''}')

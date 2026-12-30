@@ -317,6 +317,13 @@ jobs:
             DEFINES+=(--dart-define=EXAMPLE_STORE=memory)
             echo "Self-hosted Mac: the example kept its tokens in memory, so this run did not test the keychain." >> "$GITHUB_STEP_SUMMARY"
           fi
+          # One more test in app_test, which writes to the login keychain. Only
+          # GitHub's runners have one that belongs to nobody. The app checks
+          # that again: see integration_test/shared_apple_keychain.dart.
+          if [ "$RUNNER_ENVIRONMENT" = "github-hosted" ]; then
+            DEFINES+=(--dart-define=TEST_APPLE_KEYCHAIN=true)
+            APP_MIN=$((APP_MIN + 1))
+          fi
           COVERAGE=(--coverage --branch-coverage
             --coverage-package "^(oidc|jose_plus|x509_plus|crypto_keys_plus)")
 

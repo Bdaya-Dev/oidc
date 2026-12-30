@@ -5,7 +5,7 @@
 [![style: very good analysis][very_good_analysis_badge]][very_good_analysis_link]
 [![Test and Code Coverage](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml/badge.svg?branch=main)](https://github.com/Bdaya-Dev/oidc/actions/workflows/tests.yaml?query=branch%3Amain)
 
-The `OidcStore` that [`package:oidc`](https://pub.dev/packages/oidc) uses to persist sessions in a Flutter app. It keeps its data in [shared_preferences](https://pub.dev/packages/shared_preferences) (`localStorage` and `sessionStorage` on web), and keeps tokens in [flutter_secure_storage](https://pub.dev/packages/flutter_secure_storage) (on Windows in an encrypted file of its own, on web in AES-GCM encrypted `localStorage`).
+The `OidcStore` that [`package:oidc`](https://pub.dev/packages/oidc) uses to persist sessions in a Flutter app. It keeps its data in [shared_preferences](https://pub.dev/packages/shared_preferences) (`localStorage` and `sessionStorage` on web), and keeps tokens in the secure storage of the platform: on Android in a file encrypted with a Keystore key, on iOS and macOS in the keychain, on Linux in the keyring, on Windows in an encrypted file, on web in AES-GCM encrypted `localStorage`.
 
 ## Install
 
@@ -29,17 +29,21 @@ Pass `store` to `OidcUserManager`. `OidcDefaultStore.secure()` is the same as `O
 
 The default store never falls back to plaintext. It moves existing plaintext tokens into secure storage the first time it reads them, and deletes the plaintext copy only after the secure write succeeds.
 
-`OidcDefaultStore.createHardenedSecureStorage()` builds a `FlutterSecureStorage` with the options the default store uses. On Android they keep the tokens when the Keystore fails for a moment. On iOS and macOS they set stricter keychain rules: items survive a reboot but are never synced to iCloud or moved to another device. On macOS the hardened default uses the data protection keychain, which needs the Keychain Sharing entitlement and a provisioning profile. For an unsigned build, pass `createHardenedSecureStorage(mOptions: const MacOsOptions(usesDataProtectionKeychain: false))` as `secureStorageInstance`.
+On iOS and macOS the tokens survive a reboot but are never synced to iCloud or moved to another device. On macOS they are in the data protection keychain, which needs the Keychain Sharing entitlement and a provisioning profile. For an unsigned build, use `OidcDefaultStore(macOsDataProtectionKeychain: false)`.
+
+To keep the tokens in another place, pass an `OidcSecureStorage` as `secureStorageInstance`. It is a small interface with `read`, `write` and `delete`.
+
+`flutter test` has no secure storage, so in unit and widget tests the default store keeps the tokens in memory. `OidcMemoryStore` from `oidc_core` does that for all values.
 
 On web, the default store encrypts `secureTokens` with AES-GCM through `OidcWebStore` from `oidc_web_core`, with a non-extractable key held in IndexedDB, and throws instead of writing plaintext (for example on plain `http` outside `localhost`). That protects against disk, profile and backup scraping, not against XSS, so prefer a backend-for-frontend for high-value apps.
 
 ## Upgrading from 2.x
 
-In 2.x, `OidcDefaultStore()` wrote tokens in plaintext unless you passed `secureStorageInstance`. In 3.0.0 it keeps them in secure storage, and it moves existing plaintext tokens over on the first read, so users stay signed in. If you already passed `secureStorageInstance`, keep passing it. Without it, the store looks in a different place on Android and web, so users there are signed out once and the old encrypted tokens stay on the device. The docs page has the code that deletes them. Where secure storage isn't available, it throws instead of writing plaintext: use `OidcDefaultStore.insecure()` there to keep the old behavior. The deprecated `sharedPreferences` parameter is gone. The [docs page](https://bdaya-dev.github.io/oidc/oidc_default_store/#migrating-from-2x) has the details.
+In 2.x, `OidcDefaultStore()` wrote tokens in plaintext unless you passed `secureStorageInstance`. In 3.0.0 it keeps them in secure storage, and it moves existing plaintext tokens over on the first read, so users stay signed in. If you passed a `FlutterSecureStorage` as `secureStorageInstance`, [Migrating to 6.0](https://bdaya-dev.github.io/oidc/oidc-migrating-to-6/#securestorageinstance-takes-an-oidcsecurestorage) says whether to remove it or how to keep it. Where secure storage isn't available, it throws instead of writing plaintext: use `OidcDefaultStore.insecure()` there to keep the old behavior. The deprecated `sharedPreferences` parameter is gone. The [docs page](https://bdaya-dev.github.io/oidc/oidc_default_store/#migrating-from-2x) has the details.
 
 ## Platform setup
 
-`flutter_secure_storage` needs a little native setup (Android `minSdk`, the macOS Keychain Sharing entitlement or the legacy-keychain opt-out, a keyring on Linux, and so on). The steps are in the [getting started guide](https://bdaya-dev.github.io/oidc/oidc-getting-started/).
+Secure storage needs a little native setup (Android `minSdk`, the macOS Keychain Sharing entitlement or `macOsDataProtectionKeychain: false`, a keyring on Linux, and so on). The steps are in the [getting started guide](https://bdaya-dev.github.io/oidc/oidc-getting-started/).
 
 ## A damaged preferences file
 

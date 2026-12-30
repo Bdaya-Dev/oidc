@@ -8,20 +8,19 @@ library;
 
 // ignore_for_file: depend_on_referenced_packages
 
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
-import 'package:oidc_default_store/src/token_file.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+
+import 'support/map_secure_storage.dart';
+import 'support/memory_token_file.dart';
 
 const _seeds = 130;
 const _tokens = OidcStoreNamespace.secureTokens;
@@ -36,77 +35,14 @@ String _list(String? manager) =>
 String _name(String? manager, String key) =>
     ['oidc', ?manager, 'secureTokens', key].join('.');
 
-enum _Kind { android, ios, linux, windows, passedStorage, insecure }
+enum _Kind {
+  ownStorage,
 
-/// The values of `flutter_secure_storage`, which can be locked.
-class _SecureValues extends MapBase<String, String> {
-  _SecureValues(this._data);
-
-  final Map<String, String> _data;
-  bool isLocked = false;
-
-  @override
-  String? operator [](Object? key) =>
-      isLocked ? throw StateError('locked') : _data[key];
-
-  @override
-  void operator []=(String key, String value) => _data[key] = value;
-
-  @override
-  Iterable<String> get keys => _data.keys;
-
-  @override
-  String? remove(Object? key) => _data.remove(key);
-
-  @override
-  void clear() => _data.clear();
-}
-
-/// The store's own file on Windows, next to that of the plugin.
-class _File implements TokenFile {
-  _File(this._ofPlugin);
-
-  final Map<String, String> _ofPlugin;
-  final _data = <String, String>{};
-  bool isLocked = false;
-
-  void _check() {
-    if (isLocked) {
-      throw const TokenFileException('locked');
-    }
-  }
-
-  @override
-  Future<Map<String, String>> read({bool patient = false}) async {
-    _check();
-    return {..._data};
-  }
-
-  @override
-  Future<Map<String, String>> readPluginFile() async {
-    _check();
-    return {..._ofPlugin};
-  }
-
-  @override
-  Future<bool> change(
-    Map<String, String?> changes, {
-    String? unless,
-    bool startOver = false,
-  }) async {
-    _check();
-    if (unless != null && _data.containsKey(unless)) {
-      return false;
-    }
-    for (final MapEntry(:key, :value) in changes.entries) {
-      if (value == null) {
-        _data.remove(key);
-      } else {
-        _data[key] = value;
-      }
-    }
-    return false;
-  }
+  /// As on Linux and Windows, where both APIs of `shared_preferences` share a
+  /// file.
+  ownStorageAndSharedFile,
+  passedStorage,
+  insecure,
 }
 
 /// What the versions before 3.0 left on a device: in the legacy store, in the
@@ -172,20 +108,15 @@ class _Device {
 }
 
 /// Starts the app three times on [device], where both managers read, sign in and
-/// sign out. Returns what they saw, and which tokens the clean-up missed.
+/// sign out, and once more, because the clean-up runs at a start. Returns what
+/// they saw, and which tokens the clean-up missed.
 Future<({List<String> seen, List<String> missed})> _use(
   _Device device,
   int seed, {
   required bool isCleanedUp,
 }) async {
   final random = Random(seed);
-  final sharesFile = device.kind == _Kind.linux || device.kind == _Kind.windows;
-  debugDefaultTargetPlatformOverride = switch (device.kind) {
-    _Kind.ios => TargetPlatform.iOS,
-    _Kind.linux => TargetPlatform.linux,
-    _Kind.windows => TargetPlatform.windows,
-    _ => TargetPlatform.android,
-  };
+  final sharesFile = device.kind == _Kind.ownStorageAndSharedFile;
   final ofLegacyApi = {
     for (final MapEntry(:key, :value) in device.legacy.entries)
       'flutter.$key': value,
@@ -200,26 +131,26 @@ Future<({List<String> seen, List<String> missed})> _use(
         if (isCleanedUp) _done: true,
         if (sharesFile) ...ofLegacyApi,
       });
-  final values = _SecureValues({...device.secure});
-  final file = _File({...device.secure});
+  final file = MemoryTokenFile(pluginValues: {...device.secure});
+  final passed = MapSecureStorage({...device.secure});
 
   final seen = <String>[];
-  for (var start = 0; start < 3; start++) {
-    FlutterSecureStorage.setMockInitialValues(values);
-    values.isLocked = file.isLocked = start == 0 && random.nextInt(5) == 0;
+  for (var start = 0; start < 4; start++) {
+    final isLocked = start == 0 && random.nextInt(5) == 0;
+    file.trouble = file.pluginTrouble = passed.readError = isLocked
+        ? MemoryTokenFile.locked
+        : null;
     SharedPreferences.resetStatic();
     final store =
-        (switch (device.kind) {
+        switch (device.kind) {
             _Kind.insecure => OidcDefaultStore.insecure(),
             _Kind.passedStorage => OidcDefaultStore(
-              secureStorageInstance: const FlutterSecureStorage(),
+              secureStorageInstance: passed,
             ),
-            _ => OidcDefaultStore(),
-          })
+            _ => OidcDefaultStore()..testTokenFile = file,
+          }
           ..testIsWeb = false
-          ..testHostSharesPrefsFile = sharesFile
-          ..testUsesWindowsTokenFile = device.kind == _Kind.windows
-          ..testTokenFile = file;
+          ..testHostSharesPrefsFile = sharesFile;
     await store.init();
 
     for (final manager in _managers) {
@@ -238,7 +169,7 @@ Future<({List<String> seen, List<String> missed})> _use(
         () => store.getMany(_tokens, keys: _keys.toSet(), managerId: manager),
       );
       await read();
-      switch (random.nextInt(4)) {
+      switch (start == 3 ? null : random.nextInt(4)) {
         case 0:
           await step(
             'sign-out',
@@ -284,7 +215,6 @@ Future<({List<String> seen, List<String> missed})> _use(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  tearDown(() => debugDefaultTargetPlatformOverride = null);
 
   for (final (name, damagesOwnList, damagesForeignList) in [
     ('lists that can be read', false, false),

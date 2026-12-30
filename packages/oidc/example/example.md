@@ -127,7 +127,7 @@ class DemoApp extends StatelessWidget {
 - **iOS**: nothing to add. `ASWebAuthenticationSession` registers the scheme at runtime. The minimum is iOS 13, and `flutter create` already targets a newer version.
 - **macOS**: add `com.apple.security.network.client` to both `macos/Runner/*.entitlements` files, and the Keychain Sharing capability for the secure store.
 - **Web**: copy [redirect.html](https://github.com/Bdaya-Dev/oidc/blob/main/packages/oidc/example/web/redirect.html) into `web/`, then run on the port the redirect URI uses: `flutter run -d chrome --web-port 22433`.
-- **Windows and Linux**: nothing to add for sign-in. On Linux the secure store needs `libsecret-1-dev` and `libjsoncpp-dev` to build, and a running keyring.
+- **Windows and Linux**: nothing to add for sign-in. On Linux the secure store needs `libsecret-1-0` and a running keyring.
 
 The [getting started guide](https://bdaya-dev.github.io/oidc/oidc-getting-started/) explains each step, and how to point the app at your own provider.
 

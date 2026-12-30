@@ -5,17 +5,77 @@
 `oidc` 6.0 goes with `oidc_default_store` 3.0.0. There, `OidcDefaultStore()` keeps tokens in the platform's secure
 storage, and encrypted on web. Before, it wrote them in plaintext unless you passed a `secureStorageInstance`. Your users
 stay signed in: the first read moves their tokens.
+[A few have to sign in once more](oidc_default_store.md#who-signs-in-once-more).
 
 Where secure storage isn't available, the store throws an `OidcException` instead of writing plaintext. Check every
 platform you ship, or use `OidcDefaultStore.insecure()` to keep plaintext.
-[Migrating from 2.x](oidc_default_store.md#migrating-from-2x) has the details, also for apps that pass their own storage
-and for widget tests. On Android, exclude the store's
-[new files from backups](oidc-getting-started.md#secure-storage-disable-backup).
+[Migrating from 2.x](oidc_default_store.md#migrating-from-2x) has the details, also for tests.
 
-On Linux the store writes its values in a new form, also into a storage you pass. If you go back to 2.x of the store,
-your users have to sign in again there, and an app with dynamic client registration registers a new client. Code of your
-own that reads the tokens from that storage gets the new form, so read them through the store instead.
-[Values that your app stores itself](oidc_default_store.md#platform-notes-for-secure-storage) can sign users out on Linux,
+If your app runs on Windows or Linux and calls `SharedPreferences.setPrefix()`, an old plaintext copy of the tokens can
+stay in `shared_preferences.json`. The store never uses it again.
+[Delete it](oidc_default_store.md#old-tokens-under-a-prefix-of-your-app) in a later release.
+
+If you go back to 2.x of the store, your users have to sign in again, and an app with dynamic client registration
+registers a new client.
+
+## `secureStorageInstance` takes an `OidcSecureStorage`
+
+`secureStorageInstance` used to be a `FlutterSecureStorage`. It is now an `OidcSecureStorage`, a small interface with
+`read`, `write` and `delete`. `OidcDefaultStore.createHardenedSecureStorage()`, the `secureStorage` field, the
+`recommended...Options` and the exported `flutter_secure_storage` types are gone.
+
+`oidc_default_store` doesn't depend on `flutter_secure_storage` any more. If your app uses the plugin, add it to your own
+`pubspec.yaml`.
+
+**If you passed `FlutterSecureStorage()` or `createHardenedSecureStorage()`**, remove the argument. The store takes the
+tokens over and your users stay signed in. [On web](oidc_default_store.md#web) they have to sign in again. If you had set
+`usesDataProtectionKeychain: false` for macOS, use `OidcDefaultStore(macOsDataProtectionKeychain: false)` in the same
+release. Without it, your users [on macOS](oidc_default_store.md#macos) have to sign in again, and once more if you add
+it later. If several of your apps share a keychain group and the tokens in it, read the notes on
+[iOS](oidc_default_store.md#ios) first: the first app that updates takes the tokens for itself.
+
+On Android, the store doesn't find tokens that version 9 of `flutter_secure_storage` stored with
+`encryptedSharedPreferences: true`. If you update from there straight to 3.0.0, your users sign in again. To avoid that,
+first ship a release of your app with version 10 of the plugin, which moves the values the first time it is used. Take a
+version of `oidc_default_store` from 0.6.0 to 1.1.2 for it and pass `FlutterSecureStorage()` as `secureStorageInstance`.
+Version 11 of the plugin, which 2.0.0 of the store needs, doesn't move them any more. Users who skip that release sign in
+again.
+
+**If you set options that decide where or how values are stored** (another file, prefix, cipher or key on Android; account
+name, group, access control or synchronizable on Apple; key or `sessionStorage` on web), keep them in a class of your own.
+The same class also keeps users signed in on web:
+
+```dart
+class AppSecureStorage implements OidcSecureStorage {
+  const AppSecureStorage(this._storage);
+
+  final FlutterSecureStorage _storage; // with the options you use today
+
+  @override
+  Future<String?> read(String name) => _storage.read(key: name);
+
+  @override
+  Future<void> write(String name, String value) =>
+      _storage.write(key: name, value: value);
+
+  @override
+  Future<void> delete(String name) => _storage.delete(key: name);
+}
+```
+
+```dart
+final store = OidcDefaultStore(
+  secureStorageInstance: const AppSecureStorage(
+    FlutterSecureStorage(iOptions: IOSOptions(groupId: 'com.my.app.shared')),
+  ),
+);
+```
+
+Add `flutter_secure_storage` to your own `pubspec.yaml` for that.
+
+The store gives your class the same names and values as 2.x did. If it wraps `flutter_secure_storage`, a Linux keyring
+without a password can lose values that contain quotes, and tokens do. The store's own storage doesn't have that limit.
+[Values that your app stores itself](oidc_default_store.md#linux) in `flutter_secure_storage` can sign users out on Linux,
 or make every read and save fail, if they contain quotes, backslashes or line breaks.
 
 ## Web: tokens are stored in a new format
@@ -104,8 +164,8 @@ without a report.
 
 Before a refresh at start-up, the manager now writes a key of its own to the secure store and removes it again. If the
 write fails, it doesn't send the refresh token: many providers accept each one only once, and the new one couldn't be
-saved. This only helps when the store reports the failure. On Android, the secure storage plugin doesn't report a full
-disk.
+saved. This only helps when the store reports the failure. The store's own file on Android reports a full disk, but
+`flutter_secure_storage` doesn't. So it doesn't help on Android if you pass a storage of your own that wraps the plugin.
 
 The store can also fail right after that, when the provider has already replaced the refresh token. The manager then
 remembers the new one, but only until the app closes. After `storeWriteFailed`, call `restoreSession()` while the app is

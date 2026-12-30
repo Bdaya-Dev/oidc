@@ -34,7 +34,7 @@
   "rules": [
     "In a Flutter app, sign users in with OidcUserManager from package:oidc. In pure Dart use oidc_core; in a Dart web app without Flutter use OidcUserManagerWeb from oidc_web_core.",
     "Depend on package:oidc, not on oidc_android, oidc_darwin, oidc_desktop, oidc_linux, oidc_windows, oidc_web or oidc_platform_interface. oidc pulls those in.",
-    "Pass a store to OidcUserManager. In Flutter use OidcDefaultStore with secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(). Without it, tokens go to unencrypted shared_preferences.",
+    "Pass a store to OidcUserManager. In Flutter use OidcDefaultStore(). It keeps tokens in secure storage from oidc_default_store 3.0.0 on. With 2.x, pass secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(), or tokens go to unencrypted shared_preferences.",
     "Use one OidcUserManager per identity provider or account, and give each a unique, stable id. Don't derive the id from something that changes, such as an email.",
     "Call await manager.init() once before anything else, then manager.loginAuthorizationCodeFlow() to sign in.",
     "Get tokens with await manager.getAccessToken(), which refreshes when the token is about to expire, instead of reading a cached value.",

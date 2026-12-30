@@ -4,13 +4,18 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
+import 'package:oidc_default_store/src/token_file.dart';
+import 'package:oidc_default_store/src/windows_dpapi.dart';
+import 'package:oidc_default_store/src/windows_token_file.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'windows_app.dart';
@@ -66,17 +71,262 @@ void main() {
   };
 
   test('a user who signed in with 0.4.0 or older stays signed in, and the '
-      "plugin's file is not changed", () async {
+      "app's own values stay in the plugin's file", () async {
+    const plugin = FlutterSecureStorage();
     await signInWithOldVersion();
-    await const FlutterSecureStorage().write(key: 'of the app', value: 'x');
-    final before = app.pluginFile.readAsBytesSync();
+    await signInWithOldVersion(scope: 'oidc.second.');
+    await plugin.write(key: 'of the app', value: 'ä€"');
 
     expect(await session(await app.start()), old);
-    expect(app.pluginFile.readAsBytesSync(), before);
+    expect(await plugin.readAll(), {
+      'of the app': 'ä€"',
+      // Until this manager reads or writes.
+      for (final key in old.keys) 'oidc.second.secureTokens.$key': 'old',
+    });
 
-    // The tokens are in the new file now.
-    app.pluginFile.deleteSync();
+    expect(await session(await app.start(), managerId: 'second'), old);
+    expect(await plugin.readAll(), {'of the app': 'ä€"'});
+    await plugin.write(key: 'more', value: 'x');
+    expect(await plugin.readAll(), {'of the app': 'ä€"', 'more': 'x'});
     expect(await session(await app.start()), old);
+  });
+
+  group("taking the old tokens out of the plugin's file", () {
+    const prefix = 'oidc.secureTokens.';
+    const plugin = FlutterSecureStorage();
+
+    WindowsTokenFile open() => WindowsTokenFile(() async => app.folder.path);
+
+    /// Starts the app until the store doesn't look into the file any more.
+    Future<void> expectCleanAfterwards() async {
+      for (var run = 0; run < 2; run++) {
+        expect(await session(await app.start()), old);
+      }
+      expect(await plugin.readAll(), {'of the app': 'x'});
+    }
+
+    test('an earlier user does not come back if the tokens of the next one '
+        'are lost', () async {
+      await signInWithOldVersion();
+      // A sign-out in 2.x, if the app passed no storage.
+      final legacy = await SharedPreferences.getInstance();
+      await legacy.setStringList('oidc.keys.secureTokens', []);
+
+      await (await app.start()).set(_tokens, key: 'currentToken', value: 'new');
+      app.tokenFile.deleteSync();
+      await expectLater(
+        session(await app.start()),
+        throwsA(isA<OidcException>()),
+      );
+    });
+
+    test('changes nothing if it is not a list of texts, and is done at a later '
+        'start', () async {
+      final log = <String>[];
+      final listener = Logger.root.onRecord.listen((r) => log.add(r.message));
+      addTearDown(listener.cancel);
+      Uint8List encrypted(Object content) =>
+          dpapiProtect(utf8.encode(jsonEncode(content)));
+      final contents = <Uint8List Function(Uint8List)>[
+        (whole) => whole.sublist(0, whole.length ~/ 2),
+        (whole) => whole..last ^= 1,
+        (_) => encrypted(['${prefix}currentToken']),
+        (_) => encrypted({'${prefix}currentToken': 'old', 'of the app': 1}),
+      ];
+      for (final damage in contents) {
+        app = WindowsApp();
+        await signInWithOldVersion();
+        await plugin.write(key: 'of the app', value: 'x');
+        final whole = app.pluginFile.readAsBytesSync();
+        // Taken over, but the values are still there.
+        expect(await session(await app.start()), old);
+        final damaged = damage(Uint8List.fromList(whole));
+        app.pluginFile.writeAsBytesSync(damaged);
+
+        log.clear();
+        expect(await session(await app.start()), old);
+        expect(log, [contains('The store leaves it as it is.')]);
+        expect(await open().removePluginValues(prefix), isFalse);
+        expect(app.pluginFile.readAsBytesSync(), damaged);
+
+        app.pluginFile.writeAsBytesSync(whole);
+        await expectCleanAfterwards();
+      }
+    });
+
+    test('takes a damaged value of the session out, too', () async {
+      app.pluginFile.writeAsBytesSync(
+        dpapiProtect(
+          utf8.encode(jsonEncode({'${prefix}userInfo': 1, 'of the app': 'x'})),
+        ),
+      );
+      expect(await open().removePluginValues(prefix), isFalse);
+      expect(await plugin.readAll(), {'of the app': 'x'});
+
+      // Another store in the same run doesn't call the file clean either: the
+      // plugin could still put the values back.
+      expect(await open().removePluginValues(prefix), isFalse);
+      WindowsTokenFile.removedInThisRun.clear();
+      expect(await open().removePluginValues(prefix), isTrue);
+    });
+
+    test('makes no file if there is none', () async {
+      expect(await open().removePluginValues(prefix), isTrue);
+      expect(app.folder.listSync(), isEmpty);
+    });
+
+    test('stops nobody if it fails, leaves the file as it was, and is done at '
+        'a later start', () async {
+      final log = <String>[];
+      final listener = Logger.root.onRecord.listen((r) => log.add(r.message));
+      addTearDown(listener.cancel);
+      await signInWithOldVersion();
+      await plugin.write(key: 'of the app', value: 'x');
+      final whole = app.pluginFile.readAsBytesSync();
+      // Without a lock, as a backup program opens it.
+      final other = app.pluginFile.openSync();
+
+      expect(await session(await app.start()), old);
+      expect(log, [contains('the next start tries again')]);
+      expect(log.single, isNot(contains(app.folder.path)));
+      other.closeSync();
+      expect(app.pluginFile.readAsBytesSync(), whole);
+      expect(File('${app.pluginFile.path}.tmp').existsSync(), isFalse);
+
+      await expectCleanAfterwards();
+    });
+
+    test('is tried again while something has the file open for a '
+        'moment', () async {
+      await signInWithOldVersion();
+      final other = app.pluginFile.openSync();
+      Timer(const Duration(milliseconds: 150), other.closeSync);
+      expect(await open().removePluginValues(prefix), isFalse);
+      expect(await plugin.readAll(), isEmpty);
+    });
+
+    test('replaces the file and never changes it in place', () async {
+      await signInWithOldVersion();
+      final before = app.pluginFile.readAsBytesSync();
+      final link = '${app.folder.path}\\link';
+      final made = Process.runSync('cmd', [
+        '/c',
+        'mklink',
+        '/H',
+        link,
+        app.pluginFile.path,
+      ]);
+      expect(made.exitCode, 0);
+
+      expect(await open().removePluginValues(prefix), isFalse);
+      expect(File(link).readAsBytesSync(), before);
+      expect(await plugin.readAll(), isEmpty);
+    });
+
+    test('lets nothing else of the app run in between', () async {
+      await signInWithOldVersion();
+      var hasRun = false;
+      Timer.run(() => hasRun = true);
+      expect(await open().removePluginValues(prefix), isFalse);
+      expect(hasRun, isFalse);
+    });
+
+    test('loses no value that the app saves with the plugin at the same '
+        'moment', () async {
+      await plugin.write(key: 'before', value: 'x');
+      for (var i = 0; i < 50; i++) {
+        await plugin.write(key: '${prefix}currentToken', value: 'old');
+        final saving = plugin.write(key: 'of the app', value: '$i');
+        // Another step of the plugin each time.
+        final waited = Stopwatch()..start();
+        while (waited.elapsedMicroseconds < i * 500) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        try {
+          await open().removePluginValues(prefix);
+        } on TokenFileException {
+          // The plugin has the file open.
+        }
+        await saving;
+        expect((await plugin.readAll())..remove('${prefix}currentToken'), {
+          'before': 'x',
+          'of the app': '$i',
+        });
+      }
+    });
+
+    test('does not bring the values of the app back if it deletes them all at '
+        'the same moment', () async {
+      final content = dpapiProtect(
+        utf8.encode(
+          jsonEncode({'${prefix}currentToken': 'old', 'of the app': 'x'}),
+        ),
+      );
+      for (var i = 0; i < 100; i++) {
+        app.pluginFile.writeAsBytesSync(content);
+        final deleting = plugin.deleteAll();
+        // Until the plugin has started to delete the file.
+        for (var turn = 0; turn <= i % 7; turn++) {
+          await Future<void>.value();
+        }
+        try {
+          await open().removePluginValues(prefix);
+        } on TokenFileException {
+          // Windows has not finished deleting it.
+        }
+        await deleting;
+        expect(await plugin.readAll(), isEmpty, reason: 'round $i');
+      }
+    });
+
+    test('looks again at the next start if the plugin puts the values back '
+        'after a sign-out', () async {
+      await signInWithOldVersion();
+      await plugin.write(key: 'of the app', value: 'x');
+      final before = app.pluginFile.readAsBytesSync();
+      final store = await app.start();
+      expect(await session(store), old);
+      await store.removeMany(_tokens, keys: await store.getAllKeys(_tokens));
+
+      // A save of the app that had read the file before the store changed it.
+      app.pluginFile.writeAsBytesSync(before);
+      expect(await session(await app.start()), isEmpty);
+      expect(await plugin.readAll(), {'of the app': 'x'});
+    });
+
+    test(
+      'looks again if the file is only half written, also if that is not the '
+      'first look',
+      () async {
+        final log = <String>[];
+        final listener = Logger.root.onRecord.listen((r) => log.add(r.message));
+        addTearDown(listener.cancel);
+        await signInWithOldVersion();
+        final whole = app.pluginFile.readAsBytesSync();
+        app.pluginFile.writeAsBytesSync(whole.sublist(0, whole.length ~/ 2));
+        final other = app.pluginFile.openSync(mode: FileMode.append)
+          ..lockSync();
+
+        // One after each look that fails.
+        final steps = [
+          other.closeSync,
+          () => app.pluginFile.writeAsBytesSync(whole),
+        ];
+        final removal = runZoned(
+          () => open().removePluginValues(prefix),
+          zoneSpecification: ZoneSpecification(
+            createTimer: (_, parent, zone, pause, next) {
+              steps.removeAt(0)();
+              return parent.createTimer(zone, pause, next);
+            },
+          ),
+        );
+        expect(await removal, isFalse);
+        expect(steps, isEmpty);
+        expect(await plugin.readAll(), isEmpty);
+        expect(log, isEmpty);
+      },
+    );
   });
 
   test('every manager keeps its session, also if one writes first', () async {
@@ -136,22 +386,33 @@ void main() {
   });
 
   test("a client registration that is stored while the plugin's file is locked "
-      'is there at the next start, even if the app stops right after its key is '
-      'listed', () async {
+      'is never the older one at the next start, even if the app stops right '
+      'after its key is listed', () async {
     const registration = 'clientRegistration';
-    await const FlutterSecureStorage().write(
-      key: 'oidc.secureTokens.$registration',
-      value: 'old',
-    );
-    final other = app.pluginFile.openSync(mode: FileMode.append)..lockSync();
-    final store = await app.start();
-    app.prefs.stopsAfterList = true;
-    await expectLater(
-      store.set(_tokens, key: registration, value: 'new'),
-      throwsA(isA<ProcessException>()),
-    );
-    other.closeSync();
-    expect(await (await app.start()).get(_tokens, key: registration), 'new');
+    for (final hasList in [true, false]) {
+      app = WindowsApp();
+      await const FlutterSecureStorage().write(
+        key: 'oidc.secureTokens.$registration',
+        value: 'old',
+      );
+      if (hasList) {
+        await prefs().setStringList('oidc.keys.secureTokens', ['nonce']);
+      }
+      final other = app.pluginFile.openSync(mode: FileMode.append)..lockSync();
+      final store = await app.start();
+      app.prefs.stopsAfterList = true;
+      await expectLater(
+        store.set(_tokens, key: registration, value: 'new'),
+        throwsA(isA<ProcessException>()),
+      );
+      other.closeSync();
+      // Without a list the store doesn't need the plugin's file, so the key is
+      // listed before the value is stored.
+      expect(
+        await (await app.start()).get(_tokens, key: registration),
+        hasList ? 'new' : isNull,
+      );
+    }
   });
 
   test('a call that finishes the copy from the older preferences while the '
@@ -282,7 +543,6 @@ void main() {
         await signInWithPlaintext(older);
         await signInWithOldVersion(scope: 'oidc.second.', token: older);
         await signInWithPlaintext(newer, scope: 'oidc.second.');
-        final pluginFile = app.pluginFile.readAsBytesSync();
 
         for (var run = 0; run < 2; run++) {
           final store = await app.start();
@@ -292,7 +552,7 @@ void main() {
           expect(await session(store), newerInPlugin);
           expect(await session(store, managerId: 'second'), newerInPlaintext);
           expect(await plaintextTokens(), isEmpty);
-          expect(app.pluginFile.readAsBytesSync(), pluginFile);
+          expect(await const FlutterSecureStorage().readAll(), isEmpty);
         }
       }
     });
@@ -425,7 +685,11 @@ void main() {
             await app.start();
           }
           await prefs().setInt(damaged, 1);
-          expect(await session(await app.start()), isEmpty);
+          final reading = session(await app.start());
+          // A token that the list names is never reported as missing.
+          await (damaged == list
+              ? expectLater(reading, completion(isEmpty))
+              : expectLater(reading, throwsA(isA<OidcException>())));
           expect(await plaintextTokens(), hasLength(2));
           expect(app.tokenFile.existsSync(), isFalse);
 
@@ -479,7 +743,7 @@ void main() {
         app.prefs.refusesStrings = true;
         final store = await app.start();
         expect(await store.getAllKeys(_tokens), {'currentToken', 'userInfo'});
-        expect(await session(store), isEmpty);
+        await expectLater(session(store), throwsA(isA<OidcException>()));
 
         app.prefs.refusesStrings = false;
         expect(
@@ -490,8 +754,8 @@ void main() {
       }
     });
 
-    test("if the older one can't be deleted, reads and writes throw, and the "
-        'next read finds the newer one', () async {
+    test("if the older one can't be deleted, a read throws, a write for a "
+        'sign-in works, and the next start finds the newer one', () async {
       // Two removals for each of three keys: the value that only plaintext has
       // stays until it is in the new file.
       for (var removals = 0; removals < 6; removals++) {
@@ -500,14 +764,12 @@ void main() {
         await signInWithPlaintext(older);
         await addLastingValues();
         final store = await app.start();
-        for (final call in [
-          () => session(store),
-          () => store.set(_tokens, key: 'nonce', value: 'n'),
-        ]) {
-          app.prefs.removalsLeft = removals;
-          await expectLater(call(), throwsA(isA<OidcException>()));
-          expect(app.tokenFile.existsSync(), isFalse);
-        }
+        app.prefs.removalsLeft = removals;
+        await expectLater(session(store), throwsA(isA<OidcException>()));
+        expect(app.tokenFile.existsSync(), isFalse);
+        app.prefs.removalsLeft = 0;
+        await store.set(_tokens, key: 'nonce', value: 'n');
+        expect(await store.get(_tokens, key: 'nonce'), 'n');
 
         app.prefs.removalsLeft = null;
         final next = await app.start();
@@ -593,10 +855,7 @@ void main() {
     await signInWithOldVersion(scope: 'b.');
     expect(await session(await app.start(prefix: 'a')), old);
 
-    final other = await app.start(
-      prefix: 'b',
-      storage: OidcDefaultStore.createHardenedSecureStorage(),
-    );
+    final other = await app.start(prefix: 'b', storage: const PluginStorage());
     expect(await session(other), old);
     await other.removeMany(_tokens, keys: await other.getAllKeys(_tokens));
     expect(await session(await app.start(prefix: 'b')), isEmpty);
@@ -625,8 +884,8 @@ void main() {
         session(store),
         throwsA(
           isA<OidcException>().having(
-            (e) => e.message,
-            'message',
+            (e) => '${e.internalException}',
+            'internalException',
             contains('flutter_secure_storage.dat'),
           ),
         ),
@@ -656,7 +915,7 @@ void main() {
       other.closeSync();
 
       // Not before: it could replace what the sign-in stores.
-      expect(await session(store), isEmpty);
+      await expectLater(session(store), throwsA(isA<OidcException>()));
       expect(await store.get(_tokens, key: 'nonce'), 'n');
       final next = await app.start();
       expect(await session(next), old);
@@ -736,8 +995,11 @@ void main() {
       managerId: 'second',
     );
     final next = await app.start();
-    expect(await session(next), isEmpty);
     expect(await session(next, managerId: 'second'), {'currentToken': 'other'});
+    // It can be in the file that was set aside.
+    await expectLater(session(next), throwsA(isA<OidcException>()));
+    await next.set(_tokens, key: 'currentToken', value: 'newer');
+    expect(await session(await app.start()), {'currentToken': 'newer'});
   });
 
   test("while the store's own file cannot be opened, a write throws, and no "
@@ -837,10 +1099,54 @@ void main() {
     });
   });
 
-  test("once a session is in the store's own file, the plugin's file is not "
-      'read for it', () async {
+  group("a damaged value in the plugin's file", () {
+    // What Windows decrypts was stored like that, so trying again doesn't help.
+    void damage(String key) {
+      final values = {
+        for (final key in old.keys) 'oidc.secureTokens.$key': 'old',
+        'oidc.secureTokens.$key': 1,
+      };
+      app.pluginFile.writeAsBytesSync(
+        dpapiProtect(utf8.encode(jsonEncode(values))),
+      );
+    }
+
+    test('is an error if it is the token, so an older plaintext session is not '
+        'used, and the user can sign in', () async {
+      await signInWithOldVersion();
+      await signInWithPlaintext('plaintext');
+      damage('currentToken');
+      for (var run = 0; run < 2; run++) {
+        await expectLater(
+          session(await app.start()),
+          throwsA(isA<OidcException>()),
+        );
+      }
+
+      await (await app.start()).set(_tokens, key: 'currentToken', value: 'new');
+      expect(await session(await app.start()), {'currentToken': 'new'});
+    });
+
+    test('counts as missing if it is another one, and the log says '
+        'so', () async {
+      final log = <String>[];
+      final listener = Logger.root.onRecord.listen((r) => log.add(r.message));
+      addTearDown(listener.cancel);
+      await signInWithOldVersion();
+      damage('userInfo');
+
+      expect(await session(await app.start()), {'currentToken': 'old'});
+      expect(log, [contains('1 of the values that flutter_secure_storage')]);
+    });
+  });
+
+  test("once a session is only in the store's own file, the plugin's file is "
+      'not read for it', () async {
     await signInWithOldVersion();
-    expect(await session(await app.start()), old);
+    // The second start notes that nothing is left there.
+    for (var run = 0; run < 2; run++) {
+      expect(await session(await app.start()), old);
+    }
     app.pluginFile.writeAsStringSync('not encrypted');
 
     final logs = <String>[];
@@ -932,12 +1238,9 @@ void main() {
     expect(app.tokenFile.readAsStringSync(), 'not encrypted');
   });
 
-  test('an app that passes a FlutterSecureStorage keeps using the '
-      'plugin', () async {
-    final store = OidcDefaultStore(
-      secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-    )..testUsesWindowsTokenFile = true;
-    await store.init();
+  test('an app that passes the plugin as its storage keeps using '
+      'it', () async {
+    final store = await app.start(storage: const PluginStorage());
     await store.set(_tokens, key: 'currentToken', value: 'new');
     expect(app.tokenFile.existsSync(), isFalse);
     expect(
@@ -946,12 +1249,5 @@ void main() {
       ),
       'new',
     );
-    expect(store.secureStorage, isNotNull);
-    expect((await app.start()).secureStorage, isNull);
-  });
-
-  test('flutter test uses the plugin, so that mocks work, unless a test asks '
-      'for the file', () {
-    expect(OidcDefaultStore().testUsesWindowsTokenFile, isFalse);
   });
 }

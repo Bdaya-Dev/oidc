@@ -12,6 +12,7 @@ import 'package:oidc_platform_interface/oidc_platform_interface.dart';
 
 import 'conformance/macos_browser_guard.dart';
 import 'conformance/manager.dart';
+import 'shared_apple_keychain.dart';
 import 'shared_e2e.dart';
 import 'shared_lifecycle_e2e.dart';
 import 'shared_registration.dart';
@@ -27,6 +28,9 @@ void main() {
       oidcDarwinRegistrationTest,
       (_) async => expectOidcDarwinRegistered(registered),
     );
+  }
+  if (testsAppleKeychain()) {
+    testWidgets(appleKeychainTest, (_) => expectPluginTokensTakenOver());
   }
 
   group('E2E', () {

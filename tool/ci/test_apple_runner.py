@@ -194,6 +194,7 @@ class NativeMacosTest(unittest.TestCase):
         "packages/oidc/example/integration_test/conformance/manager.dart",
         "packages/oidc/example/integration_test/conformance/lifecycle.dart",
         "packages/oidc/example/integration_test/helpers.dart",
+        "packages/oidc/example/integration_test/shared_apple_keychain.dart",
         "packages/oidc/example/lib/app_state.dart",
         "packages/oidc/example/lib/pages/auth.dart",
         "packages/oidc_core/lib/src/models/settings/platform_options.dart",
@@ -557,6 +558,8 @@ class KeychainOfTheMacTest(unittest.TestCase):
         self.assertEqual(len(runs), 3)
         for run in runs:
             self.assertIn(" --dart-define=EXAMPLE_STORE=memory ", run)
+            self.assertNotIn("TEST_APPLE_KEYCHAIN", run)
+        self.assertTrue(runs[0].startswith("json 2 "), runs[0])
         self.assertIn("did not test the keychain", summary)
 
     def test_a_hosted_run_uses_the_keychain(self):
@@ -564,6 +567,10 @@ class KeychainOfTheMacTest(unittest.TestCase):
         self.assertEqual(len(runs), 3)
         for run in runs:
             self.assertNotIn("EXAMPLE_STORE", run)
+        self.assertIn(" integration_test/app_test.dart ", runs[0])
+        self.assertIn(" --dart-define=TEST_APPLE_KEYCHAIN=true ", runs[0])
+        # The keychain test is one more than on the Mac.
+        self.assertTrue(runs[0].startswith("json 3 "), runs[0])
         self.assertEqual(summary, "")
 
 

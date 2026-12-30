@@ -5,13 +5,14 @@
 @TestOn('vm')
 library;
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_default_store/oidc_default_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+
+import 'support/memory_token_file.dart';
 
 /// Tests for the SharedPreferencesAsync support added for #301:
 /// - the default backend is now [SharedPreferencesAsync],
@@ -31,7 +32,7 @@ void main() {
 
     testWidgets('default (non-injected) backend round-trips through '
         'SharedPreferencesAsync', (tester) async {
-      final store = OidcDefaultStore();
+      final store = OidcDefaultStore()..testTokenFile = MemoryTokenFile();
       await store.init();
 
       const ns = OidcStoreNamespace.state;
@@ -55,7 +56,8 @@ void main() {
     testWidgets('an injected SharedPreferencesAsync is used for all non-secure '
         'persistence', (tester) async {
       final injected = SharedPreferencesAsync();
-      final store = OidcDefaultStore(sharedPreferencesAsync: injected);
+      final store = OidcDefaultStore(sharedPreferencesAsync: injected)
+        ..testTokenFile = MemoryTokenFile();
       await store.init();
 
       const ns = OidcStoreNamespace.discoveryDocument;
@@ -77,7 +79,6 @@ void main() {
       'an app that passed the removed `sharedPreferences` parameter keeps its '
       'signed-in user after upgrading to the default constructor',
       (tester) async {
-        FlutterSecureStorage.setMockInitialValues({});
         // What the removed parameter wrote: everything, tokens included when no
         // secure storage was passed, went straight into the legacy instance.
         final legacy = await SharedPreferences.getInstance();
@@ -87,7 +88,9 @@ void main() {
         await legacy.setString('oidc.app-1.request.a', '1');
 
         // Android, iOS and macOS: a separate legacy store.
-        final store = OidcDefaultStore()..testHostSharesPrefsFile = false;
+        final store = OidcDefaultStore()
+          ..testTokenFile = MemoryTokenFile()
+          ..testHostSharesPrefsFile = false;
         await store.init();
 
         // init() copies the keys into the async store, and the first read
@@ -131,7 +134,9 @@ void main() {
         });
 
         // Android, iOS and macOS: a separate legacy store.
-        final store = OidcDefaultStore()..testHostSharesPrefsFile = false;
+        final store = OidcDefaultStore()
+          ..testTokenFile = MemoryTokenFile()
+          ..testHostSharesPrefsFile = false;
         await store.init();
 
         const ns = OidcStoreNamespace.state;
@@ -164,7 +169,7 @@ void main() {
               'oidc.state.k1': 'async-value',
             });
 
-        final store = OidcDefaultStore();
+        final store = OidcDefaultStore()..testTokenFile = MemoryTokenFile();
         await store.init();
 
         // the pre-existing async value wins; the legacy copy must not clobber it.
