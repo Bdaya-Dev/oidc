@@ -16,7 +16,8 @@ repository-relative, as tool/ci/relativize_lcov.py leaves it in the job that
 produced it; an absolute one exits 1, since Codecov could not map it to a file.
 Patrol's web report counts lines no other platform does (doc comments,
 signatures), so in a file another report has, web keeps only that report's
-lines. Files only web has stay whole and are named in the summary.
+lines and no branches; a line another report has only as a branch is kept
+when it ran. Files only web has stay whole and are named in the summary.
 Prints a JSON summary.
 """
 
@@ -47,18 +48,20 @@ def count_records(lines):
     return records
 
 
-def counted_lines(lines, counted):
-    """Adds the line numbers of each record's DA and BRDA entries to
-    counted[its SF path]."""
+def counted_lines(lines, counted, branched):
+    """Adds the line numbers of each record's DA entries to counted[its SF
+    path], and of its BRDA entries to branched[its SF path]."""
     path = None
     for line in lines:
         if line.startswith("SF:"):
             path = line[3:].strip()
         elif line.startswith(("DA:", "BRDA:")):
-            counted.setdefault(path, set()).add(line.strip().partition(":")[2].split(",")[0])
+            key, _, value = line.strip().partition(":")
+            into = counted if key == "DA" else branched
+            into.setdefault(path, set()).add(value.split(",")[0])
 
 
-def keep_counted(lines, counted):
+def keep_counted(lines, counted, branched):
     """In records of files `counted` has, only the lines it has, and no
     branches: Codecov makes a line of every branch entry, and turns a line
     that ran into a partial one for a branch of the compiled JavaScript."""
@@ -67,12 +70,13 @@ def keep_counted(lines, counted):
         key, _, value = line.strip().partition(":")
         if key == "SF":
             keep, found, hit = counted.get(value), 0, 0
+            branches = branched.get(value, set())
         elif keep is not None:
             if key in ("BRDA", "BRF", "BRH"):
                 continue
             if key == "DA":
                 number, hits = value.split(",")[:2]
-                if number not in keep:
+                if number not in keep and (number not in branches or hits == "0"):
                     continue
                 found, hit = found + 1, hit + (hits != "0")
             elif key == "LF":
@@ -108,7 +112,7 @@ def main(argv):
             sources[group] = files
         elif files:
             errors.append(f"{group} did not run, but {', '.join(map(os.path.basename, files))} exist")
-    counted, web_only = {}, []
+    counted, branched, web_only = {}, {}, []
     for flag, files in sources.items():  # web is last
         lines, per_file = [], {}
         for f in files:
@@ -128,9 +132,9 @@ def main(argv):
         if flag == "web":
             paths = {l[3:].strip() for l in lines if l.startswith("SF:")}
             web_only = sorted(paths - counted.keys())
-            lines = keep_counted(lines, counted)
+            lines = keep_counted(lines, counted, branched)
         else:
-            counted_lines(lines, counted)
+            counted_lines(lines, counted, branched)
         with open(os.path.join(out, flag + ".info"), "w", encoding="utf-8") as fh:
             fh.writelines(lines)
         summary[flag] = per_file

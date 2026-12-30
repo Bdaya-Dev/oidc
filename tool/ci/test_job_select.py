@@ -1286,8 +1286,8 @@ class CoverageFlagsTest(unittest.TestCase):
         # Patrol's web report also counts doc comments and signatures.
         shared = "SF:packages/oidc_core/lib/a.dart\n"
         only = "SF:packages/oidc_web/lib/b.dart\nDA:1,0\nDA:2,1\nLF:2\nLH:1\nend_of_record\n"
-        r, w = self.run_({"unit": shared + "DA:2,0\nDA:3,1\nBRDA:9,0,0,1\nend_of_record\n",
-                          "web-coverage.info": shared + "DA:1,0\nDA:2,5\nDA:4,7\nDA:9,2\nBRDA:2,0,0,0\nBRDA:6,0,0,0\nBRF:2\nBRH:0\nLF:4\nLH:3\nend_of_record\n"
+        r, w = self.run_({"unit": shared + "DA:2,0\nDA:3,1\nBRDA:8,0,0,1\nBRDA:9,0,0,1\nend_of_record\n",
+                          "web-coverage.info": shared + "DA:1,0\nDA:2,5\nDA:4,7\nDA:8,0\nDA:9,2\nBRDA:2,0,0,0\nBRDA:6,0,0,0\nBRF:2\nBRH:0\nLF:4\nLH:3\nend_of_record\n"
                           + only}, ["web"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(w["web.info"], shared + "DA:2,5\nDA:9,2\nLF:2\nLH:2\nend_of_record\n" + only)
