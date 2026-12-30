@@ -122,6 +122,23 @@ class _Setup {
     return sent.state!;
   }
 
+  /// The browser of a sign-in answers with a JWT, for the session [sid]. The
+  /// provider has changed its key since the manager last asked for it.
+  void answerWithJwt({required String sid}) {
+    h
+      ..signInSigner = rotatedKey
+      ..signInClaims = {'sid': sid}
+      ..scenario.keys = Keys.rotated;
+    manager.onRedirect = (request) {
+      manager.nonce = request.nonce;
+      final jwt = h.idToken(
+        rotatedKey,
+        claims: {'code': 'code', 'state': request.state},
+      );
+      return Uri.parse('app://cb').replace(queryParameters: {'response': jwt});
+    };
+  }
+
   /// Passes a request to the running app, as the redirect page does.
   void send(Map<String, String> parameters) => manager.logoutRequests.add(
     OidcFrontChannelLogoutIncomingRequest.fromJson({
@@ -678,6 +695,148 @@ void main() {
         expect(s.h.signedIn, isTrue);
         expect(await s.h.storedRefreshToken(), 'rt-pw');
       });
+    }
+
+    // The answer is a JWT, signed with a key that the manager doesn't have yet.
+    for (final (name, sid, works) in [
+      ('ends a sign-in whose answer', 'sid-1', false),
+      (
+        'about another session leaves a sign-in alone whose answer',
+        'sid-2',
+        true,
+      ),
+    ]) {
+      _test('$name waits for the keys', (s) async {
+        s.answerWithJwt(sid: sid);
+        final keys = s.h.keysGate = Completer();
+        s.h.requests.clear();
+        final signIn = s.manager.loginAuthorizationCodeFlow();
+        await Future<void>.delayed(const Duration(seconds: 1));
+        expect(s.h.requests, ['GET /jwks']);
+        s.send(s.named);
+        await Future<void>.delayed(const Duration(seconds: 1));
+        expect(s.h.signedIn, isFalse);
+
+        keys.complete();
+        expect(await signIn, works ? isNotNull : isNull);
+        await s.h.settle();
+        expect(s.h.signedIn, works);
+        expect(await s.h.storedRefreshToken(), works ? 'rt-pw' : isNull);
+      });
+    }
+
+    _test(
+      'leaves a sign-in alone that is open in the browser again, after an '
+      'answer that a hook could not use',
+      setup: (mode) => _Setup(
+        mode,
+        scenario: Scenario(
+          storedClaims: {'sid': 'sid-1'},
+          hooks: OidcUserManagerHooks(
+            authorization: OidcHook(
+              modifyExecution: (request, ask) async {
+                try {
+                  return await ask(request);
+                } on OidcException {
+                  return ask(request);
+                }
+              },
+            ),
+          ),
+        ),
+      ),
+      (s) async {
+        s.answerWithJwt(sid: 'sid-1');
+        final answer = s.manager.onRedirect!;
+        final browser = Completer<void>();
+        var asked = 0;
+        s.manager.onRedirect = (request) async {
+          if (asked++ == 0) return Uri.parse('app://cb?response=unreadable');
+          await browser.future;
+          return answer(request);
+        };
+        final signIn = s.manager.loginAuthorizationCodeFlow();
+        await Future<void>.delayed(const Duration(seconds: 1));
+        expect(asked, 2);
+        s.send(s.named);
+        await Future<void>.delayed(const Duration(seconds: 1));
+        expect(s.h.signedIn, isFalse);
+
+        browser.complete();
+        expect(await signIn, isNotNull);
+        await s.h.settle();
+        expect(s.h.signedIn, isTrue);
+        expect(await s.h.storedRefreshToken(), 'rt-pw');
+      },
+    );
+
+    // As above, but the request comes while that first answer waits for the keys.
+    for (final (name, isSilent) in [
+      ('leaves a sign-in alone', false),
+      ('ends a signInSilent()', true),
+    ]) {
+      _test(
+        '$name whose browser opens again after it, because a hook could not '
+        'use the first answer',
+        setup: (mode) => _Setup(
+          mode,
+          scenario: Scenario(
+            refreshToken: null,
+            storedClaims: {'sid': 'sid-1'},
+            hooks: OidcUserManagerHooks(
+              authorization: OidcHook(
+                modifyExecution: (request, ask) async {
+                  try {
+                    return await ask(request);
+                  } on Object {
+                    return ask(request);
+                  }
+                },
+              ),
+            ),
+          ),
+        ),
+        (s) async {
+          // Else the request ends the signInSilent() with the user's session.
+          await s.manager.forgetUser();
+          s.answerWithJwt(sid: 'sid-1');
+          final answer = s.manager.onRedirect!;
+          final browser = Completer<void>();
+          var asked = 0;
+          s.manager
+            ..web = isSilent
+            ..onRedirect = (request) async {
+              if (asked++ == 0) {
+                final jwt = s.h.idToken(
+                  forgedKey,
+                  claims: {'code': 'code', 'state': request.state},
+                );
+                return Uri.parse(
+                  'app://cb',
+                ).replace(queryParameters: {'response': jwt});
+              }
+              await browser.future;
+              return answer(request);
+            };
+          final keys = s.h.keysGate = Completer();
+          final signIn = isSilent
+              ? s.manager.signInSilent()
+              : s.manager.loginAuthorizationCodeFlow();
+          await Future<void>.delayed(const Duration(seconds: 1));
+          expect(asked, 1);
+          s.send({'iss': s.h.issuer});
+          await Future<void>.delayed(const Duration(seconds: 1));
+          keys.complete();
+          await Future<void>.delayed(const Duration(seconds: 2));
+          expect(asked, 2);
+
+          browser.complete();
+          expect(await signIn, isSilent ? isNull : isNotNull);
+          await s.h.settle();
+          expect(s.h.signedIn, !isSilent);
+          expect(await s.h.storedRefreshToken(), isSilent ? isNull : 'rt-pw');
+        },
+      );
     }
 
     for (final MapEntry(key: name, value: parameters) in matching.entries) {

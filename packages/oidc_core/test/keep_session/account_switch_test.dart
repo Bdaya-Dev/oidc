@@ -1455,6 +1455,54 @@ void main() {
       });
     });
 
+    test("the new user is published when the app's own saveUser() also has the "
+        'earlier one to save', () async {
+      await _run((h) async {
+        final earlier = h.manager.currentUser!;
+        await h.signInAsOther();
+        h.manager.inOverride = () => h.manager.saveUser(earlier);
+        final saved = await h.manager.validateAndSaveUser(
+          user: h.manager.currentUser!.setAttributes({'of': 'the app'}),
+          metadata: h.manager.discoveryDocument,
+        );
+        expect(h.manager.saves.reversed.take(2), [_first, _second]);
+        expect(saved?.attributes, {'of': 'the app'});
+        expect(h.manager.currentUser, same(saved));
+        expect(await h.storedSubject, _second);
+        expect((await h.storedSession)[_attributes], '{"of":"the app"}');
+      });
+    });
+
+    for (final isReplaced in [true, false]) {
+      test('a user whom the app checks and saves again is '
+          '${isReplaced ? 'not published after that' : 'published if nobody '
+                    'else has signed in'}', () async {
+        await withTabs((tabs, a, b) async {
+          await b.manager.init();
+          if (isReplaced) await a.signInAsOther();
+          final held = b.manager.currentUser!;
+          final before = await b.storedSession;
+          b.users.clear();
+          final saved = await b.manager.validateAndSaveUser(
+            user: held.setAttributes({'of': 'the app'}),
+            metadata: b.manager.discoveryDocument,
+          );
+          await wait(const Duration(seconds: 1));
+          if (isReplaced) {
+            expect(saved, isNull);
+            expect(b.manager.currentUser, same(held));
+            expect(b.users, isEmpty);
+            expect(await b.storedSession, before);
+          } else {
+            expect(saved?.attributes, {'of': 'the app'});
+            expect(b.manager.currentUser, same(saved));
+            expect(b.users, [same(saved)]);
+            expect((await b.storedSession)[_attributes], '{"of":"the app"}');
+          }
+        });
+      });
+    }
+
     for (final subject in [_first, 'user-3']) {
       test('the new user is replaced by $subject in a tab that still has the '
           'earlier one', () async {

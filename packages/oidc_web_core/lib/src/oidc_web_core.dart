@@ -47,12 +47,39 @@ class OidcWebCore {
   /// [cancelInteraction] can end one from the app.
   static final List<_WebFlow> _openFlows = [];
 
+  /// Numbers what [prepareForRedirectFlow] prepares and the cancellations, so
+  /// of any two the lower one came first.
+  static int _lastNumber = 0;
+
+  /// The number of the last [cancelInteraction], by owner, and of the last
+  /// [cancelAllInteractions].
+  static final Map<String, int> _cancelled = {};
+  static int _allCancelled = 0;
+
+  static const _preparedKey = 'web_prepared';
+
+  /// Whether a flow of [ownerId] was cancelled between [prepareForRedirectFlow],
+  /// which returned [preparationResult], and now.
+  static bool _isCancelled(
+    Map<String, dynamic> preparationResult,
+    String? ownerId,
+  ) => switch (preparationResult[_preparedKey]) {
+    final int prepared =>
+      prepared < _allCancelled || prepared < (_cancelled[ownerId] ?? 0),
+    _ => false,
+  };
+
   /// Ends every open flow started for [ownerId] (an
   /// `OidcUserManager.interactionOwnerId`): its auth window or tab is closed,
   /// or its hidden iframe removed, and the pending call completes with `null`.
   /// Flows of other owners are not touched. Does nothing when [ownerId] has no
   /// open flow.
+  ///
+  /// A flow is open from [prepareForRedirectFlow] on. One whose request isn't
+  /// ready yet ends the same way as soon as it is, and nothing is loaded. Not
+  /// with `samePage`: the page still goes to the provider then.
   Future<void> cancelInteraction(String ownerId) async {
+    _cancelled[ownerId] = ++_lastNumber;
     for (final flow in _openFlows.toList()) {
       if (flow.ownerId == ownerId) {
         flow.cancel();
@@ -62,6 +89,7 @@ class OidcWebCore {
 
   /// Ends every open flow, whoever started it. See [cancelInteraction].
   Future<void> cancelAllInteractions() async {
+    _allCancelled = ++_lastNumber;
     for (final flow in _openFlows.toList()) {
       flow.cancel();
     }
@@ -307,12 +335,18 @@ class OidcWebCore {
     required String? state,
     required Map<String, dynamic> preparationResult,
   }) async {
+    final ownerId = OidcInteractiveFlowContext.of(preparationResult)?.ownerId;
+    final preparedWindow = preparationResult[_webWindowKey] as Window?;
+    if (_isCancelled(preparationResult, ownerId)) {
+      preparedWindow?.close();
+      return null;
+    }
     final channel = BroadcastChannel(options.broadcastChannel);
     final c = Completer<Uri>();
     // A cancelled flow completes `c` with this marker, and returns null.
     final cancelledMarker = Uri();
     final openFlow = _WebFlow(
-      ownerId: OidcInteractiveFlowContext.of(preparationResult)?.ownerId,
+      ownerId: ownerId,
       cancel: () {
         if (!c.isCompleted) {
           c.complete(cancelledMarker);
@@ -415,7 +449,6 @@ class OidcWebCore {
     }
 
     channel.onmessage = eventFunction.toJS;
-    final preparedWindow = preparationResult[_webWindowKey] as Window?;
     // Registered only once nothing above can throw, so the finally below always
     // pairs with it.
     _openFlows.add(openFlow);
@@ -584,7 +617,13 @@ class OidcWebCore {
     OidcPlatformSpecificOptions_Web options,
   ) {
     final prepared = _prepareWindow(options);
-    return {if (prepared != null) _webWindowKey: prepared};
+    final isHidden =
+        options.navigationMode ==
+        OidcPlatformSpecificOptions_Web_NavigationMode.hiddenIFrame;
+    return {
+      if (prepared != null) _webWindowKey: prepared,
+      if (prepared != null || isHidden) _preparedKey: ++_lastNumber,
+    };
   }
 
   /// Returns the authorization response.

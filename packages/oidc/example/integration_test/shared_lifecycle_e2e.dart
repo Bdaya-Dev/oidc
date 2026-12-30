@@ -666,6 +666,15 @@ Future<void> runLifecycleConformanceTest(
           // Long enough that only the cancel can end the flow.
           options: conformanceOptionsWithFlowTimeout(120, webPopup: popup),
         );
+        if (kIsWeb && !viaDispose) {
+          // The window is open already, and the request isn't ready yet.
+          final unready = m.loginAuthorizationCodeFlow(
+            discoveryDocumentOverride: override,
+          );
+          await m.cancelInteraction();
+          // The sign-in page never redirects, so this throws if it was opened.
+          await unready.timeout(_promptBound);
+        }
         final opened = Completer<void>();
         final sub = m.events().listen((e) {
           if (e is OidcBrowserOpenedEvent && !opened.isCompleted) {

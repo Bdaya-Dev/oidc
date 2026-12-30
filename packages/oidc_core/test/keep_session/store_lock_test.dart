@@ -707,20 +707,26 @@ void main() {
       'lock', () async {
     await withTwoTabs(() => Scenario(storedKeys: true), (tabs, a, b) async {
       await a.manager.init();
-      final locked = <bool>[];
+      final writes = <({bool isLocked, bool hasSession})>[];
       tabs.store.beforeChange = ({required isWrite}) async {
         if (!isWrite) return wait(const Duration(seconds: 4));
-        locked.add(tabs.locks.isStoreLocked);
+        writes.add((
+          isLocked: tabs.locks.isStoreLocked,
+          hasSession: await a.sessionKept,
+        ));
       };
       final signOut = a.manager.forgetUser();
       a.manager.dropUser();
       final user = await a.signInAsOther();
       expect(await a.sessionKept, isTrue);
       await signOut;
-      expect(await a.sessionKept, isFalse);
       await wait(const Duration(seconds: 1));
       expect(await a.storedRefreshToken(), user!.token.refreshToken);
-      expect(locked, [true, true]);
+      expect(writes, [
+        (isLocked: true, hasSession: true),
+        // The sign-out has deleted the new session as well.
+        (isLocked: true, hasSession: false),
+      ]);
     });
   });
 
@@ -764,18 +770,24 @@ void main() {
     await harness.inFakeTime(() async {
       final h = Harness(Scenario(storedKeys: true));
       await h.start(OidcInitMode.blockingValidate);
-      final timers = <Duration>[];
+      final timers = <(Duration, Timer)>[];
+      final began = clock.now();
       await runZoned(
         h.manager.forgetUser,
         zoneSpecification: ZoneSpecification(
           createTimer: (self, parent, zone, duration, callback) {
-            timers.add(duration);
-            return parent.createTimer(zone, duration, callback);
+            final timer = parent.createTimer(zone, duration, callback);
+            timers.add((duration, timer));
+            return timer;
           },
         ),
       );
+      expect(since(began), Duration.zero);
       expect(await h.sessionKept, isFalse);
-      expect(timers, isEmpty);
+      // Only the limit for the store, which has ended in time.
+      final (limit, timer) = timers.single;
+      expect(limit, const Duration(seconds: 5));
+      expect(timer.isActive, isFalse);
       await h.manager.dispose();
     });
   });
