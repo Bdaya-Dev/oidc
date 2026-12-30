@@ -11,13 +11,15 @@ import 'package:flutter_test/flutter_test.dart';
 // (`packages/oidc_web_core/test/redirect_html_fragment_test.dart`) runs inside
 // `oidc_web_core` and can only reach that package's own copy.
 //
-// The copies are duplicated by hand: `redirect.html` is a template users are
-// told to copy into their app ("If you upgrade the package you should RE-COPY
-// this file", redirect.html:18), so the example apps hold copies too. Without
-// this check the browser test proves a property of a file the web job never
-// serves, and a fragment regression in the served copy would show up only as
-// two conformance profiles silently timing out in CI -- the exact failure this
-// whole change exists to make impossible.
+// The copies are duplicated by hand: `redirect.html` is a template users copy
+// into their app, so the example apps hold copies too. Without this check the
+// browser test proves a property of a file the web job never serves, and a
+// fragment regression in the served copy would show up only as two conformance
+// profiles silently timing out in CI -- the exact failure this check exists to
+// make impossible.
+//
+// Both load the one script in `oidc_web_core/lib/`, from where their build
+// puts it, so the `src` of that tag is the only difference.
 
 File _resolve(String relative) {
   // `flutter test` runs with the package root as cwd.
@@ -33,14 +35,21 @@ File _resolve(String relative) {
 }
 
 void main() {
-  test('the served redirect.html is identical to the one the browser test '
+  test('the served redirect.html matches the one the browser test '
       'executes', () {
     final served = _resolve('web/redirect.html');
     final tested = _resolve('../../oidc_web_core/example/web/redirect.html');
+    const tag = '<script src="packages/oidc_web_core/redirect.js" defer>';
+    final expected = tested.readAsStringSync();
+    expect(expected, contains(tag));
 
     expect(
       served.readAsStringSync(),
-      tested.readAsStringSync(),
+      // A Flutter web build serves a package's asset under `assets/`.
+      expected.replaceFirst(
+        tag,
+        tag.replaceFirst('packages', 'assets/packages'),
+      ),
       reason:
           'packages/oidc/example/web/redirect.html (served by the web '
           'conformance job) has drifted from '

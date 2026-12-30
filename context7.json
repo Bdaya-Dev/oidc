@@ -39,6 +39,6 @@
     "Call await manager.init() once before anything else, then manager.loginAuthorizationCodeFlow() to sign in.",
     "Get tokens with await manager.getAccessToken(), which refreshes when the token is about to expire, instead of reading a cached value.",
     "On Windows and Linux, use a loopback redirect URI such as http://127.0.0.1:0/callback. Write the literal 127.0.0.1, not localhost. Port 0 picks a free port.",
-    "On web, the redirect URI must point at a redirect.html page copied from the oidc example project into the app's web folder."
+    "On web, the redirect URI must point at a redirect.html page copied from the oidc example project into the app's web folder. Since 6.0 that page loads its script from the package, so it isn't copied again on upgrade."
   ]
 }
