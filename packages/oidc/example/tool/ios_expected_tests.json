@@ -1,6 +1,6 @@
 {
   "schema": "oidc.ios_expected_tests/1",
-  "comment": "What each leg of the ios job in .github/workflows/tests.yaml must leave in its .xcresult bundle, checked by tool/xcresult_tally.dart. tests: the exact number of XCTest cases (one per Dart test). required_tests lists test identifiers, as the bundle names them (RunnerUITests/<file>+<test+name>: patrol_plus 6 writes + for each space), that must be in the bundle and pass. allowed_skips and allowed_expected_failures map a test identifier to the reason it may end that way; any other skip or expected failure fails the job. Update the count in the same change that adds or removes a test.",
+  "comment": "What each leg of the ios and ios-27 jobs in .github/workflows/tests.yaml must leave in its .xcresult bundle, checked by tool/xcresult_tally.dart. tests: the exact number of XCTest cases (one per Dart test). required_tests lists test identifiers, as the bundle names them (RunnerUITests/<file>+<test+name>: patrol_plus 6 writes + for each space), that must be in the bundle and pass. allowed_skips and allowed_expected_failures map a test identifier to the reason it may end that way; any other skip or expected failure fails the job. Update the count in the same change that adds or removes a test.",
   "legs": {
     "light": {
       "comment": "CONFORMANCE_SHARD=basic,rest and CHAIN_503=true: 11 conformance plans + the lifecycle test, the oidc_darwin registration test, the desktop shared-port placeholder, 4 offline-mode tests, the 14 chain tests (the 3 #503 chain tests, the 5 native stub tests, the app-modal test and the 5 tests that tap the consent alert or the sheet). The chain tests and the registration test are required by name: if CHAIN_503 were lost, chain_503_test.dart would register one placeholder instead.",
@@ -71,6 +71,28 @@
       "tests": 8,
       "required_tests": [
         "RunnerUITests/app_test+oidc_darwin+is+the+registered+OidcPlatform"
+      ],
+      "allowed_skips": {},
+      "allowed_expected_failures": {}
+    },
+    "ios27": {
+      "comment": "patrol_test/chain_503_test.dart alone, with CHAIN_503=true, on iOS 27 (nightly): the 14 chain tests. The same leg with or without OIDC_CONFORMANCE_TOKEN.",
+      "tests": 14,
+      "required_tests": [
+        "RunnerUITests/chain_503_test+ephemeral:+end-session+then+authorize+chain+completes+(#503)",
+        "RunnerUITests/chain_503_test+ephemeral:+two+managers,+concurrent+and+chained+flows+all+complete+(#503)",
+        "RunnerUITests/chain_503_test+ephemeral:+end-session,+sign-in+and+error+redirects+report+their+native+events+(#520)",
+        "RunnerUITests/chain_503_test+ephemeral:+additionalHeaderFields+reach+the+sign-in+request+(#520)",
+        "RunnerUITests/chain_503_test+ephemeral:+sign-ins+share+no+cookies+with+each+other+(#520)",
+        "RunnerUITests/chain_503_test+non-ephemeral:+a+sign-in+completes+after+Continue+and+leaves+no+cookie+for+an+ephemeral+one+(#520)",
+        "RunnerUITests/chain_503_test+non-ephemeral:+a+cancel+right+after+Continue+ends+the+sign-in+and+its+sheet+(#520)",
+        "RunnerUITests/chain_503_test+non-ephemeral:+a+second+sign-in+right+after+Continue+replaces+the+first+(#520)",
+        "RunnerUITests/chain_503_test+ephemeral:+Cancel+on+the+sheet+ends+the+sign-in+as+cancelled+(#520)",
+        "RunnerUITests/chain_503_test+non-ephemeral:+Cancel+on+the+consent+alert+ends+the+sign-in+as+cancelled+(#520)",
+        "RunnerUITests/chain_503_test+ephemeral:+a+cancelled+sign-in+ends+with+a+cancelled+event+(#520)",
+        "RunnerUITests/chain_503_test+ephemeral:+a+sign-in+that+never+redirects+times+out+with+a+failed+event+(#520)",
+        "RunnerUITests/chain_503_test+ephemeral:+end-session+completes+while+an+app+modal+is+open+(#520)",
+        "RunnerUITests/chain_503_test+non-ephemeral:+consent+alert+is+never+cancelled+by+the+plugin+(#503)"
       ],
       "allowed_skips": {},
       "allowed_expected_failures": {}

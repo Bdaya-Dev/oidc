@@ -384,6 +384,9 @@ void main() {
       final noTokenHeavy = LegExpectations.parse(json, 'no-token-heavy');
       expect(noTokenHeavy.tests, 8);
       expect(noTokenHeavy.requiredTests, [registration]);
+      final ios27 = LegExpectations.parse(json, 'ios27');
+      expect(ios27.tests, 14);
+      expect(ios27.requiredTests, chain.where((t) => t != registration));
     });
 
     test('rejects a missing leg, a bad count and a skip without a reason', () {

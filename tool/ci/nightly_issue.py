@@ -70,9 +70,9 @@ def read(call, url, sleep):
 
 
 def apple(job):
-    """`ios` and `macos`, their matrix legs and the jobs they call."""
+    """`ios`, `ios-27` and `macos`, their matrix legs and the jobs they call."""
     return any(job["name"] == j or job["name"].startswith((f"{j} (", f"{j} / "))
-               for j in ("ios", "macos"))
+               for j in ("ios", "ios-27", "macos"))
 
 
 def looks_unstarted(job):

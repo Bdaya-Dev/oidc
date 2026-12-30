@@ -2504,6 +2504,23 @@ jobs:
       force_stall_module: ${{ github.event_name == 'workflow_dispatch' && inputs.force_stall_module || '' }}
     secrets: inherit
 
+  # The sign-in sheet on iOS 27, which the macos-26 image doesn't have: the tests
+  # of patrol_test/chain_503_test.dart, without a conformance plan. Nightly only,
+  # to save Mac time on pull requests. To run it by hand on a branch:
+  #   gh workflow run ios_integration.yaml --ref <branch> -f runner=hosted -f shard=ios27
+  ios-27:
+    # The called workflow's guard asks for these.
+    permissions:
+      contents: read
+      pull-requests: read
+    needs: changes
+    if: ${{ github.event_name == 'schedule' && needs.changes.outputs.code == 'true' }}
+    uses: ./.github/workflows/ios_integration.yaml
+    with:
+      shard: ios27
+      runs_on: '"xcode-27"'
+    secrets: inherit
+
   # The merge queue's copy of `ios`: dispatches it on a hosted Mac, adds a copy
   # on the self-hosted Mac when the hosted one is slow to start, and passes only
   # when the copy that started first succeeds (tool/ci/apple_queue.py).
@@ -3653,6 +3670,7 @@ jobs:
         darwin-coordinator,
         ios,
         ios-queue,
+        ios-27,
         web,
         macos,
         macos-queue,

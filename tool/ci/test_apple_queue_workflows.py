@@ -12,6 +12,11 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORKFLOWS = os.path.join(HERE, os.pardir, os.pardir, ".github", "workflows")
 CALLED = {"ios": "ios_integration.yaml", "macos": "macos_integration.yaml"}
+# What the called job runs on. The ios27 shard's image is fixed in the workflow:
+# no input or guard answer can move it to the Mac.
+PICKED = "fromJSON(inputs.runs_on || needs.guard.outputs.runs_on)"
+RUNS_ON = {"ios": "${{ inputs.shard == 'ios27' && 'xcode-27' || %s }}" % PICKED,
+           "macos": "${{ %s }}" % PICKED}
 
 
 def load(name):
@@ -48,9 +53,7 @@ class CalledWorkflowTest(unittest.TestCase):
                     main["if"],
                     "${{ !cancelled() && (needs.guard.result == 'success' || "
                     "(needs.guard.result == 'skipped' && inputs.runs_on != '')) }}")
-                self.assertEqual(
-                    main["runs-on"],
-                    "${{ fromJSON(inputs.runs_on || needs.guard.outputs.runs_on) }}")
+                self.assertEqual(main["runs-on"], RUNS_ON[job])
 
     def test_the_guard_runs_mains_copy(self):
         for name in CALLED.values():
@@ -138,6 +141,47 @@ class QueueJobsTest(unittest.TestCase):
                     sorted(e for e, jobs in policy["allowed_skips"].items()
                            if queue in jobs),
                     ["pull_request", "push", "schedule", "workflow_dispatch"])
+
+
+class NightlyIos27Test(unittest.TestCase):
+    """tests.yaml's `ios-27`: the ios27 shard, on the nightly only."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.jobs = load("tests.yaml")["jobs"]
+        cls.job = cls.jobs["ios-27"]
+
+    def test_it_runs_the_shard_on_the_nightly_only(self):
+        self.assertEqual(self.job["if"],
+                         "${{ github.event_name == 'schedule' && "
+                         "needs.changes.outputs.code == 'true' }}")
+        self.assertEqual(self.job["needs"], "changes")
+        self.assertEqual(self.job["uses"],
+                         "./.github/workflows/ios_integration.yaml")
+        self.assertEqual(self.job["with"],
+                         {"shard": "ios27", "runs_on": '"xcode-27"'})
+
+    def test_it_can_fail_the_nightly(self):
+        self.assertNotIn("continue-on-error", self.job)
+        self.assertIn("ios-27", self.jobs["ci-gate"]["needs"])
+        with open(os.path.join(HERE, "ci_gate_policy.json")) as f:
+            policy = json.load(f)
+        self.assertEqual(
+            sorted(e for e, jobs in policy["allowed_skips"].items()
+                   if "ios-27" in jobs),
+            ["merge_group", "pull_request", "push", "workflow_dispatch"])
+
+    def test_it_grants_what_the_guard_asks_for(self):
+        asked = load("ios_integration.yaml")["jobs"]["guard"]["permissions"]
+        self.assertEqual(self.job["permissions"], asked)
+
+    def test_no_coverage_of_it_reaches_the_upload(self):
+        # upload-coverage takes every *-integration-coverage artifact and does
+        # not wait for this job.
+        steps = load("ios_integration.yaml")["jobs"]["ios"]["steps"]
+        up = next(s for s in steps
+                  if "integration-coverage" in s.get("with", {}).get("name", ""))
+        self.assertEqual(up["if"], "${{ inputs.shard != 'ios27' }}")
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ suite and against a small server inside the test.
   standard sign-in reaches the next standard one but no ephemeral one, and two
   ephemeral ones share none. Patrol taps Continue and Cancel on the consent
   alert and Cancel on the sheet, and two cases end a sign-in right after Continue.
+  The nightly runs the same file on iOS 27.
 - Hosted macOS runner (`integration_test/native_stub_test.dart`): the same without
   taps and without the app modal, in Safari. For cookies that leaves the two
   ephemeral sign-ins.
@@ -51,8 +52,7 @@ of a browser someone uses every day, and timing without a simulator's load.
 
 ## Chained and multi-manager flows (#503, iOS)
 
-Not verified on a real device or on iOS 27.x until these are done. The
-simulator run (iOS 26.5) is described in the PR.
+Not verified on a real device until these are done.
 
 - [ ] End-session, then login immediately (no delay): the login sheet appears,
       no "Attempted to present ... being dismissed" in the device log, both

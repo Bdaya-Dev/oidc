@@ -71,6 +71,19 @@ podspec. They run when the podspec, the plugin's native sources or
 Xcode projects, the check or `macos_integration.yaml` changed, and on every
 nightly and other full run (`tool/ci/job_select.py`).
 
+## iOS 27
+
+The `ios` job runs on the `macos-26` image, which has no iOS 27 simulator. The
+nightly's `ios-27` job runs the tests of the sign-in sheet
+(`patrol_test/chain_503_test.dart`) on GitHub's `xcode-27` image, without a
+conformance plan. A failure there fails the nightly. To run it on a branch:
+
+```sh
+gh workflow run ios_integration.yaml --ref <branch> -f runner=hosted -f shard=ios27
+```
+
+The image is fixed in the workflow, so this job never uses the self-hosted Mac.
+
 ## The lowest allowed versions
 
 The `lower_bounds` job (`tool/ci/check_lower_bounds.py`) copies each published
