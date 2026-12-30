@@ -113,7 +113,8 @@ allprojects { project ->
     configurations.configureEach {
         resolutionStrategy.failOnDynamicVersions()
     }
-    if (project.name == 'oidc_android') {
+    // The projects with Robolectric tests. Their tests use the same SDK.
+    if (project.name in ['oidc_android', 'oidc_default_store']) {
         project.afterEvaluate {
             def jars = project.configurations.detachedConfiguration(
                     project.dependencies.create(androidAll))
