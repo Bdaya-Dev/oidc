@@ -12,6 +12,10 @@ again. An eligible group gets its Mac copy at the first give-up, and fails at
 the second unless that copy is running. A group that may not use the Mac gets
 HOSTED_ONLY_TRIES hosted copies.
 
+A Mac copy whose test runner hung before any test started ran nothing: the job
+says so in a step of its own (HUNG_STEP), and it counts like a job the Mac
+refused. The Mac is not asked again, and a hosted copy is dispatched.
+
 The verdict passes only on a clear success of the copy that ran, on this run's
 own commit. A test that ran and failed is never replaced by the other copy.
 """
@@ -50,6 +54,8 @@ RUNNERS = {"hosted": "hosted", "mac": "self-hosted"}
 # When to say in the log that the Mac copy has not been picked up.
 MAC_NOTICE_S = 5 * 60
 CHECKOUT = "Checkout Code"
+# The iOS job runs this step only when its result bundle shows that hang.
+HUNG_STEP = "Test runner hung before any test"
 
 
 class State(NamedTuple):
@@ -58,6 +64,7 @@ class State(NamedTuple):
     conclusion: str | None = None
     failed_step: bool = False
     started_at: str = ""
+    runner_hung: bool = False
 
 
 class GhError(OSError):
@@ -102,7 +109,10 @@ def state_of(run, jobs, job_name):
             conclusion=job.get("conclusion") if done else None,
             failed_step=any(s.get("conclusion") == "failure" for s in steps)
             and bool(began),
-            started_at=job.get("started_at") or "")
+            started_at=job.get("started_at") or "",
+            runner_hung=any(s["name"] == HUNG_STEP
+                            and s.get("conclusion") == "success"
+                            for s in steps))
     # No such job: the run ended without it, which is never a success.
     return State(completed=over,
                  conclusion="missing" if over else None)
@@ -113,7 +123,8 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
     state(run_id) -> State and cancel(run_id)."""
     runs = {}
     states = {}
-    # Losing copies whose cancel failed, for the cleanup to try again.
+    # Losing copies whose cancel failed, run id -> runner, for the cleanup to
+    # try again. By run id: a runner can have a second copy later.
     uncancelled = {}
     record = {"event": "apple_queue", "hosted_wait_s": None,
               "hosted_started": False, "hosted_tries": 0,
@@ -139,6 +150,7 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
         log(f"{runner}: cancelled run {runs[runner]}")
 
     def run():
+        nonlocal tries
         start = clock()
         first = "mac" if mac_only and mac_allowed else "hosted"
         dispatch(first)
@@ -168,7 +180,7 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
                         # The deciding copy is unaffected: keep waiting for it.
                         log(f"::warning::{other}: could not cancel run "
                             f"{runs[other]}, trying again at the end: {e}")
-                        uncancelled[other] = runs[other]
+                        uncancelled[runs[other]] = other
                 del runs[other], states[other]
 
         while True:
@@ -224,6 +236,20 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
                         "the hosted copy is still queued")
             else:
                 s = states[winner]
+                if (s.completed and s.runner_hung and s.conclusion == "failure"
+                        and winner == "mac" and first != "mac"):
+                    log("mac: the test runner hung before any test started; "
+                        "not using the Mac, waiting for a hosted one")
+                    record["mac_hung"] = True
+                    record.pop("why", None)
+                    del runs["mac"], states["mac"]
+                    winner = None
+                    # The Mac is out, so hosted gets as many tries as a group
+                    # that never had it.
+                    tries = record["hosted_tries"] + HOSTED_ONLY_TRIES
+                    if "hosted" not in runs:
+                        dispatch("hosted")
+                    continue
                 if s.completed:
                     ok = s.conclusion == "success" and not s.failed_step
                     ran = " with a failed step" if s.failed_step else ""
@@ -247,9 +273,9 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
             why = f"{record['why']}; {why}"
         record.update(winner=result.winner, ok=result.ok, why=why)
         log(json.dumps(record))
-        live = {r: run_id for r, run_id in runs.items()
+        live = {run_id: r for r, run_id in runs.items()
                 if not states.get(r, State()).completed}
-        for runner, run_id in {**uncancelled, **live}.items():
+        for run_id, runner in {**uncancelled, **live}.items():
             try:
                 api.cancel(run_id)
                 log(f"{runner}: cancelled run {run_id}")

@@ -48,11 +48,23 @@ String redactQueries(Object? text) =>
 /// Thrown when a conformance manager's request gets no complete response
 /// within [ConformanceHttpClient.timeout].
 class ConformanceHttpTimeoutException implements Exception {
-  ConformanceHttpTimeoutException(this.method, this.url, this.timeout);
+  ConformanceHttpTimeoutException(
+    this.method,
+    this.url,
+    this.timeout, {
+    required this.elapsed,
+    this.phase = initialAttemptPhase,
+  });
 
   final String method;
   final Uri url;
   final Duration timeout;
+
+  /// How long the attempt had run when it was given up.
+  final Duration elapsed;
+
+  /// How far the attempt got, as on the conformance_http_attempt line.
+  final String phase;
 
   @override
   String toString() =>
@@ -233,6 +245,8 @@ class ConformanceHttpClient extends http.BaseClient {
     _Attempt state,
   ) async {
     final inner = _innerFactory(() => state.phase = 'awaiting_headers');
+    // clock's, like the retry schedule.
+    final took = clock.stopwatch()..start();
     Future<http.StreamedResponse> sendAndBuffer() async {
       final response = await inner.send(request);
       state.phase = 'reading_body';
@@ -262,6 +276,8 @@ class ConformanceHttpClient extends http.BaseClient {
             request.method,
             request.url,
             bound,
+            elapsed: took.elapsed,
+            phase: state.phase,
           );
         },
       );

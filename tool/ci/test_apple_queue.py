@@ -120,6 +120,87 @@ class RaceTest(unittest.TestCase):
         self.assertEqual(list(fake.dispatched), ["mac"])
 
 
+# The Mac's runner hung before any test, which the job says in its own step.
+HUNG = FAILED._replace(runner_hung=True)
+
+
+class HungRunnerTest(unittest.TestCase):
+    def test_a_hung_mac_copy_waits_for_a_hosted_one(self):
+        fake = Fake(hosted=[], again=[at(30, RUNNING), at(60, PASSED)],
+                    mac=[at(1, RUNNING), at(8, HUNG)])
+        result = fake.race()
+        self.assertEqual((result.ok, result.run_id), (True, "hosted2"))
+        self.assertEqual(list(fake.dispatched), ["hosted", "mac", "hosted2"])
+        self.assertEqual(fake.cancelled, ["hosted"])
+
+    def test_the_mac_is_not_asked_again_and_hosted_gets_five_tries(self):
+        fake = Fake(hosted=[], again=[at(15, GAVE_UP)],
+                    mac=[at(1, RUNNING), at(8, HUNG)])
+        result = fake.race()
+        self.assertFalse(result.ok)
+        self.assertIn("ended without running", result.reason)
+        self.assertEqual(
+            list(fake.dispatched),
+            ["hosted", "mac", "hosted2", "hosted3", "hosted4", "hosted5",
+             "hosted6"])
+
+    def test_a_hang_after_the_switch_to_the_mac_fails(self):
+        fake = Fake(hosted=[], mac=[at(1, RUNNING), at(8, HUNG)])
+        result = fake.race(mac_only=True)
+        self.assertEqual((result.ok, result.winner), (False, "mac"))
+        self.assertEqual(list(fake.dispatched), ["mac"])
+
+    def test_a_hosted_copy_that_hung_fails(self):
+        fake = Fake(hosted=[at(1, RUNNING), at(8, HUNG)])
+        result = fake.race()
+        self.assertEqual((result.ok, result.winner), (False, "hosted"))
+        self.assertEqual(list(fake.dispatched), ["hosted"])
+
+    def test_a_mac_copy_that_failed_otherwise_still_fails(self):
+        fake = Fake(hosted=[], mac=[at(1, RUNNING), at(8, FAILED)])
+        result = fake.race()
+        self.assertEqual((result.ok, result.winner), (False, "mac"))
+        self.assertEqual(list(fake.dispatched), ["hosted", "mac"])
+
+    def test_cleanup_keeps_both_hosted_runs_apart(self):
+        class Flaky(Fake):
+            def cancel(self, run):
+                if run == "hosted" and not self.failed:
+                    self.failed = True
+                    raise OSError("cancel failed")
+                self.cancelled.append(run)
+
+            def state(self, run):
+                if run == "hosted2" and self.now > self.dispatched[run]:
+                    raise OSError("API down")
+                return super().state(run)
+
+        fake = Flaky(hosted=[], mac=[at(1, RUNNING), at(8, HUNG)])
+        fake.failed = False
+        self.assertFalse(fake.race().ok)
+        self.assertEqual(sorted(fake.cancelled), ["hosted", "hosted2"])
+
+    def test_a_cancelled_mac_copy_with_the_hang_fails(self):
+        fake = Fake(hosted=[], mac=[
+            at(1, RUNNING), at(8, HUNG._replace(conclusion="cancelled"))])
+        result = fake.race()
+        self.assertEqual((result.ok, result.winner), (False, "mac"))
+        self.assertEqual(list(fake.dispatched), ["hosted", "mac"])
+
+    def test_the_hang_is_read_from_the_step_that_ran(self):
+        def job(conclusion):
+            return {"name": "ios", "status": "completed",
+                    "conclusion": "failure", "steps": [
+                        {"name": "Checkout Code", "status": "completed",
+                         "conclusion": "success"},
+                        {"name": "Test runner hung before any test",
+                         "status": "completed", "conclusion": conclusion}]}
+        for conclusion, hung in (("success", True), ("skipped", False)):
+            state = apple_queue.state_of(
+                {"status": "completed"}, [job(conclusion)], "ios")
+            self.assertEqual(state.runner_hung, hung)
+
+
 class GiveUpTest(unittest.TestCase):
     """GitHub ends a hosted job that no Mac took, long before the waiter's limit."""
 
