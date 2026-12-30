@@ -272,20 +272,19 @@ class OidcDefaultStore implements OidcStore {
         macOsDataProtectionKeychain: _macOsDataProtectionKeychain,
       );
 
-  /// The tail of the last operation on each storage key; see [_inOrder]. All
-  /// stores of the app share it: they read and write the same list of keys.
-  static final Map<String, Future<void>> _sharedTails = {};
-  Map<String, Future<void>> _tails = _sharedTails;
+  /// The tail of the last operation on each storage key; see [_inOrder].
+  final Map<String, Future<void>> _tails = {};
 
-  /// Forgets the operations that stores wait for. A test whose storage never
-  /// answers leaves one behind, which a later store would wait for.
-  @visibleForTesting
-  static void resetTurnsForTesting() => _sharedTails.clear();
+  /// The same for the lists of keys. All stores of the app share it, because
+  /// they share the lists. Not for values: an operation on those can wait for
+  /// code of the app, which can use another store.
+  static final Map<String, Future<void>> _sharedListTails = {};
+  Map<String, Future<void>> _listTails = _sharedListTails;
 
   /// For a test in which this store stands for another copy of the app, or
   /// another tab: those share no memory, so they don't take turns.
   @visibleForTesting
-  void testAsAnotherCopy() => _tails = {};
+  void testAsAnotherCopy() => _listTails = {};
 
   /// Runs [op] after every earlier operation that touches one of [storageKeys]
   /// has finished, and makes later ones wait for it.
@@ -299,15 +298,17 @@ class OidcDefaultStore implements OidcStore {
   /// caller.
   Future<T> _inOrder<T>(
     Set<String> storageKeys,
-    Future<T> Function() op,
-  ) async {
+    Future<T> Function() op, {
+    bool isList = false,
+  }) async {
+    final tails = isList ? _listTails : _tails;
     final previous = <Future<void>>[
       for (final key in storageKeys)
-        if (_tails[key] case final tail?) tail,
+        if (tails[key] case final tail?) tail,
     ];
     final done = Completer<void>();
     for (final key in storageKeys) {
-      _tails[key] = done.future;
+      tails[key] = done.future;
     }
     try {
       await Future.wait(previous);
@@ -316,7 +317,7 @@ class OidcDefaultStore implements OidcStore {
       done.complete();
       // Drop the tails this call still owns, so the map doesn't grow; a later
       // call that queued behind it has already replaced them.
-      _tails.removeWhere((key, tail) => identical(tail, done.future));
+      tails.removeWhere((key, tail) => identical(tail, done.future));
     }
   }
 
@@ -593,7 +594,7 @@ class OidcDefaultStore implements OidcStore {
               await async.remove(note);
             }
           }
-        });
+        }, isList: legacy.get(key) is List);
         _copiedLegacyKeys.add(key);
       }
       await async.setBool(migrationMarkerKey, true);
@@ -699,7 +700,7 @@ class OidcDefaultStore implements OidcStore {
     final prev = await _listedKeys(namespace, managerId);
     final newKeys = prev.union(keys).toList();
     await _setAllKeys(namespace, newKeys, managerId);
-  });
+  }, isList: true);
 
   Future<void> _unRegisterKeyForNamespace(
     OidcStoreNamespace namespace,
@@ -713,7 +714,7 @@ class OidcDefaultStore implements OidcStore {
     final prev = await _listedKeys(namespace, managerId);
     final newKeys = prev.difference(keys).toList();
     await _setAllKeys(namespace, newKeys, managerId, removed: keys);
-  });
+  }, isList: true);
 
   /// Whether the key index of [namespace] lives in `sessionStorage`, next to
   /// the values it lists.

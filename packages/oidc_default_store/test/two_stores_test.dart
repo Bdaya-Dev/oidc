@@ -12,6 +12,8 @@ import 'package:shared_preferences_platform_interface/in_memory_shared_preferenc
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 
 const _state = OidcStoreNamespace.state;
+const _tokens = OidcStoreNamespace.secureTokens;
+const _key = 'currentToken';
 
 void main() {
   late OidcDefaultStore first;
@@ -47,28 +49,56 @@ void main() {
     expect(await first.getAllKeys(_state), {'two'});
   });
 
-  test('an operation that never ends can be left behind by a test', () async {
-    final stuck = OidcDefaultStore(secureStorageInstance: _HangingStorage());
+  // An operation on values can wait for code of the app, which can use another
+  // store. Those don't take turns.
+  test('a storage of the app can read from another store', () async {
+    await first.set(_tokens, key: _key, value: 'token');
+    final store = OidcDefaultStore(secureStorageInstance: _Moving(first));
+    await store.init();
+
+    expect(await store.get(_tokens, key: _key), 'token');
+  }, timeout: const Timeout(Duration(seconds: 10)));
+
+  test('a call that never ends holds up no other store', () async {
+    final stuck = OidcDefaultStore(secureStorageInstance: _Stuck());
     await stuck.init();
-    stuck
-        .setMany(OidcStoreNamespace.secureTokens, values: {'one': '1'})
-        .ignore();
+    stuck.get(_tokens, key: _key).ignore();
     await pumpEventQueue();
 
-    OidcDefaultStore.resetTurnsForTesting();
+    await second.set(_tokens, key: _key, value: 'token');
 
-    await second.setMany(OidcStoreNamespace.secureTokens, values: {'one': '2'});
-  });
+    expect(await second.get(_tokens, key: _key), 'token');
+  }, timeout: const Timeout(Duration(seconds: 10)));
 }
 
-/// Its writes never end.
-class _HangingStorage implements OidcSecureStorage {
+/// The storage of an app that moves a session over from [old] when it is asked
+/// for it.
+class _Moving implements OidcSecureStorage {
+  _Moving(this.old);
+
+  final OidcDefaultStore old;
+  final values = <String, String>{};
+
   @override
-  Future<String?> read(String name) async => null;
+  Future<String?> read(String name) async =>
+      values[name] ??
+      await old.get(_tokens, key: name.substring('oidc.secureTokens.'.length));
+
+  @override
+  Future<void> write(String name, String value) async => values[name] = value;
+
+  @override
+  Future<void> delete(String name) async => values.remove(name);
+}
+
+/// Its calls never end.
+class _Stuck implements OidcSecureStorage {
+  @override
+  Future<String?> read(String name) => Completer<String?>().future;
 
   @override
   Future<void> write(String name, String value) => Completer<void>().future;
 
   @override
-  Future<void> delete(String name) async {}
+  Future<void> delete(String name) => Completer<void>().future;
 }

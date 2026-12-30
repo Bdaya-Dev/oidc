@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:oidc_default_store/oidc_default_store.dart';
 
 import 'support/web_storage.dart';
 
@@ -35,7 +34,5 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
     binding.defaultTestTimeout = testWidgetsTimeout;
   }
   setUp(clearBrowserStorage);
-  // No test waits for what an earlier one has left unfinished.
-  setUp(OidcDefaultStore.resetTurnsForTesting);
   await testMain();
 }
