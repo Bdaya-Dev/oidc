@@ -63,7 +63,8 @@ OidcProviderMetadata _metadata() => OidcProviderMetadata.fromJson({
 ///
 /// The test files run at the same time and share the browser's storage and that
 /// list. An app that starts removes the requests it can't read, and other files
-/// keep such ones there.
+/// keep such ones there: sign-in requests, and the logout request, which has one
+/// place for all of them (`logout_request_redirect_test.dart`).
 class _OwnRequestsStore implements OidcStore {
   static final _own = <String>{};
 
@@ -91,7 +92,9 @@ class _OwnRequestsStore implements OidcStore {
     OidcStoreNamespace namespace, {
     required Set<String> keys,
     String? managerId,
-  }) => _store.getMany(namespace, keys: keys, managerId: managerId);
+  }) async => namespace == OidcStoreNamespace.request
+      ? {}
+      : await _store.getMany(namespace, keys: keys, managerId: managerId);
 
   @override
   Future<void> setMany(
