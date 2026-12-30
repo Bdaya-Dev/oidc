@@ -365,11 +365,13 @@ void main() {
       test(
         'a copy that is repeated does not bring back a removed state',
         () async {
-          file().writeAsStringSync('{"flutter.oidc.state.s":"used"}');
-          final store = await start(markerFails: true);
-          expect(await store.get(_state, key: 's'), 'used');
-          await store.remove(_state, key: 's');
-          expect(await store.get(_state, key: 's'), isNull);
+          for (final prefix in ['flutter.', 'app.']) {
+            file().writeAsStringSync('{"${prefix}oidc.state.s":"used"}');
+            final store = await start(markerFails: true, prefix: prefix);
+            expect(await store.get(_state, key: 's'), 'used');
+            await store.remove(_state, key: 's');
+            expect(await store.get(_state, key: 's'), isNull);
+          }
         },
       );
 
@@ -400,6 +402,35 @@ void main() {
           }
         },
       );
+
+      test('what is gone from the file is not copied, also if another manager '
+          'has the storage prefix as its id', () async {
+        const gone = {
+          'flutter.oidc.keys.state': ['s'],
+          'flutter.oidc.state.s': 'gone',
+        };
+        const kept = {
+          'flutter.oidc.oidc.keys.state': ['s'],
+          'flutter.oidc.oidc.state.s': 'kept',
+        };
+        for (final all in [true, false]) {
+          file().writeAsStringSync(jsonEncode({...gone, ...kept}));
+          install(dir.path);
+          SharedPreferences.resetStatic();
+          SharedPreferences.setPrefix('flutter.');
+          await SharedPreferences.getInstance();
+          if (!all) {
+            file().writeAsStringSync(jsonEncode(kept));
+          }
+          final store = OidcDefaultStore.insecure()
+            ..testHostSharesPrefsFile = true;
+          await store.init();
+          expect(await store.get(_state, key: 's'), all ? 'gone' : isNull);
+          expect(await store.getAllKeys(_state), {if (all) 's'});
+          expect(await store.get(_state, key: 's', managerId: 'oidc'), 'kept');
+          expect(await store.getAllKeys(_state, managerId: 'oidc'), {'s'});
+        }
+      });
 
       test('a value of the wrong type reads as missing and is replaced by the '
           'next write', () async {

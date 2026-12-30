@@ -905,6 +905,40 @@ void main() {
     });
   }
 
+  for (final namespace in OidcStoreNamespace.values.where(
+    (namespace) => namespace != _tokens,
+  )) {
+    test(
+      'a removed value of ${namespace.value} stays removed after a copy from '
+      'the legacy store that first failed',
+      () async {
+        final device = _Device(migrated: false)..markerIsUnreadable = true;
+        await device.legacy.setValue(
+          'String',
+          'flutter.oidc.${namespace.value}.k',
+          'old',
+        );
+        final store = await device.start();
+        await store.remove(namespace, key: 'k');
+        device.markerIsUnreadable = false;
+        for (final opened in [store, await device.start()]) {
+          expect(await opened.get(namespace, key: 'k'), isNull);
+        }
+        expect(await device.leftovers(), isEmpty);
+      },
+    );
+
+    test('a value of ${namespace.value} can be removed while the legacy store '
+        'cannot be read', () async {
+      final device = _Device(migrated: false)..legacyIsUnreadable = true;
+      final store = await device.start();
+      await store.set(namespace, key: 'k', value: 'new');
+      await store.remove(namespace, key: 'k');
+      expect(await store.get(namespace, key: 'k'), isNull);
+      expect(await store.getAllKeys(namespace), isEmpty);
+    });
+  }
+
   test('a start that once cannot tell whether the copy from the legacy store '
       'is done still uses a token from an earlier version', () async {
     final device = _Device(ownStorage: false, secure: 'old')

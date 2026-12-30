@@ -666,10 +666,18 @@ class OidcDefaultStore implements OidcStore {
             return;
           }
           // In a shared file, [legacy] doesn't see what was removed since it was
-          // loaded. The app can have set another prefix than `flutter.`.
+          // loaded. The app can have set another prefix than `flutter.`, so only
+          // the end of a name is known. A manager whose id is [storagePrefix] has
+          // names with the same end, and longer keys.
+          final longer = ownedKeys.where(
+            (other) => other != key && other.endsWith(key),
+          );
           if (testHostSharesPrefsFile &&
               !(await async.getKeys()).any(
-                (name) => name != key && name.endsWith(key),
+                (name) =>
+                    name != key &&
+                    name.endsWith(key) &&
+                    !longer.any(name.endsWith),
               )) {
             return;
           }
@@ -2258,14 +2266,39 @@ class OidcDefaultStore implements OidcStore {
             );
           }
         } else {
-          await _defaultRemoveMany(namespace, keys, managerId);
+          await _removeNonSecure(namespace, keys, managerId);
         }
       case OidcStoreNamespace.request:
       case OidcStoreNamespace.state:
       case OidcStoreNamespace.discoveryDocument:
       case OidcStoreNamespace.stateResponse:
-        await _defaultRemoveMany(namespace, keys, managerId);
+        await _removeNonSecure(namespace, keys, managerId);
     }
+  }
+
+  /// While the copy from the legacy store has not worked yet, the original goes
+  /// too, or that copy would bring the value back.
+  Future<void> _removeNonSecure(
+    OidcStoreNamespace namespace,
+    Set<String> keys,
+    String? managerId,
+  ) async {
+    if (_legacyCopyFailed) {
+      try {
+        await _tryAll([
+          for (final key in keys)
+            () => _removeLegacyCopy(_getKey(namespace, key, managerId)),
+        ]);
+      } catch (e) {
+        // Often nothing older is there. A sign-in, which removes its state, has
+        // to work also if the legacy store can't be read.
+        _logger.warning(
+          'OidcDefaultStore: could not delete the legacy copy of a removed '
+          'value (${e.runtimeType}).',
+        );
+      }
+    }
+    await _defaultRemoveMany(namespace, keys, managerId);
   }
 }
 
