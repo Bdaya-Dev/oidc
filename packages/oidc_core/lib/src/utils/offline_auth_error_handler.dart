@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'package:oidc_core/oidc_core.dart';
 
+import '../models/key_verdict.dart';
+
 import '_io_error_checker_stub.dart'
     if (dart.library.io) '_io_error_checker_io.dart'
     as io_checker;
@@ -19,6 +21,22 @@ import '_io_error_checker_stub.dart'
 class OidcOfflineAuthErrorHandler {
   /// Categorizes an error to determine how it should be handled in offline mode.
   static OfflineAuthErrorType categorizeError(Object error) {
+    // The provider answered, and the answer failed verification.
+    if (oidcIsMarked(oidcAnswerRejected, error)) {
+      return OfflineAuthErrorType.authenticationError;
+    }
+
+    // A failed key fetch is classified by what made it fail. A refusal of that
+    // request says nothing about the session, so it is never taken as one.
+    if (error case OidcKeySetUnavailableException(:final internalException?)) {
+      final type = categorizeError(internalException);
+      return switch (type) {
+        OfflineAuthErrorType.authenticationError ||
+        OfflineAuthErrorType.clientError => OfflineAuthErrorType.unknown,
+        _ => type,
+      };
+    }
+
     // Network connectivity issues (dart:io types, only on native platforms).
     if (io_checker.isSocketException(error)) {
       return OfflineAuthErrorType.networkUnavailable;
@@ -47,6 +65,11 @@ class OidcOfflineAuthErrorHandler {
 
     // OIDC-specific errors
     if (error is OidcException) {
+      if (_isTemporaryStatus(error.rawResponse?.statusCode)) {
+        return OfflineAuthErrorType.serverError;
+      }
+      // Without an OAuth error the answer may come from a proxy or a captive
+      // portal, so it says nothing about the session.
       final errorResponse = error.errorResponse;
       if (errorResponse != null) {
         return categorizeOidcError(errorResponse);
@@ -57,9 +80,20 @@ class OidcOfflineAuthErrorHandler {
     return OfflineAuthErrorType.unknown;
   }
 
+  /// Whether a request answered with [statusCode] may work later, whatever the
+  /// body says.
+  static bool _isTemporaryStatus(int? statusCode) =>
+      statusCode != null &&
+      (statusCode == 408 || statusCode == 429 || statusCode >= 500);
+
   /// Categorizes HTTP response errors.
   static OfflineAuthErrorType categorizeHttpResponse(http.Response response) {
     final statusCode = response.statusCode;
+
+    // Before the client errors, which 408 and 429 would be.
+    if (_isTemporaryStatus(statusCode)) {
+      return OfflineAuthErrorType.serverError;
+    }
 
     // Authentication errors - should not continue in offline mode
     if (statusCode == 401 || statusCode == 403) {
@@ -69,11 +103,6 @@ class OidcOfflineAuthErrorHandler {
     // Client errors (except auth) - should not continue in offline mode
     if (statusCode >= 400 && statusCode < 500) {
       return OfflineAuthErrorType.clientError;
-    }
-
-    // Server errors - can continue in offline mode
-    if (statusCode >= 500 && statusCode < 600) {
-      return OfflineAuthErrorType.serverError;
     }
 
     return OfflineAuthErrorType.unknown;
@@ -189,7 +218,8 @@ enum OfflineAuthErrorType {
   /// SSL/TLS handshake error.
   sslError,
 
-  /// Server error (5xx HTTP status codes).
+  /// Server error: any 5xx status, 408, 429 or an OAuth error that says the
+  /// server is unavailable.
   serverError,
 
   /// Authentication error (401, 403, invalid_grant, etc.).

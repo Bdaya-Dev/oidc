@@ -1,6 +1,8 @@
 // ignore_for_file: camel_case_types
 
 ///
+///
+/// {@category Configuration}
 class OidcFrontChannelRequestListeningOptions {
   ///
   const OidcFrontChannelRequestListeningOptions({
@@ -12,6 +14,8 @@ class OidcFrontChannelRequestListeningOptions {
 }
 
 ///
+///
+/// {@category Configuration}
 class OidcFrontChannelRequestListeningOptions_Web {
   ///
   const OidcFrontChannelRequestListeningOptions_Web({

@@ -63,17 +63,12 @@ void main() {
       final state = 'jarm-page-${location == '?' ? 'q' : 'f'}';
       addTearDown(() => _forget(state));
       final jwt = _jwtWithState(state);
-      // A test file running alongside may clear localStorage between the
-      // write and the page load; a few attempts make that race harmless.
-      String? stored;
-      for (var attempt = 0; attempt < 3 && stored == null; attempt++) {
-        web.window.localStorage.setItem(
-          'oidc.state.$state',
-          jsonEncode({'options': <String, Object?>{}}),
-        );
-        _loadRedirectPage('${location}response=$jwt');
-        stored = await _awaitStoredResponse(state);
-      }
+      web.window.localStorage.setItem(
+        'oidc.state.$state',
+        jsonEncode({'options': <String, Object?>{}}),
+      );
+      _loadRedirectPage('${location}response=$jwt');
+      final stored = await _awaitStoredResponse(state);
       expect(stored, isNotNull);
       expect(stored, contains('response=$jwt'));
     });
@@ -86,17 +81,14 @@ void main() {
       _forget('jwt-key');
     });
     final jwt = _jwtWithState('jwt-key');
-    String? stored;
-    for (var attempt = 0; attempt < 3 && stored == null; attempt++) {
-      for (final key in ['plain-key', 'jwt-key']) {
-        web.window.localStorage.setItem(
-          'oidc.state.$key',
-          jsonEncode({'options': <String, Object?>{}}),
-        );
-      }
-      _loadRedirectPage('?state=plain-key&response=$jwt');
-      stored = await _awaitStoredResponse('jwt-key');
+    for (final key in ['plain-key', 'jwt-key']) {
+      web.window.localStorage.setItem(
+        'oidc.state.$key',
+        jsonEncode({'options': <String, Object?>{}}),
+      );
     }
+    _loadRedirectPage('?state=plain-key&response=$jwt');
+    final stored = await _awaitStoredResponse('jwt-key');
     expect(stored, isNotNull);
     expect(
       web.window.localStorage.getItem('oidc.response.state.plain-key'),

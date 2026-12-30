@@ -199,6 +199,89 @@ void main() {
     );
   });
 
+  test('a native message that quotes a URL loses its query', () async {
+    for (final code in ['PLATFORM_ERROR', 'TIMEOUT', 'SUPERSEDED']) {
+      mockHostApi('authorize', (args) async {
+        throw PlatformException(
+          code: code,
+          message: 'No handler for https://op.example.com/a?state=s3cret',
+        );
+      });
+
+      await expectLater(
+        OidcAndroid().getAuthorizationResponse(
+          metadata,
+          _authRequest(),
+          const OidcPlatformSpecificOptions(),
+          const {},
+        ),
+        throwsA(
+          isA<OidcException>()
+              .having((e) => e.message, 'message', isNot(contains('s3cret')))
+              .having((e) => '$e', 'toString', isNot(contains('s3cret'))),
+        ),
+      );
+    }
+  });
+
+  test('a browser that cannot be started is a launch failure', () async {
+    mockHostApi('authorize', (args) async {
+      throw PlatformException(code: 'START_FAILED', message: 'no browser');
+    });
+
+    await expectLater(
+      OidcAndroid().getAuthorizationResponse(
+        metadata,
+        _authRequest(),
+        const OidcPlatformSpecificOptions(),
+        const {},
+      ),
+      throwsA(
+        isA<OidcBrowserLaunchException>().having(
+          (e) => e.internalException,
+          'internalException',
+          isA<PlatformException>(),
+        ),
+      ),
+    );
+  });
+
+  test('an Auth Tab that ends at another address fails the call', () async {
+    for (final method in ['authorize', 'endSession']) {
+      mockHostApi(method, (args) async {
+        throw PlatformException(code: 'OTHER_ADDRESS', message: 'elsewhere');
+      });
+    }
+
+    final isFailure = throwsA(
+      isA<OidcException>().having(
+        (e) => e.message,
+        'message',
+        contains('OTHER_ADDRESS'),
+      ),
+    );
+    await expectLater(
+      OidcAndroid().getAuthorizationRedirect(
+        metadata,
+        _authRequest(),
+        const OidcPlatformSpecificOptions(),
+        const {},
+      ),
+      isFailure,
+    );
+    await expectLater(
+      OidcAndroid().getEndSessionResponse(
+        metadata,
+        OidcEndSessionRequest(
+          postLogoutRedirectUri: Uri.parse('com.example.app://logout'),
+        ),
+        const OidcPlatformSpecificOptions(),
+        const {},
+      ),
+      isFailure,
+    );
+  });
+
   test('getEndSessionResponse parses the post-logout redirect state', () async {
     mockHostApi('endSession', (args) async {
       return 'com.example.app://logout?state=logout-state';

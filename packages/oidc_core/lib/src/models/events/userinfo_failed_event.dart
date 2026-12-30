@@ -38,15 +38,19 @@ import 'package:oidc_core/oidc_core.dart';
 /// refresh-token grant (reusing the same machinery that powers
 /// [OidcTokenRefreshFailedEvent]) and retries UserInfo once — a revoked access
 /// token paired with a still-valid refresh token is recoverable without
-/// re-authentication. This event is emitted only when that recovery is not
-/// possible or does not succeed; on a successful recovery no failure event is
-/// emitted. When the recovery refresh itself fails, an
-/// [OidcTokenRefreshFailedEvent] is also emitted (by the refresh path).
+/// re-authentication. This event is emitted when there is no refresh token to
+/// try that with; on a successful recovery no failure event is emitted.
+///
+/// A refresh that fails doesn't raise this event. It raises an
+/// [OidcTokenRefreshFailedEvent] and ends like the refresh of an access token
+/// that had expired: the stored session is deleted, kept with nobody signed in
+/// ([OidcStoredSessionKeptEvent]), or used offline when `supportOfflineAuth` is
+/// on.
 ///
 /// The manager deliberately does **not** call `forgetUser` in reaction to this
-/// event (mirroring the terminal-retention default for refresh failures): the
-/// cached session is retained and the decision — sign the user out, launch an
-/// RFC 9470 step-up, or ignore a transient blip — is left to the application.
+/// event: the cached session is retained and the decision — sign the user out,
+/// launch an RFC 9470 step-up, or ignore a transient blip — is left to the
+/// application.
 ///
 /// ### Recommended application recipe
 ///
@@ -68,6 +72,8 @@ import 'package:oidc_core/oidc_core.dart';
 ///   }
 /// });
 /// ```
+///
+/// {@category Events}
 class OidcUserInfoFailedEvent extends OidcEvent {
   ///
   const OidcUserInfoFailedEvent({

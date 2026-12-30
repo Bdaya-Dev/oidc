@@ -1,0 +1,148 @@
+name: "Android dependency cache"
+description: "The one definition of the Android dependency cache: its key, its paths and when it is saved"
+
+# Used by the android job (tests.yaml) and by android_deps_cache.yaml, which
+# fills the cache on main. Both need Flutter set up and `pub get` run.
+inputs:
+  operation:
+    description: "restore, lookup (ask whether the exact key exists) or save"
+    required: true
+  key:
+    description: "save only: the cache-primary-key a restore or lookup returned"
+
+outputs:
+  cache-hit:
+    description: "'true' when the exact key exists"
+    value: ${{ steps.cache.outputs.cache-hit }}
+  cache-primary-key:
+    description: "The key"
+    value: ${{ steps.cache.outputs.cache-primary-key }}
+  complete:
+    description: "save only: 'true' when the device tests ran, so the set is whole"
+    value: ${{ steps.complete.outputs.complete }}
+
+runs:
+  using: "composite"
+  steps:
+    # Everything Gradle downloads from Maven Central or Google Maven lives in
+    # three places, cached together under one exact key (hash of the Gradle
+    # files): ~/.gradle/caches/modules-2 (dependencies and plugins),
+    # ~/.m2/repository (Robolectric's android-all-instrumented jar) and
+    # ~/.gradle/wrapper. Maven Central answers 429 when the shared runner
+    # IPs hit it too often (runs 50671596287, 50677926981, 51002660574), so
+    # a job that restores an exact-key hit must download (almost) nothing.
+    # The Flutter engine's embedding jars (io.flutter:flutter_embedding_*) are
+    # resolved into modules-2 by the engine revision, which the Gradle files
+    # do not mention: a Flutter bump changes it with no Gradle file changing,
+    # so the key needs it too or a stale entry restores and the new jars
+    # download from the network again.
+    - name: Read the Flutter engine revision
+      id: flutter-engine
+      if: ${{ inputs.operation != 'save' }}
+      shell: bash
+      run: |
+        file="$FLUTTER_ROOT/bin/internal/engine.version"
+        rev=""
+        # Read only if the file exists, so a missing file reaches the error
+        # below instead of ending the step through set -e with no message.
+        if [ -r "$file" ]; then
+          rev="$(tr -d '[:space:]' < "$file")"
+        fi
+        if [ -z "$rev" ]; then
+          echo "::error::no Flutter engine revision found in $file"
+          exit 1
+        fi
+        echo "revision=${rev:0:12}" >> "$GITHUB_OUTPUT"
+    # The versions of the Flutter plugins the example resolves (patrol_plus,
+    # url_launcher_android, ...) decide which Android artifacts Gradle
+    # downloads, and a pubspec.lock change moves them without touching any
+    # Gradle file. Hash each plugin's name and path (the pub cache path carries
+    # the version); date_created and the other fields change on every
+    # `flutter pub get`, so they stay out.
+    - name: Hash the resolved Flutter plugin versions
+      id: flutter-plugins
+      if: ${{ inputs.operation != 'save' }}
+      shell: bash
+      working-directory: packages/oidc/example
+      run: |
+        file=".flutter-plugins-dependencies"
+        if [ ! -r "$file" ]; then
+          echo "::error::$file not found in packages/oidc/example; flutter pub get did not run"
+          exit 1
+        fi
+        entries="$(jq -r '.plugins.android[] | "\(.name) \(.path)"' "$file" | sort)"
+        if [ -z "$entries" ]; then
+          echo "::error::$file lists no Android plugins; cannot key the cache on their versions"
+          exit 1
+        fi
+        echo "hash=$(printf '%s\n' "$entries" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+    - name: Restore or look up the Android dependency caches
+      id: cache
+      if: ${{ inputs.operation != 'save' }}
+      uses: actions/cache/restore@v6
+      with:
+        lookup-only: ${{ inputs.operation == 'lookup' }}
+        path: |
+          ~/.gradle/caches/modules-2
+          ~/.gradle/wrapper
+          ~/.m2/repository
+        key: android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-${{ hashFiles('packages/oidc/example/android/**/*.gradle*', 'packages/oidc/example/android/gradle/wrapper/gradle-wrapper.properties', 'packages/oidc_android/android/**/*.gradle*', 'packages/oidc_android/android/**/*.toml', 'tool/ci/gradle/*.gradle') }}
+        restore-keys: |
+          android-deps-v6-${{ runner.os }}-${{ steps.flutter-engine.outputs.revision }}-${{ steps.flutter-plugins.outputs.hash }}-
+    # Saved only after the device tests: the androidTest and test-services
+    # dependencies are only resolved by connectedDebugAndroidTest, so an
+    # earlier save (run 51043682795: 1662 restored, 185 more downloaded) is
+    # incomplete. Gradle prints "Starting N tests on <device>" only after it
+    # has resolved everything, which marks a complete set even when a test
+    # then fails. The evidence is structured: connectedDebugAndroidTest's
+    # JUnit XML holding at least one test case, which it only writes once
+    # tests ran.
+    - name: "[Deps] Is the dependency set complete?"
+      id: complete
+      if: ${{ inputs.operation == 'save' }}
+      shell: bash
+      working-directory: packages/oidc/example
+      run: |
+        set -eo pipefail
+        cases="$(python3 - <<'PY'
+        import glob
+        import xml.etree.ElementTree as ET
+        total = 0
+        for path in glob.glob(
+            'build/app/outputs/androidTest-results/connected/**/*.xml',
+            recursive=True,
+        ):
+            try:
+                root = ET.parse(path).getroot()
+            except ET.ParseError:
+                continue
+            total += sum(1 for _ in root.iter('testcase'))
+        print(total)
+        PY
+        )"
+        echo "JUnit test cases from the device tests: $cases"
+        # How big the set is: a job that later restores it should download
+        # (almost) nothing on top.
+        files=0
+        for dir in "$HOME/.gradle/caches/modules-2/files-2.1" "$HOME/.m2/repository"; do
+          if [ -d "$dir" ]; then
+            files=$((files + $(find "$dir" -type f | wc -l)))
+          fi
+        done
+        echo "dependency files in the set: $files"
+        if [ "$cases" -gt 0 ]; then
+          echo "complete=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "the run never reached test execution; not saving a partial dependency set"
+        fi
+    # Only main saves: PR-scoped saves are not shared with other PRs and push
+    # main's large caches out of the repository quota.
+    - name: Save the Android dependency caches
+      if: ${{ inputs.operation == 'save' && steps.complete.outputs.complete == 'true' && github.ref == 'refs/heads/main' }}
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ~/.gradle/caches/modules-2
+          ~/.gradle/wrapper
+          ~/.m2/repository
+        key: ${{ inputs.key }}

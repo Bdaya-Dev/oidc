@@ -1,0 +1,326 @@
+name: Screenshots
+
+# Captures the screenshots shown on pub.dev and in the READMEs: the example
+# app's sign-in on web, Linux, Windows, Android and iOS. Manual only, so it adds
+# nothing to every PR's CI load; dispatch it, download the "screenshots-*"
+# artifacts, look at them, and commit the ones you keep (see
+# packages/oidc/example/tool/screenshot_idp.dart for how they are made).
+#
+# Nothing here touches a real account or token: the app signs in against a
+# throwaway provider (packages/oidc/example/tool/screenshot_idp.dart) that knows
+# one fictional user ("Demo User", demo.user@example.test) and runs on the
+# runner itself. The artifacts hold only the PNGs the capture step produced.
+
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Platforms to capture (comma-separated, no spaces)
+        type: string
+        default: web,linux,windows,android,ios
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The provider's origin as the app sees it (the Android emulator reaches the
+  # runner's port through `adb reverse`).
+  OIDC_ISSUER: http://127.0.0.1:8765
+
+jobs:
+  # A typo in the input would skip jobs and leave the run green without their
+  # pictures.
+  check-platforms:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the platforms input
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          IFS=, read -r -a names <<<"$PLATFORMS"
+          if [ "${#names[@]}" -eq 0 ]; then
+            echo "::error::no platform was named"
+            exit 1
+          fi
+          for name in "${names[@]}"; do
+            case "$name" in
+              web | linux | windows | android | ios) ;;
+              *)
+                echo "::error::unknown platform '$name' (web, linux, windows, android, ios; no spaces)"
+                exit 1
+                ;;
+            esac
+          done
+
+  web:
+    needs: check-platforms
+    if: contains(format(',{0},', inputs.platforms), ',web,')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/oidc/example
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/integration_test_base
+      - name: Build the example for web
+        run: flutter build web --release -t lib/screenshot_app.dart --dart-define=OIDC_ISSUER="$OIDC_ISSUER"
+      - name: Install Playwright
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" playwright@1.52.0
+          npx --prefix "$RUNNER_TEMP/pw" playwright install --with-deps chromium
+      - name: Serve the app and take the screenshots
+        run: |
+          python3 -m http.server 22433 --bind 127.0.0.1 --directory build/web >/dev/null 2>&1 &
+          dart run tool/screenshot_idp.dart --port 8765 > "$RUNNER_TEMP/idp.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -fs http://127.0.0.1:8765/.well-known/openid-configuration >/dev/null && break
+            sleep 1
+          done
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tool/web_screenshots.cjs \
+            http://127.0.0.1:22433 "$GITHUB_WORKSPACE/shots/web"
+      - name: Provider log
+        if: always()
+        run: cat "$RUNNER_TEMP/idp.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-web
+          path: shots/web/*.png
+          if-no-files-found: error
+
+  linux:
+    needs: check-platforms
+    if: contains(format(',{0},', inputs.platforms), ',linux,')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: packages/oidc/example
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/integration_test_base
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libsecret-1-dev libgtk-3-dev libx11-dev pkg-config cmake ninja-build libblkid-dev liblzma-dev xdg-utils libvulkan1 fonts-liberation libatspi2.0-dev xdotool imagemagick gnome-keyring dbus libsecret-tools
+      - run: flutter precache -v
+      - name: Activate Patrol CLI (patrol_cli_plus)
+        run: dart pub global activate patrol_cli_plus 6.1.1
+      - name: Make a visible Chrome the default browser
+        # The conformance jobs use a headless one; a screenshot needs a window.
+        run: |
+          mkdir -p ~/.local/share/applications
+          cat > ~/.local/share/applications/shots-chrome.desktop <<'EOF'
+          [Desktop Entry]
+          Version=1.0
+          Name=Google Chrome
+          Exec=/usr/bin/google-chrome --no-sandbox --no-first-run --no-default-browser-check --password-store=basic --test-type --user-data-dir=/tmp/shots-chrome --window-size=1100,760 --window-position=60,20 %U
+          Terminal=false
+          Type=Application
+          Categories=Network;WebBrowser;
+          MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+          EOF
+          # No "Sign in to Chrome?" button in the picture.
+          sudo mkdir -p /etc/opt/chrome/policies/managed
+          echo '{"BrowserSignin": 0}' | sudo tee /etc/opt/chrome/policies/managed/shots.json
+          export DESKTOP_SESSION=gnome
+          xdg-mime default shots-chrome.desktop inode/directory
+          xdg-settings set default-web-browser shots-chrome.desktop
+      - name: Take the screenshots
+        run: |
+          export PATH="$PATH:$HOME/.pub-cache/bin"
+          export DESKTOP_SESSION=gnome
+          # The app keeps tokens in the secret service. gnome-keyring 50 does
+          # not create a keyring on --unlock, so an unencrypted login keyring
+          # is written first; it dies with the runner.
+          cat > "$RUNNER_TEMP/keyring_session.sh" <<'EOF'
+          set -euo pipefail
+          mkdir -p ~/.local/share/keyrings
+          chmod 700 ~/.local/share/keyrings
+          printf '[keyring]\ndisplay-name=login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' > ~/.local/share/keyrings/login.keyring
+          printf login > ~/.local/share/keyrings/default
+          chmod 600 ~/.local/share/keyrings/login.keyring ~/.local/share/keyrings/default
+          eval "$(printf '' | gnome-keyring-daemon --unlock --components=secrets)"
+          export GNOME_KEYRING_CONTROL SSH_AUTH_SOCK
+          printf 'ci-probe' | timeout 30 secret-tool store --label=oidc-ci-probe oidc-ci probe
+          test "$(secret-tool lookup oidc-ci probe)" = ci-probe
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1200x24" \
+            bash tool/run_screenshots.sh linux "$GITHUB_WORKSPACE/shots/linux" -- \
+              patrol_plus test --target patrol_test/screenshots_test.dart --no-label \
+                -d linux --verbose --dart-define=OIDC_ISSUER="$OIDC_ISSUER"
+          EOF
+          dbus-run-session -- bash "$RUNNER_TEMP/keyring_session.sh"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-linux
+          path: shots/linux/*.png
+          if-no-files-found: error
+
+  windows:
+    needs: check-platforms
+    if: contains(format(',{0},', inputs.platforms), ',windows,')
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: packages/oidc/example
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/integration_test_base
+      - run: flutter precache -v
+      - name: Activate Patrol CLI (patrol_cli_plus)
+        run: dart pub global activate patrol_cli_plus 6.1.1
+      - name: Switch off Edge's first-run screens
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name HideFirstRunExperience -PropertyType DWord -Value 1 -Force | Out-Null
+          New-ItemProperty -Path $key -Name AutoImportAtFirstRun -PropertyType DWord -Value 4 -Force | Out-Null
+          New-ItemProperty -Path $key -Name DefaultBrowserSettingEnabled -PropertyType DWord -Value 0 -Force | Out-Null
+          New-ItemProperty -Path $key -Name HubsSidebarEnabled -PropertyType DWord -Value 0 -Force | Out-Null
+          New-ItemProperty -Path $key -Name Microsoft365CopilotChatIconEnabled -PropertyType DWord -Value 0 -Force | Out-Null
+      - name: Take the screenshots
+        run: |
+          export PATH="$PATH:$HOME/AppData/Local/Pub/Cache/bin:$HOME/.pub-cache/bin"
+          bash tool/run_screenshots.sh windows "$GITHUB_WORKSPACE/shots/windows" -- \
+            patrol_plus.bat test --target patrol_test/screenshots_test.dart --no-label \
+              -d windows --verbose --dart-define=OIDC_ISSUER="$OIDC_ISSUER"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-windows
+          path: shots/windows/*.png
+          if-no-files-found: error
+
+  android:
+    needs: check-platforms
+    if: contains(format(',{0},', inputs.platforms), ',android,')
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    defaults:
+      run:
+        working-directory: packages/oidc/example
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/integration_test_base
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+      - run: flutter precache -v
+      - name: Activate Patrol CLI (patrol_cli_plus)
+        run: dart pub global activate patrol_cli_plus 6.1.1
+      - name: Write the emulator script
+        run: |
+          cat > android_shots.sh <<'EOF'
+          #!/usr/bin/env bash
+          set -eo pipefail
+          export PATH="$PATH:$HOME/.pub-cache/bin"
+          adb wait-for-device
+          EMU_ID="$(adb devices | while read -r serial state _; do if [ "$state" = "device" ]; then echo "$serial"; break; fi; done)"
+          # Chrome's first-run screens would sit in the shots.
+          "$GITHUB_WORKSPACE/tool/ci/adb_wait_after_root.sh" "$EMU_ID"
+          # The app and Chrome reach the provider on the runner through this.
+          # It comes after `adb root`, which restarts adbd and drops forwards.
+          adb -s "$EMU_ID" reverse tcp:8765 tcp:8765
+          adb -s "$EMU_ID" shell 'echo "_ --no-first-run --disable-fre --no-default-browser-check" > /data/local/tmp/chrome-command-line'
+          adb -s "$EMU_ID" shell 'am set-debug-app --persistent com.android.chrome'
+          # Lets the capture script put the status bar in demo mode.
+          adb -s "$EMU_ID" shell settings put global sysui_demo_allowed 1
+          # No wifi icon: the emulator's shows twice, with a "no internet" mark.
+          # The app reaches the provider through adb, not through a network.
+          adb -s "$EMU_ID" shell svc wifi disable
+          bash tool/run_screenshots.sh android "$GITHUB_WORKSPACE/shots/android" -- \
+            patrol_plus test --target patrol_test/screenshots_test.dart --no-label \
+              -d "$EMU_ID" --verbose --dart-define=OIDC_ISSUER=http://127.0.0.1:8765
+          EOF
+          chmod +x android_shots.sh
+      - name: Take the screenshots on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          working-directory: packages/oidc/example
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          ram-size: 3072M
+          disk-size: 6G
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none
+          disable-animations: true
+          emulator-boot-timeout: 900
+          script: ./android_shots.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-android
+          path: shots/android/*.png
+          if-no-files-found: error
+
+  ios:
+    needs: check-platforms
+    if: contains(format(',{0},', inputs.platforms), ',ios,')
+    # Hosted macOS only: this never runs on the owner's own Mac.
+    runs-on: macos-26
+    timeout-minutes: 50
+    defaults:
+      run:
+        working-directory: packages/oidc/example
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Select Xcode
+        run: |
+          if [ -d /Applications/Xcode_26.6.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.6.app
+          fi
+          xcodebuild -version
+      - uses: ./.github/actions/integration_test_base
+      - name: Boot an iPhone simulator
+        run: |
+          SIM_JSON="$(xcrun simctl list devices available --json)"
+          RUNTIME_KEY="$(echo "$SIM_JSON" | jq -r 'first(.devices | to_entries[] | select(.key|test("SimRuntime.iOS")) | select([.value[]|select(.name|startswith("iPhone"))]|length>0) | .key) // empty')"
+          UDID="$(echo "$SIM_JSON" | jq -r --arg rt "$RUNTIME_KEY" 'first(.devices[$rt][]? | select(.name|startswith("iPhone")) | .udid) // empty')"
+          : "${UDID:?No available iPhone simulator found}"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
+          # A clean status bar, as on Android.
+          xcrun simctl status_bar "$UDID" override --time 9:41 \
+            --dataNetwork wifi --wifiMode active --wifiBars 3 \
+            --cellularMode active --cellularBars 4 \
+            --batteryState charged --batteryLevel 100
+      - run: flutter precache -v
+      - name: Activate Patrol CLI (patrol_cli_plus)
+        run: dart pub global activate patrol_cli_plus 6.1.1
+      - name: Take the screenshots
+        run: |
+          export PATH="$PATH:${PUB_CACHE:-$HOME/.pub-cache}/bin"
+          bash tool/run_screenshots.sh ios "$GITHUB_WORKSPACE/shots/ios" -- \
+            patrol_plus test --target patrol_test/screenshots_test.dart --no-label \
+              -d "$SIMULATOR_UDID" --verbose --dart-define=OIDC_ISSUER="$OIDC_ISSUER" --dart-define=OIDC_PREFERS_EPHEMERAL=true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-ios
+          path: shots/ios/*.png
+          if-no-files-found: error

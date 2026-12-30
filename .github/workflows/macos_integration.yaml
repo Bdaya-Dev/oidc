@@ -11,13 +11,18 @@
 #   its sheet to the default browser, so the native sheet never runs there.
 #   Headless Chrome also doesn't need an unlocked screen; the native sheet
 #   timed out on every login once the screen locked (run 51112676229).
-# * Hosted runners (the default: pushes, workflow_dispatch and every PR
-#   without the ci:self-hosted-mac label): ASWebAuthenticationSession, the
+# * Hosted runners (see tests.yaml's `apple-runner` job for which runs get
+#   which): ASWebAuthenticationSession, the
 #   macOS default (CONFORMANCE_BROWSER=native). Safari is the default browser
 #   there.
 #
+# The same goes for the example's store: the login keychain on a hosted runner,
+# memory on the self-hosted Mac (EXAMPLE_STORE=memory), whose login keychain is
+# the owner's own.
+#
 # Not sharded: see the history in tests.yaml's `macos` job.
 name: macOS integration
+run-name: macos for run ${{ inputs.parent_run || github.run_id }}
 
 on:
   workflow_call:
@@ -26,6 +31,30 @@ on:
         description: JSON for runs-on, e.g. '"macos-latest"' or a label array.
         type: string
         required: true
+      cocoapods:
+        description: Also build the example with CocoaPods only.
+        type: boolean
+        default: false
+  # The merge queue's waiter (tool/ci/apple_queue.py) dispatches one run per
+  # copy, so it can cancel the one that loses.
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Which Mac to ask for; the guard job decides whether it is granted.
+        type: choice
+        options: [hosted, self-hosted]
+        required: true
+      parent_run:
+        description: The run that dispatched this one.
+        type: string
+        required: false
+      cocoapods:
+        description: Also build the example with CocoaPods only.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 env:
   # Chrome for Testing pinned for the self-hosted Mac; bump both together on
@@ -36,9 +65,52 @@ env:
   CFT_DEVTOOLS_PORT: "9333"
 
 jobs:
+  # A dispatched run is judged here, not by its inputs: the runner it asks for
+  # is granted only to the head of a live merge queue entry of main whose group
+  # main's copy of tool/ci/apple_runner.py allows (docs/maintainers/ci.md).
+  guard:
+    if: ${{ inputs.runs_on == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      runs_on: ${{ steps.pick.outputs.runs_on }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          filter: blob:none
+      - name: Decide the runner
+        id: pick
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          MG_HEAD: ${{ github.sha }}
+          JOB: macos
+          REQUESTED: ${{ inputs.runner }}
+          QUEUE_RUNNER: ${{ vars.OIDC_QUEUE_APPLE_RUNNER }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Full ref names, and no tags: git reads a tag named origin/main
+          # ahead of the branch.
+          git fetch --no-tags --unshallow origin +refs/heads/main:refs/guard/main "$MG_HEAD"
+          git show refs/guard/main:tool/ci/apple_runner.py > "$RUNNER_TEMP/apple_runner.py"
+          python3 "$RUNNER_TEMP/apple_runner.py"
+
   macos:
-    runs-on: ${{ fromJSON(inputs.runs_on) }}
-    timeout-minutes: 60
+    needs: guard
+    if: ${{ !cancelled() && (needs.guard.result == 'success' || (needs.guard.result == 'skipped' && inputs.runs_on != '')) }}
+    runs-on: ${{ fromJSON(inputs.runs_on || needs.guard.outputs.runs_on) }}
+    # The self-hosted Mac's job can wait up to an hour for another
+    # repository's job (see tests.yaml's apple-runner).
+    timeout-minutes: ${{ contains(inputs.runs_on || needs.guard.outputs.runs_on, 'self-hosted') && 120 || 60 }}
+    # The first step reads the merge queue, as the guard does.
+    permissions:
+      contents: read
+      pull-requests: read
     defaults:
       run:
         # Non-login (`bash --noprofile --norc -eo pipefail`): on the
@@ -46,6 +118,41 @@ jobs:
         shell: bash
         working-directory: packages/oidc/example
     steps:
+      # "Re-run failed jobs" reuses the guard's answer, and a queue entry can
+      # leave while this job waits, so a dispatched run on the Mac asks again.
+      # curl and jq: the Mac has no gh.
+      - name: Check the queue entry is still live
+        if: ${{ inputs.runs_on == '' && contains(needs.guard.outputs.runs_on, 'self-hosted') }}
+        working-directory: ${{ github.workspace }}
+        env:
+          REPO: ${{ github.repository }}
+          MG_HEAD: ${{ github.sha }}
+          QUEUE_RUNNER: ${{ vars.OIDC_QUEUE_APPLE_RUNNER }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$QUEUE_RUNNER" = hosted ]; then
+            echo "::error::OIDC_QUEUE_APPLE_RUNNER is hosted: re-run all jobs."
+            exit 1
+          fi
+          # The $names are GraphQL's, not the shell's.
+          # shellcheck disable=SC2016
+          query='query($owner: String!, $name: String!) {
+            repository(owner: $owner, name: $name) {
+              mergeQueue(branch: "main") {
+                entries(first: 100) { nodes { headCommit { oid } } }
+              }
+            }
+          }'
+          if ! jq -n --arg query "$query" --arg owner "${REPO%/*}" --arg name "${REPO#*/}" \
+              '{query: $query, variables: {owner: $owner, name: $name}}' |
+            curl --fail --silent --show-error --max-time 60 \
+              -H @<(printf 'Authorization: Bearer %s' "$GH_TOKEN") \
+              --data @- "$GITHUB_GRAPHQL_URL" |
+            jq -e --arg head "$MG_HEAD" \
+              'any(.data.repository.mergeQueue.entries.nodes[]; .headCommit.oid == $head)' >/dev/null; then
+            echo "::error::$MG_HEAD is not the head of a live merge queue entry."
+            exit 1
+          fi
       - name: Checkout Code
         uses: actions/checkout@v7
       - name: Check CocoaPods and Ruby
@@ -87,6 +194,13 @@ jobs:
             echo "CONFORMANCE_BROWSER=native" >> "$GITHUB_ENV"
             exit 0
           fi
+          # The runner hooks live on the Mac, outside the repo; warn when they
+          # differ from the reviewed copy in tool/ci/self_hosted_mac/.
+          for hook in lib.sh job-started.sh job-completed.sh; do
+            if ! cmp -s "$HOME/actions-runners/hooks/$hook" "$GITHUB_WORKSPACE/tool/ci/self_hosted_mac/$hook"; then
+              echo "::warning::runner hook $hook on this Mac differs from the reviewed copy in the repo"
+            fi
+          done
           # The app under test is a GUI app: it needs the runner in the
           # logged-in user's GUI (Aqua) session.
           session="$(launchctl managername)"
@@ -105,7 +219,10 @@ jobs:
             mv "$zip.part" "$zip"
           fi
           if ! echo "$CFT_SHA256  $zip" | shasum -a 256 -c --status; then
-            echo "::error::Chrome for Testing zip at $zip does not match the pinned SHA-256; refusing to run it."
+            # Removed so the next job downloads it again instead of failing on
+            # the same bad copy forever.
+            rm -f "$zip"
+            echo "::error::Chrome for Testing zip did not match the pinned SHA-256; removed it and refusing to run it."
             exit 1
           fi
           cft_dir="$RUNNER_TEMP/cft"
@@ -156,18 +273,30 @@ jobs:
           PY
           echo "CONFORMANCE_BROWSER=devtools:$endpoint" >> "$GITHUB_ENV"
 
+      # The harness writes its structured events (integration_test/e2e_events/)
+      # to Directory.systemTemp, which for the sandboxed app is its container's
+      # tmp. The self-hosted Mac keeps that container between runs, so the
+      # directory is emptied first and only this run's files are collected.
+      - name: Clear E2E events from earlier runs
+        run: |
+          set -euo pipefail
+          rm -rf "$HOME/Library/Containers/com.example.myplugin.example/Data/tmp/oidc_e2e"
+
       - name: Integration Tests
+        id: integration
         run: |
           # tool/run_tallied.sh fails the step unless each file's run provably
           # completed. `flutter test` exits 0 when it is killed, so its status
           # alone let a stuck run pass (run 51112676229). The minimums are the
           # tests each file registers: with the conformance token, app_test has
-          # 14 and desktop_shared_port_test 4; without it (Dependabot, forks)
-          # each registers a single smoke/placeholder test.
+          # 15 (the oidc_darwin registration test and 14 conformance tests)
+          # and desktop_shared_port_test 4; without it (Dependabot, forks)
+          # app_test registers the registration and smoke tests, and
+          # desktop_shared_port_test a single placeholder.
           if [ -n "$OIDC_CONFORMANCE_TOKEN" ]; then
-            APP_MIN=14 SHARED_MIN=4
+            APP_MIN=15 SHARED_MIN=4
           else
-            APP_MIN=1 SHARED_MIN=1
+            APP_MIN=2 SHARED_MIN=1
           fi
           # The harness refuses an unset or unusable CONFORMANCE_BROWSER in CI,
           # and on the self-hosted Mac it must be the CI-owned browser.
@@ -182,6 +311,12 @@ jobs:
           DEFINES=(--dart-define=CI=true
             "--dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN"
             "--dart-define=CONFORMANCE_BROWSER=$CONFORMANCE_BROWSER")
+          # The example keeps its tokens in the login keychain on macOS, and a
+          # self-hosted Mac's belongs to the person who owns it.
+          if [ "$RUNNER_ENVIRONMENT" != "github-hosted" ]; then
+            DEFINES+=(--dart-define=EXAMPLE_STORE=memory)
+            echo "Self-hosted Mac: the example kept its tokens in memory, so this run did not test the keychain." >> "$GITHUB_STEP_SUMMARY"
+          fi
           COVERAGE=(--coverage --branch-coverage
             --coverage-package "^(oidc|jose_plus|x509_plus|crypto_keys_plus)")
 
@@ -192,7 +327,7 @@ jobs:
             -d macos --coverage-path coverage/macos-app-coverage.info \
             "${DEFINES[@]}" -r expanded
 
-          bash tool/run_tallied.sh json 3 "$REPORTS/macos-offline.json" -- \
+          bash tool/run_tallied.sh json 4 "$REPORTS/macos-offline.json" -- \
             flutter test integration_test/offline_mode_test.dart "${COVERAGE[@]}" \
             -d macos --coverage-path coverage/macos-offline-coverage.info \
             "${DEFINES[@]}" -r expanded
@@ -206,6 +341,36 @@ jobs:
             "${DEFINES[@]}" -r expanded
         env:
           OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+
+      # See ios_integration.yaml: reads the harness's OIDC_E2E_EVENT rerun
+      # lines back (here from the JSON reporter's print events), annotates them,
+      # and fails the job past max_reruns_per_job.
+      - name: Check conformance reruns
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        working-directory: packages/oidc/example
+        shell: bash
+        run: |
+          dart run tool/conformance_reruns.dart \
+            --policy tool/conformance_rerun_policy.json \
+            --json-out conformance-reruns.json \
+            build/test-reports/macos-app.json
+      # A manager's GET that stalls is sent again (ConformanceHttpClient), and
+      # each attempt is one OIDC_E2E_EVENT line. This annotates every request
+      # that failed in transport and fails the job past
+      # max_stalled_requests_per_job (tool/conformance_http_policy.json).
+      - name: Check conformance HTTP attempts
+        if: ${{ !cancelled() && steps.integration.outcome != 'skipped' }}
+        env:
+          OIDC_CONFORMANCE_TOKEN: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+        run: |
+          if [ -z "$OIDC_CONFORMANCE_TOKEN" ]; then
+            echo "No conformance token: no plan ran, so there is nothing to check."
+            exit 0
+          fi
+          dart run tool/conformance_http.dart \
+            --policy tool/conformance_http_policy.json --platform macos \
+            --json-out build/test-reports/conformance-http.json \
+            build/test-reports/macos-app.json
 
       - name: Stop the CI-owned browser and drop its profile
         if: always() && runner.environment == 'self-hosted'
@@ -263,11 +428,41 @@ jobs:
             fi
           fi
 
+      - name: Collect E2E events
+        if: always()
+        run: |
+          set -euo pipefail
+          src="$HOME/Library/Containers/com.example.myplugin.example/Data/tmp/oidc_e2e"
+          mkdir -p e2e-events
+          if [ -d "$src" ]; then
+            find "$src" -maxdepth 1 -name '*.jsonl' -exec cp {} e2e-events/ \;
+          else
+            echo "no event directory at $src"
+          fi
+          ls -l e2e-events
+      - name: "[Security] Scrub secrets before: Upload E2E events"
+        id: scrub_events_macos
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          # An empty e2e-events directory is a valid result (a run that wrote
+          # no events); the upload below only warns then.
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/e2e-events
+      - name: Upload E2E events
+        if: always() && steps.scrub_events_macos.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-events-macos
+          path: packages/oidc/example/e2e-events
+          if-no-files-found: warn
       - name: "[Coverage] Make source paths repository-relative"
         shell: bash
         working-directory: ${{ github.workspace }}
         run: |
-          "$(command -v python3 || command -v python)" tool/ci/relativize_lcov.py \
+          "$(command -v python3 || command -v python)" "$GITHUB_WORKSPACE/tool/ci/relativize_lcov.py" \
             --workspace "$GITHUB_WORKSPACE" --base packages/oidc/example \
             packages/oidc/example/coverage/macos-*-coverage.info
       - name: "[Security] Scrub secrets before: Upload Coverage Report"
@@ -284,3 +479,80 @@ jobs:
           path: packages/oidc/example/coverage/macos-*-coverage.info
           include-hidden-files: true
           if-no-files-found: error
+
+      # The `flutter test --file-reporter json:` reports that tool/run_tallied.sh
+      # tallies: each test by name with its result, so a reader can check
+      # which tests ran without the console output. Uploaded on failure too.
+      - name: "[Security] Scrub secrets before: Upload Test Reports"
+        id: scrub_reports
+        if: always()
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          allow-empty: "true"
+          paths: |
+            packages/oidc/example/build/test-reports
+      - name: Upload Test Reports
+        if: always() && steps.scrub_reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-test-reports
+          path: packages/oidc/example/build/test-reports
+          if-no-files-found: warn
+      - name: "[Security] Scrub secrets before: Upload conformance reruns"
+        id: scrub_8
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/scrub_artifacts
+        with:
+          allow-empty: "true"
+          token: ${{ secrets.OIDC_CONFORMANCE_TOKEN }}
+          paths: |
+            packages/oidc/example/conformance-reruns.json
+      # The check's structured record, kept on success too so rerun rates can
+      # be counted across runs.
+      - name: Upload conformance reruns
+        if: ${{ !cancelled() && steps.scrub_8.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-conformance-reruns
+          path: packages/oidc/example/conformance-reruns.json
+          if-no-files-found: warn
+      # The example for the iOS simulator and for macOS again, with Swift
+      # Package Manager turned off for this app only, so that every plugin,
+      # oidc_darwin included, comes from its podspec. Every other build has
+      # SwiftPM on and never reads the podspec, so a broken one would ship
+      # unnoticed. The switch is the app's pubspec, not `flutter config`, which
+      # would change the setting for every later job on the self-hosted Mac.
+      # Last in this job, so it needs no Mac of its own; tool/ci/job_select.py
+      # says when it runs.
+      - name: Turn Swift Package Manager off for this app only
+        if: ${{ inputs.cocoapods }}
+        run: |
+          python3 - pubspec.yaml <<'PY'
+          import sys
+          path = sys.argv[1]
+          lines = open(path, encoding="utf-8").read().split("\n")
+          idx = [i for i, l in enumerate(lines) if l == "flutter:"]
+          if len(idx) != 1:
+              sys.exit(f"expected one top-level 'flutter:' key in {path}, found {len(idx)}")
+          if any(l.strip().startswith("config:") for l in lines):
+              sys.exit(f"{path} already has a config section; merge by hand")
+          lines[idx[0] + 1:idx[0] + 1] = ["  config:", "    enable-swift-package-manager: false"]
+          open(path, "w", encoding="utf-8").write("\n".join(lines))
+          PY
+          git diff -- pubspec.yaml
+          flutter clean
+          flutter pub get
+      - name: Build for the iOS simulator (CocoaPods only)
+        if: ${{ inputs.cocoapods }}
+        run: flutter build ios --simulator --debug
+      - name: Build for macOS (CocoaPods only)
+        if: ${{ inputs.cocoapods }}
+        run: flutter build macos --debug
+      - name: "[Verify step] oidc_darwin came from its podspec"
+        if: ${{ inputs.cocoapods }}
+        run: |
+          # Each platform's podhelper links the plugins from its own dir:
+          # ios/.symlinks/plugins and macos/Flutter/ephemeral/.symlinks/plugins.
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_podfile_lock.py" ios/Podfile.lock .symlinks/plugins oidc_darwin
+          python3 "$GITHUB_WORKSPACE/tool/ci/check_podfile_lock.py" macos/Podfile.lock Flutter/ephemeral/.symlinks/plugins oidc_darwin

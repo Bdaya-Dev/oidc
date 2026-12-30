@@ -2,9 +2,10 @@ import 'dart:io' show stdout;
 
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
-import 'package:cli_completion/cli_completion.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:oidc_cli/src/commands/commands.dart';
+import 'package:oidc_cli/src/error_report.dart';
+import 'package:oidc_cli/src/logger_status.dart';
 import 'package:oidc_cli/src/version.dart';
 import 'package:pub_updater/pub_updater.dart';
 
@@ -24,7 +25,7 @@ const description = 'A small provider-agnostic CLI for OpenID Connect (OIDC).';
 /// $ oidc --version
 /// ```
 /// {@endtemplate}
-class OidcCliCommandRunner extends CompletionCommandRunner<int> {
+class OidcCliCommandRunner extends CommandRunner<int> {
   /// {@macro oidc_cli_command_runner}
   OidcCliCommandRunner({
     Logger? logger,
@@ -73,8 +74,9 @@ class OidcCliCommandRunner extends CompletionCommandRunner<int> {
 
   @override
   Future<int> run(Iterable<String> args) async {
+    ArgResults? results;
     try {
-      final topLevelResults = parse(args);
+      final topLevelResults = results = parse(args);
       if (topLevelResults['verbose'] == true) {
         _logger.level = Level.verbose;
       }
@@ -82,48 +84,62 @@ class OidcCliCommandRunner extends CompletionCommandRunner<int> {
     } on FormatException catch (e, stackTrace) {
       // On format errors, show the commands error message, root usage and
       // exit with an error code
+      _logger.err(e.message);
+      if (results?['verbose'] == true) {
+        _logger.err('$stackTrace');
+      }
       _logger
-        ..err(e.message)
-        ..err('$stackTrace')
-        ..info('')
-        ..info(usage);
+        ..status('')
+        ..status(usage);
       return ExitCode.usage.code;
     } on UsageException catch (e) {
       // On usage errors, show the commands usage message and
       // exit with an error code
       _logger
         ..err(e.message)
-        ..info('')
-        ..info(e.usage);
+        ..status('')
+        ..status(e.usage);
       return ExitCode.usage.code;
+    } on Exception catch (e, stackTrace) {
+      // Whatever a command did not handle itself: a request that failed, a
+      // store that cannot be read.
+      final names = [executableName];
+      for (var c = results?.command; c != null; c = c.command) {
+        names.add(c.name!);
+      }
+      return reportError(
+        _logger,
+        '`${names.join(' ')}` failed',
+        e,
+        stackTrace,
+        verbose: results?['verbose'] == true,
+      );
     }
   }
 
   @override
   Future<int?> runCommand(ArgResults topLevelResults) async {
-    // Fast track completion command
-    if (topLevelResults.command?.name == 'completion') {
-      await super.runCommand(topLevelResults);
-      return ExitCode.success.code;
-    }
-
-    // Verbose logs
-    _logger
-      ..detail('Argument information:')
-      ..detail('  Top level options:');
-    for (final option in topLevelResults.options) {
-      if (topLevelResults.wasParsed(option)) {
-        _logger.detail('  - $option: ${topLevelResults[option]}');
-      }
-    }
-    if (topLevelResults.command != null) {
-      final commandResult = topLevelResults.command!;
+    // --verbose argument dump. On stderr, so it never mixes with a command's
+    // result on stdout. Gated on the flag (which is also what raises the
+    // level to verbose in run()).
+    if (topLevelResults['verbose'] == true) {
       _logger
-        ..detail('  Command: ${commandResult.name}')
-        ..detail('    Command options:');
-      for (final option in commandResult.options) {
-        if (commandResult.wasParsed(option)) {
-          _logger.detail('    - $option: ${commandResult[option]}');
+        ..status('Argument information:')
+        ..status('  Top level options:');
+      for (final option in topLevelResults.options) {
+        if (topLevelResults.wasParsed(option)) {
+          _logger.status('  - $option: ${topLevelResults[option]}');
+        }
+      }
+      if (topLevelResults.command != null) {
+        final commandResult = topLevelResults.command!;
+        _logger
+          ..status('  Command: ${commandResult.name}')
+          ..status('    Command options:');
+        for (final option in commandResult.options) {
+          if (commandResult.wasParsed(option)) {
+            _logger.status('    - $option: ${commandResult[option]}');
+          }
         }
       }
     }
@@ -154,9 +170,10 @@ class OidcCliCommandRunner extends CompletionCommandRunner<int> {
       final latestVersion = await _pubUpdater.getLatestVersion(packageName);
       final isUpToDate = packageVersion == latestVersion;
       if (!isUpToDate) {
+        // stderr: this runs after the command, whose stdout may be its result.
         _logger
-          ..info('')
-          ..info('''
+          ..status('')
+          ..status('''
 ${lightYellow.wrap('Update available!')} ${lightCyan.wrap(packageVersion)} \u2192 ${lightCyan.wrap(latestVersion)}
 Run ${lightCyan.wrap('$executableName update')} to update''');
       }

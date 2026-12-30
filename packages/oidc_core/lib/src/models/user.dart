@@ -3,6 +3,9 @@ import 'package:http/http.dart' as http;
 import 'package:jose_plus/jose.dart';
 import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
+import 'package:oidc_core/src/models/key_verdict.dart';
+
+import '../utils/jwks_http_client.dart';
 
 /// Minimum time between forced cache-busting JWKS refetches triggered by an
 /// id_token verification failure, per issuer. Prevents a forged/garbage `kid`
@@ -51,6 +54,8 @@ String? _tryGetUnverifiedIssuer(String idToken) {
 ///   print('access token: ${user.token.accessToken}');
 /// }
 /// ```
+///
+/// {@category User manager}
 class OidcUser {
   ///
   OidcUser._({
@@ -125,9 +130,19 @@ class OidcUser {
     http.Client? httpClient,
   ) async {
     JsonWebToken webToken;
+    // Bounds each JWKS request and, with the manager's retry client, sends it
+    // again when it fails before a response. The loaders that use it pass
+    // `timeout: null`.
+    final jwksClient = oidcJwksHttpClient(httpClient);
 
     if (keystore == null) {
-      webToken = JsonWebToken.unverified(idToken);
+      try {
+        webToken = await OidcInternalUtilities.readingJwt(
+          () => JsonWebToken.unverified(idToken),
+        );
+      } on Object catch (e, st) {
+        Error.throwWithStackTrace(_rejected(e, st), st);
+      }
     } else {
       // An ID token MUST NOT be unsigned. `jose_plus` only auto-rejects
       // `alg:none` when the allowed-algorithm list is null, so strip it
@@ -140,39 +155,62 @@ class OidcUser {
           ?.where((a) => a.toLowerCase() != 'none')
           .toList();
 
+      var attempt = OidcKeyAttempt();
       Future<JsonWebToken> attemptVerify({required bool forceFreshJwks}) {
+        final seen = attempt = OidcKeyAttempt();
+        final keys = OidcRecordingKeyStore(keystore, seen);
+        final loader = cacheStore == null
+            ? (forceFreshJwks
+                  // No OidcStore to persist an offline fallback to: force a
+                  // brand-new, cache-busted loader instance so the retry
+                  // bypasses BOTH this call's own cache AND the long-lived
+                  // process-wide default loader's TTL cache (which can
+                  // otherwise mask a just-rotated key for its full TTL).
+                  ? OidcForceFreshJwksLoader(
+                      httpClient: jwksClient,
+                      timeout: null,
+                    )
+                  // First attempt: preserve existing behavior (the
+                  // process-wide default loader) unless a caller supplied
+                  // an explicit httpClient (e.g. for testing).
+                  : (httpClient == null
+                        ? null
+                        : DefaultJsonWebKeySetLoader(
+                            httpClient: jwksClient,
+                            timeout: null,
+                          )))
+            : OidcJwksStoreLoader(
+                store: cacheStore,
+                staleCacheMaxAge: jwksCacheMaxAge,
+                forceFresh: forceFreshJwks,
+                httpClient: jwksClient,
+                timeout: null,
+                onStoredCopyUsed: () => seen.storedCopyUsed = true,
+              );
         return JsonWebKeySetLoader.runZoned(
-          () => JsonWebToken.decodeAndVerify(
-            idToken,
-            keystore,
-            allowedArguments: algs,
-          ),
-          loader: cacheStore == null
-              ? (forceFreshJwks
-                    // No OidcStore to persist an offline fallback to: force a
-                    // brand-new, cache-busted loader instance so the retry
-                    // bypasses BOTH this call's own cache AND the long-lived
-                    // process-wide default loader's TTL cache (which can
-                    // otherwise mask a just-rotated key for its full TTL).
-                    ? OidcForceFreshJwksLoader(httpClient: httpClient)
-                    // First attempt: preserve existing behavior (the
-                    // process-wide default loader) unless a caller supplied
-                    // an explicit httpClient (e.g. for testing).
-                    : (httpClient == null
-                          ? null
-                          : DefaultJsonWebKeySetLoader(httpClient: httpClient)))
-              : OidcJwksStoreLoader(
-                  store: cacheStore,
-                  staleCacheMaxAge: jwksCacheMaxAge,
-                  forceFresh: forceFreshJwks,
-                  httpClient: httpClient,
+          () async {
+            try {
+              // Wrapped here too, because the marks set below have to be on
+              // the error the caller gets.
+              return await OidcInternalUtilities.readingJwt(
+                () => JsonWebToken.decodeAndVerify(
+                  idToken,
+                  keys,
+                  allowedArguments: algs,
                 ),
+              );
+            } on Object {
+              await keys.lookForAnyKey();
+              rethrow;
+            }
+          },
+          loader: OidcRecordingKeySetLoader(loader, seen),
         );
       }
 
       try {
         webToken = await attemptVerify(forceFreshJwks: false);
-      } catch (e) {
+      } on Object catch (e, st) {
         // The id_token's `kid` may reference a signing key that rotated in
         // after our (possibly cached/CDN-served) JWKS view was read. Per
         // OIDC Core §10.1.1 and the Entra/Cognito/panva key-rotation
@@ -184,12 +222,45 @@ class OidcUser {
         // (OpenID Connect Core §3.1.3.7 / §5.3.2, OAuth 2.0 Security BCP RFC
         // 9700) — there is no unverified-fallback opt-out.
         if (!_shouldForceJwksRefetch(idToken)) {
-          rethrow;
+          Error.throwWithStackTrace(
+            attempt.mark(e, st, idToken: idToken, refetched: false),
+            st,
+          );
         }
-        webToken = await attemptVerify(forceFreshJwks: true);
+        try {
+          webToken = await attemptVerify(forceFreshJwks: true);
+        } on Object catch (e, st) {
+          Error.throwWithStackTrace(
+            attempt.mark(e, st, idToken: idToken, refetched: true),
+            st,
+          );
+        }
+      }
+      // A claim of the wrong type throws where it is first read, so read them
+      // here, where that counts against the token.
+      try {
+        final claims = webToken.claims;
+        for (final read in <Object? Function()>[
+          () => claims.subject,
+          () => claims.issuer,
+          () => claims.audience,
+          () => claims.expiry,
+          () => claims.issuedAt,
+          () => claims.notBefore,
+        ]) {
+          await OidcInternalUtilities.readingJwt(read);
+        }
+      } on Object catch (e, st) {
+        Error.throwWithStackTrace(_rejected(e, st), st);
       }
     }
     return webToken;
+  }
+
+  static Object _rejected(Object error, StackTrace stackTrace) {
+    final rejected = oidcMarkable(error, stackTrace);
+    oidcTokenRejected[rejected] = true;
+    return rejected;
   }
 
   /// The jwt token this user was verified from.
@@ -241,6 +312,10 @@ class OidcUser {
   }
 
   /// if an id_token exists in the [newToken], it will be re-verified.
+  ///
+  /// What [newToken] leaves out stays as it was, except the lifetime of the
+  /// access token: when [newToken] has an access token without one, it is
+  /// unknown afterwards.
   Future<OidcUser> replaceToken(
     OidcToken newToken, {
     String? idTokenOverride,
@@ -270,6 +345,10 @@ class OidcUser {
       ...token.toJson(),
       ...newToken.toJson(),
     };
+    if (newToken.accessToken != null && newToken.expiresIn == null) {
+      // The lifetime was that of the old access token.
+      mergedTokenJson.remove(OidcConstants_AuthParameters.expiresIn);
+    }
     if (allowExpiredIdToken) {
       mergedTokenJson[OidcConstants_Store.allowExpiredIdToken] = true;
     } else {

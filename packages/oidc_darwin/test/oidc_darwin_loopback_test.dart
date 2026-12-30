@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_darwin/oidc_darwin.dart';
 import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
+import 'package:oidc_test_support/oidc_test_support.dart';
 
 // These tests exercise the macOS `loopbackSystemBrowser` navigation mode, which
 // runs entirely in Dart (system browser + `oidc_loopback_listener`) and never
@@ -313,13 +314,6 @@ void main() {
     });
 
     group('interactive flow ownership', () {
-      Future<int> freePort() async {
-        final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-        final p = s.port;
-        await s.close();
-        return p;
-      }
-
       OidcAuthorizeRequest fixedPortRequest(int port, String state) =>
           OidcAuthorizeRequest(
             clientId: 'client-1',
@@ -388,7 +382,7 @@ void main() {
       test(
         'a retry from the same manager replaces its abandoned flow',
         () async {
-          final port = await freePort();
+          final port = await freeLoopbackPort();
           final launched = <Uri>[];
           final darwin = OidcDarwin();
           final first = await startPending(darwin, port, 's1', 'm1', launched);
@@ -400,7 +394,7 @@ void main() {
       );
 
       test('cancelInteraction ends only that owner loopback flow', () async {
-        final port = await freePort();
+        final port = await freeLoopbackPort();
         final launched = <Uri>[];
         final darwin = OidcDarwin();
         final a = await startPending(darwin, port, 's1', 'm1', launched);
@@ -413,7 +407,7 @@ void main() {
 
       test('a stale flow that fails to launch leaves the retry that replaced '
           'it listening', () async {
-        final port = await freePort();
+        final port = await freeLoopbackPort();
         final gate = Completer<bool>();
         final launched = <Uri>[];
         final darwin = OidcDarwin();
@@ -472,7 +466,7 @@ void main() {
           ({Future<Object?> outcome, List<Uri> launched, Completer<bool> gate})
         >
         startGated() async {
-          final port = await freePort();
+          final port = await freeLoopbackPort();
           final gate = Completer<bool>();
           final launched = <Uri>[];
           darwin = OidcDarwin();
@@ -540,7 +534,7 @@ void main() {
       });
 
       test('cancelAllInteractions ends every loopback flow', () async {
-        final port = await freePort();
+        final port = await freeLoopbackPort();
         final launched = <Uri>[];
         final darwin = OidcDarwin();
         final a = await startPending(darwin, port, 's1', 'm1', launched);
@@ -612,13 +606,6 @@ void main() {
     );
 
     group('browser launch failure', () {
-      Future<int> freePort() async {
-        final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-        final port = s.port;
-        await s.close();
-        return port;
-      }
-
       OidcAuthorizeRequest requestOn(int port, {String host = '127.0.0.1'}) =>
           OidcAuthorizeRequest(
             clientId: 'client-1',
@@ -669,16 +656,23 @@ void main() {
 
       tearDown(OidcLoopbackListener.cancelAll);
 
-      test('launchUrl throwing rethrows the original error and frees the '
-          'port', () async {
-        final port = await freePort();
+      test('launchUrl throwing raises OidcBrowserLaunchException with the '
+          'original error and frees the port', () async {
+        final port = await freeLoopbackPort();
         final original = StateError('no browser');
         final caught = await run(
           (uri) async => throw original,
           requestOn(port),
         );
 
-        expect(caught, same(original));
+        expect(
+          caught,
+          isA<OidcBrowserLaunchException>().having(
+            (e) => e.internalException,
+            'internalException',
+            same(original),
+          ),
+        );
         await expectPortFree(port);
       });
 
@@ -686,7 +680,7 @@ void main() {
         'launchUrl returning false throws OidcBrowserLaunchException '
         'right away, with no timeout configured, and frees the port',
         () async {
-          final port = await freePort();
+          final port = await freeLoopbackPort();
           final caught = await run((uri) async => false, requestOn(port));
 
           expect(
@@ -703,7 +697,7 @@ void main() {
 
       test('a failed bind names the address that failed, not the redirect '
           'host', () async {
-        final port = await freePort();
+        final port = await freeLoopbackPort();
         final blocker = await ServerSocket.bind(
           InternetAddress.loopbackIPv4,
           port,
@@ -779,7 +773,7 @@ void main() {
         var launchAttempted = false;
         final response = await OidcDarwin().getEndSessionResponse(
           metadata,
-          const OidcEndSessionRequest(),
+          OidcEndSessionRequest(),
           OidcPlatformSpecificOptions(
             macos: OidcNativeOptionsApple(
               navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
@@ -891,6 +885,85 @@ void main() {
         }),
         isTrue,
       );
+    });
+
+    test(
+      'JARM: fragment.jwt, and jwt on a non-code type, use the fragment',
+      () {
+        // JARM section 2.3.4: `jwt` is the type's default encoding, so
+        // `fragment.jwt` for anything but `code` and `none`.
+        for (final t in ['code id_token', 'id_token', 'id_token token']) {
+          for (final mode in ['jwt', 'fragment.jwt']) {
+            expect(
+              OidcDarwin.responseArrivesInFragment({
+                'response_type': t,
+                'response_mode': mode,
+              }),
+              isTrue,
+              reason: '$t with response_mode=$mode',
+            );
+          }
+        }
+        expect(
+          OidcDarwin.responseArrivesInFragment({
+            'response_type': 'code',
+            'response_mode': 'jwt',
+          }),
+          isFalse,
+          reason: 'jwt on a code flow is query.jwt',
+        );
+      },
+    );
+
+    test('a hybrid flow with response_mode=jwt runs the relay on the macOS '
+        'loopback path', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      String? firstPage;
+      final darwin = OidcDarwin();
+      final response = await darwin.getAuthorizationResponse(
+        OidcProviderMetadata.fromJson(const {
+          'issuer': 'https://op.example.com',
+          'authorization_endpoint': 'https://op.example.com/authorize',
+        }),
+        OidcAuthorizeRequest(
+          clientId: 'client-1',
+          redirectUri: Uri(
+            scheme: 'http',
+            host: '127.0.0.1',
+            port: 0,
+            path: '/cb',
+          ),
+          responseType: const ['code', 'id_token'],
+          responseMode: 'jwt',
+          scope: const ['openid'],
+          state: 'state-jarm',
+          nonce: 'nonce-jarm',
+        ),
+        OidcPlatformSpecificOptions(
+          macos: OidcNativeOptionsApple(
+            navigationMode: OidcAppleNavigationMode.loopbackSystemBrowser,
+            launchUrl: (uri) async {
+              final redirectUri = Uri.parse(
+                uri.queryParameters['redirect_uri']!,
+              );
+              final client = HttpClient();
+              try {
+                final first = await (await client.getUrl(redirectUri)).close();
+                firstPage = await first.transform(utf8.decoder).join();
+              } finally {
+                client.close(force: true);
+              }
+              // No browser runs the relay script here; end the flow.
+              await darwin.cancelAllInteractions();
+              return true;
+            },
+          ),
+        ),
+        const {},
+      );
+      expect(firstPage, contains(kOidcFragmentRelayMarker));
+      expect(response, isNull);
     });
 
     test('an end-session request (no response_type) has nothing to relay', () {

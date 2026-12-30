@@ -19,8 +19,7 @@ class JsonObject {
 
   /// Constructs a [JsonObject] from a [bytes] representation of the json string
   JsonObject.fromBytes(List<int> bytes)
-      : this._(_clone(convert.json.decode(convert.utf8.decode(bytes))),
-            encodeBase64EncodedBytes(bytes));
+      : this._(_clone(_decodeJson(bytes)), encodeBase64EncodedBytes(bytes));
 
   /// Constructs a [JsonObject] from a base64 [encodedString] representation of
   /// the json string
@@ -105,9 +104,25 @@ class JsonObject {
   String toString() => _json.toString();
 }
 
-List<int> decodeBase64EncodedBytes(String encodedString) =>
-    convert.base64Url.decode(encodedString +
+// The errors below are thrown again without the input, which can be a token.
+// On the web the parser's own message quotes it too.
+
+dynamic _decodeJson(List<int> bytes) {
+  try {
+    return convert.json.decode(convert.utf8.decode(bytes));
+  } on FormatException {
+    throw const FormatException('Not a valid UTF-8 encoded JSON value');
+  }
+}
+
+List<int> decodeBase64EncodedBytes(String encodedString) {
+  try {
+    return convert.base64Url.decode(encodedString +
         List.filled((4 - encodedString.length % 4) % 4, '=').join());
+  } on FormatException {
+    throw const FormatException('Not a valid base64url value');
+  }
+}
 
 String encodeBase64EncodedBytes(List<int> data) =>
     convert.base64Url.encode(data).replaceAll('=', '');

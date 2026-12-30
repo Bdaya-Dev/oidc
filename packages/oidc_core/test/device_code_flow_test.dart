@@ -8,6 +8,8 @@ import 'package:jose_plus/jose.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
 
+import 'keep_session/test_keys.dart';
+
 class _TestUserManager extends OidcUserManagerBase {
   _TestUserManager({
     required super.discoveryDocument,
@@ -220,7 +222,9 @@ void main() {
         // verification resolves it synchronously from memory — see the note
         // on the backoff-timing test above for why this test uses real async
         // instead of `fakeAsync`.
-        final signingKey = JsonWebKey.generate('RS256');
+        // A fixed key: generating one in the browser can outlast the test's
+        // time limit.
+        final signingKey = JsonWebKey.fromJson(testKeyA)!;
         final nowSeconds =
             DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
         final idToken = _signedJwt(

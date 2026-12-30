@@ -9,6 +9,8 @@ import 'package:oidc_core/oidc_core.dart';
 ///
 /// Call [load] each time the current token changes. Only one token is tracked
 /// at a time: loading a new token cancels the timers of the previous one.
+///
+/// {@category Events}
 class OidcTokenEventsManager {
   /// Creates a manager.
   ///
@@ -99,7 +101,7 @@ class OidcTokenEventsManager {
         'started a timer that will raise the expiring event '
         'after: $expiringDelay',
       );
-      _expiringTimer = Timer(expiringDelay, () {
+      _expiringTimer = OidcInternalUtilities.startTimer(expiringDelay, () {
         logger.finest('raising expiring event.');
         if (!_expiringController.isClosed) {
           _expiringController.add(token);
@@ -119,7 +121,7 @@ class OidcTokenEventsManager {
         'started a timer that will raise the expired event '
         'after: $expiresInFromNow',
       );
-      _expiredTimer = Timer(expiresInFromNow, () {
+      _expiredTimer = OidcInternalUtilities.startTimer(expiresInFromNow, () {
         logger.finest('raising expired event.');
         if (!_expiredController.isClosed) {
           _expiredController.add(token);

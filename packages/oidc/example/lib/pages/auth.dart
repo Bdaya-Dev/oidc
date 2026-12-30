@@ -21,7 +21,8 @@ class _AuthPageState extends State<AuthPage> {
       OidcPlatformSpecificOptions_Web_NavigationMode.newPage;
 
   bool allowInsecureConnections = false;
-  bool prefersEphemeral = false;
+  // The screenshot workflow sets this so iOS shows no consent alert.
+  bool prefersEphemeral = const bool.fromEnvironment('OIDC_PREFERS_EPHEMERAL');
 
   OidcPlatformSpecificOptions _getOptions() {
     return OidcPlatformSpecificOptions(
@@ -44,9 +45,14 @@ class _AuthPageState extends State<AuthPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: app_state.currentManagerRx,
+    builder: (context, _) => _build(context),
+  );
+
+  Widget _build(BuildContext context) {
     //remember, you can only enter this route if there is no user.
-    final manager = app_state.currentManagerRx.of(context);
+    final manager = app_state.currentManagerRx.value;
     final currentRoute = GoRouterState.of(context);
     final originalUri =
         currentRoute.uri.queryParameters[OidcConstants_Store.originalUri];

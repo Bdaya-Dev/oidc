@@ -24,6 +24,7 @@ workspace:
   - packages/oidc_linux
   - packages/oidc_loopback_listener
   - packages/oidc_platform_interface
+  - packages/oidc_test_support
   - packages/oidc_web
   - packages/oidc_web/example
   - packages/oidc_web_core
@@ -31,6 +32,9 @@ workspace:
   - packages/oidc_windows
 dev_dependencies:
   melos: ^7.1.1
+  # For the self-tests of the repository's CI tools in tool/ci/, run from the
+  # root with `dart test tool/ci`.
+  test: ^1.25.2
 
 dependency_overrides:
   matcher: 0.12.18
@@ -49,6 +53,23 @@ melos:
           rm -rf coverage &&
           rm -rf pubspec.lock &&
           melos exec --dir-exists coverage -- "rm -rf coverage"
+    # What reaches a package CHANGELOG: melos 7.x (the dev_dependency below;
+    # the global melos that melos-action installs hands off to it) reads
+    # `git log -- .` in each package folder and lists every commit whose type
+    # is feat, fix, bug, perf, refactor, revert or docs, or that is breaking.
+    # ci, test, chore, build and style commits are never listed. melos has no
+    # option to filter by type, scope or path, so the rule is enforced on
+    # subjects instead: tool/ci/check_changelog_commits.py (the
+    # `changelog-commits` job in ci.yaml) fails a PR whose title, which the
+    # merge queue uses as the squash commit's subject, would list CI-, test-
+    # or example-only work or would hide a breaking change. See
+    # CONTRIBUTING.md.
+    #
+    # Commit bodies stay out of the CHANGELOG (melos's default,
+    # changelogCommitBodies.include: false): they are written for reviewers
+    # and often cite CI runs and PR numbers. Upgrade steps for a breaking
+    # release go in docs/migration/ instead.
+    #
     # `melos version` bumps each package's pubspec.yaml but never runs
     # build_runner, so oidc_cli's build_version-generated lib/src/version.dart
     # lags behind the new version until the next manual generate (issue #416).
@@ -125,22 +146,21 @@ melos:
       #
       # LOCAL USE ONLY. CI does not run this script: `unit_core` in
       # .github/workflows/tests.yaml runs `tool/ci/run_vm_tests.sh` per
-      # package group instead (see below for why).
+      # package group instead, one package at a time with a per-package
+      # timeout that reports every exit code.
       #
-      # concurrency: 2 here is kept as a gentle default for a developer
-      # machine. On CI it was not enough: with `melos exec -c 2` and
-      # `--coverage=coverage/vm`, `dart test`'s loader websocket to its own
-      # VM service dropped intermittently ("Connection reset by peer", or
-      # "Connection closed before full header was received") and melos's exec
-      # wrapper then hung until the job timeout after every package had
-      # already finished (CI runs 37486189186 and 50746971837). CI therefore
-      # runs one package at a time, in separate matrix legs, through a
-      # plain loop with a per-package timeout that reports every exit code.
+      # `dart --no-dds` on the coverage run: with DDS running, the VM service
+      # answers `dart test`'s loader and coverage websockets with a keep-alive
+      # redirect and closes the socket, and a connect made at the same moment
+      # can reuse that dead socket ("Connection reset by peer" / "Connection
+      # closed before full header was received"). The suite then fails to
+      # load and test_core 0.6.20 leaves `dart test` running forever. See
+      # tool/ci/run_vm_tests.sh for the full mechanism.
       run: |
         if [ "$TARGET_DART_SDK" = "min" ]; then
           melos exec -c 2 --no-flutter --dir-exists=test --ignore="*web*" -- "dart test --chain-stack-traces"
         else
-          melos exec -c 2 --no-flutter --dir-exists=test --ignore="*web*" -- "dart test --coverage=coverage/vm --chain-stack-traces"
+          melos exec -c 2 --no-flutter --dir-exists=test --ignore="*web*" -- "dart --no-dds test --coverage=coverage/vm --chain-stack-traces"
         fi
     test:web:
       name: Dart Web tests
@@ -258,11 +278,11 @@ melos:
         # CI step stayed green (issue #353: 27 web test failures hidden).
         set -e
         if [ "$TARGET_DART_SDK" = "min" ]; then
-          dart test --timeout 60m --platform ${TEST_PLATFORM} --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
+          dart test --timeout 60m --platform ${TEST_PLATFORM} --chain-stack-traces --file-reporter=json:build/test-reports/${TEST_PLATFORM}.json ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
         else
-          dart test --timeout 60m --suite-load-timeout 2h --platform ${TEST_PLATFORM} --chain-stack-traces ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
+          dart test --timeout 60m --suite-load-timeout 2h --platform ${TEST_PLATFORM} --chain-stack-traces --file-reporter=json:build/test-reports/${TEST_PLATFORM}.json ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
           if [ "$WITH_WASM" = "true" ]; then
-            dart test --timeout 60m --suite-load-timeout 2h --platform ${TEST_PLATFORM} --chain-stack-traces --compiler=dart2wasm ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
+            dart test --timeout 60m --suite-load-timeout 2h --platform ${TEST_PLATFORM} --chain-stack-traces --compiler=dart2wasm --file-reporter=json:build/test-reports/${TEST_PLATFORM}-wasm.json ${WEB_EXCLUDE_TAGS:+--exclude-tags "$WEB_EXCLUDE_TAGS"}
           fi
         fi
       packageFilters:
@@ -270,6 +290,9 @@ melos:
         flutter: false
         ignore:
           - oidc_cli
+          # Test helpers built on dart:io, with VM-only tests: `dart test` in a
+          # browser would find none and exit 79.
+          - oidc_test_support
           # pointycastle_plus is a vendored fork; upstream supports only the
           # VM, Chrome and node (some suites need dart:io or run out of memory
           # in Firefox). The VM is covered by test:vm, Chrome by unit_wasm.
@@ -358,6 +381,30 @@ melos:
       packageFilters:
         scope:
           - oidc_web
+    test:oidc_default_store:web:chrome:
+      name: oidc_default_store browser suite (Chrome)
+      # `OidcDefaultStore.secure()` on web encrypts through the real WebCrypto
+      # + IndexedDB + localStorage stack, which only exists in a browser, so
+      # test/oidc_default_store_web_secure_browser_test.dart cannot run on the
+      # VM (plain `flutter test` never exercises it). Only that file and
+      # test/unreadable_key_index_test.dart, which damages the key list in the
+      # browser's storage, are run under `--platform chrome`; the whole package
+      # runs in Chrome in the dart2wasm job. See
+      # test:oidc_web:chrome above for why `--platform chrome` and why this is
+      # Linux-only (it hangs on Windows, flutter/flutter#162798).
+      exec: flutter test --platform chrome test/oidc_default_store_web_secure_browser_test.dart test/unreadable_key_index_test.dart
+      packageFilters:
+        scope:
+          - oidc_default_store
+    # CI variant of test:oidc_default_store:web:chrome; see test:flutter:ci
+    # for why.
+    test:oidc_default_store:web:chrome:ci:
+      name: oidc_default_store browser suite (Chrome, CI, checks the run completed)
+      # Same first-suite bound and diagnostics as test:oidc_web:chrome:ci.
+      exec: bash "$MELOS_ROOT_PATH/packages/oidc/example/tool/run_tallied.sh" json 1 build/test-reports/chrome.json --first-suite-timeout 180 --output-log build/test-reports/flutter-verbose.log --stall-snapshot build/test-reports/chrome-processes.txt --stall-pattern chrome -- flutter test --platform chrome -v test/oidc_default_store_web_secure_browser_test.dart test/unreadable_key_index_test.dart
+      packageFilters:
+        scope:
+          - oidc_default_store
     integration_test:android:
       name: Flutter Android Integration tests
       exec: flutter test integration_test --coverage --coverage-package oidc* --branch-coverage -d android --coverage-path coverage/android-coverage.info --dart-define=CI=true

@@ -79,6 +79,11 @@ void main() {
 }
 ```
 
+## Upgrading from 1.x
+
+The deprecated `algorithms.encrypting_aes_cbc` getter is gone. Use `algorithms.encryption.aes.cbc`, which is the same
+identifier.
+
 ## Issues
 
 File bugs and feature requests on the [oidc issue tracker](https://github.com/Bdaya-Dev/oidc/issues). If a bug is in the original package too, say so and we will consider sending a fix upstream.

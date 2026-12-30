@@ -75,7 +75,7 @@ android {
         // Pure Kotlin/AAR: ships no .so, so it is 16 KB page-size compliant.
         implementation 'androidx.browser:browser:1.10.0'
         testImplementation 'org.jetbrains.kotlin:kotlin-test'
-        testImplementation 'org.mockito:mockito-core:5.0.0'
+        testImplementation 'org.mockito:mockito-core:5.20.0'
         // Robolectric runs the plugin against real android.net.Uri / Activity
         // implementations on the JVM. The Dart tests mock the Pigeon channel, so
         // they cannot exercise native redirect capture at all.
@@ -87,6 +87,9 @@ android {
         unitTests.includeAndroidResources = true
         unitTests.returnDefaultValues = true
         unitTests.all {
+            // The suite needs more than Gradle's default of 512 MB: it runs in
+            // one process, and about 600 MB stay in use at the end.
+            maxHeapSize = "2g"
             testLogging {
                 events "passed", "skipped", "failed", "standardOut", "standardError"
                 outputs.upToDateWhen {false}

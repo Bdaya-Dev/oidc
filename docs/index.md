@@ -2,11 +2,15 @@
 description: "oidc is an OpenID Connect and OAuth 2.0 client for Dart and Flutter. Pick the right package for Flutter apps, Dart web apps and CLIs."
 ---
 
-[![openid certification](https://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/developers/certified-openid-connect-implementations/)
-
 `oidc` is an OpenID Connect and OAuth 2.0 client for Dart and Flutter. It is a federated plugin: you depend on `oidc`, and it pulls in the implementation for each platform.
 
 If you are building a Flutter app, start with [Getting started](oidc-getting-started.md).
+
+## Certification and conformance
+
+[![OpenID Certified](https://openid.net/wordpress-content/uploads/2016/05/oid-l-certification-mark-l-cmyk-150dpi-90mm.jpg)](https://openid.net/certification/)
+
+oidc 0.12.0 is OpenID Certified™ by Ahmed Fwela to the Basic RP profile of the OpenID Connect™ protocol ([listing](https://openid.net/developers/certified-openid-connect-implementations/)). Newer versions aren't certified, but CI tests them against the OpenID conformance suite, where Basic, Config, Implicit and Hybrid RP pass on every platform. The [full comparison](oidc-conformance.md) lists every profile and the platforms that ran it.
 
 ## Which package do I need?
 
@@ -22,7 +26,7 @@ If you are building a Flutter app, start with [Getting started](oidc-getting-sta
 - [oidc](oidc-getting-started.md): the Flutter plugin, with `OidcUserManager` for login, logout, token refresh and session restore. ([pub.dev](https://pub.dev/packages/oidc))
 - [oidc_core](oidc_core.md): pure Dart models, endpoint helpers and `OidcUserManagerBase`. ([pub.dev](https://pub.dev/packages/oidc_core))
 - [oidc_web_core](oidc_web_core.md): a Flutter-free alternative to `oidc` for Dart web apps, built on [package:web](https://pub.dev/packages/web). ([pub.dev](https://pub.dev/packages/oidc_web_core))
-- [oidc_default_store](oidc_default_store.md): an `OidcStore` that uses [flutter_secure_storage](https://pub.dev/packages/flutter_secure_storage) and [shared_preferences](https://pub.dev/packages/shared_preferences). ([pub.dev](https://pub.dev/packages/oidc_default_store))
+- [oidc_default_store](oidc_default_store.md): an `OidcStore` that encrypts tokens, on Android, iOS, macOS and Linux with [flutter_secure_storage](https://pub.dev/packages/flutter_secure_storage), and keeps everything else in [shared_preferences](https://pub.dev/packages/shared_preferences). ([pub.dev](https://pub.dev/packages/oidc_default_store))
 - [oidc_loopback_listener](oidc_loopback_listener.md): a small HTTP server on the loopback address that receives an authorization response. ([pub.dev](https://pub.dev/packages/oidc_loopback_listener))
 - [oidc_cli](oidc_cli.md): a provider-agnostic CLI for signing in to an OIDC provider, useful for local development and scripting. ([pub.dev](https://pub.dev/packages/oidc_cli))
 

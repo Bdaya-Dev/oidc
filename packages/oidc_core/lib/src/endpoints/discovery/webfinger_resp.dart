@@ -1,5 +1,4 @@
 import 'package:oidc_core/oidc_core.dart';
-import 'package:oidc_core/src/models/json_based_object.dart';
 
 /// Reads a RFC 7033 map-of-strings member (`properties`, `titles`).
 ///
@@ -27,6 +26,8 @@ Map<String, String?> _stringMap(Object? raw) {
 /// unknown member and not treat the presence of an unknown member as an error",
 /// and every member except a link's `rel` is OPTIONAL. A malformed member
 /// therefore degrades to an empty/`null` value instead of aborting the parse.
+///
+/// {@category Protocol endpoints}
 class OidcWebFingerResponse extends JsonBasedResponse {
   ///
   const OidcWebFingerResponse({required super.src});
@@ -107,6 +108,8 @@ class OidcWebFingerResponse extends JsonBasedResponse {
 }
 
 /// RFC 7033 §4.4.4 link relation object.
+///
+/// {@category Protocol endpoints}
 class OidcWebFingerLink extends JsonBasedResponse {
   ///
   const OidcWebFingerLink({required super.src});

@@ -1,3 +1,4 @@
+import 'package:meta/meta.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_platform_interface/src/native_events.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
@@ -121,6 +122,56 @@ abstract class OidcPlatform extends PlatformInterface {
   ///
   /// A no-op on platforms without a native browser queue.
   Future<void> cancelAllInteractions() async {}
+
+  /// The redirects that came back from the browser when no flow was waiting for
+  /// them, because the system had ended the app during the sign-in. Each is
+  /// listed under the `state` of the [OidcAuthorizeRequest] that it answers,
+  /// oldest first.
+  ///
+  /// Only the redirects of sign-ins that were still open belong here. When the
+  /// app cancelled a sign-in, or it timed out, its browser tab can still send a
+  /// redirect; the platform has to leave that one out, because the caller can't
+  /// tell and would sign the user in.
+  ///
+  /// Their content is not verified. The platform keeps each of them until
+  /// [forgetSignIns], or until it is too old to be of use.
+  ///
+  /// Empty on platforms where a sign-in can't outlive the app.
+  Future<Map<String, Uri>> pendingRedirects() async => const {};
+
+  /// Forgets the sign-ins with these [states]: none of them is in
+  /// [pendingRedirects] any more, also when its redirect arrives later.
+  ///
+  /// Returns the ones whose redirect the platform still had. When several calls
+  /// name the same sign-in, also from different Flutter engines, only one of
+  /// them gets it in its answer. That caller may use the redirect, so an
+  /// authorization code is used once. Throws when a redirect can't be deleted.
+  ///
+  /// A call that still waits for one of them gets its answer all the same.
+  ///
+  /// Returns nothing on platforms without pending redirects.
+  Future<Set<String>> forgetSignIns(Set<String> states) async => const {};
+
+  /// Fires when [pendingRedirects] got a new entry while the app is running.
+  ///
+  /// Never fires on platforms without pending redirects.
+  Stream<void> pendingRedirectArrivals() => const Stream.empty();
+
+  /// Runs [action] while no other running copy of the app runs one with the same
+  /// [name], such as the app in another browser tab. If one copy keeps its turn
+  /// for [takeOverAfter], another one takes over.
+  ///
+  /// `isExclusive` tells [action] whether it is really alone at that moment.
+  ///
+  /// The default implementation takes this copy for the only one and runs
+  /// [action] at once.
+  @experimental
+  Future<T> runExclusively<T>(
+    String name,
+    Future<T> Function(bool Function() isExclusive) action, {
+    required Duration takeOverAfter,
+  }) =>
+      action(() => true);
 }
 
 /// an implementation of [OidcPlatform] that throws [UnimplementedError].

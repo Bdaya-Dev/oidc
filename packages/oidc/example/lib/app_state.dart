@@ -5,14 +5,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:async/async.dart';
-import 'package:bdaya_shared_value/bdaya_shared_value.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart' as http;
 import 'package:logging/logging.dart';
 import 'package:oidc/oidc.dart';
-import 'package:oidc_default_store/oidc_default_store.dart';
+import 'package:oidc_example/example_store.dart';
 import 'package:oidc_example/mock.dart';
 import 'package:oidc_example/web_redirect_uri.dart';
 
@@ -89,8 +87,10 @@ final exampleLogger = Logger('oidc.example');
 
 /// Gets the current manager used in the example.
 // OidcUserManager currentManager = duendeManager;
-final currentManagerRx = SharedValue<OidcUserManager>(value: duendeManager);
-final managersRx = SharedValue<List<OidcUserManager>>(value: [duendeManager]);
+final currentManagerRx = ValueNotifier<OidcUserManager>(duendeManager);
+
+/// Assign a new list to change it: a change inside the list notifies nobody.
+final managersRx = ValueNotifier<List<OidcUserManager>>([duendeManager]);
 
 const duendeManagerId = 'duende';
 final duendeManager = createDuendeManager(id: duendeManagerId);
@@ -117,7 +117,7 @@ OidcUserManager createDuendeManager({
   clientCredentials: const OidcClientAuthentication.none(
     clientId: _envOidcClientId,
   ),
-  store: OidcDefaultStore(),
+  store: createExampleStore(),
   httpClient: client,
   // keyStore: JsonWebKeyStore(),
   settings: OidcUserManagerSettings(
@@ -228,7 +228,7 @@ OidcUserManager createDuendeManager({
 //     clientId: 'my_web_client',
 //     clientSecret: 'my_web_client_secret',
 //   ),
-//   store: OidcDefaultStore(),
+//   store: OidcDefaultStore.insecure(),
 //   settings: OidcUserManagerSettings(
 //     scope: ['profile', 'email'],
 //     redirectUri: Uri.parse('http://localhost:22433/redirect.html'),
@@ -247,35 +247,25 @@ OidcUserManager createDuendeManager({
 
 ///===========================
 
-/// Points [manager]'s [OidcDefaultStore] at the platform secure storage.
-void useSecureStorage(OidcUserManager manager) {
-  try {
-    (manager.store as OidcDefaultStore).secureStorage =
-        const FlutterSecureStorage();
-  } catch (e) {
-    exampleLogger.severe('Failed to initialize secure storage', e);
-  }
-}
-
 final initMemoizer = AsyncMemoizer<void>();
 Future<void> initApp() {
   return initMemoizer.runOnce(() async {
-    // Set up the secure storage for the default store.
-    useSecureStorage(duendeManager);
-
     // Follow the active manager's user stream, switching to the new manager's
     // stream whenever the active manager changes (replaces rxdart's switchMap).
     StreamSubscription<OidcUser?>? userChangesSub;
-    currentManagerRx.streamWithInitial.listen((manager) {
+    void followCurrentManager() {
       unawaited(userChangesSub?.cancel());
-      userChangesSub = manager.userChanges().listen((event) {
-        cachedAuthedUser.$ = event;
+      userChangesSub = currentManagerRx.value.userChanges().listen((event) {
+        cachedAuthedUser.value = event;
         exampleLogger.info(
           'User changed: ${event?.claims.toJson()}, info: ${event?.userInfo}',
         );
       });
-    });
+    }
+
+    currentManagerRx.addListener(followCurrentManager);
+    followCurrentManager();
   });
 }
 
-final cachedAuthedUser = SharedValue<OidcUser?>(value: null);
+final cachedAuthedUser = ValueNotifier<OidcUser?>(null);

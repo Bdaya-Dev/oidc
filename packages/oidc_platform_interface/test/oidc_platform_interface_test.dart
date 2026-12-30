@@ -113,6 +113,23 @@ class _UnverifiedOidcPlatform implements OidcPlatform {
 
   @override
   Future<void> cancelAllInteractions() async {}
+
+  @override
+  Future<Map<String, Uri>> pendingRedirects() async => const {};
+
+  @override
+  Future<Set<String>> forgetSignIns(Set<String> states) async => const {};
+
+  @override
+  Stream<void> pendingRedirectArrivals() => const Stream.empty();
+
+  @override
+  Future<T> runExclusively<T>(
+    String name,
+    Future<T> Function(bool Function() isExclusive) action, {
+    required Duration takeOverAfter,
+  }) =>
+      throw UnimplementedError();
 }
 
 /// A third-party platform written before `getAuthorizationRedirect` existed:
@@ -175,7 +192,7 @@ void main() {
     redirectUri: Uri.parse('https://example.com/cb'),
     scope: const ['openid'],
   );
-  const endSessionRequest = OidcEndSessionRequest();
+  final endSessionRequest = OidcEndSessionRequest();
   const platformOptions = OidcPlatformSpecificOptions();
   const frontChannelOptions = OidcFrontChannelRequestListeningOptions();
   const monitorRequest = OidcMonitorSessionStatusRequest(
@@ -228,6 +245,15 @@ void main() {
       final fake = _FakeOidcPlatform();
       await expectLater(fake.cancelInteraction('owner'), completes);
       await expectLater(fake.cancelAllInteractions(), completes);
+    });
+
+    test(
+        'a platform has no pending redirects by default, so one where a '
+        'sign-in ends with the app needs no override', () async {
+      final fake = _FakeOidcPlatform();
+      expect(await fake.pendingRedirects(), isEmpty);
+      expect(await fake.forgetSignIns({'state-1'}), isEmpty);
+      expect(await fake.pendingRedirectArrivals().isEmpty, isTrue);
     });
   });
 
@@ -332,6 +358,11 @@ void main() {
         () async {
       final events = await platform.nativeBrowserEvents().toList();
       expect(events, isEmpty);
+    });
+
+    test('has no pending redirects, so a manager without a platform can init',
+        () async {
+      expect(await platform.pendingRedirects(), isEmpty);
     });
   });
 }

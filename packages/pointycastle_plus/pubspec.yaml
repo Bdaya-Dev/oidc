@@ -8,6 +8,8 @@ description: >-
 repository: https://github.com/Bdaya-Dev/oidc/tree/main/packages/pointycastle_plus
 issue_tracker: https://github.com/Bdaya-Dev/oidc/issues
 documentation: https://github.com/Bdaya-Dev/oidc/blob/main/packages/pointycastle_plus/README.md
+funding:
+  - https://github.com/sponsors/Bdaya-Dev
 homepage: https://bdaya-dev.github.io/oidc/
 topics:
  - crypto
@@ -22,10 +24,10 @@ environment:
 
 dependencies:
   collection: ^1.15.0
-  convert: ^3.0.0
 
 dev_dependencies:
   benchmark_harness: ^2.0.0
+  convert: ^3.0.0
   # Upstream uses lints ^3.0.0; widened to resolve with the rest of the
   # workspace.
   lints: ">=4.0.0 <7.0.0"

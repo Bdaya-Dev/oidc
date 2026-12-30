@@ -1,0 +1,61 @@
+{
+  "schema": "oidc.ios_expected_tests/1",
+  "comment": "What each leg of the ios job in .github/workflows/tests.yaml must leave in its .xcresult bundle, checked by tool/xcresult_tally.dart. tests: the exact number of XCTest cases (one per Dart test). required_tests lists test identifiers, as the bundle names them (RunnerUITests/<file>+<test+name>: patrol_plus 6 writes + for each space), that must be in the bundle and pass. allowed_skips and allowed_expected_failures map a test identifier to the reason it may end that way; any other skip or expected failure fails the job. Update the count in the same change that adds or removes a test.",
+  "legs": {
+    "light": {
+      "comment": "CONFORMANCE_SHARD=basic,rest and CHAIN_503=true: 11 conformance plans + the lifecycle test, the oidc_darwin registration test, the desktop shared-port placeholder, 4 offline-mode tests, the 5 chain tests (the 3 #503 chain tests and the 2 native event tests). The chain tests and the registration test are required by name: if CHAIN_503 were lost, chain_503_test.dart would register one placeholder instead.",
+      "tests": 23,
+      "required_tests": [
+        "RunnerUITests/app_test+oidc_darwin+is+the+registered+OidcPlatform",
+        "RunnerUITests/chain_503_test+ephemeral:+end-session+then+authorize+chain+completes+(#503)",
+        "RunnerUITests/chain_503_test+ephemeral:+two+managers,+concurrent+and+chained+flows+all+complete+(#503)",
+        "RunnerUITests/chain_503_test+ephemeral:+end-session,+sign-in+and+error+redirects+report+their+native+events+(#520)",
+        "RunnerUITests/chain_503_test+ephemeral:+a+sign-in+that+never+redirects+times+out+with+a+failed+event+(#520)",
+        "RunnerUITests/chain_503_test+non-ephemeral:+consent+alert+is+never+cancelled+by+the+plugin+(#503)"
+      ],
+      "allowed_skips": {
+        "RunnerUITests/app_test+OIDC+Conformance:+Front-Channel+Logout": "package:oidc handles front-channel logout on the web only.",
+        "RunnerUITests/app_test+OIDC+Conformance:+Back-Channel+Logout": "The OP posts the logout token to the RP, and a CI runner on loopback can't be reached.",
+        "RunnerUITests/app_test+OIDC+Conformance:+Session+Management": "package:oidc monitors the session status on the web only.",
+        "RunnerUITests/app_test+OIDC+Conformance:+Form+Post+Basic+RP": "A custom-scheme redirect can't receive a form POST.",
+        "RunnerUITests/app_test+OIDC+Conformance:+Form+Post+Hybrid+RP": "A custom-scheme redirect can't receive a form POST.",
+        "RunnerUITests/app_test+OIDC+Conformance:+Form+Post+Implicit+RP": "A custom-scheme redirect can't receive a form POST.",
+        "RunnerUITests/app_test+OIDC+Conformance:+3rd+Party-Init+Login+RP": "The example app has no initiate_login_uri route, so the module waits for a login that never begins.",
+        "RunnerUITests/app_test+OIDC+Conformance:+Dynamic+RP": "The plan needs the RP to host a request object at a public https URL, which a CI runner can't."
+      },
+      "allowed_expected_failures": {}
+    },
+    "heavy": {
+      "comment": "CONFORMANCE_SHARD=hybrid,implicit and CHAIN_503=false: Hybrid RP and Implicit RP, the oidc_darwin registration test, the desktop shared-port placeholder, 4 offline-mode tests, the #503 chain placeholder.",
+      "tests": 9,
+      "required_tests": [
+        "RunnerUITests/app_test+oidc_darwin+is+the+registered+OidcPlatform"
+      ],
+      "allowed_skips": {},
+      "allowed_expected_failures": {}
+    },
+    "no-token-light": {
+      "comment": "The light shard without OIDC_CONFORMANCE_TOKEN (e.g. Dependabot): the manager smoke test instead of any plan, the oidc_darwin registration test, the desktop shared-port placeholder, 4 offline-mode tests, the 5 chain tests (they need no conformance server).",
+      "tests": 12,
+      "required_tests": [
+        "RunnerUITests/app_test+oidc_darwin+is+the+registered+OidcPlatform",
+        "RunnerUITests/chain_503_test+ephemeral:+end-session+then+authorize+chain+completes+(#503)",
+        "RunnerUITests/chain_503_test+ephemeral:+two+managers,+concurrent+and+chained+flows+all+complete+(#503)",
+        "RunnerUITests/chain_503_test+ephemeral:+end-session,+sign-in+and+error+redirects+report+their+native+events+(#520)",
+        "RunnerUITests/chain_503_test+ephemeral:+a+sign-in+that+never+redirects+times+out+with+a+failed+event+(#520)",
+        "RunnerUITests/chain_503_test+non-ephemeral:+consent+alert+is+never+cancelled+by+the+plugin+(#503)"
+      ],
+      "allowed_skips": {},
+      "allowed_expected_failures": {}
+    },
+    "no-token-heavy": {
+      "comment": "The heavy shard without OIDC_CONFORMANCE_TOKEN: the manager smoke test, the oidc_darwin registration test, the desktop shared-port placeholder, 4 offline-mode tests, the #503 chain placeholder.",
+      "tests": 8,
+      "required_tests": [
+        "RunnerUITests/app_test+oidc_darwin+is+the+registered+OidcPlatform"
+      ],
+      "allowed_skips": {},
+      "allowed_expected_failures": {}
+    }
+  }
+}

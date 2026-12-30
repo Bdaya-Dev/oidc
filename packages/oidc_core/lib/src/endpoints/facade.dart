@@ -1,18 +1,22 @@
 import 'dart:convert';
-import 'dart:math';
 
 import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:jose_plus/jose.dart';
-import 'package:nonce/nonce.dart';
 import 'package:oidc_core/oidc_core.dart';
-import 'package:uuid/uuid.dart';
+import 'package:oidc_core/src/utils/nonce.dart';
+
+import '../models/key_verdict.dart';
+import '../utils/jwks_http_client.dart';
+import '../utils/retry_http_client.dart';
 
 const _authorizationHeaderKey = 'Authorization';
 const _formUrlEncoded = 'application/x-www-form-urlencoded';
 
 /// Helper class for dart-based openid connect clients.
+///
+/// {@category Protocol endpoints}
 class OidcEndpoints {
   static T _handleResponse<T>({
     required T Function(Map<String, dynamic> response) mapper,
@@ -60,7 +64,7 @@ class OidcEndpoints {
       );
       if (!(response.statusCode >= 200 && response.statusCode < 400)) {
         throw OidcException(
-          'Failed to handle the response from endpoint (status code ${response.statusCode}): ${request.url}',
+          'Failed to handle the response from endpoint (status code ${response.statusCode}): ${OidcInternalUtilities.redactUriForLog(request.url)}',
           rawRequest: request,
           rawResponse: response,
         );
@@ -70,7 +74,7 @@ class OidcEndpoints {
       rethrow;
     } catch (e, st) {
       throw OidcException(
-        'Failed to handle the response from endpoint: ${request.url}',
+        'Failed to handle the response from endpoint: ${OidcInternalUtilities.redactUriForLog(request.url)}',
         internalException: e,
         internalStackTrace: st,
         rawRequest: request,
@@ -183,12 +187,12 @@ class OidcEndpoints {
           OidcConstants_AuthorizeRequest_CodeChallengeMethod.s256;
     }
 
-    final nonce = Nonce.generate(32, Random.secure());
+    final nonce = oidcGenerateNonce();
     final bytes = utf8.encode(nonce);
     final hashedNonce = sha256.convert(bytes).toString();
 
     final stateData = OidcAuthorizeState(
-      id: const Uuid().v4(),
+      id: oidcGenerateNonce(),
       createdAt: clock.now(),
       codeChallenge: codeChallenge,
       redirectUri: input.redirectUri,
@@ -214,13 +218,16 @@ class OidcEndpoints {
       // rest on web, secure-storage-backed on mobile/desktop) keyed by the
       // state id; `handleSuccessfulAuthResponse` reads it back from there, and
       // from nowhere else.
-      await store.setStateCodeVerifier(
-        state: stateData.id,
-        codeVerifier: codeVerifier,
-      );
+      //
+      // The state goes first: a sign-out that is deleting at this moment reads
+      // from it when the sign-in began, and leaves the verifier of a later one.
       await store.setStateData(
         state: stateData.id,
         stateData: stateData.toStorageString(),
+      );
+      await store.setStateCodeVerifier(
+        state: stateData.id,
+        codeVerifier: codeVerifier,
       );
       // store the current state and nonce.
       // await store.setCurrentState(stateData.id);
@@ -303,9 +310,9 @@ class OidcEndpoints {
     OidcStore? store,
   }) async {
     //
-    final nonce = Nonce.generate(32, Random.secure());
+    final nonce = oidcGenerateNonce();
     final stateData = OidcAuthorizeState(
-      id: const Uuid().v4(),
+      id: oidcGenerateNonce(),
       createdAt: clock.now(),
       codeChallenge: null,
       redirectUri: input.redirectUri,
@@ -371,7 +378,9 @@ class OidcEndpoints {
       headers: headers,
     );
     final resp = await OidcInternalUtilities.sendWithClient(
-      client: client,
+      // A discovery GET is safe to send again; with the manager's retry
+      // client this is its retrying view.
+      client: OidcRetryHttpClient.safeGetsOf(client),
       request: req,
     );
     return _handleResponse(
@@ -424,7 +433,7 @@ class OidcEndpoints {
     if (webFingerUri.scheme != OidcConstants_WebFinger.httpsScheme) {
       throw OidcException(
         'RFC 7033 §4.2 requires WebFinger queries to use HTTPS only; got: '
-        '$webFingerUri',
+        '${OidcInternalUtilities.redactUriForLog(webFingerUri)}',
       );
     }
     final effectiveHeaders = <String, String>{
@@ -466,7 +475,7 @@ class OidcEndpoints {
             throw OidcException(
               'The WebFinger resource answered ${resp.statusCode}, which is '
               'neither a JRD nor a redirect this client can follow: '
-              '$currentUri',
+              '${OidcInternalUtilities.redactUriForLog(currentUri)}',
               rawRequest: req,
               rawResponse: resp,
             );
@@ -485,7 +494,7 @@ class OidcEndpoints {
         if (locationUri == null) {
           throw OidcException(
             'The WebFinger resource answered ${resp.statusCode} with a '
-            'missing or unparseable Location header: $currentUri',
+            'missing or unparseable Location header: ${OidcInternalUtilities.redactUriForLog(currentUri)}',
             rawRequest: req,
             rawResponse: resp,
           );
@@ -493,7 +502,7 @@ class OidcEndpoints {
         if (redirects >= _webFingerMaxRedirects) {
           throw OidcException(
             'The WebFinger request exceeded $_webFingerMaxRedirects '
-            'redirects: $webFingerUri',
+            'redirects: ${OidcInternalUtilities.redactUriForLog(webFingerUri)}',
             rawRequest: req,
             rawResponse: resp,
           );
@@ -502,7 +511,7 @@ class OidcEndpoints {
         if (next.scheme != OidcConstants_WebFinger.httpsScheme) {
           throw OidcException(
             'RFC 7033 §4.2 requires a WebFinger redirect to target an https '
-            'URI; got: $next',
+            'URI; got: ${OidcInternalUtilities.redactUriForLog(next)}',
             rawRequest: req,
             rawResponse: resp,
           );
@@ -568,8 +577,7 @@ class OidcEndpoints {
     final issuer = response.getIssuer(rel: rel);
     if (issuer == null) {
       throw OidcException(
-        'The WebFinger response for resource "${normalized.resource}" from '
-        'host "${normalized.host}" (subject: ${response.subject}) contains no '
+        'The WebFinger response from host "${normalized.host}" contains no '
         'link with rel "$rel" and a valid https Issuer location.',
       );
     }
@@ -640,10 +648,14 @@ class OidcEndpoints {
         loader: cacheStore == null
             ? (client == null
                   ? null
-                  : DefaultJsonWebKeySetLoader(httpClient: client))
+                  : DefaultJsonWebKeySetLoader(
+                      httpClient: oidcJwksHttpClient(client),
+                      timeout: null,
+                    ))
             : OidcJwksStoreLoader(
                 store: cacheStore,
-                httpClient: client,
+                httpClient: oidcJwksHttpClient(client),
+                timeout: null,
                 staleCacheMaxAge: jwksCacheMaxAge,
               ),
       );
@@ -671,10 +683,9 @@ class OidcEndpoints {
     // when one can be derived (skip only when no expected issuer is known).
     if (expectedIssuer != null &&
         !OidcUtils.issuersAreIdentical(expectedIssuer, iss)) {
-      throw OidcException(
-        'Discovery `signed_metadata` JWT `iss` ($iss) does not match the '
-        'expected issuer ($expectedIssuer); possible mix-up attack '
-        '(RFC 8414 §2.1).',
+      throw const OidcException(
+        'Discovery `signed_metadata` JWT `iss` does not match the expected '
+        'issuer; possible mix-up attack (RFC 8414 §2.1).',
       );
     }
 
@@ -697,11 +708,40 @@ class OidcEndpoints {
   /// `fragment.jwt` the fragment, and `jwt`/`form_post.jwt` resolve the
   /// location by the `response` key (a `form_post` body has already been
   /// folded into the query by the time a Uri exists).
+  ///
+  /// Throws an [OidcException] when the parameters aren't there, or when they
+  /// can't be decoded. `extra['reason']` is `unreadable_response` then.
   static ({Map<String, dynamic> parameters, String responseMode})
   resolveAuthorizeResponseParameters({
     required Uri responseUri,
     String? responseMode,
     String? resolveResponseModeByKey,
+  }) {
+    try {
+      return _resolveAuthorizeResponseParameters(
+        responseUri: responseUri,
+        responseMode: responseMode,
+        resolveResponseModeByKey: resolveResponseModeByKey,
+      );
+    } on OidcException {
+      rethrow;
+    } on Object catch (e, st) {
+      throw OidcException(
+        "The parameters of the authorization response can't be decoded.",
+        internalException: e,
+        internalStackTrace: st,
+        extra: const {'reason': _unreadableResponse},
+      );
+    }
+  }
+
+  static const _unreadableResponse = 'unreadable_response';
+
+  static ({Map<String, dynamic> parameters, String responseMode})
+  _resolveAuthorizeResponseParameters({
+    required Uri responseUri,
+    required String? responseMode,
+    required String? resolveResponseModeByKey,
   }) {
     final (String? mode, String? byKey) = switch (responseMode) {
       'query.jwt' => (
@@ -840,8 +880,8 @@ class OidcEndpoints {
         // A JARM mode pins the location (see the resolver).
         responseMode: requireJarm ? requestedResponseMode : responseMode,
       );
-    } on OidcException {
-      if (!requireJarm) {
+    } on OidcException catch (e) {
+      if (!requireJarm || e.extra['reason'] == _unreadableResponse) {
         rethrow;
       }
       // Neither location holds a `response` (or `error`) key.
@@ -886,9 +926,9 @@ class OidcEndpoints {
         p[OidcConstants_AuthParameters.state] != expectedState) {
       // The redirect was routed to this flow by a lookup key (for JARM, an
       // unverified claim); the response must agree with it, success or error.
-      throw OidcException(
+      throw const OidcException(
         'The authorization response `state` does not match the state its '
-        'redirect was matched to ($expectedState); refusing it.',
+        'redirect was matched to; refusing it.',
       );
     }
     // RFC 9207 §2.4: validate `iss` BEFORE surfacing a server error, so the
@@ -908,9 +948,9 @@ class OidcEndpoints {
     if (iss != null &&
         expectedIssuer != null &&
         iss.toString() != expectedIssuer.toString()) {
-      throw OidcException(
-        'Authorization response `iss` ($iss) does not match the provider '
-        'issuer ($expectedIssuer); possible mix-up attack (RFC 9207).',
+      throw const OidcException(
+        'Authorization response `iss` does not match the provider issuer; '
+        'possible mix-up attack (RFC 9207).',
       );
     }
     if (p.containsKey(OidcConstants_AuthParameters.error)) {
@@ -932,7 +972,10 @@ class OidcEndpoints {
       ? verify()
       : JsonWebKeySetLoader.runZoned(
           verify,
-          loader: DefaultJsonWebKeySetLoader(httpClient: client),
+          loader: DefaultJsonWebKeySetLoader(
+            httpClient: oidcJwksHttpClient(client),
+            timeout: null,
+          ),
         );
 
   /// Verifies a JARM `response` JWT and returns its claims (the authorization
@@ -1014,9 +1057,8 @@ class OidcEndpoints {
     final aud = claims.audience;
     if (expectedAudience != null &&
         (aud == null || !aud.contains(expectedAudience))) {
-      throw OidcException(
-        'JARM `response` JWT `aud` ($aud) does not contain the client_id '
-        '($expectedAudience).',
+      throw const OidcException(
+        'JARM `response` JWT `aud` does not contain the client_id.',
       );
     }
     return claims.toJson();
@@ -1074,26 +1116,35 @@ class OidcEndpoints {
     // `JsonWebToken.unverified`: a logout_token must never be accepted
     // unverified. A bad signature / unsigned token / disallowed alg throws.
     final JsonWebToken jwt;
+    final seen = OidcKeyAttempt();
     try {
       jwt = await JsonWebKeySetLoader.runZoned(
         () => JsonWebToken.decodeAndVerify(
           logoutToken,
-          keyStore,
+          OidcRecordingKeyStore(keyStore, seen),
           allowedArguments: algs,
         ),
-        loader: cacheStore == null
-            ? null
-            : OidcJwksStoreLoader(
-                store: cacheStore,
-                staleCacheMaxAge: jwksCacheMaxAge,
-              ),
+        loader: OidcRecordingKeySetLoader(
+          cacheStore == null
+              ? null
+              : OidcJwksStoreLoader(
+                  store: cacheStore,
+                  httpClient: oidcJwksHttpClient(null),
+                  timeout: null,
+                  staleCacheMaxAge: jwksCacheMaxAge,
+                  onStoredCopyUsed: () => seen.storedCopyUsed = true,
+                ),
+          seen,
+        ),
       );
-    } on OidcException {
-      rethrow;
-    } catch (e, st) {
+    } on Object catch (e, st) {
+      final error = seen.errorToReport(e);
+      if (error is OidcException) {
+        Error.throwWithStackTrace(error, st);
+      }
       throw OidcException(
         'Failed to verify the logout_token signature.',
-        internalException: e,
+        internalException: error,
         internalStackTrace: st,
       );
     }
@@ -1165,8 +1216,8 @@ class OidcEndpoints {
     // 9. jti replay (§2.6 step 8, OPTIONAL).
     final jti = claims.jwtId;
     if (seenJtis != null && jti != null && !seenJtis.add(jti)) {
-      throw OidcException(
-        'logout_token `jti` ($jti) has already been seen (replay).',
+      throw const OidcException(
+        'logout_token `jti` has already been seen (replay).',
       );
     }
 
@@ -1239,6 +1290,27 @@ class OidcEndpoints {
     }
   }
 
+  /// Fetches the claims about the end-user from the UserInfo endpoint (OpenID
+  /// Connect Core 1.0, section 5.3).
+  ///
+  /// Sends the request to [userInfoEndpoint] with [requestMethod], presenting
+  /// [accessToken] as [tokenLocation] says. Throws an [OidcException] if
+  /// [tokenLocation] is [OidcUserInfoAccessTokenLocations.formParameter] and
+  /// [requestMethod] is not POST. With a [dpopManager] the token is sent with the
+  /// `DPoP` scheme plus a proof, and one `use_dpop_nonce` challenge is retried.
+  ///
+  /// The response may be JSON or a JWT (`application/jwt`). A JWT is verified
+  /// with [keyStore] and [allowedAlgorithms], with `none` removed from the
+  /// allowed algorithms. Without a [keyStore] a JWT response is rejected with an
+  /// [OidcException]. Extra request [headers] are added, and [client] sends the
+  /// requests when given.
+  ///
+  /// When [followDistributedClaims] is true, aggregated and distributed claims
+  /// are resolved and merged into the result. Distributed sources that lack their
+  /// own token get one from [getAccessTokenForDistributedSource]. The remaining
+  /// parameters control validation of signed responses: [expectedIssuer],
+  /// [clientId], [validateSignedResponseClaims], [requireSignedResponseIssAud] and
+  /// [claimsExpiryTolerance].
   static Future<OidcUserInfoResponse> userInfo({
     required Uri userInfoEndpoint,
     required String accessToken,
@@ -1336,12 +1408,14 @@ class OidcEndpoints {
         final algs = allowedAlgorithms
             ?.where((a) => a.toLowerCase() != 'none')
             .toList();
-        jwt = await _withJwksClient(
-          client,
-          () => JsonWebToken.decodeAndVerify(
-            resp.body,
-            keyStore,
-            allowedArguments: algs,
+        jwt = await OidcInternalUtilities.readingJwt(
+          () => _withJwksClient(
+            client,
+            () => JsonWebToken.decodeAndVerify(
+              resp.body,
+              keyStore,
+              allowedArguments: algs,
+            ),
           ),
         );
       } else {
@@ -1372,9 +1446,9 @@ class OidcEndpoints {
           // Simple-string compare (consistent with the repo's RFC 9207 `iss`
           // handling), NOT `Uri==`.
           if (expectedIssuer != null && iss != expectedIssuer.toString()) {
-            throw OidcException(
-              'Signed UserInfo `iss` ($iss) does not match the provider issuer '
-              '($expectedIssuer) — OIDC Core 5.3.4.',
+            throw const OidcException(
+              'Signed UserInfo `iss` does not match the provider issuer — '
+              'OIDC Core 5.3.4.',
             );
           }
         } else if (requireSignedResponseIssAud) {
@@ -1386,9 +1460,9 @@ class OidcEndpoints {
         final aud = ret.aud;
         if (aud.isNotEmpty) {
           if (clientId != null && !aud.contains(clientId)) {
-            throw OidcException(
-              'Signed UserInfo `aud` ($aud) does not contain the client_id '
-              '($clientId) — OIDC Core 5.3.2.',
+            throw const OidcException(
+              'Signed UserInfo `aud` does not contain the client_id — '
+              'OIDC Core 5.3.2.',
             );
           }
         } else if (requireSignedResponseIssAud) {
@@ -1401,8 +1475,8 @@ class OidcEndpoints {
         if (exp != null &&
             clock.now().difference(exp) > claimsExpiryTolerance) {
           throw OidcException(
-            'Signed UserInfo JWT expired at $exp (tolerance '
-            '$claimsExpiryTolerance) — RFC 7519 4.1.4.',
+            'Signed UserInfo JWT expired (tolerance $claimsExpiryTolerance) — '
+            'RFC 7519 4.1.4.',
           );
         }
       }
@@ -1454,9 +1528,11 @@ class OidcEndpoints {
       final sourceDesc = sourceEntry.value;
       if (sourceDesc is OidcAggregatedClaimSource) {
         final jwt = sourceDesc.jwt;
-        final parsedJwt = JsonWebToken.unverified(jwt);
+        final claims = await OidcInternalUtilities.readingJwt(
+          () => JsonWebToken.unverified(jwt).claims.toJson(),
+        );
         targetMap.addEntries(
-          parsedJwt.claims.toJson().entries.where(
+          claims.entries.where(
             (element) => claimNames.containsKey(element.key),
           ),
         );
@@ -1845,7 +1921,7 @@ class OidcEndpoints {
       rethrow;
     } catch (e, st) {
       throw OidcException(
-        'Failed to handle the response from endpoint: ${req.url}',
+        'Failed to handle the response from endpoint: ${OidcInternalUtilities.redactUriForLog(req.url)}',
         internalException: e,
         internalStackTrace: st,
         rawRequest: req,
@@ -1857,7 +1933,7 @@ class OidcEndpoints {
     }
     throw OidcException(
       'Failed to delete client configuration '
-      '(status ${resp.statusCode}): ${req.url}',
+      '(status ${resp.statusCode}): ${OidcInternalUtilities.redactUriForLog(req.url)}',
       rawRequest: req,
       rawResponse: resp,
     );

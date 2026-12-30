@@ -40,7 +40,7 @@ class _SecretPageState extends State<SecretPage>
   }
 
   void _setupEventListener() {
-    final manager = app_state.currentManagerRx.$;
+    final manager = app_state.currentManagerRx.value;
 
     // Listen to events
     _eventSubscription = manager.events().listen((event) {
@@ -101,9 +101,17 @@ class _SecretPageState extends State<SecretPage>
   }
 
   @override
-  Widget build(BuildContext context) {
-    final manager = app_state.currentManagerRx.of(context);
-    final user = app_state.cachedAuthedUser.of(context);
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([
+      app_state.currentManagerRx,
+      app_state.cachedAuthedUser,
+    ]),
+    builder: (context, _) => _build(context),
+  );
+
+  Widget _build(BuildContext context) {
+    final manager = app_state.currentManagerRx.value;
+    final user = app_state.cachedAuthedUser.value;
     if (user == null) {
       // put a guard here as well, just in case
       // the redirect doesn't fire up in time.
@@ -154,6 +162,22 @@ class _SecretPageState extends State<SecretPage>
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        // Who is signed in: claims only, never the raw tokens (those are on the
+        // Token Data tab).
+        Card(
+          child: ListTile(
+            leading: const CircleAvatar(child: Icon(Icons.person)),
+            title: Text(
+              (user.claims['name'] ??
+                      user.claims['preferred_username'] ??
+                      user.uid)
+                  .toString(),
+            ),
+            subtitle: Text((user.claims['email'] ?? user.uid ?? '').toString()),
+            trailing: const Icon(Icons.verified_user, color: Colors.green),
+          ),
+        ),
+        const SizedBox(height: 16),
         // Offline Status Card
         Card(
           color: isOffline ? Colors.red.shade50 : Colors.green.shade50,

@@ -1,0 +1,36 @@
+# Sites allow a limited number of preview channels, so a closed PR's are deleted
+# instead of waiting to expire. No path filter, unlike firebase_preview.yaml:
+# GitHub filters on the PR's final diff, which can drop a change that was
+# deployed and then reverted.
+name: Firebase Preview Cleanup
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+
+# The deploy's group. Closing a PR waits for a deploy that is running, so that
+# the deploy cannot create a channel after the cleanup has looked for it.
+concurrency:
+  group: "firebase-preview-${{ github.event.pull_request.number }}"
+  cancel-in-progress: false
+
+jobs:
+  delete-previews:
+    # Forks and Dependabot have no secrets and never get a preview.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Delete this PR's preview channels
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_BDAYA_OIDC }}
+          PROJECT_ID: bdaya-oidc
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash .github/scripts/firebase_channel_delete.sh

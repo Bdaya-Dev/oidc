@@ -16,7 +16,7 @@ When you're done, continue with the [usage guide](oidc-usage.md).
 flutter pub add oidc oidc_default_store
 ```
 
-`oidc` is the package you code against. `oidc_default_store` persists the session on disk (or in browser storage on web) and encrypts tokens through [![flutter_secure_storage][flutter_secure_storage_image]][flutter_secure_storage_link] when you pass it a `FlutterSecureStorage` instance. Without one, tokens are stored unencrypted. The platform-specific packages (`oidc_android`, `oidc_darwin`, `oidc_desktop`, `oidc_web`) come in automatically; you don't add them yourself.
+`oidc` is the package you code against. `oidc_default_store` persists the session on disk (or in browser storage on web) and, by default, encrypts tokens through [![flutter_secure_storage][flutter_secure_storage_image]][flutter_secure_storage_link] on native, DPAPI on Windows and AES-GCM on web. The platform-specific packages (`oidc_android`, `oidc_darwin`, `oidc_desktop`, `oidc_web`) come in automatically; you don't add them yourself.
 
 Sign-in uses the system browser on every platform:
 
@@ -64,9 +64,7 @@ Future<void> main() async {
     clientCredentials: const OidcClientAuthentication.none(
       clientId: 'my_client_id',
     ),
-    store: OidcDefaultStore(
-      secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(),
-    ),
+    store: OidcDefaultStore(),
     settings: OidcUserManagerSettings(
       redirectUri: redirectUri,
       scope: const ['openid', 'profile', 'email', 'offline_access'],
@@ -119,6 +117,8 @@ defaultConfig {
 
 Auth Tab returns the redirect through the Activity Result API, which needs Chrome 137 or newer and a host activity that extends `ComponentActivity` (`FlutterFragmentActivity`, not the default `FlutterActivity`). Without both, sign-in falls back to a plain Custom Tab and the plugin's receiver catches the redirect instead. Either way, the placeholder above is what makes login work.
 
+Android can close your app while the user is in the browser. The login call is then gone, but the manager finishes the sign-in when the app runs again. If the redirect is already there, `init()` does it and `currentUser` is set afterwards. If the user returns from the browser later, `currentUser` is still `null` after `init()`, and `userChanges()` emits the user, so listen to it. See [If Android closes your app during the sign-in](https://pub.dev/packages/oidc_android#if-android-closes-your-app-during-the-sign-in) for what this needs.
+
 An `https://` redirect URI additionally needs a verified [Android App Link](https://developer.android.com/training/app-links/verify-android-applinks) (you host an `assetlinks.json`). Custom schemes need no verification and are simpler for most apps.
 
 If you're upgrading from a `flutter_appauth`-based setup, delete the old `appAuthRedirectScheme` placeholder and any redirect `<intent-filter>` you added to `MainActivity`. `package:oidc` no longer depends on `flutter_appauth`.
@@ -127,14 +127,17 @@ If you're upgrading from a `flutter_appauth`-based setup, delete the old `appAut
 
 [Source](https://pub.dev/packages/flutter_secure_storage#configure-android-version)
 
-Android can back up app data, and restoring it on another device leaves you with encrypted tokens that can't be decrypted. Exclude the secure-storage preferences from backup:
+Android can back up app data, and restoring it on another device leaves you with encrypted tokens that can't be decrypted. Exclude the secure-storage preferences from backup. The files with `oidc_default_store` in their name belong to `OidcDefaultStore()`, the other two to any storage that uses the defaults of `flutter_secure_storage`:
 
 1. Create `android/app/src/main/res/xml/backup_rules.xml`:
 
     ```xml
     <?xml version="1.0" encoding="utf-8"?>
     <full-backup-content>
-        <exclude domain="sharedpref" path="FlutterSecureStorage"/>
+        <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml"/>
+        <exclude domain="sharedpref" path="oidc_default_store.xml"/>
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store.xml"/>
     </full-backup-content>
     ```
 
@@ -144,8 +147,17 @@ Android can back up app data, and restoring it on another device leaves you with
     <?xml version="1.0" encoding="utf-8"?>
     <data-extraction-rules>
         <cloud-backup>
-            <exclude domain="sharedpref" path="FlutterSecureStorage"/>
+            <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml"/>
+            <exclude domain="sharedpref" path="oidc_default_store.xml"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store.xml"/>
         </cloud-backup>
+        <device-transfer>
+            <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml"/>
+            <exclude domain="sharedpref" path="oidc_default_store.xml"/>
+            <exclude domain="sharedpref" path="FlutterSecureKeyStorage:oidc_default_store.xml"/>
+        </device-transfer>
     </data-extraction-rules>
     ```
 
@@ -196,11 +208,21 @@ Signed and notarized builds also need the [Hardened Runtime](https://docs.flutte
 
 [Source](https://pub.dev/packages/flutter_secure_storage#configure-macos-version)
 
-Add Keychain Sharing to both entitlements files:
+`OidcDefaultStore` uses the data protection keychain on macOS, which needs Keychain Sharing and a provisioning profile. Add it to both entitlements files:
 
 ```xml
 <key>keychain-access-groups</key>
 <array/>
+```
+
+If you can't sign with that entitlement (an unsigned build, or a free developer account), use the legacy keychain instead. Per the `flutter_secure_storage` README it needs neither the entitlement nor a profile:
+
+```dart
+final store = OidcDefaultStore(
+  secureStorageInstance: OidcDefaultStore.createHardenedSecureStorage(
+    mOptions: const MacOsOptions(usesDataProtectionKeychain: false),
+  ),
+);
 ```
 
 ## Web
@@ -239,13 +261,49 @@ The page and the app exchange messages over a `BroadcastChannel`:
 
 The page shows a success state only after an `ok` ack. It shows an error state after an `error` ack, or when the provider put an error in the redirect itself (`error`, `error_description`, `error_uri`; see [RFC 6749 §4.1.2.1](https://datatracker.ietf.org/doc/html/rfc6749#section-4.1.2.1)). If no ack arrives within about 10 seconds, or the browser won't let the script close the tab, the page falls back to a neutral "you can now close this tab" message.
 
+Before it sends the message, the page stores the answer in `localStorage`. The app uses that copy when the browser reports the tab as closed and no message has come.
+
 The app still accepts the older bare-URL message, so an outdated page keeps working after you upgrade the package. The reverse isn't true: this v2 page needs a v2-aware package.
+
+### When the user cancels, goes back or closes the tab
+
+When the user cancels at the provider, the call throws an `OidcException` with the provider's error.
+
+When the user closes the tab or popup without finishing, the call throws an `OidcException` whose `extra['reason']` is `window_closed`. It does so once your app has been visible and focused for 60 seconds without a break. Only a tab that is closed before it could go to the provider ends the call at once.
+
+The call waits because your app can't always tell a closed tab from an open one. When a page is sent with a `Cross-Origin-Opener-Policy` header, the browser can report the tab as closed while the user is still signing in. Some sign-in pages send this header. Your own app may need it too: Flutter's [multi-threaded WebAssembly rendering](https://docs.flutter.dev/platform-integration/web/wasm) requires it with the value `same-origin`.
+
+With such a header, the call also ends when the user is back in your app for that long and the tab is still open, for example to confirm the sign-in on their phone. If they confirm after that, your app signs them in the next time it starts.
+
+You can end the call sooner:
+
+- Offer a button that calls `manager.cancelInteraction()`. The call then returns `null`.
+- Set `flowTimeoutSeconds` in `OidcPlatformSpecificOptions_Web`. The call then throws an `OidcFlowTimeoutException` when the time is up, whether or not the tab is open.
+- Set `closedWindowEndsFlow` to `true` there. The call then throws the `window_closed` exception as soon as the browser reports the tab as closed. Use it only if neither your app nor any sign-in page sends that header. Otherwise the call fails while the user is still signing in. Check the pages of every provider that yours sends the user on to as well.
+
+The same goes for a `logout()` that waits for the provider to send the user back. After `cancelInteraction()` the user is signed out of your app. After one of the exceptions they are still signed in.
+
+A sign-in can still be finished after its call has ended this way, for example with a link in an email from the provider. The app then signs the user in the next time it starts.
+
+With the `samePage` launch mode, the app starts again after a Cancel and finds the provider's error in [`failedRedirectSignIn`](oidc-usage.md#sign-ins-that-failed-after-a-redirect). The browser's Back button leads to the sign-in page again, and a user who finishes there is signed in.
+
+In both cases a sign-in can be finished for up to 24 hours. A sign-out in the app, or a newer sign-in that works, ends it earlier: whoever finishes it after that isn't signed in. A newer sign-in that works also ends a `logout()` that never got its answer, so finishing that one later signs nobody out of the app. This holds within one tab. A `logout()` that is still waiting in another tab of your app signs the user out there when they finish it, and deletes the stored session, also when it is newer.
+
+A user can also go back after a sign-in that worked and finish it once more, or finish one that has ended. The page then finds no open request and goes to your app's start page, taken to be the folder `redirect.html` is in.
 
 ### Upgrading
 
-`redirect.html` is copied into your project, so `flutter pub upgrade` never updates it. After you upgrade `oidc`, copy the page again from the example so both sides speak the same version.
+`redirect.html` is copied into your project, so `flutter pub upgrade` never updates it. After you upgrade `oidc`, copy the page again from the example so both sides speak the same version. An older copy keeps working, but it stays open when a user finishes the same sign-in twice, and tells them to return to the app.
 
 If you use JARM (`response_mode=jwt` and its variants) with the `samePage` launch mode, you need a copy of the page that can read the `state` from the signed `response` JWT. An older copy finds no `state` in the URL and stores nothing, so the sign-in never completes. Popup and new-tab flows work with any copy.
+
+### Where a samePage redirect returns to
+
+With the `samePage` launch mode, the page sends the tab back to the `originalUri` you passed to the login or logout call. It returns only to addresses of the same site: an `http` or `https` address with the same scheme, host and port as `redirect.html`, written in full or relative to it. For anything else it goes to your app's start page, taken to be the folder `redirect.html` is in, and writes a warning to the browser console that names no address. The sign-in or sign-out still completes there.
+
+`originalUri` is stored as you pass it, so check an address from outside your app before you navigate to it in your own code.
+
+**What you have to do:** copy `redirect.html` again from the example. If you changed its script, port the `sameSiteAddress` function. If you relied on returning to another site, navigate there from your app after the sign-in has completed, to an address you trust.
 
 ### Troubleshooting
 
@@ -299,15 +357,13 @@ parts:
       - libjsoncpp-dev
 ```
 
-You also need a keyring service: `gnome-keyring` on GNOME, `ksecretsservice` on KDE, or a lightweight provider such as [secret-service](https://github.com/yousefvand/secret-service).
+You also need a keyring service: `gnome-keyring` on GNOME, `ksecretsservice` on KDE, or a lightweight provider such as [secret-service](https://github.com/yousefvand/secret-service). On a headless machine the keyring also has to exist before the app starts; the [store page](oidc_default_store.md) has a recipe that seeds one.
 
 Windows needs no extra setup.
 
-## If tokens aren't encrypted
+## If the store throws
 
-The default store only uses `flutter_secure_storage` when you pass `secureStorageInstance`, as the example above does. Without it, tokens go to [shared_preferences](https://pub.dev/packages/shared_preferences), which isn't encrypted, and the store logs a warning once.
-
-If you did pass an instance and `flutter_secure_storage` can't read or write, the store also falls back to `shared_preferences`. Check your platform setup above if you expected encrypted storage.
+`OidcDefaultStore` never falls back to plaintext. If secure storage can't be read or written, it throws an `OidcException` that names the likely platform cause: an unsigned macOS build using the data protection keychain, a Linux machine without an unlocked keyring, or an Android device below `minSdk` 24. Fix the setup above, or use `OidcDefaultStore.insecure()` if you accept plaintext tokens at rest.
 
 [package_link]: https://pub.dev/packages/oidc
 [package_image]: https://img.shields.io/badge/package-oidc-0175C2?logo=dart&logoColor=white

@@ -4,18 +4,13 @@ library;
 // ignore_for_file: prefer_const_constructors
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
+import 'package:oidc_test_support/oidc_test_support.dart';
 import 'package:test/test.dart';
-
-Future<int> _freePort() async {
-  final s = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-  final p = s.port;
-  await s.close();
-  return p;
-}
 
 Uri _uri(int port, String query) =>
     Uri.parse('http://127.0.0.1:$port/cb?$query');
@@ -55,10 +50,90 @@ Future<Future<Uri?>> _start(
   return f;
 }
 
+/// An unsigned stand-in for a JARM `response` JWT: the listener reads only
+/// the `state` claim, to pick the flow.
+String _jarm(Map<String, Object?> claims) {
+  String part(Object json) =>
+      base64Url.encode(utf8.encode(jsonEncode(json))).replaceAll('=', '');
+  return '${part({'alg': 'RS256'})}.${part(claims)}.c2ln';
+}
+
 void main() {
+  group('shared fixed port, signed (JARM) responses', () {
+    test('a query response reaches the flow of the state inside it', () async {
+      final port = await freeLoopbackPort();
+      final a = await _start(port, state: 'A');
+      final b = await _start(port, state: 'B');
+      final jwtB = _jarm({'state': 'B'});
+      await http.get(_uri(port, 'response=$jwtB'));
+      expect((await b)!.queryParameters, {'response': jwtB});
+      final jwtA = _jarm({'state': 'A'});
+      await http.get(_uri(port, 'response=$jwtA'));
+      expect((await a)!.queryParameters, {'response': jwtA});
+    });
+
+    test('a form_post response reaches its flow', () async {
+      final port = await freeLoopbackPort();
+      final a = await _start(port, state: 'A');
+      final b = await _start(port, state: 'B');
+      for (final state in ['B', 'A']) {
+        await http.post(
+          Uri.parse('http://127.0.0.1:$port/cb'),
+          body: {
+            'response': _jarm({'state': state}),
+          },
+        );
+      }
+      expect((await a)!.queryParameters, contains('response'));
+      expect((await b)!.queryParameters, contains('response'));
+    });
+
+    test('the state inside the JWT wins over a plain one next to it', () async {
+      final port = await freeLoopbackPort();
+      await _start(port, state: 'A');
+      final b = await _start(port, state: 'B');
+      await http.get(_uri(port, 'state=A&response=${_jarm({'state': 'B'})}'));
+      expect((await b)!.queryParameters, contains('response'));
+    });
+
+    test('a query response is not relayed for another flow that captures '
+        'fragments', () async {
+      final port = await freeLoopbackPort();
+      await _start(port, state: 'A', captureFragment: true);
+      final b = await _start(port, state: 'B');
+      final resp = await http.get(
+        _uri(port, 'response=${_jarm({'state': 'B'})}'),
+      );
+      expect(resp.body, contains('Please return to the app.'));
+      expect((await b)!.queryParameters, contains('response'));
+    });
+
+    test('a response whose state cannot be read is given to no flow', () async {
+      final port = await freeLoopbackPort();
+      final a = await _start(port, state: 'A');
+      final b = await _start(port, state: 'B');
+      final unreadable = [
+        'not-a-jwt',
+        'a.b.c',
+        _jarm({'state': 7}),
+        _jarm({'code': 'x'}),
+        // Encrypted responses have five parts.
+        'a.b.c.d.e',
+      ];
+      for (final response in unreadable) {
+        final resp = await http.get(_uri(port, 'response=$response'));
+        expect(resp.statusCode, HttpStatus.gone, reason: response);
+      }
+      await http.get(_uri(port, 'state=A&code=1'));
+      await http.get(_uri(port, 'state=B&code=2'));
+      expect((await a)!.queryParameters['code'], '1');
+      expect((await b)!.queryParameters['code'], '2');
+    });
+  });
+
   group('shared fixed port, routed by state', () {
     test('two flows with different states both complete', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A');
       final b = await _start(port, state: 'B');
       // Answer out of order: B first.
@@ -69,7 +144,7 @@ void main() {
     });
 
     test('both flows get the same server (single bind)', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final c1 = Completer<HttpServer>();
       final c2 = Completer<HttpServer>();
       final f1 = OidcLoopbackListener(
@@ -89,7 +164,7 @@ void main() {
 
     test('with two flows waiting, an unknown state gets the expired page and '
         'both keep listening', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A');
       final b = await _start(port, state: 'B');
       final resp = await http.get(_uri(port, 'state=ZZZ&code=x'));
@@ -103,7 +178,7 @@ void main() {
 
     test('with ONE flow waiting, an unknown state is handed to it at once '
         '(so it can fail on the state mismatch)', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A');
       final resp = await http.get(_uri(port, 'state=ZZZ&code=x'));
       expect(resp.body, isNot(contains('expired')));
@@ -116,7 +191,7 @@ void main() {
     test(
       'with ONE flow waiting, a response without state is handed to it',
       () async {
-        final port = await _freePort();
+        final port = await freeLoopbackPort();
         final a = await _start(port, state: 'A');
         await http.get(_uri(port, 'code=nostate'));
         expect((await a)!.queryParameters['code'], 'nostate');
@@ -125,7 +200,7 @@ void main() {
 
     test('with two flows waiting, a response without state is ignored, not '
         'given to the oldest', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A');
       final b = await _start(port, state: 'B');
       final resp = await http.get(_uri(port, 'code=nostate'));
@@ -141,7 +216,7 @@ void main() {
     });
 
     test('a stateless response goes to a flow that expects no state', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A');
       final stateless = await _start(port);
       await http.get(_uri(port, 'code=plain'));
@@ -151,7 +226,7 @@ void main() {
     });
 
     test('re-registering the same owner replaces the old flow', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final old = await _start(port, state: 'A', ownerId: 'm1');
       final other = await _start(port, state: 'X', ownerId: 'm2');
       final fresh = await _start(port, state: 'B', ownerId: 'm1');
@@ -166,7 +241,7 @@ void main() {
     });
 
     test('the server closes when the last flow settles', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A');
       final b = await _start(port, state: 'B');
       await http.get(_uri(port, 'state=A&code=1'));
@@ -178,7 +253,7 @@ void main() {
     });
 
     test('the port can be reused after the server closed', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A');
       await http.get(_uri(port, 'state=A&code=1'));
       await a;
@@ -188,7 +263,7 @@ void main() {
     });
 
     test('form_post routes by the state in the body', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A');
       final b = await _start(port, state: 'B');
       await http.post(
@@ -201,7 +276,7 @@ void main() {
     });
 
     test('fragment relay routes by the promoted state', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A', captureFragment: true);
       final b = await _start(port, state: 'B', captureFragment: true);
       // First hop (no fragment visible): relay page, nobody completes.
@@ -218,7 +293,7 @@ void main() {
 
     test('a stateless first hop is relayed whatever the number of flows; the '
         'second hop is then routed by its state', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A');
       final b = await _start(port, state: 'B', captureFragment: true);
       // First hop has no state (it may be hiding in the fragment): relay page,
@@ -239,7 +314,7 @@ void main() {
     });
 
     test('a stateless second hop with two flows waiting is ignored', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A', captureFragment: true);
       final b = await _start(port, state: 'B', captureFragment: true);
       final resp = await http.get(
@@ -253,7 +328,7 @@ void main() {
     });
 
     test('a stateless response is not relayed when no flow captures', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(port, state: 'A');
       final b = await _start(port, state: 'B');
       final resp = await http.get(_uri(port, 'code=plain'));
@@ -265,7 +340,7 @@ void main() {
     });
 
     test('a timed-out flow leaves the other flow running', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(
         port,
         state: 'A',
@@ -281,7 +356,7 @@ void main() {
     });
 
     test('the last flow timing out closes the server', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final a = await _start(
         port,
         state: 'A',
@@ -292,7 +367,7 @@ void main() {
     });
 
     test('a failed bind fails every waiting flow, then recovers', () async {
-      final port = await _freePort();
+      final port = await freeLoopbackPort();
       final blocker = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
       final r1 = OidcLoopbackListener(
         port: port,
@@ -330,7 +405,7 @@ void main() {
   });
 
   test('a failed bind completes serverCompleter with the bind error', () async {
-    final port = await _freePort();
+    final port = await freeLoopbackPort();
     final blocker = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
     addTearDown(blocker.close);
     final c = Completer<HttpServer>();

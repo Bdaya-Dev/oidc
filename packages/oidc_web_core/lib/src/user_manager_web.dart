@@ -80,6 +80,14 @@ class OidcUserManagerWeb extends OidcUserManagerBase {
   }
 
   @override
+  Future<T> runExclusively<T>(
+    String name,
+    Future<T> Function(bool Function() isExclusive) action, {
+    required Duration takeOverAfter,
+  }) =>
+      _coreInstance.runExclusively(name, action, takeOverAfter: takeOverAfter);
+
+  @override
   final bool isWeb = true;
 
   @override
@@ -111,4 +119,8 @@ class OidcUserManagerWeb extends OidcUserManagerBase {
   ) {
     return _coreInstance.prepareForRedirectFlow(options.web);
   }
+
+  @override
+  Future<void> cancelPlatformInteraction(String ownerId) =>
+      _coreInstance.cancelInteraction(ownerId);
 }

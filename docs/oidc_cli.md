@@ -139,6 +139,13 @@ oidc token get [--no-auto-refresh]
 | --- | --- | --- |
 | `--[no-]auto-refresh` | enabled | Refresh if expiring soon. |
 
+The token is the only thing `token get` and `token refresh` write to stdout. Progress such as "Refreshing..." and errors go
+to stderr, so you can capture the token directly:
+
+```bash title="Use the token in a script"
+curl -H "Authorization: Bearer $(oidc token get)" https://api.example.com/
+```
+
 #### `token refresh`
 
 Force a refresh and print the new access token.
@@ -161,7 +168,9 @@ Prints whether you are logged in, the user's `email` (or `sub` if there is no em
 oidc logout
 ```
 
-Logout revokes the refresh token and then the access token, and clears the local session. It keeps your saved configuration, so you can log in again without retyping the issuer and client ID. If the provider doesn't support revocation, the command prints a warning and still clears the local session.
+Logout revokes the refresh token and then the access token, and removes the stored session. It keeps your saved configuration, so you can log in again without retyping the issuer and client ID. With a provider that has no revocation endpoint, it only removes the stored session.
+
+If the provider can't be reached or refuses the revocation, the stored session is removed all the same, stderr says that the session at the provider may still be open, and the exit code is the one [for that error](#errors-and-exit-codes), such as `69`. If the stored session can't be removed, the command says so and exits with `74`.
 
 ### `dart` / `flutter` (pub proxy)
 
@@ -201,17 +210,46 @@ The proxy uses the stored session's token, the same one `oidc token get` prints,
     oidc update
     ```
 
-    `completion` generates shell completion.
+## Shell completion was removed
 
-    ```bash
-    oidc completion --help
-    ```
+`oidc` no longer completes commands in your shell. Older versions set completion up by themselves on bash and zsh. To
+remove it, run `oidc uninstall-completion-files` while you still have the old version, then update with
+`dart pub global activate oidc_cli` (`oidc update` runs the old version, which may set completion up again).
+
+If you have updated already, the old script still calls `oidc completion`, which is now an unknown command. In zsh, each
+Tab after `oidc` then prints an error and the usage text; bash only completes file names. To clean up:
+
+1. Delete `oidc.bash` or `oidc.zsh` in `~/.dart-cli-completion` (in `$XDG_CONFIG_HOME/.dart-cli-completion` if you set
+   that variable, in `%LOCALAPPDATA%\DartCLICompletion` on Windows).
+2. In `bash-config.bash` or `zsh-config.zsh` in the same folder, delete the lines from `## [oidc]` to `## [/oidc]`.
+
+Your `.bashrc`, `.bash_profile` or `.zshrc` has a block from `## [Completion]` to `## [/Completion]`. Other Dart tools use
+it too, so delete it only if that folder has no other tool left.
+
+Then open a new shell. A shell that is already open keeps the completion it has loaded.
 
 ## Output (for scripts)
 
 ??? info "Token output"
     - `oidc token get`, `oidc token refresh`, and `oidc login device` print the raw token.
     - `oidc login interactive` and `oidc login password` print `Access Token: ...`.
+
+## Errors and exit codes
+
+A command that fails writes one line to stderr, saying what failed and why. Add `--verbose` before the command to print the stack trace too.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Success. |
+| `64` | Wrong or missing arguments. |
+| `69` | The provider could not be reached, timed out or answered with a server error. |
+| `70` | Any other failure. |
+| `74` | A file, such as the store, could not be read or written. |
+| `77` | The provider refused the request, or you need to log in again. |
+
+A store that exists but can't be read or parsed is reported on stderr and then treated as empty, so `token get` ends with `77`, not `74`. `logout` ends with `74`, since it can't tell whether a session is still in the file.
+
+`oidc dart pub` and `oidc flutter pub` return the exit code of `dart` or `flutter` once they start it.
 
 ## Store format and security
 

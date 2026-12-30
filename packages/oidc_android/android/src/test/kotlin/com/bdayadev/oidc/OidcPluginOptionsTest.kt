@@ -2,10 +2,13 @@ package com.bdayadev.oidc
 
 import android.app.Activity
 import android.net.Uri
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.browser.customtabs.CustomTabsIntent
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import io.flutter.plugin.common.EventChannel
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.mock
@@ -43,6 +46,8 @@ import kotlin.test.assertTrue
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class OidcPluginOptionsTest {
+    @get:Rule
+    val process = FreshProcess()
 
     private lateinit var plugin: OidcPlugin
     private lateinit var activity: Activity
@@ -59,7 +64,7 @@ class OidcPluginOptionsTest {
 
     /** Starts a flow with [options] and returns the Intent handed to the browser. */
     private fun launchWith(options: Map<String, Any?>): android.content.Intent {
-        plugin.authorize(
+        plugin.signIn(
             "https://op.example.com/authorize",
             "com.example.app://callback",
             "com.example.app",
@@ -218,6 +223,65 @@ class OidcPluginOptionsTest {
         assertEquals(1, received["a"])
     }
 
+    /** Attaches a sink that records every event map the plugin emits. */
+    private fun captureEvents(): MutableList<Map<String, Any?>> {
+        val events = mutableListOf<Map<String, Any?>>()
+        val sink = PigeonEventSink<Map<String, Any?>>(
+            object : EventChannel.EventSink {
+                @Suppress("UNCHECKED_CAST")
+                override fun success(event: Any?) {
+                    events.add(event as Map<String, Any?>)
+                }
+
+                override fun error(code: String?, message: String?, details: Any?) {}
+
+                override fun endOfStream() {}
+            },
+        )
+        val field = OidcPlugin::class.java.getDeclaredField("eventSink")
+        field.isAccessible = true
+        field.set(plugin, sink)
+        return events
+    }
+
+    @Test
+    fun `a raw extra of an unsupported type is reported with its value type`() {
+        val events = captureEvents()
+        // Pigeon delivers a Uint8List as a ByteArray (a JVM byte[]), which has no Intent branch.
+        launchWith(
+            mapOf("rawIntentExtras" to mapOf("com.example.BYTES" to byteArrayOf(1, 2))),
+        )
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val skipped = events.single { it["type"] == "rawIntentExtraSkipped" }
+        assertEquals("com.example.BYTES", skipped["key"])
+        // Class.getSimpleName() of a JVM byte[] is "byte[]", not "ByteArray".
+        assertEquals("byte[]", skipped["valueType"])
+    }
+
+    @Test
+    fun `a payload key can never overwrite the event envelope`() {
+        val events = captureEvents()
+        val emit = OidcPlugin::class.java.getDeclaredMethod(
+            "emit",
+            String::class.java,
+            Map::class.java,
+        )
+        emit.isAccessible = true
+        emit.invoke(
+            plugin,
+            "someEvent",
+            mapOf("type" to "Hijacked", "flowId" to "x", "timestampMs" to 1L, "k" to "v"),
+        )
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val event = events.single()
+        assertEquals("someEvent", event["type"])
+        assertEquals("v", event["k"])
+        assertTrue(event["flowId"] != "x")
+        assertTrue(event["timestampMs"] != 1L)
+    }
+
     @Test
     fun `ephemeralBrowsing still reaches the intent`() {
         // Regression: this one already worked, and must survive the refactor
@@ -247,7 +311,7 @@ class OidcPluginOptionsTest {
         `when`(binding.activity).thenReturn(componentActivity)
         componentPlugin.onAttachedToActivity(binding)
 
-        componentPlugin.authorize(
+        componentPlugin.signIn(
             "https://op.example.com/authorize",
             "com.example.app://callback",
             "com.example.app",
@@ -279,7 +343,7 @@ class OidcPluginOptionsTest {
         `when`(binding.activity).thenReturn(componentActivity)
         componentPlugin.onAttachedToActivity(binding)
         val results = mutableListOf<Result<String?>>()
-        componentPlugin.authorize(
+        componentPlugin.signIn(
             "https://op.example.com/authorize",
             "com.example.app://callback",
             "com.example.app",
@@ -309,7 +373,7 @@ class OidcPluginOptionsTest {
         val binding = mock(ActivityPluginBinding::class.java)
         `when`(binding.activity).thenReturn(componentActivity)
         componentPlugin.onAttachedToActivity(binding)
-        fun start(results: MutableList<Result<String?>>) = componentPlugin.authorize(
+        fun start(results: MutableList<Result<String?>>) = componentPlugin.signIn(
             "https://op.example.com/authorize",
             "com.example.app://callback",
             "com.example.app",
@@ -318,15 +382,16 @@ class OidcPluginOptionsTest {
 
         val first = mutableListOf<Result<String?>>()
         start(first)
-        val requestCode = shadowOf(componentActivity).nextStartedActivityForResult.requestCode
+        val firstCode = shadowOf(componentActivity).nextStartedActivityForResult.requestCode
         componentPlugin.cancel()
         assertEquals(1, first.size)
 
         val second = mutableListOf<Result<String?>>()
         start(second)
+        val secondCode = shadowOf(componentActivity).nextStartedActivityForResult.requestCode
         // The dismissed tab's result lands after the second flow started.
         componentActivity.activityResultRegistry.dispatchResult(
-            requestCode,
+            firstCode,
             Activity.RESULT_CANCELED,
             null,
         )
@@ -334,7 +399,7 @@ class OidcPluginOptionsTest {
 
         // The second tab's own result still ends the second flow.
         componentActivity.activityResultRegistry.dispatchResult(
-            requestCode,
+            secondCode,
             Activity.RESULT_CANCELED,
             null,
         )
@@ -348,7 +413,7 @@ class OidcPluginOptionsTest {
         val binding = mock(ActivityPluginBinding::class.java)
         `when`(binding.activity).thenReturn(failing)
         componentPlugin.onAttachedToActivity(binding)
-        fun start(results: MutableList<Result<String?>>) = componentPlugin.authorize(
+        fun start(results: MutableList<Result<String?>>) = componentPlugin.signIn(
             "https://op.example.com/authorize",
             "com.example.app://callback",
             "com.example.app",
@@ -369,10 +434,10 @@ class OidcPluginOptionsTest {
         failing.activityResultRegistry.dispatchResult(
             requestCode,
             Activity.RESULT_OK,
-            android.content.Intent().setData(Uri.parse("com.example.app://callback?code=c")),
+            android.content.Intent().setData(Uri.parse("com.example.app://callback?code=c&state=s")),
         )
         assertEquals(1, second.size, "the next login's result must not be dropped")
-        assertEquals("com.example.app://callback?code=c", second.single().getOrNull())
+        assertEquals("com.example.app://callback?code=c&state=s", second.single().getOrNull())
     }
 
     @Test

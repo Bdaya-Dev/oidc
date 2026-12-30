@@ -83,7 +83,8 @@ class JoseHeader extends JsonObject {
 
   /// Compression algorithm applied to the plaintext before encryption, if any.
   ///
-  /// Only for [JsonWebEncryption] objects
+  /// Only for [JsonWebEncryption] objects. A [JsonWebEncryption] that has this
+  /// parameter is refused, see RFC 8725 section 3.6.
   String? get compressionAlgorithm => getTyped('zip');
 
   /// The ephemeral public key for ECDH key agreement.
@@ -134,8 +135,8 @@ abstract class JoseObject {
   factory JoseObject.fromJson(Map<String, dynamic> json) {
     if (json.containsKey('payload')) return JsonWebSignature.fromJson(json);
     if (json.containsKey('ciphertext')) return JsonWebEncryption.fromJson(json);
-    throw ArgumentError.value(
-        json, 'json', 'Not a valid `JsonWebSignature` or `JsonWebEncryption`');
+    throw ArgumentError(
+        'Not a valid `JsonWebSignature` or `JsonWebEncryption`', 'json');
   }
 
   /// Constructs a [JsonWebSignature] or [JsonWebEncryption] from its compact
@@ -148,8 +149,10 @@ abstract class JoseObject {
       case 5:
         return JsonWebEncryption.fromCompactSerialization(serialization);
       default:
-        throw ArgumentError.value(serialization, 'serialization',
-            'Not a valid `JsonWebSignature` or `JsonWebEncryption`');
+        // The value stays out: it can be a token.
+        throw ArgumentError(
+            'Not a valid `JsonWebSignature` or `JsonWebEncryption`',
+            'serialization');
     }
   }
 
@@ -327,7 +330,14 @@ class JosePayload {
   String get stringContent => convert.utf8.decode(data);
 
   /// Return the data as json
-  dynamic get jsonContent => convert.json.decode(stringContent);
+  dynamic get jsonContent {
+    try {
+      return convert.json.decode(stringContent);
+    } on FormatException {
+      // Without the payload: it can hold claims about a person.
+      throw const FormatException('The payload is not valid JSON');
+    }
+  }
 
   /// The media type [IANA.MediaTypes](https://www.iana.org/assignments/media-types/media-types.xhtml)
   /// of the payload.

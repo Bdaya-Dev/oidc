@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:logging/logging.dart';
 import 'package:oidc_core/oidc_core.dart';
 import 'package:oidc_loopback_listener/oidc_loopback_listener.dart';
@@ -25,8 +25,7 @@ mixin OidcDesktop on OidcPlatform {
   @override
   Map<String, dynamic> prepareForRedirectFlow(
     OidcPlatformSpecificOptions options,
-  ) =>
-      {};
+  ) => {};
 
   /// starts a listener and gets a response Uri.
   ///
@@ -79,8 +78,9 @@ mixin OidcDesktop on OidcPlatform {
       // The listener only ever binds loopback, so for a redirect host such as
       // `[::]` the failed address is the SocketException's, not the host's.
       final h = e.address?.address ?? originalRedirectUri.host;
-      final failedPort =
-          (e.port != null && e.port! > 0) ? e.port! : originalRedirectUri.port;
+      final failedPort = (e.port != null && e.port! > 0)
+          ? e.port!
+          : originalRedirectUri.port;
       throw OidcException(
         'Could not bind the loopback redirect listener on '
         '${h.contains(':') ? '[$h]' : h}:'
@@ -89,18 +89,18 @@ mixin OidcDesktop on OidcPlatform {
         internalStackTrace: st,
       );
     }
-    if (server.port != originalRedirectUri.port) {
-      //replace the port in the redirectUri with the actual port.
-      originalRedirectUri = originalRedirectUri.replace(port: server.port);
-    }
-    actualRedirectUriCompleter.complete(originalRedirectUri);
+    // With port 0 the OS picked the port, so the redirect uri carries that one.
+    final redirectUri = server.port == originalRedirectUri.port
+        ? originalRedirectUri
+        : originalRedirectUri.replace(port: server.port);
+    actualRedirectUriCompleter.complete(redirectUri);
     final uri = endpoint.replace(
       queryParameters: {
         ...endpoint.queryParameters,
         // ignore: invalid_use_of_internal_member
         ...OidcInternalUtilities.serializeQueryParameters(requestParameters),
         // override the redirect uri.
-        redirectUriKey: originalRedirectUri.toString(),
+        redirectUriKey: redirectUri.toString(),
       },
     );
 
@@ -111,21 +111,29 @@ mixin OidcDesktop on OidcPlatform {
         logRequestDesc: logRequestDesc,
         platformOpts: platformOpts,
       );
-    } on Object {
-      // Free the port, then let the original error (and its stack) escape.
+    } on Object catch (e, st) {
+      // Free the port first.
       await _abandonFlow(listener, responseUriFuture, logRequestDesc);
-      rethrow;
+      // `url_launcher` errors can quote the URL they were given.
+      throw OidcBrowserLaunchException(
+        message:
+            'The browser could not be opened for the $logRequestDesc '
+            'request.',
+        internalException: e,
+        internalStackTrace: st,
+      );
     }
     if (!didLaunch) {
       logger.warning(
-        'Failed to launch the $logRequestDesc request url: $uri',
+        'Failed to launch the $logRequestDesc request url: ${_forLog(uri)}',
       );
       // Some launchers report false after the browser did open, so a redirect
       // or a cancel that already ended the flow keeps its result.
       if (listener.cancel()) {
         await _awaitReleased(responseUriFuture, logRequestDesc);
         throw OidcBrowserLaunchException(
-          message: 'The browser could not be opened for the $logRequestDesc '
+          message:
+              'The browser could not be opened for the $logRequestDesc '
               'request.',
         );
       }
@@ -138,11 +146,13 @@ mixin OidcDesktop on OidcPlatform {
       logger.warning(
         'The $logRequestDesc flow timed out after $ts seconds without '
         'receiving a redirect on the loopback listener.',
-        e,
+        // ignore: invalid_use_of_internal_member
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
       throw OidcFlowTimeoutException(
-        message: 'The $logRequestDesc flow timed out after $ts seconds without '
+        message:
+            'The $logRequestDesc flow timed out after $ts seconds without '
             'receiving a redirect on the loopback listener.',
         timeout: timeout,
         internalException: e,
@@ -185,7 +195,8 @@ mixin OidcDesktop on OidcPlatform {
       logger.info(
         'The $logRequestDesc flow had already ended with an error when its '
         'browser launch failed.',
-        e,
+        // ignore: invalid_use_of_internal_member
+        OidcInternalUtilities.errorForLog(e),
         st,
       );
     }
@@ -201,6 +212,10 @@ mixin OidcDesktop on OidcPlatform {
     OidcLoopbackListener.cancelAll();
   }
 
+  String _forLog(Uri url) =>
+      // ignore: invalid_use_of_internal_member
+      OidcInternalUtilities.redactUriForLog(url);
+
   /// launches the auth url.
   Future<bool> launchAuthUrl(
     Uri uri, {
@@ -212,19 +227,17 @@ mixin OidcDesktop on OidcPlatform {
     }
     if (!await canLaunchUrl(uri)) {
       logger.warning(
-        'Might not be able to launch the $logRequestDesc request url: $uri',
+        'Might not be able to launch the $logRequestDesc request url: ${_forLog(uri)}',
       );
     }
     // launch the uri
-    final launchRes = await launchUrl(
-      uri,
-    );
+    final launchRes = await launchUrl(uri);
     if (!launchRes) {
       logger.severe(
-        'Failed to launch the $logRequestDesc request url: $uri',
+        'Failed to launch the $logRequestDesc request url: ${_forLog(uri)}',
       );
     } else {
-      logger.info('Launched the $logRequestDesc request url: $uri');
+      logger.info('Launched the $logRequestDesc request url: ${_forLog(uri)}');
     }
     return launchRes;
   }
@@ -331,7 +344,7 @@ mixin OidcDesktop on OidcPlatform {
 
   @override
   Stream<OidcFrontChannelLogoutIncomingRequest>
-      listenToFrontChannelLogoutRequests(
+  listenToFrontChannelLogoutRequests(
     Uri listenOn,
     OidcFrontChannelRequestListeningOptions options,
   ) {
@@ -351,34 +364,13 @@ mixin OidcDesktop on OidcPlatform {
 /// Whether the authorization response for [requestParameters] will be
 /// delivered in the URI fragment rather than the query string.
 ///
-/// OAuth 2.0 Multiple Response Type Encoding Practices, section 2: `code`
-/// alone defaults to the query encoding; every other response type defaults to
-/// the fragment encoding. An explicit `response_mode` overrides that default.
-///
 /// This matters on desktop because a fragment never reaches the loopback
 /// server -- the browser strips it before sending -- so hybrid and implicit
 /// responses are lost unless the listener runs its relay. The relay costs an
 /// extra round trip and needs JavaScript, so it is enabled only for the flows
 /// that cannot work without it.
+///
+/// See [OidcUtils.responseArrivesInFragment], which holds the rule.
 @visibleForTesting
-bool responseArrivesInFragment(Map<String, dynamic> requestParameters) {
-  final mode = requestParameters[OidcConstants_AuthParameters.responseMode];
-  if (mode is String && mode.isNotEmpty) {
-    return mode == OidcConstants_AuthorizeRequest_ResponseMode.fragment;
-  }
-  final rawType = requestParameters[OidcConstants_AuthParameters.responseType];
-  final types = switch (rawType) {
-    final String s => s.split(RegExp(r'\s+')),
-    final List<dynamic> l => l.map((e) => e.toString()),
-    _ => const <String>[],
-  }
-      .where((e) => e.isNotEmpty)
-      .toSet();
-
-  if (types.isEmpty) {
-    return false;
-  }
-  // `code` alone -> query. `none` alone -> nothing to capture either way.
-  return !(types.length == 1 &&
-      (types.contains('code') || types.contains('none')));
-}
+bool responseArrivesInFragment(Map<String, dynamic> requestParameters) =>
+    OidcUtils.responseArrivesInFragment(requestParameters);
