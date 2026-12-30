@@ -56,7 +56,7 @@ OidcDefaultStore();
 OidcDefaultStore(sharedPreferencesAsync: SharedPreferencesAsync());
 ```
 
-Without `sharedPreferencesAsync`, signed-in users stay signed in: the first `init()` copies this store's keys (the ones under `storagePrefix`) from the legacy `SharedPreferences`, where the removed parameter had written them, into `SharedPreferencesAsync`. Three setups skip that copy, so copy the keys yourself before the first `init()` or users have to sign in again:
+Without `sharedPreferencesAsync`, signed-in users stay signed in: the first `init()` copies this store's keys (the ones under `storagePrefix`) from the legacy `SharedPreferences`, where the removed parameter had written them, into `SharedPreferencesAsync`. If that fails, the store tries again before each call until it has worked. Three setups skip that copy, so copy the keys yourself before the first `init()` or users have to sign in again:
 
 - A default `OidcDefaultStore()` already ran once on this install, before your app started passing `sharedPreferences` or next to it. The copy happens only once, so what was written to the legacy store afterwards stays there.
 - You pass your own `SharedPreferencesAsync`. The store leaves its contents to you.
