@@ -72,6 +72,9 @@ NON_SHIPPING_FILES = {
     ".gitignore",
 }
 
+# The pages in example/web/ that apps copy.
+REDIRECT_PAGES = {"redirect.html", "redirect_5x.html"}
+
 # Same header grammar as package:conventional_commit, which melos uses.
 _HEADER = re.compile(
     r"^(?P<type>[a-zA-Z0-9_]+)(\((?P<scope>[a-zA-Z0-9\-_,\s\*]+)\))?(?P<breaking>!)?: ?(?P<description>.+)"
@@ -170,13 +173,14 @@ def is_shipping(relative_path: str, package_name: str = "") -> bool:
     """Whether a path inside a package folder reaches the package's users.
 
     Tests, tooling and lint config don't. Most of example/ is an app or test
-    harness and doesn't either, with two exceptions: the web redirect page
-    (`example/web/redirect.html`), which the setup guides tell apps to copy,
-    and the file pub.dev shows on the package's Example tab.
+    harness and doesn't either, with two exceptions: the web redirect pages
+    (`example/web/redirect.html`, and `redirect_5x.html` next to it for oidc
+    5.x), which the setup guides tell apps to copy, and the file pub.dev shows
+    on the package's Example tab.
     """
     parts = relative_path.split("/")
     if len(parts) > 1 and parts[0] == "example":
-        if parts[-1] == "redirect.html" and "web" in parts[1:-1]:
+        if parts[-1] in REDIRECT_PAGES and "web" in parts[1:-1]:
             return True
         return "/".join(parts[1:]) in _user_facing_example_files(package_name)
     if len(parts) > 1 and parts[0] in NON_SHIPPING_DIRS:

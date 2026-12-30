@@ -34,15 +34,17 @@ export default defineConfig({
     })),
     // Apps may keep the page they copied from an earlier version. This is the
     // one of oidc 5.0.2, unchanged: a page for this test, not one to copy.
+    // It stays open when the app has no such request. The four flows left out
+    // expect a page that returns to the app then.
     {
       name: 'older_copy',
       testMatch: 'flows.spec.mjs',
-      grep: new RegExp(
+      grepInvert: new RegExp(
         `(${[
-          'sign-in returns to the app, signed in',
-          'sign-out returns with nobody signed in and nothing stored',
-          'an error from the provider reaches the app',
-          'a sign-in works after the tab of the one before was closed',
+          'finishing after a Cancel and a sign-out signs nobody in',
+          'finishing a second time returns to the app',
+          'finishing after a Cancel and another sign-in changes nothing',
+          'finishing a sign-out after a newer sign-in signs nobody out',
         ].join('|')})$`,
       ),
       use: { redirectPage: 'pages/redirect_5.0.2.html' },

@@ -93,6 +93,13 @@ class CheckCommitTest(unittest.TestCase):
                 "packages/oidc_core/test/jarm_redirect_html_test.dart",
             )
         )
+        # The one for oidc 5.x is copied too.
+        self.assertIsNone(
+            check(
+                "fix(oidc_web_core): the page for 5.x closes itself",
+                "packages/oidc_web_core/example/web/redirect_5x.html",
+            )
+        )
 
     def test_pub_dev_example_file_ships(self):
         self.assertIsNone(check("fix(oidc_core): correct the example", "packages/oidc_core/example/main.dart"))

@@ -36,7 +36,6 @@ Future<({List<_Sent> sent, String console, web.HTMLIFrameElement frame})> _run(
   storage.removeItem(_answerKey);
 
   final sent = <_Sent>[];
-  final logged = <String>[];
   final page = frame.contentWindow! as JSObject;
   page
       .getProperty<JSObject>('BroadcastChannel'.toJS)
@@ -50,13 +49,7 @@ Future<({List<_Sent> sent, String console, web.HTMLIFrameElement frame})> _run(
           ));
         }).toJS,
       );
-  final console = page.getProperty<JSObject>('console'.toJS);
-  for (final method in ['log', 'info', 'warn', 'error']) {
-    console.setProperty(
-      method.toJS,
-      ((JSString message) => logged.add(message.toDart)).toJS,
-    );
-  }
+  final logged = captureConsole(frame.contentWindow!);
 
   await runPageScripts(frame.contentDocument!, setUp: setUp);
   return (sent: sent, console: logged.join('\n'), frame: frame);

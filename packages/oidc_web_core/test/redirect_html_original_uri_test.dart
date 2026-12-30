@@ -3,8 +3,6 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:js_interop';
-import 'dart:js_interop_unsafe';
 
 import 'package:test/test.dart';
 import 'package:web/web.dart' as web;
@@ -39,13 +37,7 @@ Future<({String destination, String console})> _return(
     }),
   );
 
-  final logged = <String>[];
-  final console = iframe.contentWindow!.getProperty<JSObject>('console'.toJS);
-  void capture(JSAny? message) => logged.add((message! as JSString).toDart);
-  for (final method in ['log', 'info', 'warn', 'error']) {
-    console.setProperty(method.toJS, capture.toJS);
-  }
-
+  final logged = captureConsole(iframe.contentWindow!);
   final loaded = iframe.onLoad.first;
   // The script may have left the page by the time this completes.
   unawaited(runPageScripts(iframe.contentDocument!));

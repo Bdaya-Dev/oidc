@@ -1,9 +1,6 @@
 @TestOn('browser')
 library;
 
-import 'dart:js_interop';
-import 'dart:js_interop_unsafe';
-
 import 'package:test/test.dart';
 import 'package:web/web.dart' as web;
 
@@ -32,21 +29,7 @@ Future<String> _consoleOutput(
   addTearDown(() => iframe.remove());
   await iframe.onLoad.first;
 
-  final logged = <String>[];
-  final console = iframe.contentWindow!.getProperty<JSObject>('console'.toJS);
-  void capture(JSAny? first, [JSAny? second]) {
-    final json = web.window.getProperty<JSObject>('JSON'.toJS);
-    for (final value in [first, second]) {
-      if (value != null) {
-        logged.add(json.callMethod<JSString>('stringify'.toJS, value).toDart);
-      }
-    }
-  }
-
-  for (final method in ['log', 'info', 'warn', 'error']) {
-    console.setProperty(method.toJS, capture.toJS);
-  }
-
+  final logged = captureConsole(iframe.contentWindow!);
   await runPageScripts(iframe.contentDocument!, setUp: setUp);
   return logged.join('\n');
 }

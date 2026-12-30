@@ -39,12 +39,12 @@ SAME_TAB = (
     "finishing after a minute back in the app signs in at the next start",
     "a new tab closes itself when the app stores its requests elsewhere",
 )
-# With the page of an earlier version, which apps may keep.
-OLDER_COPY = (
-    "sign-in returns to the app, signed in",
-    "sign-out returns with nobody signed in and nothing stored",
-    "an error from the provider reaches the app",
-    "a sign-in works after the tab of the one before was closed",
+# The page of an earlier version, which apps may keep, stays open in these.
+NOT_WITH_AN_OLDER_COPY = (
+    "finishing after a Cancel and a sign-out signs nobody in",
+    "finishing a second time returns to the app",
+    "finishing after a Cancel and another sign-in changes nothing",
+    "finishing a sign-out after a newer sign-in signs nobody out",
 )
 SEVERAL_TABS = (
     "tabs that refresh at the same moment stay signed in",
@@ -67,6 +67,7 @@ PAGE = (
     "says the tab can be closed when the app does not answer",
     "says so when the browser has no cross-tab messaging",
     "stays on the page for a sign-in in another tab",
+    "a tab the app opened stays when there is no such request",
     "reads the page even from a script tag above it",
     "works under a strict content security policy",
     "tells the person to go back when the script is missing",
@@ -80,7 +81,11 @@ CASES = (
     *(("oidc", case) for case in SAME_TAB),
     *(("oidc_web_core", case) for case in SAME_TAB),
     *(("redirect_5x", case) for case in SAME_TAB),
-    *(("older_copy", case) for case in OLDER_COPY),
+    *(
+        ("older_copy", case)
+        for case in SAME_TAB
+        if case not in NOT_WITH_AN_OLDER_COPY
+    ),
     *(("tabs", case) for case in SEVERAL_TABS),
     *(("session", case) for case in SESSION),
     *(("page", case) for case in PAGE),

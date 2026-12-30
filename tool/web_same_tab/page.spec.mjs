@@ -246,6 +246,18 @@ test('stays on the page for a sign-in in another tab', async ({
   ).toBe(tab.url());
 });
 
+test('a tab the app opened stays when there is no such request', async ({
+  page,
+  app,
+}) => {
+  // The app stores its requests here, and has none open.
+  await page.evaluate(() => localStorage.setItem('oidc.keys.state', '[]'));
+  await app.answerWith(ack({ status: 'ok' }));
+  const tab = await app.open('?code=c&state=s', stayOpen);
+  await expect(title(tab)).toHaveText(/^All done/);
+  expect(new URL(tab.url()).pathname).toBe('/redirect.html');
+});
+
 test('reads the page even from a script tag above it', async ({
   page,
   site,
