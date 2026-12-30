@@ -127,6 +127,26 @@ class TestManager extends OidcUserManagerBase {
     return onAuthorize?.call(request);
   }
 
+  /// While set, answers an authorization request with an address that the manager
+  /// has to read itself.
+  FutureOr<Uri> Function(OidcAuthorizeRequest request)? onRedirect;
+
+  @override
+  Future<OidcAuthorizeRedirect?> getAuthorizationRedirect(
+    OidcProviderMetadata metadata,
+    OidcAuthorizeRequest request,
+    OidcPlatformSpecificOptions options,
+    Map<String, dynamic> preparationResult,
+  ) async => switch (onRedirect) {
+    final answer? => OidcAuthorizeRedirect.uri(await answer(request)),
+    null => await super.getAuthorizationRedirect(
+      metadata,
+      request,
+      options,
+      preparationResult,
+    ),
+  };
+
   /// While set, the browser of a sign-in stays open.
   Completer<void>? authorizeGate;
 
@@ -618,6 +638,9 @@ class Harness {
   Map<String, dynamic> signInClaims = const {};
   JsonWebKey signInSigner = signingKey;
 
+  /// Replaces members of the answer to [signInAsOther].
+  Map<String, Object?> signInAnswer = const {};
+
   /// While set, the token request of a sign-in waits for it.
   Completer<void>? signInGate;
   late TestManager manager;
@@ -762,6 +785,7 @@ class Harness {
                 ...signInClaims,
               },
             ),
+            ...signInAnswer,
           });
         }
         final sent = request.bodyFields['refresh_token']!;

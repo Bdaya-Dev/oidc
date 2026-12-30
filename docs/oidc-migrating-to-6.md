@@ -493,9 +493,19 @@ Whoever signs in next doesn't wait for a refresh or a start-up check of the sess
 
 A sign-in that begins after the sign-out wins, also when the store is still deleting the old session, or when the browser
 of the `logout()` is still open. That `logout()` then ends without signing anybody out. If the deletion removes the new
-session too, the manager saves it again. If your store never finishes a deletion, the new session is used but not
-refreshed until the app restarts. A `signInSilent()` and the check of the session at the provider don't win, because the
-user did nothing. When the `logout()` or the revocation goes through, it also signs out whom they have signed in.
+session too, the manager saves it again. A `signInSilent()` and the check of the session at the provider don't win,
+because the user did nothing. When the `logout()` or the revocation goes through, it also signs out whom they have signed
+in.
+
+The manager waits only a few seconds for your store to delete a session. Then the user is signed out all the same, and
+the next one can sign in and refresh. `init()` ends as well. `forgetUser()` and `logout()` return only once the store has
+answered. An app that awaits one of them before a login should set its own time limit, or the login may never start:
+
+```dart
+await manager.forgetUser().timeout(const Duration(seconds: 10), onTimeout: () {});
+```
+
+If the store never deletes the old session, the next start may sign that user in again.
 
 A sign-in counts once it is saved. If saving it fails, the sign-in throws, and the earlier session, a refresh or a check
 that is still running goes on as if nobody had tried. This now also holds when your own `saveUser()` throws after it has

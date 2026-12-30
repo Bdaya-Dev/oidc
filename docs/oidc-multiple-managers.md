@@ -80,7 +80,7 @@ What gets closed depends on the platform:
 
 - Android, iOS and macOS: the running flow's browser session and any flow waiting in the queue. On Android the Custom Tab or Auth Tab is closed by bringing your app back to the front, so the next queued flow starts without the user closing a stale tab. On iOS a flow cancelled before its sign-in sheet is on screen is closed once the sheet appears, and the next flow starts after that (a little over a second later on the iOS simulator). The wait lasts at most 60 seconds, or until `flowTimeoutSeconds` runs out if that comes first.
 - Linux and Windows (and macOS in `loopbackSystemBrowser` mode): the flow's loopback listener, on a fixed port and on port `0`. The browser tab itself stays open, because the app didn't open it.
-- Web: the flow's popup, tab or hidden iframe. A popup or tab stays open if a `Cross-Origin-Opener-Policy` header has [cut it off from the app](oidc-getting-started.md#when-the-user-cancels-goes-back-or-closes-the-tab).
+- Web: the flow's popup, tab or hidden iframe. A popup or tab stays open if a `Cross-Origin-Opener-Policy` header has [cut it off from the app](oidc-getting-started.md#when-the-user-cancels-goes-back-or-closes-the-tab). If the manager is still preparing the request, for example because it has to push it to the provider first, the empty popup or tab closes once the request is ready. The provider's page isn't loaded. With `samePage`, the page still goes to the provider.
 
 ### Set a timeout
 

@@ -312,6 +312,7 @@ abstract class OidcUserManagerBase {
   ///    listener. The browser tab the app opened stays open.
   ///  * Web: the flow's popup, tab or hidden iframe. A popup or tab stays open
   ///    if a `Cross-Origin-Opener-Policy` header has cut it off from the app.
+  ///    While the request is still being prepared, it closes once that is done.
   ///
   /// Does nothing when no flow of this manager is open.
   Future<void> cancelInteraction() =>
@@ -829,12 +830,26 @@ abstract class OidcUserManagerBase {
     return signOut;
   }
 
-  /// How many sign-outs are still deleting the stored session.
-  int _signOutsRunning = 0;
+  /// How many removals of a stored session are still running. Each may still
+  /// delete what is saved now, see [_savedMeanwhile].
+  int _removalsRunning = 0;
 
-  /// The last session that a sign-in saved while a sign-out was still deleting
-  /// the one before, which may delete the new one too. See [_saveAgain].
-  _SignedInMeanwhile? _signedInMeanwhile;
+  /// The sessions that are over although the store may still have them, by their
+  /// [_sessionInUse]: during a sign-out, and once another removal takes too
+  /// long. Work that begins for one of them is over as well. That says nothing
+  /// about whoever has signed in since, whose session has another number.
+  final List<int> _endedSessions = [];
+
+  /// Whether the session in use is one of the [_endedSessions].
+  bool get _isSessionEnded => _endedSessions.contains(_sessionInUse);
+
+  /// The background passes that are loading the stored session.
+  final Set<_SessionAttempt> _loadsUnderWay = {};
+
+  /// The newest session that was saved while the one before was still being
+  /// deleted, which may delete the new one too. See [_saveAgain]. Null again once
+  /// it has ended itself.
+  _SavedMeanwhile? _savedMeanwhile;
 
   /// How often an interactive sign-in saved a session.
   int _signedInCount = 0;
@@ -1004,7 +1019,7 @@ abstract class OidcUserManagerBase {
   /// Runs [body] as a new attempt, which a sign-out overtakes. A sign-in that
   /// began earlier has the [number] and the [cleared] of that moment. A
   /// background pass that starts while a sign-out is still deleting is overtaken
-  /// by it as well.
+  /// by it as well, unless somebody has signed in since.
   Future<T> _runAttempt<T>(
     Future<T> Function() body, {
     required bool isSignIn,
@@ -1015,7 +1030,7 @@ abstract class OidcUserManagerBase {
     bool cameBack = false,
     bool isOfApp = false,
   }) {
-    final overtaken = !isSignIn && _signOutsRunning > 0;
+    final overtaken = !isSignIn && _isSessionEnded;
     final attempt = _SessionAttempt(
       cleared: overtaken ? -1 : cleared ?? _clearedCount,
       number: number ?? (overtaken ? -1 : ++_lastNumber),
@@ -1089,8 +1104,10 @@ abstract class OidcUserManagerBase {
 
   /// Whether an empty store means that somebody signed out in another tab. Not
   /// in an app without tabs, whose store may lose what it held: the one on
-  /// Android deletes what it can't decrypt.
-  bool get _emptyStoreIsSignOut => isWeb && _sessionIsStored;
+  /// Android deletes what it can't decrypt. Nor when this tab may have deleted
+  /// the session itself, see [_saveAgain].
+  bool get _emptyStoreIsSignOut =>
+      isWeb && _sessionIsStored && _savedMeanwhile?.signedIn != _sessionInUse;
 
   /// Runs [body] as a new sign-in. Never as part of the caller's: a hook of a
   /// sign-in may sign the user out and start another one.
@@ -1880,7 +1897,9 @@ abstract class OidcUserManagerBase {
             : null,
       );
 
-  /// Raises the pre-logout event and then deletes the stored session.
+  /// Raises the pre-logout event and then deletes the stored session. It doesn't
+  /// wait for ever: a start and the next sign-in wait for this. The removal goes
+  /// on after that, unless [isReplaced] by then.
   Future<void> _removeStoredSession({
     required Set<String> keys,
     required OidcUser? user,
@@ -1890,28 +1909,22 @@ abstract class OidcUserManagerBase {
     if (await isReplaced()) {
       return;
     }
-    final unverified = user == null
-        ? oidcUnverifiedIdentity(rawToken)
-        : (subject: null, issuer: null, sid: null);
-    emitEvent(
-      OidcPreLogoutEvent.now(
-        currentUser: user,
-        unverifiedSubject: unverified.subject,
-        unverifiedIssuer: unverified.issuer,
-      ),
-    );
+    _announceEnd(user, stored: rawToken);
     _keptSession = null;
+    _savedMeanwhile = null;
     _rotatedRefreshTokens.clear();
     try {
-      await _lockStore(() async {
-        if (!await isReplaced()) {
-          await store.removeMany(
-            OidcStoreNamespace.secureTokens,
-            keys: keys,
-            managerId: id,
-          );
-        }
-      });
+      await _asRemoval(
+        (_) => _lockStore(() async {
+          if (!await isReplaced()) {
+            await store.removeMany(
+              OidcStoreNamespace.secureTokens,
+              keys: keys,
+              managerId: id,
+            );
+          }
+        }),
+      ).timeout(_storedStateCleanupBound);
     } on Object catch (e, st) {
       _logStoreFailure(
         'Failed to remove the invalid stored session; a token may still be on '
@@ -2536,6 +2549,12 @@ abstract class OidcUserManagerBase {
           expectedStates.add(
             sent[OidcConstants_AuthParameters.state]?.toString(),
           );
+          // A hook may ask again after an answer that it can't use. Then the user
+          // signs in after the logouts that have come so far.
+          if (attempt != null) {
+            attempt.hasAnswer = false;
+            if (!attempt.isSilent) attempt.logouts.clear();
+          }
           final redirect = await getAuthorizationRedirect(
             request.metadata,
             request.request,
@@ -2543,6 +2562,8 @@ abstract class OidcUserManagerBase {
             request.preparationResult,
           );
           isAnswered = redirect != null;
+          // Reading the answer may have to wait for the provider's keys.
+          attempt?.hasAnswer = isAnswered;
           return _resolveAuthorizeRedirect(
             redirect,
             request.metadata,
@@ -2891,12 +2912,18 @@ abstract class OidcUserManagerBase {
   ///
   /// The user is signed out of the app even when the store fails to remove the
   /// tokens. The store's error is then thrown, here and from [logout], and means
-  /// that a token may still be on disk.
+  /// that a token may still be on disk. When the store takes longer than five
+  /// seconds, [userChanges] emits `null` by then, and this call goes on until
+  /// the store has answered.
   Future<void> forgetUser() async {
-    if (_endingLogout != null) {
+    if (_endingLogout case final logout?) {
       // An app's override may have taken its time before it called this.
       if (!await _signedInSinceLogout()) {
-        await _clearStoredSession(countAsSignOut: true);
+        final cleared = _clearStoredSession(countAsSignOut: true);
+        // A start waits for one that came back by redirect, and has to end.
+        await (logout.cameBack
+            ? cleared.timeout(_storedStateCleanupBound)
+            : cleared);
       }
       return;
     }
@@ -2921,55 +2948,13 @@ abstract class OidcUserManagerBase {
       if (_overtaken || cleanup.signedIn != _sessionInUse) {
         return;
       }
-      final isOther = cleanup.isOther;
-      if (isOther == null && !cleanup.isLogout) {
-        await _clearStoredSession(countAsSignOut: false);
-        return;
-      }
-      await _clearByProvider(
-        isLogout: cleanup.isLogout,
-        // The session monitor knows of the user only.
-        isOther:
-            isOther ??
-            (stored) =>
-                stored != null && _isSamePerson(cleanup.user, stored) == false,
-      );
+      // A start and the next sign-in wait for this, but a store may never end a
+      // removal. By then [_asRemoval] has signed the user out.
+      await _clearStoredSession(
+        countAsSignOut: cleanup.isLogout,
+        endsSignIns: false,
+      ).timeout(_storedStateCleanupBound);
     });
-  }
-
-  /// [_clearStoredSession] for a logout by the provider, see [_cleanUpUser].
-  ///
-  /// A start and the next sign-in wait for it, but a store may never end a
-  /// removal. So it throws a [TimeoutException] after a while, and signs the
-  /// user out unless [isOther] says that somebody else is signed in. The removal
-  /// goes on then, and what a sign-in saves meanwhile stays or is written again.
-  Future<void> _clearByProvider({
-    required bool isLogout,
-    required bool Function(String? stored) isOther,
-  }) async {
-    Future<void> clear() async {
-      if (isLogout) {
-        await _clearStoredSession(countAsSignOut: true, endsSignIns: false);
-        return;
-      }
-      _signOutsRunning++;
-      try {
-        await _clearStoredSession(countAsSignOut: false);
-      } finally {
-        _signOutEnded();
-      }
-    }
-
-    await clear().timeout(
-      _storedStateCleanupBound,
-      onTimeout: () {
-        if (currentUser?.token case final token?
-            when !isOther(jsonEncode(token.toJson()))) {
-          _publishNobody();
-        }
-        throw TimeoutException(null, _storedStateCleanupBound);
-      },
-    );
   }
 
   /// The zone key of [_cleanUpUser].
@@ -3019,14 +3004,15 @@ abstract class OidcUserManagerBase {
     _cancelOfflineRetry();
     if (!countAsSignOut) {
       // This ends no sign-in at all.
-      return _deleteStoredSession(isSignOut: false);
+      return _asRemoval(
+        (removal) => _deleteStoredSession(removal, isSignOut: false),
+      );
     }
     final logout = _endingLogout;
     // A [logout] has its number from when it began. A sign-in since then is
     // newer.
     final signOut = endsSignIns ? logout ?? _countSignOut(_newSignOut()) : null;
     _clearedCount++;
-    _signOutsRunning++;
     // Nothing else tells the app then: there is no user who is signed out.
     final tellsNobody =
         signOut != null && _failedRedirectSignIn != null && currentUser == null;
@@ -3045,7 +3031,10 @@ abstract class OidcUserManagerBase {
     sessionSub = null;
     try {
       try {
-        return await _deleteStoredSession(isSignOut: endsSignIns);
+        return await _asRemoval(
+          (removal) => _deleteStoredSession(removal, isSignOut: endsSignIns),
+          endsWork: true,
+        );
       } finally {
         if (signOut != null) {
           await _endSignInsBefore(signOut.began);
@@ -3055,18 +3044,52 @@ abstract class OidcUserManagerBase {
       if (tellsNobody && currentUser == null && !_isDisposed) {
         userSubject.add(null);
       }
-      _signOutEnded();
     }
   }
 
-  /// One of the [_signOutsRunning] has ended.
-  void _signOutEnded() {
-    _signOutsRunning--;
-    if (_signedInMeanwhile case final signIn?) {
-      // Not awaited: that write may have to wait for the app.
-      unawaited(_saveAgain(signIn));
-      if (_signOutsRunning == 0) {
-        _signedInMeanwhile = null;
+  /// Runs [remove], which deletes the stored session.
+  ///
+  /// A store may never end that. So once [_storedStateCleanupBound] has passed,
+  /// the session counts as ended all the same, as it does from the beginning
+  /// with [endsWork]: no work that begins then may bring it back, nor may what is
+  /// loading it. Only the caller goes on, and so does the work for whoever has
+  /// signed in since. The removal goes on too, and what it deletes of a session
+  /// that was saved meanwhile is written again.
+  Future<T> _asRemoval<T>(
+    Future<T> Function(_Removal removal) remove, {
+    bool endsWork = false,
+  }) async {
+    final session = _sessionInUse;
+    final caller = _attempt;
+    final removal = _Removal();
+    var isEnded = endsWork;
+    if (isEnded) {
+      _endedSessions.add(session);
+    }
+    _removalsRunning++;
+    final limit = Timer(_storedStateCleanupBound, () {
+      if (!isEnded) {
+        isEnded = true;
+        _endedSessions.add(session);
+      }
+      for (final load in _loadsUnderWay) {
+        if (load.signedIn == session && !identical(load, caller)) {
+          load.cleared = -1;
+        }
+      }
+      removal.atLimit?.call();
+    });
+    try {
+      return await remove(removal);
+    } finally {
+      limit.cancel();
+      _removalsRunning--;
+      if (isEnded) {
+        _endedSessions.remove(session);
+      }
+      if (_savedMeanwhile != null) {
+        // Not awaited: that write may have to wait for the app.
+        unawaited(_saveAgain());
       }
     }
   }
@@ -3102,36 +3125,66 @@ abstract class OidcUserManagerBase {
         : _isSessionOf(user, jsonEncode(token.toJson()));
   }
 
-  /// Writes the session of [signIn] once more, if the sign-out that ran at the
-  /// same time has deleted it and nothing newer happened. The sign-in doesn't
-  /// wait for the sign-out instead, because a store may never end a removal.
-  Future<void> _saveAgain(_SignedInMeanwhile signIn) async {
+  /// Writes the session [_savedMeanwhile] once more, if a removal that ran at
+  /// the same time has deleted it and nothing newer happened. A sign-in doesn't
+  /// wait for the removal instead, because a store may never end one.
+  Future<void> _saveAgain() async {
+    var isLast = false;
     try {
       await _changeStored(() async {
+        // Otherwise this runs once more after the next one has ended.
+        isLast = _removalsRunning == 0;
+        final saved = _savedMeanwhile;
+        if (saved == null) {
+          return;
+        }
+        bool isOver() =>
+            saved.cleared != _clearedCount || saved.signedIn != _signedInCount;
         final stored = await store.get(
           OidcStoreNamespace.secureTokens,
           key: OidcConstants_Store.currentToken,
           managerId: id,
         );
-        if (stored != null ||
-            signIn.cleared != _clearedCount ||
-            signIn.signedIn != _signedInCount) {
+        if (stored != null || isOver()) {
           return;
         }
-        // What the sign-out couldn't remove may still be there.
-        await _putSession(signIn.values, isOtherPerson: true);
-        if (signIn.cleared != _clearedCount) {
-          await store.removeMany(
-            OidcStoreNamespace.secureTokens,
-            keys: signIn.values.keys.toSet(),
-            managerId: id,
-          );
+        final token =
+            jsonDecode(saved.values[OidcConstants_Store.currentToken]!)
+                as Map<String, dynamic>;
+        if (token[OidcConstants_AuthParameters.refreshToken]
+            case final String held) {
+          // A refresh since may have found no session to save the new one in.
+          token[OidcConstants_AuthParameters.refreshToken] =
+              _latestRefreshToken(held);
+        }
+        // What the removal has left may still be there.
+        await _putSession({
+          ...saved.values,
+          OidcConstants_Store.currentToken: jsonEncode(token),
+        }, isOtherPerson: true);
+        if (saved.cleared != _clearedCount) {
+          await _removeAgain(saved.values.keys.toSet());
         }
       });
     } on Object catch (e, st) {
       _logStoreFailure('Saving the new session again failed.', e, st);
+    } finally {
+      if (isLast) {
+        _savedMeanwhile = null;
+      }
     }
   }
+
+  /// Removes [keys] of the stored session, as a part of a [_changeSession]. The
+  /// next sign-in waits for that one, so after a while this throws a
+  /// [TimeoutException]. The removal goes on then.
+  Future<void> _removeAgain(Set<String> keys) => _asRemoval(
+    (_) => store.removeMany(
+      OidcStoreNamespace.secureTokens,
+      keys: keys,
+      managerId: id,
+    ),
+  ).timeout(_storedStateCleanupBound);
 
   /// Whether [state] was stored before [signOut].
   static bool _beganBefore(DateTime signOut, OidcState state) =>
@@ -3283,49 +3336,17 @@ abstract class OidcUserManagerBase {
   /// current user's is left alone too. The app's [forgetUser] may have taken its
   /// time since the manager decided to delete that one, and may have published
   /// nobody before.
-  Future<Map<String, String>> _deleteStoredSession({
+  ///
+  /// When [removal] takes too long, nobody is published by then.
+  Future<Map<String, String>> _deleteStoredSession(
+    _Removal removal, {
     required bool isSignOut,
   }) async {
     final cleanup = isSignOut ? null : Zone.current[_cleanupKey] as _CleanUp?;
     // Whoever signs in from now on is not the one who is signed out.
     final user = cleanup?.user ?? currentUser;
     final signedIn = _signedInCount;
-    var stored = const <String, String>{};
-    try {
-      stored = await _readSecure(
-        () => store.getMany(
-          OidcStoreNamespace.secureTokens,
-          keys: {OidcConstants_Store.currentToken},
-          managerId: id,
-        ),
-      );
-    } on Object catch (e) {
-      // It may still be possible to delete it.
-      logger.warning('Reading the stored session failed (${e.runtimeType}).');
-    }
-    var rawToken = stored[OidcConstants_Store.currentToken];
     final logout = _endingLogout;
-    // Whether a revocation leaves it to another tab.
-    bool isOfOtherTab(String? stored) =>
-        logout != null &&
-        switch (_readToken(stored)) {
-          final token? => !_isToEnd(token, logout),
-          null => false,
-        };
-    if (rawToken != null &&
-        (rawToken ==
-                _signedInMeanwhile?.values[OidcConstants_Store.currentToken] ||
-            isOfOtherTab(rawToken))) {
-      stored = const {};
-      rawToken = null;
-    }
-    if (logout != null) {
-      // Another tab may have saved it, or an earlier page. Its refresh token
-      // may have been replaced by one that couldn't be saved.
-      if (_readToken(rawToken) case final token?) {
-        _noteEnded(token, {logout});
-      }
-    }
     final line = cleanup?.user == null
         ? _refreshTokensOf(user?.token)
         : cleanup!.refreshTokens;
@@ -3344,19 +3365,87 @@ abstract class OidcUserManagerBase {
                 _loadedToken != cleanup!.loaded && !isOfUser(_loadedToken) ||
                 !line.containsAll({?user?.token.refreshToken})),
     };
-    // Then nothing is deleted, and whoever is signed in now stays.
-    final goesOn =
-        currentUser != null &&
-        !identical(currentUser!.token, user?.token) &&
-        hasTakenOver();
-    if (logout?.announced case final told?) {
-      _announced = told;
+    var isAnnounced = false;
+    void announce({String? stored}) {
+      // Then nothing is deleted, and whoever is signed in now stays.
+      final goesOn =
+          currentUser != null &&
+          !identical(currentUser!.token, user?.token) &&
+          hasTakenOver();
+      if (isAnnounced || goesOn || (user == null && stored == null)) {
+        return;
+      }
+      isAnnounced = true;
+      if (logout?.announced case final told?) {
+        _announced = told;
+      }
+      _announceEnd(user, stored: stored);
     }
-    if (!goesOn && (user != null || rawToken != null)) {
-      _announceEnd(user, stored: rawToken);
+
+    // Whether the user was signed out without waiting any longer. Whoever is
+    // there after that with other tokens is newer.
+    var isLate = false;
+    void publish() {
+      if (!isLate && _savedMeanwhile?.signedIn == signedIn && !hasTakenOver()) {
+        // It was saved while an earlier session was being deleted, and ends now.
+        _savedMeanwhile = null;
+      }
+      if (currentUser case final current?
+          when identical(current.token, user?.token) ||
+              (!isLate && signedIn == _signedInCount && !hasTakenOver())) {
+        _publishNobody();
+      }
     }
-    _sessionIsStored = false;
-    _rotatedRefreshTokens.clear();
+
+    removal.atLimit = () async {
+      // The store may not even have been read by now.
+      announce();
+      // So that the app still finds the user when it hears of it.
+      await Future<void>.value();
+      publish();
+      isLate = true;
+    };
+    var stored = const <String, String>{};
+    try {
+      stored = await _readSecure(
+        () => store.getMany(
+          OidcStoreNamespace.secureTokens,
+          keys: {OidcConstants_Store.currentToken},
+          managerId: id,
+        ),
+      );
+    } on Object catch (e) {
+      // It may still be possible to delete it.
+      logger.warning('Reading the stored session failed (${e.runtimeType}).');
+    }
+    var rawToken = stored[OidcConstants_Store.currentToken];
+    // Whether a revocation leaves it to another tab.
+    bool isOfOtherTab(String? stored) =>
+        logout != null &&
+        switch (_readToken(stored)) {
+          final token? => !_isToEnd(token, logout),
+          null => false,
+        };
+    // Whether it is the session of somebody who has signed in since.
+    final isNewer =
+        _savedMeanwhile?.signedIn != signedIn &&
+        rawToken == _savedMeanwhile?.values[OidcConstants_Store.currentToken];
+    if (rawToken != null && (isNewer || isOfOtherTab(rawToken))) {
+      stored = const {};
+      rawToken = null;
+    }
+    if (logout != null) {
+      // Another tab may have saved it, or an earlier page. Its refresh token
+      // may have been replaced by one that couldn't be saved.
+      if (_readToken(rawToken) case final token?) {
+        _noteEnded(token, {logout});
+      }
+    }
+    announce(stored: rawToken);
+    if (signedIn == _signedInCount) {
+      _sessionIsStored = false;
+      _rotatedRefreshTokens.clear();
+    }
     // An app may also refresh with a token of its own while it cleans up, and
     // that session is to be deleted too.
     bool isReplaced(String? stored) =>
@@ -3390,11 +3479,7 @@ abstract class OidcUserManagerBase {
       // Before the app hears of it, which may start a sign-in then.
       await logout?.onDeleted?.call();
     } finally {
-      if (currentUser case final current?
-          when identical(current.token, user?.token) ||
-              (signedIn == _signedInCount && !hasTakenOver())) {
-        _publishNobody();
-      }
+      publish();
     }
     return stored;
   }
@@ -5165,16 +5250,27 @@ abstract class OidcUserManagerBase {
   Future<_StoredSession> _lookAtStore(_Refresh refresh) async {
     String? raw;
     var isRead = false;
-    try {
-      raw = await _readStoredToken();
-      isRead = true;
-    } on Object catch (e, st) {
-      _logStoreFailure('Reading the store before a refresh failed.', e, st);
+    Future<void> read() async {
+      try {
+        raw = await _readStoredToken();
+        isRead = true;
+      } on Object catch (e, st) {
+        _logStoreFailure('Reading the store before a refresh failed.', e, st);
+      }
+      refresh.sinceRead = clock.stopwatch()..start();
     }
-    refresh.sinceRead = clock.stopwatch()..start();
+
+    // Then an empty store says nothing: this tab may be about to write the
+    // session again.
+    final mayBeDeleted = _savedMeanwhile != null;
+    await read();
     // Also waits for a session that is being saved, so that it isn't taken for
     // one of another tab.
     await _requireNotOvertaken(atStart: refresh.atStart);
+    if (raw == null && mayBeDeleted) {
+      await read();
+      await _requireNotOvertaken(atStart: refresh.atStart);
+    }
     // Another refresh of this manager may have replaced it meanwhile.
     final line = _refreshTokenLine(refresh.sent);
     if (line.last != refresh.sent) {
@@ -5482,7 +5578,7 @@ abstract class OidcUserManagerBase {
           case _RefreshEnd.changedElsewhere || _RefreshEnd.over:
             // After a sign-out has begun, the user is still the current one until
             // the store is empty.
-            final isOver = _isDisposed || (_signedOut && _signOutsRunning > 0);
+            final isOver = _isDisposed || (_signedOut && _isSessionEnded);
             return (
               isAnswer: false,
               user: isOver ? null : _currentUserFor(refresh.user),
@@ -5954,17 +6050,11 @@ abstract class OidcUserManagerBase {
             _logStoreFailure('Reading the store before a write failed.', e, st);
           }
         } else if (!isSignIn && await _hasBeenReplaced(user)) {
+          _attempt?.notSaved = user.token;
           return;
         }
         if (isStored || (!isSignIn && _overtaken)) {
           return;
-        }
-        if (isSignIn && !_sessionEnded && _signOutsRunning > 0) {
-          _signedInMeanwhile = (
-            values: values,
-            cleared: _clearedCount,
-            signedIn: _signedInCount + 1,
-          );
         }
         var isOtherPerson = false;
         Map<String, String>? earlier;
@@ -5972,6 +6062,7 @@ abstract class OidcUserManagerBase {
           earlier = await _prepareUndo(values.keys.toSet());
           isOtherPerson = _isOfOtherPerson(user, earlier);
         }
+        _noteSaved(values, isSignIn: isSignIn);
         _sessionIsStored = false;
         _savedToken = values[OidcConstants_Store.currentToken];
         // After a failed read, this write may make the store start over. Not
@@ -6010,6 +6101,25 @@ abstract class OidcUserManagerBase {
         }
         await _undoWriteAfterSignOut(values.keys.toSet());
       });
+
+  /// Remembers [values], a session that is about to be written, while an earlier
+  /// one is still being deleted: that of a sign-in, what becomes of it later, or
+  /// what a background pass brings after its session has ended.
+  void _noteSaved(Map<String, String> values, {required bool isSignIn}) {
+    // A user whom the app itself saves during a sign-out doesn't stay.
+    final isNew = isSignIn
+        ? !_sessionEnded
+        : _attempt != null && _isSessionEnded;
+    if (!isNew && (isSignIn || _savedMeanwhile?.signedIn != _sessionInUse)) {
+      return;
+    }
+    final session = isSignIn ? _signedInCount + 1 : _sessionInUse;
+    // From now on the store has one to work with again.
+    _endedSessions.removeWhere((ended) => ended == session);
+    _savedMeanwhile = _removalsRunning == 0
+        ? null
+        : (values: values, cleared: _clearedCount, signedIn: session);
+  }
 
   /// Whether [user], whom the app itself saves, is or was signed in here, and the
   /// store has the session of somebody else who has signed in since, here or in
@@ -6136,15 +6246,17 @@ abstract class OidcUserManagerBase {
       attempt.replaced = (json: json, token: replaced);
     }
     final newest = _newestSignIn;
-    final (kept, isStored, savedToken, signedIn, retryAfter) = (
+    final (kept, isStored, savedToken, signedIn, retryAfter, meanwhile) = (
       _keptSession,
       _sessionIsStored,
       _savedToken,
       _signedInCount,
       _retryAfter,
+      _savedMeanwhile,
     );
     final rotated = {..._rotatedRefreshTokens};
-    bool isSignedOut() => cleared != _clearedCount || _signOutsRunning > 0;
+    final wasEnded = _endedSessions.contains(signedIn);
+    bool isSignedOut() => wasEnded || cleared != _clearedCount;
 
     // Returns whether the store holds the earlier session.
     Future<bool> restore() async {
@@ -6169,11 +6281,7 @@ abstract class OidcUserManagerBase {
             _logStoreFailure('The earlier session is lost.', e, st);
           }
         }
-        await store.removeMany(
-          OidcStoreNamespace.secureTokens,
-          keys: keys,
-          managerId: id,
-        );
+        await _removeAgain(keys);
       } on Object catch (e, st) {
         _logStoreFailure('Undoing a sign-in that failed did not work.', e, st);
       }
@@ -6185,9 +6293,10 @@ abstract class OidcUserManagerBase {
         // The app's own [saveUser] has signed somebody in, who stays.
         return;
       }
-      // What works on the earlier session may go on, and [_saveAgain] has
-      // nothing to save.
+      // What works on the earlier session may go on, and that is the one which
+      // [_saveAgain] saves, if any.
       _signedInCount = signedIn;
+      _savedMeanwhile = meanwhile;
       if (await restore() && !isSignedOut()) {
         _keptSession = kept;
         _sessionIsStored = isStored;
@@ -6255,11 +6364,12 @@ abstract class OidcUserManagerBase {
         return;
       }
     }
-    await store.removeMany(
-      OidcStoreNamespace.secureTokens,
-      keys: keys,
-      managerId: id,
-    );
+    try {
+      await _removeAgain(keys);
+    } on TimeoutException catch (e, st) {
+      // The caller learns that its session has ended all the same.
+      _logStoreFailure('Removing an ended session takes too long.', e, st);
+    }
   }
 
   /// The key [_requireWritableStore] writes. No session uses it.
@@ -6278,11 +6388,13 @@ abstract class OidcUserManagerBase {
       ),
     );
     try {
-      await store.removeMany(
-        OidcStoreNamespace.secureTokens,
-        keys: const {_writeCheckKey},
-        managerId: id,
-      );
+      await store
+          .removeMany(
+            OidcStoreNamespace.secureTokens,
+            keys: const {_writeCheckKey},
+            managerId: id,
+          )
+          .timeout(_storedStateCleanupBound);
     } on Object catch (e, st) {
       // Harmless: the next check or sign-out removes it.
       _logStoreFailure('Failed to remove the write check.', e, st);
@@ -8951,9 +9063,9 @@ abstract class OidcUserManagerBase {
           while (_otherSessionChange != null) {
             await _otherSessionChange;
           }
-          if (_sessionEnded) {
-            return false;
-          }
+        }
+        if (_sessionEnded) {
+          return false;
         }
         final isLeftOver = _isLeftOver(savedUser);
         if (_endedByProvider(savedUser)) {
@@ -8972,7 +9084,8 @@ abstract class OidcUserManagerBase {
         }
         // Also when it is overtaken: the app's [saveUser] may have kept it.
         _wasSignedIn[savedUser.token] = true;
-        if (_overtaken || isLeftOver) {
+        final isNotSaved = identical(_attempt?.notSaved, savedUser.token);
+        if (_overtaken || isLeftOver || isNotSaved) {
           if (isSignIn) {
             // A sign-out ended it. A [logout] may still fail or never end, and
             // the earlier user goes on then.
@@ -9075,7 +9188,9 @@ abstract class OidcUserManagerBase {
         );
       }
       try {
-        await store.setCurrentNonce(null, managerId: id);
+        await store
+            .setCurrentNonce(null, managerId: id)
+            .timeout(_storedStateCleanupBound);
       } on Object catch (e, st) {
         _logStoreFailure('Failed to remove the sign-in nonce.', e, st);
       }
@@ -10942,26 +11057,34 @@ abstract class OidcUserManagerBase {
       _reportKept(session);
     }
 
+    final pass = _attempt;
+    final isFirst = pass != null && _loadsUnderWay.add(pass);
     var rebuild = forceRebuild;
-    while (true) {
-      final watch = _StoreWatch();
-      try {
-        await runZoned(
-          () => _loadStoredSessionOnce(
-            forceRebuild: rebuild,
-            onUnused: onUnused ?? report,
-            userMayStay: userMayStay,
-          ),
-          zoneValues: {_watchKey: watch},
-        );
-      } finally {
-        watch.active = false;
+    try {
+      while (true) {
+        final watch = _StoreWatch();
+        try {
+          await runZoned(
+            () => _loadStoredSessionOnce(
+              forceRebuild: rebuild,
+              onUnused: onUnused ?? report,
+              userMayStay: userMayStay,
+            ),
+            zoneValues: {_watchKey: watch},
+          );
+        } finally {
+          watch.active = false;
+        }
+        if (watch.lost == null) {
+          return;
+        }
+        // It may be somebody else's.
+        rebuild = true;
       }
-      if (watch.lost == null) {
-        return;
+    } finally {
+      if (isFirst) {
+        _loadsUnderWay.remove(pass);
       }
-      // It may be somebody else's.
-      rebuild = true;
     }
   }
 
@@ -11019,7 +11142,10 @@ abstract class OidcUserManagerBase {
       ));
       return;
     }
-    final rawToken = tokens[OidcConstants_Store.currentToken];
+    // Nothing brings a session back that is still being deleted.
+    final rawToken = _isSessionEnded
+        ? null
+        : tokens[OidcConstants_Store.currentToken];
     final rawUserInfo = tokens[OidcConstants_Store.currentUserInfo];
     final rawAttributes = tokens[OidcConstants_Store.currentUserAttributes];
     // Otherwise [keptSession] stands until this pass has an outcome.
@@ -11039,6 +11165,15 @@ abstract class OidcUserManagerBase {
     }
     _sessionIsStored = true;
     _loadedToken = rawToken;
+    if (_attempt case final pass?
+        when _savedMeanwhile?.signedIn == pass.signedIn) {
+      // Another tab may have saved it instead of the one that this tab saved.
+      _savedMeanwhile = (
+        values: tokens,
+        cleared: pass.cleared,
+        signedIn: pass.signedIn,
+      );
+    }
 
     // Captured (when available) so the discard branch can consult
     // [OidcUserManagerSettings.shouldRemoveInvalidToken] with the same user +
@@ -11317,14 +11452,21 @@ abstract class OidcUserManagerBase {
               user: ownsUser ? currentUser : null,
               rawToken: rawToken,
               isReplaced: () async {
+                // This may still go on when the pass has ended.
+                var isOther = false;
                 try {
-                  final stored = await _readBeforeWrite(usedKeys);
-                  _noteStored(
-                    stored[OidcConstants_Store.currentToken],
-                    line: line,
-                    user: sessionUser,
-                    held: own,
-                  );
+                  final stored = (await _readBeforeWrite(
+                    usedKeys,
+                  ))[OidcConstants_Store.currentToken];
+                  isOther =
+                      _compareStored(
+                        stored,
+                        line: line,
+                        user: sessionUser,
+                        held: own,
+                      ) !=
+                      _StoredSession.own;
+                  _noteStored(stored, line: line, user: sessionUser, held: own);
                 } on Object catch (e, st) {
                   _logStoreFailure(
                     'Reading the store before a removal failed.',
@@ -11332,7 +11474,7 @@ abstract class OidcUserManagerBase {
                     st,
                   );
                 }
-                return _overtaken;
+                return isOther || _overtaken;
               },
             );
           }
@@ -11550,6 +11692,7 @@ abstract class OidcUserManagerBase {
     final logout = _OpenLogout(
       began: state.createdAt,
       number: _initSettled ? _newestSignIn : 0,
+      cameBack: true,
     );
     try {
       await _endLogout(
@@ -13662,7 +13805,9 @@ class _SessionAttempt {
       ? began.isBefore(other.began)
       : number < other.number;
 
-  final int cleared;
+  /// See [OidcUserManagerBase._clearedCount]. Lower than every other one when its
+  /// session had ended before, or has ended since without a sign-out.
+  int cleared;
 
   /// See [OidcUserManagerBase._lastNumber]. Lower than every other one when a
   /// sign-out overtook it from the start.
@@ -13689,6 +13834,10 @@ class _SessionAttempt {
   /// it can be read, with the latest refresh token of that session.
   ({String json, OidcToken? token})? replaced;
 
+  /// The token of a user whom the app saves itself and who was not saved,
+  /// because somebody else has signed in in another tab.
+  OidcToken? notSaved;
+
   /// Whether its work is over, so that it says nothing about the code that
   /// still runs in its zone.
   bool ended = false;
@@ -13710,13 +13859,19 @@ class _SilentCall {
   bool active = true;
 }
 
-/// What a sign-in saved, and the counts when that is still the last thing that
-/// happened.
-typedef _SignedInMeanwhile = ({
+/// A session that was saved, and the counts when that is still the last thing
+/// that happened.
+typedef _SavedMeanwhile = ({
   Map<String, String> values,
   int cleared,
   int signedIn,
 });
+
+/// A removal of the stored session, see [OidcUserManagerBase._asRemoval].
+class _Removal {
+  /// Runs when it has taken too long. It goes on after that.
+  void Function()? atLimit;
+}
 
 /// A [OidcUserManagerBase.logout] that has begun, or a revocation that ends in
 /// a sign-out.
@@ -13725,6 +13880,7 @@ class _OpenLogout {
     required this.began,
     required this.number,
     this.user,
+    this.cameBack = false,
   });
 
   final DateTime began;
@@ -13732,6 +13888,10 @@ class _OpenLogout {
   /// See [OidcUserManagerBase._lastNumber]. A sign-in with a higher one is
   /// newer, and its user stays.
   final int number;
+
+  /// Whether it was finished in the browser after its page had gone, so that no
+  /// call of [OidcUserManagerBase.logout] waits for its end.
+  final bool cameBack;
 
   /// Whom a revocation signs out: the user of its call, or of a sign-in that
   /// has worked since, if that began before it or nobody has asked for it. Null
