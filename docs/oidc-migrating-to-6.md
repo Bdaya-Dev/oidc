@@ -565,6 +565,13 @@ deprecated. It held the `MethodChannel` names of the native transport from
 before Pigeon, and no package of this project used them. If your own code
 refers to one, copy the string into your app.
 
+## Compressed encrypted tokens are refused
+
+`jose_plus`, which reads the tokens, refuses a JWE that has a `zip` header, and `JsonWebEncryptionBuilder` has no
+`compressionAlgorithm` any more. [RFC 8725 section 3.6](https://www.rfc-editor.org/rfc/rfc8725#section-3.6) says that data
+SHOULD NOT be compressed before encryption. If your provider compresses the tokens or UserInfo answers that it encrypts
+for your app, turn that off there.
+
 ## New API
 
 - `OidcUserManagerBase.restoreSession()` and `keptSession`.

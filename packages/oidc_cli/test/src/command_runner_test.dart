@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:args/command_runner.dart';
-import 'package:cli_completion/cli_completion.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:oidc_cli/src/command_runner.dart';
@@ -47,7 +46,7 @@ void main() {
       () {
         final commandRunner = OidcCliCommandRunner();
         expect(commandRunner, isNotNull);
-        expect(commandRunner, isA<CompletionCommandRunner<int>>());
+        expect(commandRunner, isA<CommandRunner<int>>());
       },
     );
 
@@ -222,11 +221,17 @@ void main() {
       });
     });
 
-    group('completion', () {
-      test('takes the fast track and returns success', () async {
-        final result = await commandRunner.run(['completion']);
-        expect(result, equals(ExitCode.success.code));
-      });
+    test('has no shell completion commands', () {
+      expect(
+        commandRunner.commands.keys,
+        isNot(
+          anyOf(
+            contains('completion'),
+            contains('install-completion-files'),
+            contains('uninstall-completion-files'),
+          ),
+        ),
+      );
     });
 
     group('update checks (attached to a terminal)', () {

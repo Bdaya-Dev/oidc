@@ -5,7 +5,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:async/async.dart';
-import 'package:bdaya_shared_value/bdaya_shared_value.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart' as http;
@@ -88,8 +87,10 @@ final exampleLogger = Logger('oidc.example');
 
 /// Gets the current manager used in the example.
 // OidcUserManager currentManager = duendeManager;
-final currentManagerRx = SharedValue<OidcUserManager>(value: duendeManager);
-final managersRx = SharedValue<List<OidcUserManager>>(value: [duendeManager]);
+final currentManagerRx = ValueNotifier<OidcUserManager>(duendeManager);
+
+/// Assign a new list to change it: a change inside the list notifies nobody.
+final managersRx = ValueNotifier<List<OidcUserManager>>([duendeManager]);
 
 const duendeManagerId = 'duende';
 final duendeManager = createDuendeManager(id: duendeManagerId);
@@ -252,16 +253,19 @@ Future<void> initApp() {
     // Follow the active manager's user stream, switching to the new manager's
     // stream whenever the active manager changes (replaces rxdart's switchMap).
     StreamSubscription<OidcUser?>? userChangesSub;
-    currentManagerRx.streamWithInitial.listen((manager) {
+    void followCurrentManager() {
       unawaited(userChangesSub?.cancel());
-      userChangesSub = manager.userChanges().listen((event) {
-        cachedAuthedUser.$ = event;
+      userChangesSub = currentManagerRx.value.userChanges().listen((event) {
+        cachedAuthedUser.value = event;
         exampleLogger.info(
           'User changed: ${event?.claims.toJson()}, info: ${event?.userInfo}',
         );
       });
-    });
+    }
+
+    currentManagerRx.addListener(followCurrentManager);
+    followCurrentManager();
   });
 }
 
-final cachedAuthedUser = SharedValue<OidcUser?>(value: null);
+final cachedAuthedUser = ValueNotifier<OidcUser?>(null);
