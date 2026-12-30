@@ -416,29 +416,32 @@ SERVICEHUB_DIR="${CI_SERVICEHUB_DIR:-/var/run}"
 LOG_BIN="${CI_LOG_BIN:-/usr/bin/log}"
 
 # Prints "<pid> <program>" when the pid file holds a number that another
-# program has now. Prints nothing when it is fine or can't be told.
+# program has now. Prints nothing when it is fine or can't be told. Helpers
+# start in bursts and only one is in the file, so only the last launch up to
+# the write is judged: an earlier one's number, reused, must not refuse jobs.
 stale_servicehub_pid() {
-  local file written from to pid comm taken
+  local file written from to pid comm
   for file in "$SERVICEHUB_DIR"/com.apple.dt.instruments.servicehub_*_"$(id -u)".pid; do
     [ -e "$file" ] || continue
     written="$(perl -e 'print((stat $ARGV[0])[9])' "$file")"
     case "$written" in ''|*[!0-9]*) continue ;; esac
     from="$(utc_time $((written - 10)))"
-    to="$(utc_time $((written + 2)))"
-    taken=""
-    for pid in $(perl -e 'alarm 60; exec @ARGV' "$LOG_BIN" show --style ndjson \
+    # The file's time has whole seconds, so the next one is the end.
+    to="$(utc_time $((written + 1)))"
+    pid="$(perl -e 'alarm 60; exec @ARGV' "$LOG_BIN" show --style ndjson \
       --start "$from" --end "$to" \
       --predicate 'process == "DTServiceHub" AND eventMessage BEGINSWITH "Spawn launched"' \
-      2>/dev/null | /usr/bin/jq -r '.processID // empty' 2>/dev/null); do
-      comm="$(ps -o comm= -p "$pid" 2>/dev/null)"
-      case "${comm##*/}" in
-        '') ;;
-        # One of them still runs: it may well be the one in the file.
-        DTServiceHub) taken=""; break ;;
-        *) taken="$pid ${comm##*/}" ;;
-      esac
-    done
-    [ -z "$taken" ] || { echo "$taken"; return 0; }
+      2>/dev/null | /usr/bin/jq -r '.processID // empty' 2>/dev/null | tail -n 1)"
+    if [ -z "$pid" ]; then
+      # To stderr: stdout is the answer.
+      log "no DTServiceHub launch in the log for $file (written $from or later): can't tell whether its pid is stale" >&2
+      continue
+    fi
+    comm="$(ps -o comm= -p "$pid" 2>/dev/null)"
+    case "${comm##*/}" in
+      ''|DTServiceHub) ;;
+      *) echo "$pid ${comm##*/}"; return 0 ;;
+    esac
   done
 }
 

@@ -419,7 +419,7 @@ mkdir -p "$hub/run" "$hub/bin"
 cat >"$hub/bin/log" <<'LOG'
 #!/bin/sh
 case "$*" in
-  *"--start 2023-11-14 22:13:10+0000 --end 2023-11-14 22:13:22+0000"*) ;;
+  *"--start 2023-11-14 22:13:10+0000 --end 2023-11-14 22:13:21+0000"*) ;;
   *) exit 0 ;;
 esac
 for p in $HUB_PIDS; do echo "{\"processID\":$p}"; done
@@ -460,10 +460,13 @@ if [ -x /usr/bin/jq ]; then
   check "a number no process has is fine" test "$rc" -eq 0
   hub_job Bdaya-Dev/oidc ios 45208 '45208=/x/DTServiceHub'
   check "a number a hub has is fine" test "$rc" -eq 0
-  hub_job Bdaya-Dev/oidc ios '45208 45209' "$taken 45209=/x/DTServiceHub"
-  check "one running hub among those launched is fine" test "$rc" -eq 0
+  hub_job Bdaya-Dev/oidc ios '45208 45209' "$taken"
+  check "only the last launch counts: an earlier number reused is fine" test "$rc" -eq 0
+  hub_job Bdaya-Dev/oidc ios '45207 45208' "$taken"
+  check "and the last one's number reused is refused" test "$rc" -ne 0
   hub_job Bdaya-Dev/oidc ios '' "$taken"
   check "a log with no launch at that time proves nothing" test "$rc" -eq 0
+  check "and says so" has "$tmp/hub.log" "no DTServiceHub launch in the log"
   rm "$pidfile"
   hub_job Bdaya-Dev/oidc ios 45208 "$taken"
   check "no pid file is fine" test "$rc" -eq 0

@@ -162,6 +162,13 @@ class HungRunnerTest(unittest.TestCase):
         self.assertEqual((result.ok, result.winner), (False, "mac"))
         self.assertEqual(list(fake.dispatched), ["hosted", "mac"])
 
+    def test_a_cancelled_mac_copy_with_the_hang_fails(self):
+        fake = Fake(hosted=[], mac=[
+            at(1, RUNNING), at(8, HUNG._replace(conclusion="cancelled"))])
+        result = fake.race()
+        self.assertEqual((result.ok, result.winner), (False, "mac"))
+        self.assertEqual(list(fake.dispatched), ["hosted", "mac"])
+
     def test_the_hang_is_read_from_the_step_that_ran(self):
         def job(conclusion):
             return {"name": "ios", "status": "completed",
