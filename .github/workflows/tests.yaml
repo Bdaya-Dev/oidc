@@ -3047,8 +3047,10 @@ jobs:
       # The daemon can lose a token without a restart: it reads its file again
       # when a write has changed the time of the file, in whole seconds. So the
       # run above notices a loss only sometimes. This one reads the session back
-      # in the same process, and again after a restart of the daemon.
-      - name: Keep a session in the keyring
+      # in the same process, and again after a restart of the daemon. It also
+      # starts the app without a keyring service and with a locked keyring:
+      # storing and signing in must fail with an OidcException, not end the app.
+      - name: Keep a session in the keyring, and go on without one
         if: ${{ !cancelled() && matrix.shard == 'basic' && steps.integration.outcome != 'skipped' }}
         timeout-minutes: 10
         run: |
