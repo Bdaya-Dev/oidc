@@ -211,8 +211,12 @@ List<String> rerunAnnotations(List<Map<String, dynamic>> reruns) =>
 
 String _annotation(Map<String, dynamic> e) {
   final start = e['login_started_at_ms'];
+  // A lost token request is rerun only after the authorization request
+  // arrived, so a missing time there is only a missing time.
   final request = e['first_request_at_ms'] == null
-      ? 'no authorization request reached the suite'
+      ? e['reason'] == 'lost-token-request'
+            ? 'authorization request reached the suite at an unknown time'
+            : 'no authorization request reached the suite'
       : 'request reached the suite at '
             '${_offset(e['first_request_at_ms'], start)}';
   final token = e['reason'] == 'lost-token-request'

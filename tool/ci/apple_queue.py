@@ -123,7 +123,8 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
     state(run_id) -> State and cancel(run_id)."""
     runs = {}
     states = {}
-    # Losing copies whose cancel failed, for the cleanup to try again.
+    # Losing copies whose cancel failed, run id -> runner, for the cleanup to
+    # try again. By run id: a runner can have a second copy later.
     uncancelled = {}
     record = {"event": "apple_queue", "hosted_wait_s": None,
               "hosted_started": False, "hosted_tries": 0,
@@ -179,7 +180,7 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
                         # The deciding copy is unaffected: keep waiting for it.
                         log(f"::warning::{other}: could not cancel run "
                             f"{runs[other]}, trying again at the end: {e}")
-                        uncancelled[other] = runs[other]
+                        uncancelled[runs[other]] = other
                 del runs[other], states[other]
 
         while True:
@@ -272,9 +273,9 @@ def race(api, *, clock, sleep, log, wait_s, timeout_s, mac_allowed, mac_only):
             why = f"{record['why']}; {why}"
         record.update(winner=result.winner, ok=result.ok, why=why)
         log(json.dumps(record))
-        live = {r: run_id for r, run_id in runs.items()
+        live = {run_id: r for r, run_id in runs.items()
                 if not states.get(r, State()).completed}
-        for runner, run_id in {**uncancelled, **live}.items():
+        for run_id, runner in {**uncancelled, **live}.items():
             try:
                 api.cancel(run_id)
                 log(f"{runner}: cancelled run {run_id}")

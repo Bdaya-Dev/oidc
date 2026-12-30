@@ -428,10 +428,15 @@ stale_servicehub_pid() {
     from="$(utc_time $((written - 10)))"
     # The file's time has whole seconds, so the next one is the end.
     to="$(utc_time $((written + 1)))"
-    pid="$(perl -e 'alarm 60; exec @ARGV' "$LOG_BIN" show --style ndjson \
+    # A query that failed or ran out of time may have printed only part of the
+    # launches, so its last line says nothing (the callers set pipefail).
+    if ! pid="$(perl -e 'alarm 60; exec @ARGV' "$LOG_BIN" show --style ndjson \
       --start "$from" --end "$to" \
       --predicate 'process == "DTServiceHub" AND eventMessage BEGINSWITH "Spawn launched"' \
-      2>/dev/null | /usr/bin/jq -r '.processID // empty' 2>/dev/null | tail -n 1)"
+      2>/dev/null | /usr/bin/jq -r '.processID // empty' 2>/dev/null | tail -n 1)"; then
+      log "the log query for $file failed: can't tell whether its pid is stale" >&2
+      continue
+    fi
     if [ -z "$pid" ]; then
       # To stderr: stdout is the answer.
       log "no DTServiceHub launch in the log for $file (written $from or later): can't tell whether its pid is stale" >&2

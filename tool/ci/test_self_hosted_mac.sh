@@ -424,6 +424,7 @@ case "$*" in
 esac
 for p in $HUB_PIDS; do echo "{\"processID\":$p}"; done
 echo '{"count":1,"finished":1}'
+exit "${HUB_LOG_RC:-0}"
 LOG
 # The process table: $HUB_PROCS holds "pid=program" pairs.
 cat >"$hub/bin/ps" <<'PS'
@@ -467,6 +468,9 @@ if [ -x /usr/bin/jq ]; then
   hub_job Bdaya-Dev/oidc ios '' "$taken"
   check "a log with no launch at that time proves nothing" test "$rc" -eq 0
   check "and says so" has "$tmp/hub.log" "no DTServiceHub launch in the log"
+  HUB_LOG_RC=1 hub_job Bdaya-Dev/oidc ios 45208 "$taken"
+  check "a query that failed part way proves nothing" test "$rc" -eq 0
+  check "and says so too" has "$tmp/hub.log" "the log query for .* failed"
   rm "$pidfile"
   hub_job Bdaya-Dev/oidc ios 45208 "$taken"
   check "no pid file is fine" test "$rc" -eq 0

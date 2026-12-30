@@ -162,6 +162,24 @@ class HungRunnerTest(unittest.TestCase):
         self.assertEqual((result.ok, result.winner), (False, "mac"))
         self.assertEqual(list(fake.dispatched), ["hosted", "mac"])
 
+    def test_cleanup_keeps_both_hosted_runs_apart(self):
+        class Flaky(Fake):
+            def cancel(self, run):
+                if run == "hosted" and not self.failed:
+                    self.failed = True
+                    raise OSError("cancel failed")
+                self.cancelled.append(run)
+
+            def state(self, run):
+                if run == "hosted2" and self.now > self.dispatched[run]:
+                    raise OSError("API down")
+                return super().state(run)
+
+        fake = Flaky(hosted=[], mac=[at(1, RUNNING), at(8, HUNG)])
+        fake.failed = False
+        self.assertFalse(fake.race().ok)
+        self.assertEqual(sorted(fake.cancelled), ["hosted", "hosted2"])
+
     def test_a_cancelled_mac_copy_with_the_hang_fails(self):
         fake = Fake(hosted=[], mac=[
             at(1, RUNNING), at(8, HUNG._replace(conclusion="cancelled"))])

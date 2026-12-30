@@ -308,6 +308,17 @@ void main() {
       expect(line, contains('the token request never did (awaiting_headers)'));
     });
 
+    test('a lost token request with no arrival time still says it arrived', () {
+      final line = rerunAnnotations([
+        {'reason': 'lost-token-request', 'request_phase': 'awaiting_headers'},
+      ]).single;
+      expect(
+        line,
+        contains('authorization request reached the suite at an unknown time'),
+      );
+      expect(line, isNot(contains('no authorization request')));
+    });
+
     test('a no-request rerun says no request arrived', () {
       final event =
           jsonDecode(
