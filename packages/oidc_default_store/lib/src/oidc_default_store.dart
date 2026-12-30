@@ -272,8 +272,20 @@ class OidcDefaultStore implements OidcStore {
         macOsDataProtectionKeychain: _macOsDataProtectionKeychain,
       );
 
-  /// The tail of the last operation on each storage key; see [_inOrder].
-  final Map<String, Future<void>> _tails = {};
+  /// The tail of the last operation on each storage key; see [_inOrder]. All
+  /// stores of the app share it: they read and write the same list of keys.
+  static final Map<String, Future<void>> _sharedTails = {};
+  Map<String, Future<void>> _tails = _sharedTails;
+
+  /// Forgets the operations that stores wait for. A test whose storage never
+  /// answers leaves one behind, which a later store would wait for.
+  @visibleForTesting
+  static void resetTurnsForTesting() => _sharedTails.clear();
+
+  /// For a test in which this store stands for another copy of the app, or
+  /// another tab: those share no memory, so they don't take turns.
+  @visibleForTesting
+  void testAsAnotherCopy() => _tails = {};
 
   /// Runs [op] after every earlier operation that touches one of [storageKeys]
   /// has finished, and makes later ones wait for it.

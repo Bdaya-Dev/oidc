@@ -341,6 +341,9 @@ class _History {
               ..testTokenFile = device.tokenFile,
         },
     ];
+    for (final store in apps[1].values) {
+      store.testAsAnotherCopy();
+    }
     for (final app in apps) {
       for (final store in app.values) {
         await store.init();

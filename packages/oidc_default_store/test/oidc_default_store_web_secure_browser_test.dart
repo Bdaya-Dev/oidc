@@ -269,6 +269,7 @@ void main() {
         web.window.localStorage.setItem(rawKey, secret);
         web.window.localStorage.setItem(list, '["access_token"]');
         final (first, second) = (secureStore(), secureStore());
+        second.testAsAnotherCopy();
         await first.init();
         await second.init();
 

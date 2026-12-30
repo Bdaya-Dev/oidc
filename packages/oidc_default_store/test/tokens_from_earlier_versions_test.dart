@@ -895,7 +895,8 @@ void main() {
       file.pluginValues[_name] = 'old';
       await from2x(listed: true);
       final store = await start();
-      final other = await start();
+      final other = await start()
+        ..testAsAnotherCopy();
       var calls = 0;
       file.beforeCall = () async {
         // Both reads are done, and the change comes next.
@@ -919,6 +920,7 @@ void main() {
           }
           await from2x(listed: true, plaintext: isInPlugin ? null : 'old');
           final (store, other) = (await start(), await start());
+          other.testAsAnotherCopy();
 
           // The first one has read the content of the store by then, and goes on
           // with the list of keys or with the values of the plugin.
@@ -1148,6 +1150,7 @@ void main() {
         ..pluginTrouble = MemoryTokenFile.locked;
       await from2x(listed: true);
       final (store, other) = (await start(), await start());
+      other.testAsAnotherCopy();
       var calls = 0;
       file.beforeCall = () async {
         // After the reads of the store's own content and of the plugin.
