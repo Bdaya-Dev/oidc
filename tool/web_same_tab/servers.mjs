@@ -161,8 +161,13 @@ export async function startProvider({
     res.writeHead(302, { location: url.href }).end();
   };
 
+  // The paths that answer 503, as while the provider is down.
+  const down = new Set();
   const server = await listen(async (req, res, url) => {
     const query = url.searchParams;
+    if (down.has(url.pathname)) {
+      return json(res, 503, { error: 'temporarily_unavailable' });
+    }
     switch (url.pathname) {
       case '/.well-known/openid-configuration':
         return json(res, 200, {
@@ -248,6 +253,7 @@ export async function startProvider({
         res.writeHead(404).end();
     }
   });
+  server.down = down;
   origin = server.origin;
   return { ...server, seen, hooks };
 }

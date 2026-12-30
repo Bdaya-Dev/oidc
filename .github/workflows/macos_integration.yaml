@@ -16,6 +16,10 @@
 #   macOS default (CONFORMANCE_BROWSER=native). Safari is the default browser
 #   there.
 #
+# The same goes for the example's store: the login keychain on a hosted runner,
+# memory on the self-hosted Mac (EXAMPLE_STORE=memory), whose login keychain is
+# the owner's own.
+#
 # Not sharded: see the history in tests.yaml's `macos` job.
 name: macOS integration
 run-name: macos for run ${{ inputs.parent_run || github.run_id }}
@@ -307,6 +311,12 @@ jobs:
           DEFINES=(--dart-define=CI=true
             "--dart-define=OIDC_CONFORMANCE_TOKEN=$OIDC_CONFORMANCE_TOKEN"
             "--dart-define=CONFORMANCE_BROWSER=$CONFORMANCE_BROWSER")
+          # The example keeps its tokens in the login keychain on macOS, and a
+          # self-hosted Mac's belongs to the person who owns it.
+          if [ "$RUNNER_ENVIRONMENT" != "github-hosted" ]; then
+            DEFINES+=(--dart-define=EXAMPLE_STORE=memory)
+            echo "Self-hosted Mac: the example kept its tokens in memory, so this run did not test the keychain." >> "$GITHUB_STEP_SUMMARY"
+          fi
           COVERAGE=(--coverage --branch-coverage
             --coverage-package "^(oidc|jose_plus|x509_plus|crypto_keys_plus)")
 

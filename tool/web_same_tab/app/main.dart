@@ -54,6 +54,13 @@ Future<void> main() async {
     );
   }
 
+  // Listens before init(): the cache-first start checks the session after it.
+  manager.events().listen((event) {
+    if (event is OidcStoredSessionKeptEvent) {
+      body.setAttribute('data-kept', event.reason.name);
+    }
+  });
+
   try {
     await manager.init();
     if (manager.failedRedirectSignIn case final failure?) {
@@ -80,6 +87,19 @@ Future<void> main() async {
     });
   }
 
+  onClick('restore', () async {
+    await manager.restoreSession();
+  });
+  onClick('refresh-twice', () async {
+    final users = await Future.wait([
+      manager.refreshToken(),
+      manager.refreshToken(),
+    ]);
+    body.setAttribute(
+      'data-refreshed',
+      users.map((user) => user?.token.accessToken).join(' '),
+    );
+  });
   onClick('login', () async {
     await manager.loginAuthorizationCodeFlow(originalUri: here());
   });
