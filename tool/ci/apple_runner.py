@@ -11,7 +11,8 @@ unless one of these holds:
   Dependabot's, unless the repo variable OIDC_QUEUE_APPLE_RUNNER is `hosted`.
 
 A merge group that changes NATIVE_MACOS_PATHS keeps `macos` hosted: the Mac
-signs in over loopback, so only the hosted job runs the native sheet there.
+signs in over loopback and keeps tokens in memory, so only the hosted job runs
+the native sheet and the keychain.
 
 Anything it can't establish is hosted. The merge queue accepts fork PRs, so the
 merge_group event alone says nothing about whose code a group holds.
@@ -25,8 +26,9 @@ import sys
 
 LABEL = "ci:self-hosted-mac"
 DEPENDABOT = "dependabot[bot]"
-# What the native macOS sign-in (ASWebAuthenticationSession) depends on. A
-# trailing slash matches everything below the directory.
+# What the native macOS sign-in (ASWebAuthenticationSession) or the storage in
+# the keychain depends on; the Mac's run uses neither. A trailing slash matches
+# everything below the directory.
 # The shared native Dart stays off this list: oidc's nativeBrowserEvents and
 # listenToNativeBrowserEvents and user_manager_base.dart's event subscription
 # run natively on iOS, which the Mac still runs, and dropping the `macos:`
@@ -43,6 +45,10 @@ NATIVE_MACOS_PATHS = (
     # The default navigation mode and the JSON keys the Swift side decodes.
     "packages/oidc_core/lib/src/models/settings/platform_options.dart",
     "packages/oidc_core/lib/src/models/settings/platform_options.g.dart",
+    # The keychain: the example keeps its tokens in memory on the Mac.
+    "packages/oidc_default_store/",
+    "packages/oidc/example/lib/example_store.dart",
+    "packages/oidc/example/lib/host_os_io.dart",
     ".github/workflows/macos_integration.yaml",
 )
 
@@ -122,7 +128,7 @@ def decide(env, subjects, pull, changed):
         files = changed()
         if not files or touches_native_macos(files):
             return True, False, (f"{reason}; macos stays hosted for the native "
-                                 "sign-in")
+                                 "sign-in and the keychain")
         return True, True, reason
     except (OSError, subprocess.CalledProcessError, KeyError, ValueError) as e:
         print(f"::warning::could not check the merge group: {e!r}")

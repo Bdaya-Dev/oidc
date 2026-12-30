@@ -313,6 +313,7 @@ OidcPlatformSpecificOptions_Web _$OidcPlatformSpecificOptions_WebFromJson(
       ? const Duration(seconds: 10)
       : Duration(microseconds: (json['hiddenIframeTimeout'] as num).toInt()),
   flowTimeoutSeconds: (json['flowTimeoutSeconds'] as num?)?.toInt(),
+  closedWindowEndsFlow: json['closedWindowEndsFlow'] as bool? ?? false,
 );
 
 Map<String, dynamic> _$OidcPlatformSpecificOptions_WebToJson(
@@ -326,6 +327,7 @@ Map<String, dynamic> _$OidcPlatformSpecificOptions_WebToJson(
   'broadcastChannel': instance.broadcastChannel,
   'hiddenIframeTimeout': instance.hiddenIframeTimeout.inMicroseconds,
   'flowTimeoutSeconds': instance.flowTimeoutSeconds,
+  'closedWindowEndsFlow': instance.closedWindowEndsFlow,
 };
 
 const _$OidcPlatformSpecificOptions_Web_NavigationModeEnumMap = {

@@ -16,7 +16,7 @@ On Linux the store writes its values in a new form, also into a storage you pass
 your users have to sign in again there, and an app with dynamic client registration registers a new client. Code of your
 own that reads the tokens from that storage gets the new form, so read them through the store instead.
 [Values that your app stores itself](oidc_default_store.md#platform-notes-for-secure-storage) can sign users out on Linux,
-or crash the app, if they contain quotes, backslashes or line breaks.
+or make every read and save fail, if they contain quotes, backslashes or line breaks.
 
 ## A stored session is no longer deleted because it couldn't be checked
 
@@ -75,8 +75,10 @@ works again or the user signs in, nothing else writes to the secure store: `sign
 
 If a sign-in has just come back, by a redirect in the same tab or after Android closed the app, it waits as long as the
 store can't be read. The next `restoreSession()` or the next start finishes it, and then its user is signed in instead of
-the one from the stored session. A sign-in or sign-out in between ends it. A sign-in that is still waiting after a day
-has failed: the next `restoreSession()` reports it in `failedRedirectSignIn`, and a new start removes it without a report.
+the one from the stored session. A sign-in or sign-out in between ends it, also a
+[logout by the provider](#a-logout-by-the-provider-always-deletes-the-stored-session). A sign-in that is still waiting
+after a day has failed: the next `restoreSession()` reports it in `failedRedirectSignIn`, and a new start removes it
+without a report.
 
 Before a refresh at start-up, the manager now writes a key of its own to the secure store and removes it again. If the
 write fails, it doesn't send the refresh token: many providers accept each one only once, and the new one couldn't be
@@ -286,7 +288,8 @@ Returning `true` deletes the session. Returning `false` keeps it, and the event 
 ## `OidcPreLogoutEvent` means the session is being deleted
 
 It is raised right before a stored session is deleted, and never when the session is kept. `forgetUser()` raises it
-before deleting, and also for a session that never signed anybody in. That is why `currentUser` is now nullable.
+before deleting, and also for a session that never signed anybody in. That is why `currentUser` is now nullable. It also
+comes when [somebody else has signed in](#signing-in-to-another-account-replaces-the-user).
 
 To know whose local data to remove, record the id of the last user you saw on `userChanges()`. For a session stored
 before your app started recording it, the event has `unverifiedSubject` and `unverifiedIssuer` when `currentUser` is
@@ -303,6 +306,42 @@ manager.events().listen((event) {
   }
 });
 ```
+
+## Signing in to another account replaces the user
+
+When somebody else signs in while a user is signed in, the new user now replaces the earlier one. Before, the sign-in
+failed, and the app had to call `forgetUser()` or `logout()` first. Nothing is carried over: no tokens, no UserInfo and no
+attributes.
+
+- The new session is saved first. Then you get an `OidcPreLogoutEvent` for the earlier user, and after that
+  `userChanges()` reports the new one, without a `null` in between. If your app clears its data only when `userChanges()`
+  reports `null`, compare `uid` as well.
+- If the sign-in fails before the new session is saved, the earlier user stays signed in and there is no event. A
+  `logout()`, or a logout by the provider, that arrives while the event is delivered can still undo the sign-in, and the
+  earlier user can then stay signed in. So delete data you can't get back only once `userChanges()` has reported
+  somebody else or `null`.
+- With `revokeTokensOnLogout` on, the default, the earlier user's tokens are revoked once the new session is saved.
+  Nothing waits for that. Some providers end more than this session: with Google, the earlier user's access ends for all
+  apps of your project, on every device. Nothing is revoked if the two users come from different issuers, or if your
+  `getIdToken` makes two users out of one account at the provider.
+- Refreshes and `signInSilent()` still don't accept another user. With nobody signed in, `signInSilent()` now throws too
+  if it brings somebody else than the owner of a stored session that was kept. Start a normal sign-in then.
+- A sign-in whose answer has no ID token now fails while a user is signed in, as it already did with nobody signed in.
+  Nothing in such an answer says who has signed in. An app that supplies the ID token with `getIdToken` isn't affected,
+  and the answer to a refresh may still come without one.
+- Signing in again as the user who is signed in works as before: the attributes stay, there is no event, and nothing is
+  revoked.
+- A sign-in that comes back after the app has started again also replaces the user of the stored session. Nobody is
+  signed in yet then, so the event has `unverifiedSubject` and `unverifiedIssuer` instead of `currentUser`. It is raised
+  during `init()`, so listen to `events()` before you call that.
+- If your own manager class calls `saveUser()` or `validateAndSaveUser()` with a user who is signed in, the call works for
+  that user's session. It saves nothing, and `validateAndSaveUser()` returns `null`, once `logout()` or `forgetUser()`
+  has signed the user out, or somebody has signed in, before it is done.
+
+To keep users from switching, override `validateUser()` in your own manager class. Compare the new user with the last one
+you saw on `userChanges()`, and add an error if they differ. The sign-in then returns `null`, and the earlier user stays
+signed in. `currentUser` isn't enough for this: it is still `null` when a sign-in comes back after the app has started
+again.
 
 ## `refreshToken()` waits for the start-up check
 
@@ -455,7 +494,8 @@ Whoever signs in next doesn't wait for a refresh or a start-up check of the sess
 A sign-in that begins after the sign-out wins, also when the store is still deleting the old session, or when the browser
 of the `logout()` is still open. That `logout()` then ends without signing anybody out. If the deletion removes the new
 session too, the manager saves it again. If your store never finishes a deletion, the new session is used but not
-refreshed until the app restarts.
+refreshed until the app restarts. A `signInSilent()` and the check of the session at the provider don't win, because the
+user did nothing. When the `logout()` or the revocation goes through, it also signs out whom they have signed in.
 
 A sign-in counts once it is saved. If saving it fails, the sign-in throws, and the earlier session, a refresh or a check
 that is still running goes on as if nobody had tried. This now also holds when your own `saveUser()` throws after it has
@@ -468,8 +508,16 @@ attributes you had set.
 
 A user can leave the provider's page and come back to it later. A sign-out, or a newer sign-in that works, now ends every
 sign-in the same manager started before it. Finishing the old one afterwards changes nothing. Its call returns `null`
-once its page is finished or closed. If the user cancels there, the call can still throw the provider's error. A
-`signInSilent()` that works ends no other sign-in, and neither does the check of the session at the provider.
+once its page is finished, canceled or closed. If the newer sign-in or the sign-out was in another tab of your app, the
+call still throws when the page is canceled or closed.
+
+A sign-in that works also ends every sign-out that the same manager started before it in the same tab of your app and
+that never got an answer, for example because the user closed its page. Finishing that page afterwards signs nobody out of
+the app. This doesn't hold for a `logout()` that is still waiting in another tab. When the user finishes that one, it
+signs them out there and deletes the stored session, also when a sign-in in this tab has saved a newer one.
+
+A `signInSilent()` that works ends no other sign-in and no sign-out. Neither does the check of the session at the
+provider.
 
 ## `dispose()` keeps the stored session
 
@@ -528,6 +576,32 @@ it.
 - The store can't be opened, or it can't read something other than the session or a sign-in, for example its list of the
   answers that came back.
 
+## Canceling and going back on the web
+
+- With the `samePage` navigation mode, a user who cancels can go back to the sign-in page and finish there. Your app finds
+  the error in `failedRedirectSignIn` at one start, and the user is signed in at the next. Before, the second answer was
+  ignored.
+- When a sign-in in a new tab or popup fails, only the call reports it. Before, the next start could report it again.
+- When the tab closes before its answer arrives, the app uses the answer that `redirect.html` has stored. The call threw
+  `window_closed` in that case.
+- When the user closes the tab or popup of a sign-in or `logout()`, the call throws an `OidcException` whose
+  `extra['reason']` is `window_closed` only after your app has been visible and focused for 60 seconds. Before, it threw
+  at once. It also did so while the user was still signing in, when your app or a page of the provider sent a
+  `Cross-Origin-Opener-Policy` header. A tab that is closed before it could go to the provider still ends the call at
+  once.
+
+  **What you have to do:** if your app shows a progress indicator until the call ends, offer a button that calls
+  `manager.cancelInteraction()`. If neither your app nor any of the sign-in pages sends that header,
+  `closedWindowEndsFlow: true` in `OidcPlatformSpecificOptions_Web` brings the old behavior back.
+- After a `logout()` that your app has canceled, finishing the sign-out in the browser no longer signs anybody out of the
+  app.
+- An answer that can't be read ends the sign-in with an `OidcException` whose `extra['reason']` is `unreadable_response`.
+
+Copy `redirect.html` again from the example. The new page also returns to your app when a user finishes the same sign-in a
+second time. An older copy keeps working without that.
+
+[Getting started](oidc-getting-started.md#when-the-user-cancels-goes-back-or-closes-the-tab) has the details.
+
 ## Closing a Custom Tab on Android ends the call
 
 In version 5, a sign-in or logout in a Custom Tab kept waiting when the user closed the tab. This affected Android apps
@@ -537,6 +611,34 @@ Tab: a sign-in returns `null`, and a logout signs the user out. The same goes fo
 
 If you set `flowTimeoutSeconds` only for this, you can usually remove it. Keep it if the call must always end: when the
 user minimizes the tab into Chrome's floating window and closes it there, the call can still wait.
+
+## A logout by the provider always deletes the stored session
+
+On the web, a provider can sign the user out by loading your `frontChannelLogoutUri` (front-channel logout). One rule now
+holds for that, whether or not the app is running:
+
+- The stored session is deleted, unless the request names another `iss` or `sid` than the session has. A request that
+  names neither deletes it too. That includes a session that
+  [is kept](#a-stored-session-is-no-longer-deleted-because-it-couldnt-be-checked) while nobody is signed in.
+- A request about another session is ignored, so the user is still signed in at the next start.
+- A sign-in that has come back but isn't finished yet when the request arrives is over as well, unless its ID token
+  shows that the request is about another session. After a redirect in the same tab, the manager can't tell which of the
+  two came first, so the same goes for a sign-in that comes back together with a stored request. A sign-in that is still
+  open in the browser goes on, but a `signInSilent()` under way is over too, unless the request is about another
+  session.
+- A request that is still waiting when somebody signs in is dropped.
+
+Check two things:
+
+- If you have registered the address with your provider, set `frontChannelLogoutUri` to the same one. A request that
+  arrived while the app was closed is now ignored unless it has the path and the query parameters of that setting. While
+  the app runs, that was already the case.
+- With several managers, add the `managerId` parameter to the address of
+  [each manager](oidc-multiple-managers.md#web-one-redirecthtml-is-enough). Each one now handles only its own requests.
+
+As before, the tokens are deleted on the device and not revoked. If you subclass the manager, `loadLogoutRequests()` now
+returns `true` only when the store failed and the logout has to wait. `init()` calls it before it loads the discovery
+document, and `restoreSession()` calls it too.
 
 ## A sign-in that Android interrupts is finished
 
@@ -564,6 +666,13 @@ The [oidc_android README](https://pub.dev/packages/oidc_android) has the details
 deprecated. It held the `MethodChannel` names of the native transport from
 before Pigeon, and no package of this project used them. If your own code
 refers to one, copy the string into your app.
+
+## Compressed encrypted tokens are refused
+
+`jose_plus`, which reads the tokens, refuses a JWE that has a `zip` header, and `JsonWebEncryptionBuilder` has no
+`compressionAlgorithm` any more. [RFC 8725 section 3.6](https://www.rfc-editor.org/rfc/rfc8725#section-3.6) says that data
+SHOULD NOT be compressed before encryption. If your provider compresses the tokens or UserInfo answers that it encrypts
+for your app, turn that off there.
 
 ## New API
 

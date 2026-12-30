@@ -350,6 +350,7 @@ void main() {
         popupHeight: 600,
         broadcastChannel: 'custom/channel',
         hiddenIframeTimeout: Duration(seconds: 5),
+        closedWindowEndsFlow: true,
       );
       final json = obj.toJson();
       expect(json['navigationMode'], 'popup');
@@ -370,6 +371,7 @@ void main() {
       expect(reparsed.popupHeight, 600);
       expect(reparsed.broadcastChannel, 'custom/channel');
       expect(reparsed.hiddenIframeTimeout, const Duration(seconds: 5));
+      expect(reparsed.closedWindowEndsFlow, isTrue);
     });
 
     test('defaults', () {
@@ -385,6 +387,7 @@ void main() {
         OidcPlatformSpecificOptions_Web.defaultBroadcastChannel,
       );
       expect(parsed.hiddenIframeTimeout, const Duration(seconds: 10));
+      expect(parsed.closedWindowEndsFlow, isFalse);
     });
 
     test('all navigation modes round-trip', () {

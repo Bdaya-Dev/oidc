@@ -21,7 +21,6 @@ dependencies:
   http_parser: ^4.0.0
   asn1lib: ^1.0.0
   clock: ^1.1.1
-  archive: '>=3.6.1 <5.0.0'
 
 dev_dependencies:
   test: ^1.24.4

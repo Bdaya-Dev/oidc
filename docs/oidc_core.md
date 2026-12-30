@@ -120,9 +120,9 @@ The base class for all events. Its `at` property records when the event occurred
 
 ### OidcPreLogoutEvent
 
-Occurs right before a stored session is deleted, for example by `forgetUser()` or `logout()`. It is not raised when a
-session is kept. `currentUser` is null for a session that never signed anybody in; `unverifiedSubject` and
-`unverifiedIssuer` then say whose local data to remove.
+Occurs right before a stored session is deleted, for example by `forgetUser()` or `logout()`, and when somebody else has
+signed in and is about to replace the user. It is not raised when a session is kept. `currentUser` is null for a session
+that never signed anybody in; `unverifiedSubject` and `unverifiedIssuer` then say whose local data to remove.
 
 ### OidcStoredSessionKeptEvent
 

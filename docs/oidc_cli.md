@@ -210,11 +210,23 @@ The proxy uses the stored session's token, the same one `oidc token get` prints,
     oidc update
     ```
 
-    `completion` generates shell completion.
+## Shell completion was removed
 
-    ```bash
-    oidc completion --help
-    ```
+`oidc` no longer completes commands in your shell. Older versions set completion up by themselves on bash and zsh. To
+remove it, run `oidc uninstall-completion-files` while you still have the old version, then update with
+`dart pub global activate oidc_cli` (`oidc update` runs the old version, which may set completion up again).
+
+If you have updated already, the old script still calls `oidc completion`, which is now an unknown command. In zsh, each
+Tab after `oidc` then prints an error and the usage text; bash only completes file names. To clean up:
+
+1. Delete `oidc.bash` or `oidc.zsh` in `~/.dart-cli-completion` (in `$XDG_CONFIG_HOME/.dart-cli-completion` if you set
+   that variable, in `%LOCALAPPDATA%\DartCLICompletion` on Windows).
+2. In `bash-config.bash` or `zsh-config.zsh` in the same folder, delete the lines from `## [oidc]` to `## [/oidc]`.
+
+Your `.bashrc`, `.bash_profile` or `.zshrc` has a block from `## [Completion]` to `## [/Completion]`. Other Dart tools use
+it too, so delete it only if that folder has no other tool left.
+
+Then open a new shell. A shell that is already open keeps the completion it has loaded.
 
 ## Output (for scripts)
 

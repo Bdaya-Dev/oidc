@@ -389,8 +389,9 @@ class OidcInteractionSupersededException extends OidcException {
 /// example `flowTimeoutSeconds` on Android, iOS and macOS) before the browser
 /// returned a redirect.
 ///
-/// A user who closes the browser still ends the flow with a `null` result;
-/// this exception exists so that a timeout is not mistaken for that.
+/// A user who closes the browser ends the flow in another way, so that a timeout
+/// is not mistaken for that: with a `null` result, or on the web with an
+/// [OidcException] whose `extra['reason']` is `window_closed`.
 ///
 /// {@category Errors}
 class OidcFlowTimeoutException extends OidcException {

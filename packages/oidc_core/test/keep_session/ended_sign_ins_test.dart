@@ -1,10 +1,13 @@
 // A sign-out, and a sign-in that works, end every sign-in that began before and
-// was never finished. Its page can still be open: the person goes back to it and
+// was never finished. A sign-in that works also ends the sign-outs that never got
+// an answer. Their pages can still be open: the person goes back to one and
 // finishes there, which must not undo what they did since.
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:clock/clock.dart';
+import 'package:http/http.dart' as http;
 import 'package:oidc_core/oidc_core.dart';
 import 'package:test/test.dart';
 
@@ -38,21 +41,25 @@ void main() {
       }),
     );
 
+    final signIns = <String, Future<void> Function(_Setup s)>{
+      'a sign-in in the browser': (s) => s.signIn(),
+      'a sign-in without a browser': (s) async {
+        s.h.manager.dropUser();
+        await s.h.signInAsOther();
+      },
+      'a sign-in that comes back at the next start': (s) async {
+        final (state, nonce) = await s.leavePage();
+        await s.finish(state, nonce);
+        await s.restart();
+        expect(await s.h.storedRefreshToken(), 'rt-code');
+      },
+    };
+
     for (final MapEntry(key: name, value: act)
         in <String, Future<void> Function(_Setup s)>{
           'forgetUser()': (s) => s.h.manager.forgetUser(),
           'logout()': (s) => s.h.manager.logout(),
-          'a sign-in in the browser': (s) => s.signIn(),
-          'a sign-in without a browser': (s) async {
-            s.h.manager.dropUser();
-            await s.h.signInAsOther();
-          },
-          'a sign-in that comes back at the next start': (s) async {
-            final (state, nonce) = await s.leavePage();
-            await s.finish(state, nonce);
-            await s.restart();
-            expect(await s.h.storedRefreshToken(), 'rt-code');
-          },
+          ...signIns,
         }.entries) {
       check('an unfinished sign-in is ended by $name', (s) async {
         final (older, nonce) = await s.leavePage();
@@ -358,7 +365,208 @@ void main() {
         expect(states, keeps ? isNotEmpty : isEmpty);
       });
     }
+
+    for (final (how, error) in [
+      (
+        'canceled',
+        OidcException.serverError(
+          errorResponse: OidcErrorResponse.fromJson(const {
+            'error': 'access_denied',
+          }),
+        ),
+      ),
+      (
+        'closed',
+        const OidcException('closed', extra: {'reason': 'window_closed'}),
+      ),
+    ]) {
+      for (final MapEntry(key: name, value: act)
+          in <String, Future<void> Function(_Setup s)>{
+            'a sign-out': (s) => s.h.manager.forgetUser(),
+            'a newer sign-in that works': (s) => s.signIn(),
+          }.entries) {
+        check(
+          'an open sign-in returns null when its page is $how after $name',
+          (
+            s,
+          ) async {
+            final gate = s.h.manager.authorizeGate = Completer<void>();
+            final older = s.signIn(subject: 'user-9');
+            await Future<void>.delayed(_pause);
+            s.h.manager.authorizeGate = null;
+            await act(s);
+            final user = s.h.manager.currentUser;
+            gate.completeError(error);
+            expect(await older, isNull);
+            await s.h.settle();
+            expect(s.h.manager.currentUser, same(user));
+            expect(await s.store.getAllKeys(OidcStoreNamespace.state), isEmpty);
+          },
+        );
+      }
+    }
+
+    for (final MapEntry(key: name, value: act) in signIns.entries) {
+      check('$name ends a sign-out that got no answer', (s) async {
+        final signOut = await s.leaveSignOut();
+        await Future<void>.delayed(_pause);
+        await act(s);
+        await s.h.settle();
+        await s.expectGone(signOut);
+        final user = s.h.manager.currentUser!.uid;
+        await s.finishSignOut(signOut);
+        await s.restart();
+        expect(s.h.manager.currentUser?.uid, user);
+      });
+
+      check('$name leaves a sign-out of another manager', (s) async {
+        final others = await s.storeSignOutForAnotherManager();
+        await Future<void>.delayed(_pause);
+        await act(s);
+        await s.h.settle();
+        expect(await s.store.getStateData(others), isNotNull);
+      });
+    }
+
+    check('a sign-in that fails ends no sign-out', (s) async {
+      final signOut = await s.leaveSignOut();
+      await Future<void>.delayed(_pause);
+      s.h.manager.inOverride = () async => throw StateError('app');
+      await expectLater(s.signIn(), throwsStateError);
+      await s.h.settle();
+      await s.finishSignOut(signOut);
+      await s.restart();
+      expect(s.h.manager.currentUser, isNull);
+    });
+
+    for (final isSetBack in [false, true]) {
+      final when = isSetBack ? ', also after the clock was set back' : '';
+
+      check('a sign-in ends a sign-out before it$when', (s) async {
+        final signOut = await s.leaveSignOut();
+        await s.signInLater(isSetBack: isSetBack);
+        await s.h.settle();
+        await s.expectGone(signOut);
+      });
+
+      check('a sign-in leaves a sign-out that begins right after it$when', (
+        s,
+      ) async {
+        // As if the sign-in took its time.
+        await s.signInLater(isSetBack: !isSetBack);
+        final signOut = await s.leaveSignOut();
+        await s.h.settle();
+        expect(await s.store.getStateData(signOut), isNotNull);
+        await s.finishSignOut(signOut);
+        await s.restart();
+        expect(s.h.manager.currentUser, isNull);
+      });
+    }
+
+    check('a sign-in ends a sign-out before it that opens its page later', (
+      s,
+    ) async {
+      final revocation = s.holdNext('/revoke');
+      final signOut = s.leaveSignOut();
+      await Future<void>.delayed(_moment);
+      final gate = s.h.manager.authorizeGate = Completer<void>();
+      final signIn = s.signIn();
+      await Future<void>.delayed(_moment);
+      revocation.complete();
+      final state = await signOut;
+      expect(await s.store.getStateData(state), isNotNull);
+      gate.complete();
+      expect(await signIn, isNotNull);
+      await s.h.settle();
+      await s.expectGone(state);
+    });
+
+    check('a sign-out that is still being prepared keeps no request when '
+        'somebody signs in', (s) async {
+      final gate = s.store.stateGate = Completer<void>();
+      final signOut = s.leaveSignOut();
+      await Future<void>.delayed(_pause);
+      s.h.signInSubject = 'user-1';
+      expect(await s.h.signInAsOther(), isNotNull);
+      await s.h.settle();
+      final user = s.h.manager.currentUser;
+      gate.complete();
+      await s.expectGone(await signOut);
+      expect(s.h.manager.currentUser, same(user));
+    });
+
+    for (final (what, isEarlier) in [
+      ('its own answer', false),
+      ('the answer to the one before', true),
+    ]) {
+      check('an open logout() ends with $what after a newer sign-in', (
+        s,
+      ) async {
+        final earlier = isEarlier ? await s.leaveSignOut() : null;
+        final gate = s.h.manager.endSessionGate = Completer<void>();
+        s.h.manager.onEndSession = (request) => OidcEndSessionResponse.fromJson(
+          {'state': earlier ?? request.state},
+        );
+        final logout = s.logout();
+        await Future<void>.delayed(_pause);
+        await s.signIn();
+        await s.h.settle();
+        final user = s.h.manager.currentUser;
+        expect(await s.store.getAllKeys(OidcStoreNamespace.state), isEmpty);
+        gate.complete();
+        await logout;
+        expect(s.h.manager.currentUser, same(user));
+        expect(await s.h.storedRefreshToken(), 'rt-code');
+      });
+    }
+
+    check('a canceled logout() ends although the store never removes its '
+        'request', (s) async {
+      s.store.neverRemovesRequests = true;
+      await s.logout();
+      expect(s.h.manager.currentUser, isNull);
+      expect(await s.h.storedRefreshToken(), isNull);
+    });
   }
+
+  // Whoever finishes it at the provider wants to be signed out.
+  test(
+    'an open logout() signs out although another tab has signed in and ended '
+    'its request',
+    () async {
+      await inFakeTime(() async {
+        final s = _Setup(isWeb: true);
+        await s.start();
+        final gate = s.h.manager.endSessionGate = Completer<void>();
+        s.h.manager.onEndSession = (request) =>
+            OidcEndSessionResponse.fromJson({'state': request.state});
+        final logout = s.logout();
+        await Future<void>.delayed(_pause);
+
+        final other = Harness(
+          Scenario(storedKeys: true),
+          issuer: s.h.issuer,
+          store: s.store,
+        );
+        await other.prepare(OidcInitMode.blockingValidate);
+        other.manager.web = true;
+        await other.manager.init();
+        other.manager.dropUser();
+        expect(await other.signInAsOther(), isNotNull);
+        await other.settle();
+        expect(await s.h.storedRefreshToken(), 'rt-pw');
+        final state = s.h.endSessions.single.state!;
+        expect(await s.store.getStateData(state), isNull);
+
+        gate.complete();
+        await logout;
+        expect(s.h.manager.currentUser, isNull);
+        expect(await s.h.storedRefreshToken(), isNull);
+        await other.manager.dispose();
+        await s.h.manager.dispose();
+      });
+    },
+  );
 
   // It is invisible only on the web.
   test('signInSilent() ends no sign-in of a person', () async {
@@ -379,6 +587,110 @@ void main() {
       await s.h.manager.dispose();
     });
   });
+
+  test('signInSilent() ends no sign-out', () async {
+    await inFakeTime(() async {
+      final s = _Setup(isWeb: true, refreshToken: null);
+      await s.start();
+      final signOut = await s.leaveSignOut();
+      await Future<void>.delayed(_pause);
+      s.answer();
+      expect(await s.h.manager.signInSilent(), isNotNull);
+      expect(s.h.requests, contains('POST /token'));
+      await s.h.settle();
+      expect(await s.store.getStateData(signOut), isNotNull);
+      await s.h.manager.dispose();
+    });
+  });
+
+  for (final isStoring in [true, false]) {
+    test('signInSilent() ends no sign-out that still '
+        '${isStoring ? 'stores its request' : 'revokes the tokens'}', () async {
+      await inFakeTime(() async {
+        final s = _Setup(isWeb: true, refreshToken: null);
+        await s.start();
+        final gate = isStoring
+            ? (s.store.stateGate = Completer<void>())
+            : s.holdNext('/revoke');
+        final signOut = s.leaveSignOut();
+        await Future<void>.delayed(_moment);
+        s.answer();
+        expect(await s.h.manager.signInSilent(), isNotNull);
+        gate.complete();
+        final state = await signOut;
+        await s.h.settle();
+        expect(await s.store.getStateData(state), isNotNull);
+        expect(s.h.manager.currentUser, isNotNull);
+
+        await s.finishSignOut(state);
+        await s.restart();
+        expect(s.h.manager.currentUser, isNull);
+        expect(await s.h.storedRefreshToken(), isNull);
+        await s.h.manager.dispose();
+      });
+    });
+  }
+
+  // They began after the sign-out, but nobody has asked for them.
+  for (final MapEntry(key: name, value: begin) in _openSignOuts.entries) {
+    test('$name also ends the sessions of each signInSilent() that has worked '
+        'meanwhile', () async {
+      await inFakeTime(() async {
+        final s = _Setup(isWeb: true, refreshToken: null);
+        await s.start();
+        final (signOut, finish) = begin(s);
+        await Future<void>.delayed(_moment);
+        s.answer();
+        // Without a refresh token, which the second one would use.
+        s.h.codeResponse = () => http.Response(
+          jsonEncode({
+            'access_token': 'at-first',
+            'token_type': 'Bearer',
+            'id_token': s.h.idToken(
+              signingKey,
+              claims: {'nonce': s.h.codeNonce},
+            ),
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+        expect(await s.h.manager.signInSilent(), isNotNull);
+        s.h.codeResponse = null;
+        expect(await s.h.manager.signInSilent(), isNotNull);
+        expect(await s.h.storedRefreshToken(), 'rt-code');
+        finish.complete();
+        await signOut;
+        await s.h.settle();
+        expect(s.h.manager.currentUser, isNull);
+        expect(await s.h.storedRefreshToken(), isNull);
+        expect(s.h.revoked, containsAll(['at-first', 'at-code']));
+        await s.h.manager.dispose();
+      });
+    });
+
+    test('$name also ends a signInSilent() that is still under way', () async {
+      await inFakeTime(() async {
+        final s = _Setup(isWeb: true, refreshToken: null);
+        await s.start();
+        final (signOut, finish) = begin(s);
+        await Future<void>.delayed(_moment);
+        s.answer();
+        final tokens = s.holdNext('/token');
+        final silent = s.h.manager.signInSilent();
+        await Future<void>.delayed(_moment);
+        finish.complete();
+        await signOut;
+        expect(s.h.manager.currentUser, isNull);
+        tokens.complete();
+        expect(await silent, isNull);
+        await s.h.settle();
+        expect(s.h.manager.currentUser, isNull);
+        expect(await s.h.storedRefreshToken(), isNull);
+        expect(s.h.revoked, contains('at-code'));
+        await s.h.manager.dispose();
+      });
+    });
+  }
 
   test('signInSilent() leaves a sign-in that waits', () async {
     await inFakeTime(() async {
@@ -445,12 +757,30 @@ void main() {
   });
 }
 
+/// Begins a sign-out that goes on once the completer is completed.
+final _openSignOuts =
+    <String, (Future<void>, Completer<void>) Function(_Setup s)>{
+      'logout()': (s) {
+        final gate = s.h.manager.endSessionGate = Completer<void>();
+        s.h.manager.onEndSession = (request) =>
+            OidcEndSessionResponse.fromJson({'state': request.state});
+        return (s.logout(), gate);
+      },
+      'revokeAccessToken()': (s) {
+        final gate = s.holdNext('/revoke');
+        return (s.h.manager.revokeAccessToken(), gate);
+      },
+    };
+
 class _Store extends OidcMemoryStore {
   /// Whether the names of the stored states can't be read.
   bool statesFail = false;
 
   /// The states that can't be removed, nor what is stored for them.
   Set<String> keeps = const {};
+
+  /// Whether removing a state, or the answer to it, never ends.
+  bool neverRemovesRequests = false;
 
   /// Holds the next read of what the secure store has for the state `key`.
   ({String key, Completer<void> gate})? held;
@@ -501,6 +831,11 @@ class _Store extends OidcMemoryStore {
   }) async {
     if (keys.any((key) => keeps.any(key.endsWith))) {
       throw StateError('remove');
+    }
+    if (neverRemovesRequests &&
+        (namespace == OidcStoreNamespace.state ||
+            namespace == OidcStoreNamespace.stateResponse)) {
+      return Completer<void>().future;
     }
     return super.removeMany(namespace, keys: keys, managerId: managerId);
   }
@@ -611,6 +946,40 @@ class _Setup {
     return (sent.state!, sent.nonce);
   }
 
+  /// Signs in, with the clock a minute back or on.
+  Future<void> signInLater({required bool isSetBack}) {
+    final now = clock;
+    final change = Duration(minutes: isSetBack ? -1 : 1);
+    return withClock(Clock(() => now.now().add(change)), signIn);
+  }
+
+  /// Signs out at the provider, which returns to the app.
+  Future<void> logout() => h.manager.logout(
+    postLogoutRedirectUriOverride: Uri.parse('app://cb'),
+  );
+
+  /// Starts a sign-out whose page the person closes. They stay signed in.
+  /// Returns its state.
+  Future<String> leaveSignOut() async {
+    h.manager.endSessionError = const OidcException(
+      'closed',
+      extra: {'reason': 'window_closed'},
+    );
+    await expectLater(logout(), throwsA(isA<OidcException>()));
+    h.manager.endSessionError = null;
+    return h.endSessions.last.state!;
+  }
+
+  /// The person finishes the sign-out [state] after all, see [finish].
+  Future<void> finishSignOut(String state) async {
+    if (await h.store.getStateData(state) != null) {
+      await h.store.setStateResponseData(
+        state: state,
+        stateData: 'app://cb?state=$state',
+      );
+    }
+  }
+
   /// The person finishes the sign-in [state] after all. The redirect page stores
   /// the answer only if it finds the state.
   Future<void> finish(
@@ -638,6 +1007,21 @@ class _Setup {
   Future<void> expectStored(String state) async {
     expect(await h.store.getStateData(state), isNotNull);
     expect(await h.store.getStateCodeVerifier(state), isNotNull);
+  }
+
+  /// Stores a sign-out that another manager began now. Returns its state.
+  Future<String> storeSignOutForAnotherManager() async {
+    final state = OidcEndSessionState(
+      postLogoutRedirectUri: Uri.parse('app://cb'),
+      originalUri: null,
+      options: null,
+      managerId: 'other',
+    );
+    await h.store.setStateData(
+      state: state.id,
+      stateData: state.toStorageString(),
+    );
+    return state.id;
   }
 
   /// Stores a sign-in that another manager began now. Returns its state.

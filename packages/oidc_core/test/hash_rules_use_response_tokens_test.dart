@@ -25,11 +25,10 @@ import 'package:test/test.dart';
 // * an implicit `id_token` response, where at_hash is "not used" (§3.2.2.10),
 // * a hybrid `code id_token` response, which has no access_token either.
 //
-// A non-refresh response that carries no id_token (a password re-login here)
-// keeps the previous id_token, as it did before. Only a refresh response
-// (§12.2), and the stored session it produces, may skip the kept id_token's
-// hashes. Any other response compares a present at_hash with its own
-// access_token, as on main.
+// A sign-in response that carries no id_token (a password re-login here) is
+// refused: nothing in it says who has signed in. Only a refresh response
+// (§12.2), and the stored session it produces, keeps the previous id_token
+// and skips its hashes.
 
 const _issuer = 'https://op.example.com';
 final _signingKey = JsonWebKey.generate('RS256');
@@ -304,7 +303,7 @@ void main() {
     );
   });
 
-  group('a password re-login whose response has no id_token, as on main', () {
+  group('a password re-login whose response has no id_token', () {
     Map<String, dynamic> loginResponse({String? atHash}) => {
       'access_token': 'at-first',
       'token_type': 'Bearer',
@@ -317,44 +316,37 @@ void main() {
       'expires_in': 3600,
     };
 
-    test('keeps the previous id_token when it has no at_hash', () async {
-      final manager = await _build(
-        tokenResponses: [loginResponse(), reloginResponse],
-      );
-      final first = await manager.loginPassword(username: 'a', password: 'b');
-      expect(first, isNotNull);
-
-      final second = await manager.loginPassword(username: 'a', password: 'b');
-
-      expect(second, isNotNull);
-      expect(second!.token.accessToken, 'at-second');
-      expect(second.idToken, first!.idToken);
-      await manager.dispose();
-    });
-
-    test(
-      "is rejected when the previous id_token's at_hash does not match the "
-      'new access_token: only a refresh may skip it (§12.2)',
-      () async {
+    for (final (name, atHash) in [
+      ('without an at_hash', null),
+      ('with an at_hash', _hash('at-first')),
+    ]) {
+      // Nothing in the answer says who has signed in.
+      test('is refused, and the earlier user stays signed in: previous '
+          'id_token $name', () async {
         final manager = await _build(
           tokenResponses: [
-            loginResponse(atHash: _hash('at-first')),
+            loginResponse(atHash: atHash),
             reloginResponse,
           ],
         );
         final first = await manager.loginPassword(username: 'a', password: 'b');
         expect(first, isNotNull);
 
-        final second = await manager.loginPassword(
-          username: 'a',
-          password: 'b',
+        await expectLater(
+          manager.loginPassword(username: 'a', password: 'b'),
+          throwsA(
+            isA<OidcException>().having(
+              (e) => e.message,
+              'message',
+              "Server didn't return the id_token.",
+            ),
+          ),
         );
 
-        expect(second, isNull);
-        // #468: the rejected response leaves the previous session in place.
         expect(manager.currentUser?.token.accessToken, 'at-first');
+        expect(manager.currentUser?.idToken, first!.idToken);
         await manager.dispose();
-      },
-    );
+      });
+    }
   });
 }
