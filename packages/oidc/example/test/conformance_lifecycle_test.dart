@@ -713,7 +713,7 @@ void main() {
         ]),
       );
       expect(lifecycleExpectedFor('ios')!.scenarios, hasLength(11));
-      expect(web.scenarios, hasLength(13));
+      expect(web.scenarios, hasLength(14));
     });
 
     test('only Android finishes interrupted sign-ins, and may not skip it', () {
@@ -743,6 +743,21 @@ void main() {
           reason: platform,
         );
         expect(expected.allowedSkips.keys, isNot(contains(name)));
+      }
+    });
+
+    test('only the web updates a signed-in app, and may not skip it', () {
+      for (final platform in lifecyclePlatforms) {
+        final expected = lifecycleExpectedFor(platform)!;
+        expect(
+          expected.scenarios.contains(LifecycleScenario.updateSignedIn),
+          platform == 'Web',
+          reason: platform,
+        );
+        expect(
+          expected.allowedSkips.keys,
+          isNot(contains(LifecycleScenario.updateSignedIn)),
+        );
       }
     });
 

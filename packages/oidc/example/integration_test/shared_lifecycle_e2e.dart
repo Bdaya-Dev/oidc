@@ -37,6 +37,8 @@ import 'conformance/interrupted_platform.dart';
 import 'conformance/lifecycle.dart';
 import 'conformance/manager.dart';
 import 'conformance/sign_out_repeat.dart';
+import 'conformance/web_storage_stub.dart'
+    if (dart.library.js_interop) 'conformance/web_storage_web.dart';
 import 'helpers.dart';
 import 'shared_e2e.dart';
 
@@ -1363,6 +1365,65 @@ Future<void> runLifecycleConformanceTest(
         return problems.isEmpty
             ? LifecycleOutcome.passed(name, details.join('; '))
             : LifecycleOutcome.failed(name, problems.join('; '));
+      });
+    }
+
+    // L16: the app is updated while a user is signed in. The tokens go back to
+    // plaintext under the same names, as `OidcDefaultStore()` 2.x stored them.
+    // The next manager with the same id finds the user, leaves no plaintext, and
+    // its sign-out leaves no token.
+    if (kIsWeb) {
+      await scenario(LifecycleScenario.updateSignedIn, () async {
+        const id = 'lifecycle-update';
+        const prefix = 'oidc.$id.secureTokens.';
+        final live = await readyInstance();
+        final first = await newManager(id, live.issuer);
+        final before = await first.loginAuthorizationCodeFlow().timeout(
+          _flowBound,
+        );
+        await disposeManager(first);
+        final tokens = await first.store.getMany(
+          OidcStoreNamespace.secureTokens,
+          keys: await first.store.getAllKeys(
+            OidcStoreNamespace.secureTokens,
+            managerId: id,
+          ),
+          managerId: id,
+        );
+        for (final MapEntry(:key, :value) in tokens.entries) {
+          writeLocalStorage('$prefix$key', value);
+        }
+
+        final next = await newManager(id, live.issuer);
+        final after = next.currentUser;
+        final converted = readLocalStorage(prefix);
+        final problems = [
+          if (before == null) 'got no user',
+          if (tokens.isEmpty) 'nothing was stored',
+          if (after == null) 'nobody is signed in after the update',
+          if (after?.uid != before?.uid) 'another user after the update',
+          // Names only: the values are tokens.
+          for (final MapEntry(key: name, :value) in converted.entries)
+            if (!value.startsWith('oidcenc.v1.') || !value.endsWith('.name'))
+              '$name is not in the new format',
+        ];
+        // The plan on the web always has a logout. A module without one ends
+        // before the second manager can read its discovery document.
+        await signOut(
+          next,
+          live,
+          otherChecks: () => problems,
+        ).timeout(_flowBound);
+        final left = readLocalStorage(prefix).keys;
+        if (left.isNotEmpty) problems.add('left after the sign-out: $left');
+        final v = await verdictOf(live.id);
+        if (!accepted(v)) problems.add('instance verdict $v');
+        return problems.isEmpty
+            ? LifecycleOutcome.passed(LifecycleScenario.updateSignedIn, v)
+            : LifecycleOutcome.failed(
+                LifecycleScenario.updateSignedIn,
+                problems.join('; '),
+              );
       });
     }
 

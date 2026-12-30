@@ -117,6 +117,11 @@ class OidcDefaultStore implements OidcStore {
   ///   could migrate a copy that is left behind and bring a removed token back.
   ///   Remove the keys again in that case: they stay in [getAllKeys] until a
   ///   removal succeeds.
+  /// - When a user signed out in 2.x, a plaintext copy of the tokens could stay
+  ///   in the legacy [SharedPreferences] store. [init] deletes it, also with
+  ///   [OidcDefaultStore.insecure]. The copy of a listed key stays until the
+  ///   migration, or with [OidcDefaultStore.insecure] until a removal. If you
+  ///   pass [sharedPreferencesAsync] or no [storagePrefix], [init] deletes none.
   /// - On iOS, macOS, Linux and Windows, a token that 0.x left in secure storage
   ///   is used only if its key is in [getAllKeys]. Otherwise it is removed, or
   ///   on Windows left where it is and never used. On Android and web it is
@@ -127,10 +132,12 @@ class OidcDefaultStore implements OidcStore {
   /// AES-GCM through `OidcWebStore(encryption: OidcWebStoreEncryption.required)`
   /// from `package:oidc_web_core`. The key is non-extractable and lives in
   /// IndexedDB, so the `localStorage` values are ciphertext
-  /// (`oidcenc.v1.<iv>.<ciphertext>`). Existing plaintext values are
-  /// re-written encrypted the first time they are read. This never falls back
-  /// to plaintext either: it throws an [OidcException] on a non-secure origin
-  /// (plain `http` other than `localhost`) or when IndexedDB is unavailable.
+  /// (`oidcenc.v1.<iv>.<ciphertext>.name`) and only decrypt under the name they
+  /// are stored under. The first read converts what earlier versions stored,
+  /// plaintext or encrypted, and tabs take turns to change tokens. This never
+  /// falls back to plaintext either: it throws an [OidcException] on a
+  /// non-secure origin (plain `http` other than `localhost`) or when IndexedDB
+  /// is unavailable.
   ///
   /// In web widget tests, [init] and every token read or write wait on
   /// IndexedDB and WebCrypto callbacks from the real event loop, which never
@@ -542,6 +549,9 @@ class OidcDefaultStore implements OidcStore {
         throw _noSecureBackend();
       }
       _backend ??= await _resolveBackend();
+      if (_wasCopiedBefore) {
+        await _removeSignedOutLegacyTokens();
+      }
     });
   }
 
@@ -571,6 +581,9 @@ class OidcDefaultStore implements OidcStore {
 
   /// Whether that copy failed in this run, so that values may be missing.
   bool _legacyCopyFailed = false;
+
+  /// Whether an earlier run has finished that copy.
+  bool _wasCopiedBefore = false;
 
   /// Whether a key list or a plaintext value may be there that could not be
   /// read so far in this run. Before [init], on web, nothing was read yet.
@@ -608,6 +621,7 @@ class OidcDefaultStore implements OidcStore {
     final migrationMarkerKey = '$prefix.__oidc_async_migration_done';
     try {
       if (await async.getBool(migrationMarkerKey) ?? false) {
+        _wasCopiedBefore = true;
         return;
       }
       final legacy = await SharedPreferences.getInstance();
@@ -644,6 +658,82 @@ class OidcDefaultStore implements OidcStore {
         're-established. Error: ${OidcInternalUtilities.errorForLog(e)}',
       );
     }
+  }
+
+  /// Deletes the plaintext tokens that a sign-out in 2.x left in the legacy
+  /// store, once.
+  ///
+  /// 2.x copied the values to the async API and deleted only the copy when the
+  /// user signed out. Nobody reads the original of a key that isn't listed any
+  /// more, so no read or write would come across it. The original of a listed
+  /// key goes when that key is moved, written to secure storage or removed. With
+  /// [OidcDefaultStore.insecure] only a removal deletes it.
+  ///
+  /// Not in the run that made the copy, which may still have to be repeated. If
+  /// today's list of a manager is missing or can't be read, nothing of that
+  /// manager is deleted and the next start tries again: a sign-out leaves an
+  /// empty list, not none. The old lists stay, they only have names.
+  Future<void> _removeSignedOutLegacyTokens() async {
+    final doneKey = '$storagePrefix.__oidc_legacy_tokens_removed';
+    const listEnd = '.keys.secureTokens';
+    try {
+      final async = SharedPreferencesAsync();
+      if (await async.getBool(doneKey) ?? false) {
+        return;
+      }
+      final legacy = await _readLegacy(async);
+      // Not [_prefs]: after a list it can't read, it counts as damaged for every
+      // manager in this run, see [_maybeUnread].
+      final lists = _tolerant(async);
+      var isComplete = true;
+      final leftBehind = <String>[];
+      for (final MapEntry(key: list, value: keys) in legacy.entries) {
+        if (keys is! List ||
+            !list.startsWith('$storagePrefix.') ||
+            !list.endsWith(listEnd)) {
+          continue;
+        }
+        final listed = await lists.getStringList(list);
+        if (listed == null) {
+          isComplete = false;
+          continue;
+        }
+        final manager = list.substring(0, list.length - listEnd.length);
+        leftBehind.addAll(
+          keys
+              .where((key) => !listed.contains(key))
+              .map((key) => '$manager.secureTokens.$key')
+              .where(legacy.containsKey),
+        );
+      }
+      await _tryAll([
+        for (final name in leftBehind) () => _removeLegacyCopy(name),
+      ]);
+      if (isComplete) {
+        await async.setBool(doneKey, true);
+      }
+    } catch (e) {
+      // Only the type, as in [_removePlaintextBestEffort].
+      _logger.warning(
+        'OidcDefaultStore: could not delete old plaintext tokens of users who '
+        'signed out (${e.runtimeType}). The next start tries again.',
+      );
+    }
+  }
+
+  /// What the legacy store holds, by the names it is read under.
+  Future<Map<String, Object?>> _readLegacy(SharedPreferencesAsync async) async {
+    if (testHostSharesPrefsFile) {
+      // Not through the legacy API: it would keep all of the file in memory, and
+      // the app's next legacy write would undo what was stored since.
+      const prefix = 'flutter.';
+      return {
+        for (final MapEntry(:key, :value) in (await async.getAll()).entries)
+          if (key.startsWith(prefix)) key.substring(prefix.length): value,
+      };
+    }
+    final legacy = await SharedPreferences.getInstance();
+    return {for (final key in legacy.getKeys()) key: legacy.get(key)};
   }
 
   Future<void> _registerKeyForNamespace(
@@ -757,26 +847,72 @@ class OidcDefaultStore implements OidcStore {
     String? managerId,
   ) {
     final valuePrefix = _getKey(namespace, '', managerId);
-    // A manager whose id is a namespace name writes under this prefix too: its
-    // values and index go on with a namespace or `keys`, and are not ours.
-    final foreign = [
-      'keys.',
-      for (final other in OidcStoreNamespace.values) '${other.value}.',
-    ];
-    final keys = <String>{};
-    for (var i = 0; i < storage.length; i++) {
-      final storedKey = storage.key(i);
-      if (storedKey == null ||
-          storedKey.length <= valuePrefix.length ||
-          !storedKey.startsWith(valuePrefix)) {
-        continue;
+    final ownList = _getNamespaceKeys(namespace, managerId);
+    return {
+      for (var i = 0; i < storage.length; i++)
+        if (storage.key(i) case final name?
+            when name.length > valuePrefix.length &&
+                name.startsWith(valuePrefix) &&
+                !_belongsToAnother(name, ownList))
+          name.substring(valuePrefix.length),
+    };
+  }
+
+  /// Whether [name] is a key list, or a value that another list than [ownList]
+  /// names.
+  ///
+  /// A manager's id can contain the name of a namespace. Then its names begin
+  /// like those of another manager, and only the lists say whose they are. A
+  /// list that can't be read counts as naming the value if it is longer than
+  /// [ownList], so if several can't be read, the value goes to the manager with
+  /// the longest id, whichever list is rebuilt first.
+  static bool _belongsToAnother(String name, String ownList) {
+    for (final OidcStoreNamespace(value: namespace)
+        in OidcStoreNamespace.values) {
+      if ('.$name'.endsWith('.keys.$namespace')) {
+        return true;
       }
-      final key = storedKey.substring(valuePrefix.length);
-      if (!foreign.any(key.startsWith)) {
-        keys.add(key);
+      final inName = RegExp('(^|\\.)${RegExp.escape(namespace)}(?=\\..)');
+      for (final match in inName.allMatches(name)) {
+        final list =
+            '${name.substring(0, match.start)}${match[1]}keys.$namespace';
+        if (list != ownList &&
+            _names(
+              list,
+              name.substring(match.end + 1),
+              ifUnreadable: list.length > ownList.length,
+            )) {
+          return true;
+        }
       }
     }
-    return keys;
+    return false;
+  }
+
+  /// Whether the key list stored under [list] names [key], or [ifUnreadable] if
+  /// all or some of it can't be read.
+  static bool _names(String list, String key, {required bool ifUnreadable}) {
+    var isUnreadable = false;
+    for (final storage in [
+      html.window.localStorage,
+      html.window.sessionStorage,
+    ]) {
+      if (storage.getItem(list) case final raw?) {
+        Object? keys;
+        try {
+          keys = jsonDecode(raw);
+        } on FormatException {
+          // Not JSON.
+        }
+        if (keys is List && keys.contains(key)) {
+          return true;
+        }
+        if (keys is! List || keys.any((key) => key is! String)) {
+          isUnreadable = true;
+        }
+      }
+    }
+    return isUnreadable && ifUnreadable;
   }
 
   @override
@@ -2058,9 +2194,17 @@ class OidcDefaultStore implements OidcStore {
       await _removeUnlisted(namespace, values.keys.toSet(), managerId);
     }
     // The index goes first, so that no value is ever stored without its key.
-    await _registerKeyForNamespace(namespace, values.keys.toSet(), managerId);
+    if (!_listsItself(namespace)) {
+      await _registerKeyForNamespace(namespace, values.keys.toSet(), managerId);
+    }
     await _setValues(namespace, values, managerId);
   });
+
+  /// Whether the encrypted web store keeps the index of [namespace]. It does so
+  /// in the same turn as the values, while no other tab changes them. A change
+  /// from here could drop a key that another tab has just added.
+  bool _listsItself(OidcStoreNamespace namespace) =>
+      _webSecureTokens != null && namespace == OidcStoreNamespace.secureTokens;
 
   Future<void> _setValues(
     OidcStoreNamespace namespace,
@@ -2112,7 +2256,9 @@ class OidcDefaultStore implements OidcStore {
     await _removeValues(namespace, keys, managerId);
     // Only after every value is gone: a caller that cleans up by the index
     // finds the keys again after a removal that failed or was cut off.
-    await _unRegisterKeyForNamespace(namespace, keys, managerId);
+    if (!_listsItself(namespace)) {
+      await _unRegisterKeyForNamespace(namespace, keys, managerId);
+    }
   });
 
   Future<void> _removeValues(

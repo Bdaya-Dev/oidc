@@ -3,6 +3,9 @@ library;
 
 // ignore_for_file: lines_longer_than_80_chars, implementation_imports
 
+import 'dart:convert';
+import 'dart:js_interop';
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_secure_storage_web/flutter_secure_storage_web.dart';
@@ -14,6 +17,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:web/web.dart' as web;
+
+@JS('eval')
+external JSAny? _eval(String code);
 
 /// In-memory [FlutterSecureStorage] used to prove an injected one wins on web.
 class _MapSecureStorage extends FlutterSecureStorage {
@@ -172,6 +178,148 @@ void main() {
         expect(await store.get(tokens, key: 'access_token'), isNull);
         expect(web.window.localStorage.getItem(rawKey), isNull);
       }
+    });
+
+    test('a plaintext token of a manager whose id has the name of a namespace '
+        'is converted, also when no key list can be read', () async {
+      for (final id in ['secureTokens.customer', 'session', 'state']) {
+        final name = 'oidc.$id.secureTokens.currentToken';
+        web.window.localStorage.setItem(name, 'token');
+        web.window.localStorage.setItem(
+          'oidc.$id.keys.secureTokens',
+          'damaged',
+        );
+        for (final namespace in OidcStoreNamespace.values) {
+          web.window.localStorage.setItem(
+            'oidc.keys.${namespace.value}',
+            'damaged',
+          );
+        }
+
+        final store = secureStore();
+        await store.init();
+        expect(
+          await store.get(tokens, key: 'currentToken', managerId: id),
+          'token',
+          reason: id,
+        );
+        expect(
+          web.window.localStorage.getItem(name),
+          startsWith('oidcenc.v1.'),
+          reason: id,
+        );
+      }
+    });
+
+    group('with another tab open', () {
+      const list = 'oidc.keys.secureTokens';
+
+      /// Lets another tab run [code] whenever this one has read the key list
+      /// without the lock of the tokens, for the `count`th time. With the lock,
+      /// the other tab waits. Returns what ends that and gives the count.
+      int Function() otherTabAfterReadingTheList(String code) {
+        _eval('''
+          (() => {
+            const {request} = LockManager.prototype;
+            const {getItem} = Storage.prototype;
+            let held = 0;
+            let count = 0;
+            LockManager.prototype.request = function (name, options, answer) {
+              return request.call(this, name, options, (lock) => {
+                const work = answer(lock);
+                if (lock && name === 'oidc.tokens.oidc') {
+                  held++;
+                  Promise.resolve(work).finally(() => held--);
+                }
+                return work;
+              });
+            };
+            Storage.prototype.getItem = function (name) {
+              const value = getItem.call(this, name);
+              if (name === '$list' && !held) {
+                count++;
+                $code
+              }
+              return value;
+            };
+            globalThis.oidcTestUndo = () => {
+              LockManager.prototype.request = request;
+              Storage.prototype.getItem = getItem;
+              return count;
+            };
+          })()
+        ''');
+        int undo() =>
+            (_eval('globalThis.oidcTestUndo()')! as JSNumber).toDartInt;
+        addTearDown(undo);
+        return undo;
+      }
+
+      test('keys that it lists meanwhile stay on the list', () async {
+        final store = secureStore();
+        await store.init();
+        await store.set(tokens, key: 'old', value: secret);
+
+        for (final (work, own) in [
+          (() => store.set(tokens, key: 'new', value: secret), {'old', 'new'}),
+          (() => store.remove(tokens, key: 'old'), {'new'}),
+        ]) {
+          final undo = otherTabAfterReadingTheList('''
+            const keys = new Set([...JSON.parse(value), 'other' + count]);
+            this.setItem(name, JSON.stringify([...keys]));
+          ''');
+          await work();
+          final count = undo();
+          expect(await store.getAllKeys(tokens), {
+            ...own,
+            for (var i = 1; i <= count; i++) 'other$i',
+          });
+          web.window.localStorage.setItem(list, jsonEncode([...own]));
+        }
+      });
+
+      test('a token that an earlier version saves in it meanwhile stays, also '
+          'where a user who signed out had left one', () async {
+        for (final left in [null, 'left behind']) {
+          web.window.localStorage.clear();
+          web.window.localStorage.setItem(list, '[]');
+          if (left != null) {
+            web.window.localStorage.setItem(rawKey, left);
+          }
+          final store = secureStore();
+          await store.init();
+          final undo = otherTabAfterReadingTheList('''
+            this.setItem(name, '["access_token"]');
+            this.setItem('$rawKey', '$secret');
+          ''');
+          await store.get(tokens, key: 'access_token');
+          if (undo() == 0) {
+            // It didn't have to look at the list, so it deleted nothing.
+            continue;
+          }
+          expect(
+            await store.get(tokens, key: 'access_token'),
+            secret,
+            reason: '$left',
+          );
+        }
+      });
+
+      test('a sign-out in it while this one converts the token is '
+          'final', () async {
+        web.window.localStorage.setItem(rawKey, secret);
+        web.window.localStorage.setItem(list, '["access_token"]');
+        final (first, second) = (secureStore(), secureStore());
+        await first.init();
+        await second.init();
+
+        await Future.wait([
+          first.get(tokens, key: 'access_token'),
+          second.remove(tokens, key: 'access_token'),
+        ]);
+        expect(web.window.localStorage.getItem(rawKey), isNull);
+        expect(await first.getAllKeys(tokens), isEmpty);
+      });
     });
 
     test('a value already encrypted is not re-written on read', () async {

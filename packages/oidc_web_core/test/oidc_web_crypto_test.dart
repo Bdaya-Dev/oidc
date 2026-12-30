@@ -42,21 +42,24 @@ void main() {
       final result = await OidcWebCrypto.decryptEnvelope(
         'not-an-envelope-at-all',
         recordKey: 'malformed-prefix',
+        name: 'n',
       );
       expect(result, isNull);
     });
 
-    test('returns null when the envelope does not have exactly two '
-        'dot-separated segments after the prefix', () async {
+    test('returns null when the envelope has too few segments, or a third one '
+        'that it does not know', () async {
       final tooFew = await OidcWebCrypto.decryptEnvelope(
         '${oidcWebCryptoEnvelopePrefixV1}onlyonepart',
         recordKey: 'malformed-parts',
+        name: 'n',
       );
       expect(tooFew, isNull);
 
       final tooMany = await OidcWebCrypto.decryptEnvelope(
         '${oidcWebCryptoEnvelopePrefixV1}a.b.c',
         recordKey: 'malformed-parts',
+        name: 'n',
       );
       expect(tooMany, isNull);
     });
@@ -65,6 +68,7 @@ void main() {
       final result = await OidcWebCrypto.decryptEnvelope(
         '${oidcWebCryptoEnvelopePrefixV1}not-base64!!.also-not-base64!!',
         recordKey: 'malformed-base64',
+        name: 'n',
       );
       expect(result, isNull);
     });
@@ -77,6 +81,7 @@ void main() {
       final result = await OidcWebCrypto.decryptEnvelope(
         '${oidcWebCryptoEnvelopePrefixV1}AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
         recordKey: 'bogus-ciphertext',
+        name: 'n',
       );
       expect(result, isNull);
     });
@@ -89,6 +94,7 @@ void main() {
       final result = await OidcWebCrypto.encrypt(
         'secret',
         recordKey: 'unavailable-encrypt',
+        name: 'n',
       );
       expect(result, isNull);
     });
@@ -99,6 +105,7 @@ void main() {
       final result = await OidcWebCrypto.decryptEnvelope(
         '${oidcWebCryptoEnvelopePrefixV1}AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
         recordKey: 'unavailable-decrypt',
+        name: 'n',
       );
       expect(result, isNull);
     });
@@ -159,16 +166,30 @@ void main() {
           .listen(warnings.add);
       addTearDown(logs.cancel);
 
-      expect(await OidcWebCrypto.encrypt('v', recordKey: recordKey), isNull);
-      expect(await OidcWebCrypto.encrypt('v', recordKey: recordKey), isNull);
+      expect(
+        await OidcWebCrypto.encrypt('v', recordKey: recordKey, name: 'n'),
+        isNull,
+      );
+      expect(
+        await OidcWebCrypto.encrypt('v', recordKey: recordKey, name: 'n'),
+        isNull,
+      );
       // Each write tries again, but only the first one says so.
       expect(warnings, hasLength(1));
 
       restore();
-      final envelope = await OidcWebCrypto.encrypt('v', recordKey: recordKey);
+      final envelope = await OidcWebCrypto.encrypt(
+        'v',
+        recordKey: recordKey,
+        name: 'n',
+      );
       OidcWebCrypto.debugReset();
       expect(
-        await OidcWebCrypto.decryptEnvelope(envelope!, recordKey: recordKey),
+        await OidcWebCrypto.decryptEnvelope(
+          envelope!,
+          recordKey: recordKey,
+          name: 'n',
+        ),
         'v',
       );
     });
@@ -179,6 +200,7 @@ void main() {
       final envelope = await OidcWebCrypto.encrypt(
         'hello-world',
         recordKey: recordKey,
+        name: 'n',
       );
       expect(envelope, isNotNull);
 
@@ -191,6 +213,7 @@ void main() {
       final decrypted = await OidcWebCrypto.decryptEnvelope(
         envelope!,
         recordKey: recordKey,
+        name: 'n',
       );
       expect(decrypted, 'hello-world');
     });
@@ -201,6 +224,7 @@ void main() {
       final envelope = await OidcWebCrypto.encrypt(
         plaintext,
         recordKey: recordKey,
+        name: 'n',
       );
       expect(envelope, isNotNull);
       expect(OidcWebCrypto.isEncryptedEnvelope(envelope!), isTrue);
@@ -208,6 +232,7 @@ void main() {
       final decrypted = await OidcWebCrypto.decryptEnvelope(
         envelope,
         recordKey: recordKey,
+        name: 'n',
       );
       expect(decrypted, plaintext);
     });

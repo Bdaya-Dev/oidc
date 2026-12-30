@@ -105,6 +105,9 @@ abstract final class LifecycleScenario {
   static const cancelBeforeSheet = 'cancel before the sheet waits for it';
   static const unseenSheet = 'a flow that ends with its sheet unseen';
 
+  /// Only the web runs this one, where the store converts the tokens in place.
+  static const updateSignedIn = 'an update of the app keeps the user signed in';
+
   /// Only Android runs these three: nowhere else does a redirect outlive the
   /// app. The web's counterpart of [interruptedFailed], a failed return in the
   /// same tab, needs a page load, which ends the test; tool/web_same_tab has it.
@@ -198,6 +201,7 @@ lifecycleExpectedFor(
       return (
         scenarios: [
           ...common,
+          LifecycleScenario.updateSignedIn,
           LifecycleScenario.popup(LifecycleScenario.cancelMidFlow),
           LifecycleScenario.popup(LifecycleScenario.disposeMidFlow),
           ...tail,

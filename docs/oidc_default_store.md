@@ -118,6 +118,8 @@ If a session has two stored copies on iOS, macOS, Linux or Windows, one in plain
 
 If the app stops before the plaintext copy is deleted, or the delete fails, the next read of that key deletes it. Writes delete a plaintext copy as well, including the one the pre-async `shared_preferences` API left under a `flutter.` prefix. If a read or write can't delete the copy, the store logs a warning and the call still succeeds, so the copy stays on the device until a later call deletes it.
 
+When a user signed out in 2.x, the plaintext tokens could stay under that `flutter.` prefix. `init()` deletes them, with `OidcDefaultStore()` and with `.insecure()`. It goes by the store's lists of keys: the copy of a token that is still listed stays until the token has been moved, or with `.insecure()` until it is removed. If the list of a manager is missing or can't be read, nothing of that manager is deleted and the next start tries again. Once everything is checked, the store saves `<storagePrefix>.__oidc_legacy_tokens_removed` and doesn't look again. If you pass your own `SharedPreferencesAsync` or no `storagePrefix`, the store leaves these tokens to you.
+
 Removals are stricter, because a copy that is left behind could be migrated by the next read and sign the user in again. If any copy can't be deleted, the removal throws an `OidcException`. The newest token stays until the older copies are gone, so the user can still be signed in at the next start. The keys stay listed, so calling `forgetUser()` again removes what is left.
 
 There are three cases the store can't handle for you, all on Windows and Linux:
@@ -216,7 +218,7 @@ In `flutter test` the store uses `flutter_secure_storage` on Windows as well, so
 
 ### Web
 
-Unless you pass `secureStorageInstance`, the default store on web hands `secureTokens` to a private `OidcWebStore(encryption: OidcWebStoreEncryption.required)` from `oidc_web_core`. It encrypts with AES-GCM using a non-extractable key stored in IndexedDB, so `localStorage` only holds `oidcenc.v1.` ciphertext. Plaintext written earlier is re-written encrypted the first time it is read. Tabs don't wait for each other during that one rewrite: if another tab signs out at the same moment, the old token can be written back, and the next start can find the user signed in again.
+Unless you pass `secureStorageInstance`, the default store on web hands `secureTokens` to a private `OidcWebStore(encryption: OidcWebStoreEncryption.required)` from `oidc_web_core`. It encrypts with AES-GCM using a non-extractable key stored in IndexedDB, so `localStorage` only holds `oidcenc.v1.` ciphertext. Each value only decrypts under the name it is stored under. The first read converts what earlier versions stored, and tabs [take turns](oidc_web_store.md#several-tabs) to change tokens, so a sign-out in one tab isn't undone by another that is converting. For tabs that still run an older version of your app, see [Web: tokens are stored in a new format](oidc-migrating-to-6.md#web-tokens-are-stored-in-a-new-format).
 
 If WebCrypto or IndexedDB is unavailable (plain `http` outside `localhost`, some private-browsing modes), writing a token throws an `OidcException`, and so does reading a stored one, encrypted or not. The stored token stays where it was. The store's `init()` itself doesn't throw. A manager then starts with nobody signed in, `keptSession` has the reason `storeUnavailable`, and `restoreSession()` or the next page load signs the user in once the browser gives the key out again. Use `.insecure()` if you accept plaintext there.
 

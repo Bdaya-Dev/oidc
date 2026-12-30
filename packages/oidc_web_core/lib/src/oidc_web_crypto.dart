@@ -25,6 +25,14 @@ const oidcWebCryptoEnvelopePrefixV1 = 'oidcenc.v1.';
 /// build can't decrypt, so it is never mistaken for plaintext.
 const oidcWebCryptoEnvelopeScheme = 'oidcenc.';
 
+/// What a `v1` envelope ends with when its ciphertext only decrypts under the
+/// storage name it was written for.
+///
+/// Releases up to 1.2.2 wrote envelopes without it, and count one that has it as
+/// missing. That is why this isn't `oidcenc.v2.`: they take a version they don't
+/// know for plaintext and would use the envelope as a token.
+const _nameMarker = 'name';
+
 const _dbName = 'oidc_web_core';
 const _cryptoKeysStoreName = 'crypto_keys';
 const _algorithmName = 'AES-GCM';
@@ -43,18 +51,25 @@ extension type _AesKeyGenParams._(JSObject _) implements JSObject {
   external factory _AesKeyGenParams({String name, int length});
 }
 
-/// AES-GCM encrypt/decrypt parameters (`{name, iv}`). See [_AesKeyGenParams].
+/// AES-GCM encrypt/decrypt parameters. See [_AesKeyGenParams].
 extension type _AesGcmParams._(JSObject _) implements JSObject {
-  external factory _AesGcmParams({String name, JSUint8Array iv});
+  external factory _AesGcmParams({
+    String name,
+    JSUint8Array iv,
+    JSUint8Array additionalData,
+  });
 }
 
 /// A decoded `oidcenc.v1.` envelope: the random IV used for the write, and
 /// the AES-GCM ciphertext (which already includes the appended auth tag).
 class _DecodedEnvelope {
-  const _DecodedEnvelope(this.iv, this.ciphertext);
+  const _DecodedEnvelope(this.iv, this.ciphertext, {required this.isBound});
 
   final Uint8List iv;
   final Uint8List ciphertext;
+
+  /// Whether the storage name was part of the encryption, see [_nameMarker].
+  final bool isBound;
 }
 
 /// {@template oidc_web_crypto}
@@ -64,8 +79,9 @@ class _DecodedEnvelope {
 /// - a non-extractable AES-GCM 256-bit `CryptoKey`, generated once per
 ///   `storagePrefix` and persisted as a structured-clone `CryptoKey` object
 ///   (never its raw bytes) in an IndexedDB object store;
-/// - a versioned envelope, `oidcenc.v1.<iv-b64url>.<ciphertext-b64url>`, with
-///   a fresh random 12-byte IV per write;
+/// - a versioned envelope, `oidcenc.v1.<iv-b64url>.<ciphertext-b64url>.name`,
+///   with a fresh random 12-byte IV per write, and the name it is stored under
+///   as additional data, so that it doesn't decrypt under another name;
 /// - loud, once-per-prefix logging (never a silent downgrade) when
 ///   WebCrypto/IndexedDB are unavailable.
 ///
@@ -143,12 +159,20 @@ class OidcWebCrypto {
     await _ensureKey(recordKey);
   }
 
-  /// Encrypts [plaintext] under the key for [recordKey] and returns the
-  /// encoded `oidcenc.v1.` envelope, or `null` if WebCrypto/IndexedDB are
-  /// unavailable or the operation otherwise failed. Never throws.
+  /// Whether [raw] is in the format that [encrypt] writes, or in one that this
+  /// build can't read. False for plaintext, and for an envelope of 1.2.2 or
+  /// earlier, which decrypts under every name.
+  static bool isCurrentFormat(String raw) =>
+      isEncryptedEnvelope(raw) && (_tryDecodeEnvelope(raw)?.isBound ?? true);
+
+  /// Encrypts [plaintext] under the key for [recordKey], to be stored under
+  /// [name], and returns the encoded `oidcenc.v1.` envelope, or `null` if
+  /// WebCrypto/IndexedDB are unavailable or the operation otherwise failed.
+  /// Never throws.
   static Future<String?> encrypt(
     String plaintext, {
     required String recordKey,
+    required String name,
   }) async {
     final key = await _ensureKey(recordKey);
     if (key == null) {
@@ -156,17 +180,21 @@ class OidcWebCrypto {
     }
     try {
       final iv = _randomIv();
-      final plaintextBytes = Uint8List.fromList(utf8.encode(plaintext)).toJS;
       final cipherResult = await web.window.crypto.subtle
           .encrypt(
-            _AesGcmParams(name: _algorithmName, iv: iv.toJS),
+            _AesGcmParams(
+              name: _algorithmName,
+              iv: iv.toJS,
+              additionalData: _utf8(name),
+            ),
             key,
-            plaintextBytes,
+            _utf8(plaintext),
           )
           .toDart;
       final cipherBytes = (cipherResult! as JSArrayBuffer).toDart.asUint8List();
       return '$oidcWebCryptoEnvelopePrefixV1'
-          '${base64Url.encode(iv)}.${base64Url.encode(cipherBytes)}';
+          '${base64Url.encode(iv)}.${base64Url.encode(cipherBytes)}'
+          '.$_nameMarker';
     } catch (e, st) {
       _logger.warning(
         'OidcWebStore: failed to encrypt a secureTokens value even though '
@@ -180,17 +208,18 @@ class OidcWebCrypto {
     }
   }
 
-  /// Decrypts an [envelope] (an [isEncryptedEnvelope]-true string) under the
-  /// key for [recordKey]. Returns `null` (a miss, never a throw) if the
-  /// envelope is malformed or of a version other than
-  /// [oidcWebCryptoEnvelopePrefixV1], or decryption fails (wrong/rotated key,
-  /// corrupted data -- the GCM auth tag mismatches).
+  /// Decrypts an [envelope] (an [isEncryptedEnvelope]-true string) that is
+  /// stored under [name], with the key for [recordKey]. Returns `null` (a miss,
+  /// never a throw) if the envelope is malformed or of a version other than
+  /// [oidcWebCryptoEnvelopePrefixV1], or decryption fails (written for another
+  /// name, wrong/rotated key, corrupted data -- the GCM auth tag mismatches).
   ///
   /// If the key can't be loaded, the value may well be fine. With [requireKey]
   /// that throws an [OidcException], otherwise it is a miss too.
   static Future<String?> decryptEnvelope(
     String envelope, {
     required String recordKey,
+    required String name,
     bool requireKey = false,
   }) async {
     final decoded = _tryDecodeEnvelope(envelope);
@@ -212,7 +241,13 @@ class OidcWebCrypto {
     try {
       final plainResult = await web.window.crypto.subtle
           .decrypt(
-            _AesGcmParams(name: _algorithmName, iv: decoded.iv.toJS),
+            decoded.isBound
+                ? _AesGcmParams(
+                    name: _algorithmName,
+                    iv: decoded.iv.toJS,
+                    additionalData: _utf8(name),
+                  )
+                : _AesGcmParams(name: _algorithmName, iv: decoded.iv.toJS),
             key,
             decoded.ciphertext.toJS,
           )
@@ -222,8 +257,8 @@ class OidcWebCrypto {
     } catch (e, st) {
       _logger.fine(
         'OidcWebStore: failed to decrypt a secureTokens envelope (bad tag, '
-        'rotated/evicted key, or corrupt data); treating it as a miss '
-        'rather than throwing.',
+        'rotated/evicted key, stored under another name, or corrupt data); '
+        'treating it as a miss rather than throwing.',
         // ignore: invalid_use_of_internal_member
         OidcInternalUtilities.errorForLog(e),
         st,
@@ -425,6 +460,9 @@ class OidcWebCrypto {
     }
   }
 
+  static JSUint8Array _utf8(String text) =>
+      Uint8List.fromList(utf8.encode(text)).toJS;
+
   static Uint8List _randomIv() {
     final jsBytes = Uint8List(_ivLengthBytes).toJS;
     web.window.crypto.getRandomValues(jsBytes);
@@ -437,13 +475,15 @@ class OidcWebCrypto {
     }
     final rest = raw.substring(oidcWebCryptoEnvelopePrefixV1.length);
     final parts = rest.split('.');
-    if (parts.length != 2) {
+    final isBound = parts.length == 3 && parts[2] == _nameMarker;
+    if (parts.length != 2 && !isBound) {
       return null;
     }
     try {
       return _DecodedEnvelope(
         base64Url.decode(parts[0]),
         base64Url.decode(parts[1]),
+        isBound: isBound,
       );
     } catch (_) {
       return null;
