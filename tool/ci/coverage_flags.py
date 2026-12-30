@@ -14,6 +14,9 @@ one SF: record, and for a group that did not run none may exist; any other
 state exits 1. Every SF: path must already be
 repository-relative, as tool/ci/relativize_lcov.py leaves it in the job that
 produced it; an absolute one exits 1, since Codecov could not map it to a file.
+Patrol's web report counts lines no other platform does (doc comments,
+signatures), so in a file another report has, web keeps only that report's
+lines. Files only web has stay whole and are named in the summary.
 Prints a JSON summary.
 """
 
@@ -44,6 +47,37 @@ def count_records(lines):
     return records
 
 
+def counted_lines(lines, counted):
+    """Adds each record's DA line numbers to counted[its SF path]."""
+    path = None
+    for line in lines:
+        if line.startswith("SF:"):
+            path = line[3:].strip()
+        elif line.startswith("DA:"):
+            counted.setdefault(path, set()).add(line[3:].split(",")[0])
+
+
+def keep_counted(lines, counted):
+    """In records of files `counted` has, only the lines it has."""
+    out, keep, found, hit = [], None, 0, 0
+    for line in lines:
+        key, _, value = line.strip().partition(":")
+        if key == "SF":
+            keep, found, hit = counted.get(value), 0, 0
+        elif keep is not None:
+            if key == "DA":
+                number, hits = value.split(",")[:2]
+                if number not in keep:
+                    continue
+                found, hit = found + 1, hit + (hits != "0")
+            elif key == "LF":
+                line = f"LF:{found}\n"
+            elif key == "LH":
+                line = f"LH:{hit}\n"
+        out.append(line)
+    return out
+
+
 def main(argv):
     if len(argv) != 4:
         print(__doc__, file=sys.stderr)
@@ -69,7 +103,8 @@ def main(argv):
             sources[group] = files
         elif files:
             errors.append(f"{group} did not run, but {', '.join(map(os.path.basename, files))} exist")
-    for flag, files in sources.items():
+    counted, web_only = {}, []
+    for flag, files in sources.items():  # web is last
         lines, per_file = [], {}
         for f in files:
             try:
@@ -85,10 +120,20 @@ def main(argv):
                 text[-1] += "\n"
             lines += text
             per_file[os.path.basename(f)] = records
+        if flag == "web":
+            paths = {l[3:].strip() for l in lines if l.startswith("SF:")}
+            web_only = sorted(paths - counted.keys())
+            lines = keep_counted(lines, counted)
+        else:
+            counted_lines(lines, counted)
         with open(os.path.join(out, flag + ".info"), "w", encoding="utf-8") as fh:
             fh.writelines(lines)
         summary[flag] = per_file
-    print(json.dumps({"flags": summary, "errors": errors}, indent=2, sort_keys=True))
+    print(json.dumps({"flags": summary, "errors": errors, "web_only": web_only}, indent=2, sort_keys=True))
+    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step_summary and web_only:
+        with open(step_summary, "a", encoding="utf-8") as fh:
+            fh.write("Files only the web coverage report has:\n\n" + "".join(f"- {p}\n" for p in web_only))
     for e in errors:
         print(f"::error::coverage: {e}")
     return 1 if errors else 0

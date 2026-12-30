@@ -1222,8 +1222,14 @@ class CoverageFlagsTest(unittest.TestCase):
                     f.write(text)
             out = os.path.join(d, "flags")
             g = {k: "true" if k in groups else "false" for k in ["android", "apple", "linux", "windows", "web"]}
+            step = os.path.join(d, "step-summary.md")
             r = subprocess.run([sys.executable, self.SCRIPT, idir, os.path.join(d, "unit.info"), out],
-                               env=dict(os.environ, E2E_GROUPS=json.dumps(g)), capture_output=True, text=True)
+                               env=dict(os.environ, E2E_GROUPS=json.dumps(g), GITHUB_STEP_SUMMARY=step),
+                               capture_output=True, text=True)
+            self.step_summary = ""
+            if os.path.exists(step):
+                with open(step, encoding="utf-8") as f:
+                    self.step_summary = f.read()
             written = {}
             if os.path.isdir(out):
                 for n in os.listdir(out):
@@ -1275,6 +1281,19 @@ class CoverageFlagsTest(unittest.TestCase):
                 r, _ = self.run_({"unit": "", "web-coverage.info": f"SF:{path}\nend_of_record\n"}, ["web"])
                 self.assertEqual(r.returncode, 1)
                 self.assertIn(f"web: web-coverage.info: SF:{path} is not repository-relative", r.stdout)
+
+    def test_web_adds_no_lines_to_a_file_another_report_has(self):
+        # Patrol's web report also counts doc comments and signatures.
+        shared = "SF:packages/oidc_core/lib/a.dart\n"
+        only = "SF:packages/oidc_web/lib/b.dart\nDA:1,0\nDA:2,1\nLF:2\nLH:1\nend_of_record\n"
+        r, w = self.run_({"unit": shared + "DA:2,0\nDA:3,1\nend_of_record\n",
+                          "web-coverage.info": shared + "DA:1,0\nDA:2,5\nDA:4,7\nLF:3\nLH:2\nend_of_record\n"
+                          + only}, ["web"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(w["web.info"], shared + "DA:2,5\nLF:1\nLH:1\nend_of_record\n" + only)
+        summary = json.loads(r.stdout[:r.stdout.rindex("}") + 1])
+        self.assertEqual(summary["web_only"], ["packages/oidc_web/lib/b.dart"])
+        self.assertIn("packages/oidc_web/lib/b.dart", self.step_summary)
 
     def test_web_that_ran_without_coverage_fails(self):
         r, _ = self.run_({"unit": self.REC}, ["web"])
