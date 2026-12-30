@@ -228,7 +228,8 @@ class _Timeline {
 
   final _sw = Stopwatch()..start();
   final _entries = <({String what, int ms})>[];
-  final _added = StreamController<void>.broadcast(sync: true);
+  // Not sync: a test that [next] wakes may call [add] at once.
+  final _added = StreamController<void>.broadcast();
 
   void add(String what) {
     _entries.add((what: what, ms: _sw.elapsedMilliseconds));
@@ -269,13 +270,7 @@ class _Timeline {
 
 /// One call of a step, as [_flowProblems] checks it.
 class _Call {
-  const _Call(
-    this.outcome, {
-    this.redirect,
-    this.queued,
-    this.opens,
-    this.ephemeral,
-  });
+  const _Call(this.outcome, {this.redirect, this.queued, this.opens});
 
   /// From [_outcome].
   final String outcome;
@@ -288,9 +283,6 @@ class _Call {
 
   /// See [flowEventProblems].
   final bool? opens;
-
-  /// This call's session type where it differs from the step's.
-  final bool? ephemeral;
 }
 
 const _endRedirect = ExpectedRedirect(scheme: _scheme, hasCode: false);
@@ -353,7 +345,7 @@ Future<List<String>> _flowProblems(
       flowEventProblems(
         events.of(ids[i]),
         end: end,
-        sessionType: call.ephemeral ?? ephemeral
+        sessionType: ephemeral
             ? OidcNativeSessionType.ephemeral
             : OidcNativeSessionType.standard,
         redirect: call.redirect,
@@ -431,8 +423,6 @@ typedef Chain503TapRegister =
 /// Registers the tests in which someone taps the consent alert or the sheet.
 void registerSignInTapTests(Chain503TapRegister register) {
   _continueTest(register);
-  _afterContinueTest(register, supersede: false);
-  _afterContinueTest(register, supersede: true);
   _cancelSheetTest(register);
   _cancelAlertTest(register);
 }
@@ -1267,114 +1257,6 @@ void _continueTest(Chain503TapRegister register) {
     },
     // Three calls of at most _tappedCall each.
     _boundFor(9),
-  );
-}
-
-void _afterContinueTest(
-  Chain503TapRegister register, {
-  required bool supersede,
-}) {
-  // The moment between Continue and the sheet. The consent alert makes the app
-  // inactive, and the app becomes active again when the alert goes, so that
-  // lifecycle change is the signal to end the first sign-in: by cancelApple,
-  // or by a second sign-in that replaces it. The first one's page never
-  // redirects, so a sheet that still came would stay. The second sign-in is
-  // ephemeral and runs until its own sheet has gone; by then nothing may be
-  // presented any more.
-  register(
-    supersede
-        ? 'non-ephemeral: a second sign-in right after Continue replaces the '
-              'first (#520)'
-        : 'non-ephemeral: a cancel right after Continue ends the sign-in and '
-              'its sheet (#520)',
-    (taps) async {
-      final stub = await _stub();
-      final base = 'http://127.0.0.1:${stub.port}';
-      final api = OidcAppleHostApi();
-      final timeline = _Timeline.start();
-      final events = _Events.start(timeline: timeline);
-      final failures = <String>[];
-      final before = await _presented();
-      if (before != 0) failures.add('$before controllers presented before');
-      final from = events.mark;
-      final first = _outcome(
-        api.authorizeApple(
-          '$base/hold?state=n1',
-          '$_scheme:/cb',
-          _scheme,
-          false,
-          {},
-        ),
-        within: _tappedCall,
-      );
-      if (await timeline.next({'inactive'}) == null) {
-        failures.add('the app stayed active: no consent alert');
-      }
-      final tapAt = timeline.mark;
-      final tap = _startTap(timeline, taps.continueAlert);
-      final signal = await timeline.next({
-        'resumed',
-        'sheetSeen',
-        'tapFailed',
-      }, from: tapAt);
-      if (signal != 'resumed') {
-        failures.add(
-          'after Continue the first signal was ${signal ?? 'missing'}, not the '
-          'app becoming active: this run did not end the sign-in before its '
-          'sheet',
-        );
-      }
-      timeline.add(supersede ? 'supersede' : 'cancel');
-      Future<String> second() => _outcome(
-        api.authorizeApple(
-          '$base/auth?state=n2',
-          '$_scheme:/cb',
-          _scheme,
-          true,
-          {},
-        ),
-      );
-      final String firstOutcome;
-      final String secondOutcome;
-      if (supersede) {
-        final pending = second();
-        firstOutcome = await first;
-        secondOutcome = await pending;
-      } else {
-        await api.cancelApple();
-        firstOutcome = await first;
-        secondOutcome = await second();
-      }
-      final tapFailure = await tap;
-      if (tapFailure != null) failures.add('Continue: $tapFailure');
-      for (final wrong in [
-        outcomeProblem(
-          'the first sign-in',
-          firstOutcome,
-          allowed: {if (supersede) 'error:SUPERSEDED' else 'cancelled'},
-        ),
-        outcomeProblem('the second sign-in', secondOutcome),
-      ]) {
-        if (wrong != null) failures.add(wrong);
-      }
-      if (firstOutcome == 'HUNG' || secondOutcome == 'HUNG') {
-        await api.cancelApple();
-      } else {
-        // A replaced sign-in still settles, so the second one waits for it; a
-        // cancelled one had settled before its call returned.
-        failures.addAll(
-          await _flowProblems(events, from, 'after Continue', [
-            _Call(firstOutcome, queued: false, ephemeral: false),
-            _Call(secondOutcome, redirect: _authRedirect, queued: supersede),
-          ], ephemeral: true),
-        );
-      }
-      failures.addAll(await _leftBehind());
-      final record = timeline.report(supersede ? 'supersede' : 'cancel');
-      await stub.close(force: true);
-      expect(failures, isEmpty, reason: '${failures.join('; ')}; $record');
-    },
-    _boundFor(5),
   );
 }
 

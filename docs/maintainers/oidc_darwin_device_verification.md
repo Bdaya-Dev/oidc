@@ -13,7 +13,7 @@ suite and against a small server inside the test.
   multi-manager flows and an end-session over an app modal. A cookie from a
   standard sign-in reaches the next standard one but no ephemeral one, and two
   ephemeral ones share none. Patrol taps Continue and Cancel on the consent
-  alert and Cancel on the sheet, and two cases end a sign-in right after Continue.
+  alert and Cancel on the sheet.
   The nightly runs the same file on iOS 27.
 - Hosted macOS runner (`integration_test/native_stub_test.dart`): the same without
   taps and without the app modal, in Safari. For cookies that leaves the two
@@ -69,6 +69,8 @@ Not verified on a real device until these are done.
       finish, and `flowTimeoutSeconds` is the only bound.
 - [ ] Standard session: tap Cancel/supersede the flow right after tapping Continue on
       the consent alert (about 50 ms window). No orphan sheet stays on screen.
+      CI doesn't cover this: on the simulator the app became active again only
+      after the sheet had shown, so a test can't tell when the alert has gone.
 - [ ] Cancel before the sheet: with `preferEphemeral` true, start a login, call
       `cancelInteraction()` at once, then start a second login. The first sheet
       appears and closes by itself (`cancelDeferred`, then `sheetSeen` and
