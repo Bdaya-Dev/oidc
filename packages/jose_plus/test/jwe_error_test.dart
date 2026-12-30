@@ -139,33 +139,79 @@ void main() {
       expect(() => builder.build(), throwsStateError);
     });
 
-    test('throws JoseException for an unsupported compression algorithm', () {
-      final dirKey = JsonWebKey.generate('A128CBC-HS256');
+    test('throws JoseException for a `zip` header parameter', () {
       final builder = JsonWebEncryptionBuilder()
         ..encryptionAlgorithm = 'A128CBC-HS256'
-        ..compressionAlgorithm = 'GZIP'
+        ..setProtectedHeader('zip', 'DEF')
         ..content = 'x'
-        ..addRecipient(dirKey, algorithm: 'dir');
+        ..addRecipient(octKw, algorithm: 'A128KW');
       expect(() => builder.build(), throwsA(isA<JoseException>()));
     });
   });
 
-  group('JsonWebEncryption with DEF compression', () {
-    test('round-trips a payload through deflate/inflate', () async {
-      final dirKey = JsonWebKey.generate('A128CBC-HS256');
-      final payload = 'compress me ' * 20;
-      final jwe = (JsonWebEncryptionBuilder()
-            ..encryptionAlgorithm = 'A128CBC-HS256'
-            ..compressionAlgorithm = 'DEF'
-            ..content = payload
-            ..addRecipient(dirKey, algorithm: 'dir'))
-          .build();
+  group('JsonWebEncryption with a `zip` header parameter', () {
+    final refused = throwsA(
+      isA<JoseException>().having((e) => e.message, 'message', contains('zip')),
+    );
 
-      final parsed = JsonWebEncryption.fromCompactSerialization(
-          jwe.toCompactSerialization());
-      final keyStore = JsonWebKeyStore()..addKey(dirKey);
-      final result = await parsed.getPayload(keyStore);
-      expect(result.stringContent, payload);
+    String compact() => (JsonWebEncryptionBuilder()
+          ..encryptionAlgorithm = 'A128CBC-HS256'
+          ..content = 'x'
+          ..addRecipient(octKw, algorithm: 'A128KW'))
+        .build()
+        .toCompactSerialization();
+
+    test('is refused when it is in the protected header', () async {
+      final jwe = JsonWebEncryption.fromCompactSerialization(
+          _withMutatedHeader(compact(), (h) => h['zip'] = 'DEF'));
+      // With an empty key store: no key is asked for.
+      await expectLater(jwe.getPayload(JsonWebKeyStore()), refused);
+    });
+
+    test('is refused when it is in an unprotected header', () async {
+      final parts = compact().split('.');
+      for (final member in ['unprotected', 'header']) {
+        final jwe = JsonWebEncryption.fromJson({
+          'protected': parts[0],
+          member: {'zip': 'DEF'},
+          'encrypted_key': parts[1],
+          'iv': parts[2],
+          'ciphertext': parts[3],
+          'tag': parts[4],
+        });
+        await expectLater(jwe.getPayload(JsonWebKeyStore()), refused);
+      }
+    });
+
+    test('is refused when only the second recipient has it', () async {
+      final other = JsonWebKey.fromJson({
+        'kty': 'oct',
+        'alg': 'A128KW',
+        'k': 'AAECAwQFBgcICQoLDA0ODw',
+      })!;
+      final json = (JsonWebEncryptionBuilder()
+            ..content = 'x'
+            ..addRecipient(octKw, algorithm: 'A128KW')
+            ..addRecipient(other, algorithm: 'A128KW'))
+          .build()
+          .toJson();
+      final recipients = json['recipients'] as List;
+      final second = recipients[1] as Map<String, dynamic>;
+      second['header'] = <String, dynamic>{
+        ...second['header'] as Map<String, dynamic>,
+        'zip': 'DEF',
+      };
+
+      final jwe = JsonWebEncryption.fromJson(json);
+      await expectLater(jwe.getPayload(JsonWebKeyStore()), refused);
+    });
+
+    test('is refused whatever its value', () async {
+      for (final value in [null, 1, '']) {
+        final jwe = JsonWebEncryption.fromCompactSerialization(
+            _withMutatedHeader(compact(), (h) => h['zip'] = value));
+        await expectLater(jwe.getPayload(JsonWebKeyStore()), refused);
+      }
     });
   });
 
@@ -211,24 +257,15 @@ void main() {
   });
 
   group('getPayloadFor decrypt-time header guards', () {
-    // These two guards inside `getPayloadFor` are unreachable through the
-    // normal `getPayload` -> `findJsonWebKeys` -> `getPayloadFor` pipeline:
-    //  - `enc: "none"`: `JsonWebKeyStore._isValidKeyFor` calls
-    //    `key.usableForAlgorithm(header.encryptionAlgorithm)` before any key
-    //    reaches `getPayloadFor`; since no real key's own `alg` is ever
-    //    "none", that call returns false and no key is ever yielded.
-    //  - an unsupported `zip`: the JWE protected header is integrity-bound
-    //    into the AEAD `aad`, so tampering the parsed compact serialization's
-    //    header (as done for the ECDH-ES cases above) also changes the `aad`
-    //    used to re-derive it, which fails authentication before the
-    //    compression switch is ever reached — and the builder already
-    //    rejects an unsupported `zip` at build() time, so a genuinely valid
-    //    JWE with a bad `zip` can never be constructed either.
+    // This guard is unreachable through the normal `getPayload` ->
+    // `findJsonWebKeys` -> `getPayloadFor` pipeline:
+    // `JsonWebKeyStore._isValidKeyFor` calls
+    // `key.usableForAlgorithm(header.encryptionAlgorithm)` before any key
+    // reaches `getPayloadFor`, and no real key's own `alg` is "none".
     //
     // `getPayloadFor` is `@protected` only as an analyzer hint (for
-    // subclassers), not a language-enforced restriction, so both guards are
-    // exercised directly with a hand-built [JoseHeader] — the only way to
-    // reach them without also breaking the AEAD tag.
+    // subclassers), so the guard is exercised directly with a hand-built
+    // [JoseHeader].
     test('fails when the protected header declares enc="none"', () {
       final dirKey = JsonWebKey.generate('A128CBC-HS256');
       final jwe = (JsonWebEncryptionBuilder()
@@ -244,27 +281,6 @@ void main() {
           (e) => e.message,
           'message',
           contains('cannot be `none`'),
-        )),
-      );
-    });
-
-    test('fails when the protected header declares an unsupported zip alg', () {
-      final dirKey = JsonWebKey.generate('A128CBC-HS256');
-      final jwe = (JsonWebEncryptionBuilder()
-            ..encryptionAlgorithm = 'A128CBC-HS256'
-            ..content = 'hi'
-            ..addRecipient(dirKey, algorithm: 'dir'))
-          .build();
-      final header = JoseHeader.fromJson(
-        {'alg': 'dir', 'enc': 'A128CBC-HS256', 'zip': 'BOGUS'},
-      );
-      expect(
-        // ignore: invalid_use_of_protected_member
-        () => jwe.getPayloadFor(dirKey, header, jwe.recipients.first),
-        throwsA(isA<JoseException>().having(
-          (e) => e.message,
-          'message',
-          contains('Unsupported compression algorithm BOGUS'),
         )),
       );
     });

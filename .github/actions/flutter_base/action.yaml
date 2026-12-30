@@ -231,13 +231,14 @@ runs:
         run-bootstrap: true
 
     # Only main saves: a pull request's copy is visible to that pull request
-    # alone and pushes entries every ref can use out of the cache. Only after a
+    # alone and pushes entries every ref can use out of the cache. Any event on
+    # main: a push the merge queue tested runs no job, the nightly still does. Only after a
     # successful bootstrap: a partial cache would be restored under the exact
     # key on every later run. Whichever job saves first wins the key, so the
     # tools tests.yaml activates are activated here before the save
     # (tool/ci/test_check_workflow_caches.py keeps the list complete).
     - name: Activate the tools the pub cache should hold
-      if: ${{ runner.environment != 'self-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pub_cache.outputs.cache-hit != 'true' && steps.bootstrap.outcome == 'success' }}
+      if: ${{ runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.pub_cache.outputs.cache-hit != 'true' && steps.bootstrap.outcome == 'success' }}
       shell: bash
       run: |
         dart pub global activate coverage
@@ -245,7 +246,7 @@ runs:
         dart pub global activate remove_from_coverage
         dart pub global activate patrol_cli_plus 6.1.0
     - name: Save pub dependencies
-      if: ${{ runner.environment != 'self-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pub_cache.outputs.cache-hit != 'true' && steps.bootstrap.outcome == 'success' }}
+      if: ${{ runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.pub_cache.outputs.cache-hit != 'true' && steps.bootstrap.outcome == 'success' }}
       uses: actions/cache/save@v6
       with:
         path: |

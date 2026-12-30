@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
+import 'dart:math';
 
 import 'package:collection/collection.dart';
 import 'package:logging/logging.dart';
@@ -18,6 +19,15 @@ class OidcWebCore {
   const OidcWebCore();
 
   static const _windowCloseCheckInterval = Duration(milliseconds: 250);
+
+  /// How many checks may find the window closed before the flow ends without
+  /// the app's own message having come back, see [_getResponseUri].
+  static const _closedChecksAtMost = 8;
+
+  /// How many checks in a row have to find the window closed and the person in
+  /// the app before the flow ends. That takes 60 seconds. Counting them leaves
+  /// out the time in which the computer sleeps.
+  static const _checksInApp = 4 * 60;
 
   static final _logger = Logger('Oidc.OidcWebCore');
 
@@ -39,9 +49,9 @@ class OidcWebCore {
 
   /// Ends every open flow started for [ownerId] (an
   /// `OidcUserManager.interactionOwnerId`): its auth window or tab is closed,
-  /// or its hidden iframe removed, and the pending call completes with `null`,
-  /// as if the user had closed the window. Flows of other owners are not
-  /// touched. Does nothing when [ownerId] has no open flow.
+  /// or its hidden iframe removed, and the pending call completes with `null`.
+  /// Flows of other owners are not touched. Does nothing when [ownerId] has no
+  /// open flow.
   Future<void> cancelInteraction(String ownerId) async {
     for (final flow in _openFlows.toList()) {
       if (flow.ownerId == ownerId) {
@@ -121,6 +131,53 @@ class OidcWebCore {
     return null;
   }
 
+  /// The parameters of [answer] that tell which flow it belongs to.
+  ///
+  /// An answer that can't be decoded is read like the redirect page reads it:
+  /// the browser replaces what it can't decode. That is enough to find the flow,
+  /// which then fails with the decoding error.
+  ///
+  /// Throws an [OidcException] when there are none.
+  static Map<String, dynamic> _lookupParameters(Uri answer) {
+    try {
+      return OidcEndpoints.resolveAuthorizeResponseParameters(
+        responseUri: answer,
+        resolveResponseModeByKey: OidcConstants_AuthParameters.state,
+      ).parameters;
+    } on OidcException {
+      for (final part in [answer.query, answer.fragment]) {
+        final parameters = URLSearchParams(part.toJS);
+        final found = {
+          for (final name in const [
+            OidcConstants_AuthParameters.state,
+            OidcConstants_AuthParameters.response,
+          ])
+            if (parameters.get(name) case final value?) name: value,
+        };
+        if (found.isNotEmpty) {
+          return found;
+        }
+      }
+      rethrow;
+    }
+  }
+
+  /// The answer that the redirect page has stored for the flow with [state].
+  /// The page always writes to this place, whatever store the app uses.
+  static String? _storedAnswer(String? state) {
+    if (state == null) {
+      return null;
+    }
+    try {
+      return window.localStorage.getItem(
+        'oidc.${OidcStoreNamespace.stateResponse.value}.$state',
+      );
+    } on Object {
+      // The browser gives this page no storage.
+      return null;
+    }
+  }
+
   /// Posts the app-side acknowledgement of a processed redirect back on the
   /// redirect [BroadcastChannel], so the `redirect.html` template can render a
   /// truthful terminal state (success vs. failure) instead of the hardcoded
@@ -134,15 +191,21 @@ class OidcWebCore {
     required bool ok,
     String? message,
   }) {
+    final payload = <String, Object?>{
+      'v': _redirectWireVersion,
+      'type': 'ack',
+      'status': ok ? 'ok' : 'error',
+      if (message != null) 'message': message,
+    };
+    _post(broadcastChannel, jsonEncode(payload));
+  }
+
+  /// Sends [message] through a channel of its own, so that a listener of this
+  /// page gets it too.
+  static void _post(String broadcastChannel, String message) {
     final channel = BroadcastChannel(broadcastChannel);
     try {
-      final payload = <String, Object?>{
-        'v': _redirectWireVersion,
-        'type': 'ack',
-        'status': ok ? 'ok' : 'error',
-        if (message != null) 'message': message,
-      };
-      channel.postMessage(jsonEncode(payload).toJS);
+      channel.postMessage(message.toJS);
     } finally {
       channel.close();
     }
@@ -178,7 +241,9 @@ class OidcWebCore {
   static String describeAuthWindow(Window authWindow) {
     try {
       if (authWindow.closed) {
-        return 'the auth window is closed';
+        return 'the auth window reads as closed -- the user closed it, or the '
+            'app or a page in it was sent with a Cross-Origin-Opener-Policy '
+            'header';
       }
       final href = authWindow.location.href;
       if (href.isEmpty || href == 'about:blank') {
@@ -200,6 +265,15 @@ class OidcWebCore {
           'did not arrive';
     }
   }
+
+  /// Whether the app's page is in front and takes the keyboard.
+  static bool get _isPersonInApp =>
+      document.visibilityState == 'visible' && document.hasFocus();
+
+  static const _windowClosed = OidcException(
+    'The authentication window was closed before the flow completed.',
+    extra: {'reason': 'window_closed'},
+  );
 
   static String _forLog(Uri url) =>
       // ignore: invalid_use_of_internal_member
@@ -246,22 +320,13 @@ class OidcWebCore {
       },
     );
     Timer? preparedWindowClosedTimer;
-    var canDetectPreparedWindowClosure = false;
+    var closedChecks = 0;
+    var checksInApp = 0;
 
-    void eventFunction(MessageEvent event) {
-      if (c.isCompleted) {
-        return;
-      }
-      final data = event.data;
-      if (!data.isA<JSString>()) {
-        return;
-      }
-      final uriString = _extractRedirectUri((data! as JSString).toDart);
-      if (uriString == null) {
-        return;
-      }
+    void takeAnswer(String uriString) {
       final parsed = Uri.tryParse(uriString);
       if (parsed == null) {
+        _logger.fine('Ignoring a message on the redirect channel: no address.');
         return;
       }
 
@@ -279,18 +344,15 @@ class OidcWebCore {
         // completed -- the flow then waits out `flowTimeoutSeconds`, which
         // defaults to `null`, i.e. forever.
         //
-        // A message this flow cannot resolve is not this flow's message.
-        // Ignore it (as a state mismatch already is) and keep listening.
+        // A message without the `state` of this flow is not this flow's
+        // message. Ignore it and keep listening.
         final Map<String, dynamic> parameters;
         try {
-          parameters = OidcEndpoints.resolveAuthorizeResponseParameters(
-            responseUri: parsed,
-            resolveResponseModeByKey: OidcConstants_AuthParameters.state,
-          ).parameters;
-        } on OidcException catch (e) {
+          parameters = _lookupParameters(parsed);
+        } on OidcException {
           _logger.fine(
             'Ignoring a message on the redirect channel that carries no '
-            'resolvable authorization response: $e',
+            'resolvable authorization response.',
           );
           return;
         }
@@ -306,6 +368,50 @@ class OidcWebCore {
         }
       }
       c.complete(parsed);
+    }
+
+    // The window can be seen closed before the answer it has sent arrives. So
+    // the app sends itself a message through the same channel, which comes after
+    // everything sent before. When it is back, the app also looks for the answer
+    // that the redirect page has stored, in case the browser kept no such order.
+    final closedMessage = jsonEncode({
+      'v': _redirectWireVersion,
+      'type': 'closed',
+      'id': '${Random().nextDouble()}',
+    });
+
+    void takeStoredAnswer() {
+      if (c.isCompleted) {
+        return;
+      }
+      if (_storedAnswer(state) case final answer?) {
+        takeAnswer(answer);
+      }
+    }
+
+    void endClosed() {
+      takeStoredAnswer();
+      if (!c.isCompleted) {
+        c.completeError(_windowClosed);
+      }
+    }
+
+    void eventFunction(MessageEvent event) {
+      if (c.isCompleted) {
+        return;
+      }
+      final data = event.data;
+      if (!data.isA<JSString>()) {
+        return;
+      }
+      final message = (data! as JSString).toDart;
+      if (message == closedMessage) {
+        endClosed();
+        return;
+      }
+      if (_extractRedirectUri(message) case final uriString?) {
+        takeAnswer(uriString);
+      }
     }
 
     channel.onmessage = eventFunction.toJS;
@@ -329,6 +435,10 @@ class OidcWebCore {
               'please prepare the window in $_webWindowKey parameter first.',
             );
           }
+          if (preparedWindow.closed) {
+            // No page has been in it that could make it read as closed.
+            throw _windowClosed;
+          }
           // Logged before the navigation, not after: if the browser refuses
           // the popup or the tab goes nowhere, this is the only record that
           // the request was even formed, and what it asked for. 75 conformance
@@ -343,47 +453,54 @@ class OidcWebCore {
           preparedWindowClosedTimer = Timer.periodic(_windowCloseCheckInterval, (
             _,
           ) {
-            if (c.isCompleted) {
+            if (closedChecks > 0) {
+              // The message to itself is on its way.
+              if (++closedChecks > _closedChecksAtMost) {
+                endClosed();
+              }
               return;
             }
-            if (!preparedWindow.closed) {
-              canDetectPreparedWindowClosure = true;
+            if (c.isCompleted || !preparedWindow.closed) {
               return;
             }
-            if (!canDetectPreparedWindowClosure) {
-              // COOP can sever the WindowProxy and report `closed == true`
-              // even while the auth window is still open.
-              preparedWindowClosedTimer?.cancel();
-              return;
+            if (!options.closedWindowEndsFlow) {
+              // It may well be open. The header Cross-Origin-Opener-Policy, on
+              // a page in the window or on the app itself, cuts the link
+              // between them, and the window reads as closed from then on.
+              // Nothing else tells the two apart. But somebody who signs in in
+              // another tab or a popup isn't in the app meanwhile.
+              takeStoredAnswer();
+              checksInApp = _isPersonInApp ? checksInApp + 1 : 0;
+              if (c.isCompleted || checksInApp < _checksInApp) {
+                return;
+              }
             }
-            c.completeError(
-              const OidcException(
-                'The authentication window was closed before the flow completed.',
-                extra: {'reason': 'window_closed'},
-              ),
-            );
+            closedChecks = 1;
+            _post(options.broadcastChannel, closedMessage);
           });
           //listen to response uri.
           //
-          // The window-closed poller above is the only other way out of this
-          // await, and it gives up on itself when COOP severs the WindowProxy
-          // (see `canDetectPreparedWindowClosure`). So without a timeout a
-          // user who walks away from the login leaves this future pending
-          // forever. hiddenIframeTimeout does not apply here; it bounds only
-          // the iframe mode below.
+          // Without a timeout, a user who walks away from the login leaves this
+          // future pending until the flow is cancelled. hiddenIframeTimeout
+          // does not apply here; it bounds only the iframe mode below.
           final flowTimeout = options.flowTimeoutSeconds;
           final Uri res;
           try {
             res = flowTimeout == null || flowTimeout <= 0
                 ? await c.future
-                : await c.future.timeout(
+                : await OidcInternalUtilities.waitAtMost(
                     Duration(seconds: flowTimeout),
+                    c.future,
                     // Wrapped, not raw. The window_closed path above throws
                     // OidcException, and every documented failure contract in
                     // this library promises OidcException -- letting a bare
                     // TimeoutException out would slip past an app catching
                     // exactly what the docs tell it to catch.
                     onTimeout: () {
+                      takeStoredAnswer();
+                      if (c.isCompleted) {
+                        return c.future;
+                      }
                       // Ask the window what it did. Without this the message
                       // is identical whether the browser refused the popup,
                       // the tab never navigated, the provider rejected the
@@ -424,9 +541,13 @@ class OidcWebCore {
           final emptyUri = Uri();
           final Uri res;
           try {
-            res = await c.future.timeout(
+            res = await OidcInternalUtilities.waitAtMost(
               options.hiddenIframeTimeout,
-              onTimeout: () => emptyUri,
+              c.future,
+              onTimeout: () {
+                takeStoredAnswer();
+                return c.isCompleted ? c.future : emptyUri;
+              },
             );
           } finally {
             iframe.remove();
@@ -489,7 +610,11 @@ class OidcWebCore {
 
   /// Runs the authorization request and returns the raw redirect, or `null`
   /// when it can't be awaited (same-page navigation) or was cancelled.
-  /// may throw an [OidcException].
+  /// may throw an [OidcException]. Its `extra['reason']` is `flow_timeout` when
+  /// no answer came in time, and `window_closed` when the window was closed.
+  /// If that happens after the window went to the provider, the flow ends only
+  /// once the app has been visible and focused for 60 seconds, or at once with
+  /// [OidcPlatformSpecificOptions_Web.closedWindowEndsFlow].
   ///
   /// The redirect page is told whether sign-in succeeded once the redirect
   /// has been parsed (and, for JARM, verified):
@@ -581,7 +706,9 @@ class OidcWebCore {
     // Structured wire v2: acknowledge the processed logout redirect so the page
     // can render a truthful terminal state.
     _postRedirectAck(options.broadcastChannel, ok: true);
-    return OidcEndSessionResponse.fromJson(_resolveResponseParameters(respUri));
+    return OidcEndSessionResponse.fromJson(
+      _resolveResponseParameters(respUri, state: request.state),
+    );
   }
 
   /// Picks the parameter map an interactive response was actually delivered in,
@@ -596,14 +723,23 @@ class OidcWebCore {
   /// The mode is taken from the resolver but the parameters are re-read from
   /// the Uri, so the synthetic `response_mode` key the resolver appends does
   /// not leak into the response's `src`.
-  static Map<String, String> _resolveResponseParameters(Uri responseUri) {
+  ///
+  /// An answer that can't be decoded has only the [state] its flow was found
+  /// by: nothing in it may stop the sign-out.
+  static Map<String, String> _resolveResponseParameters(
+    Uri responseUri, {
+    required String? state,
+  }) {
     final String mode;
     try {
       mode = OidcEndpoints.resolveAuthorizeResponseParameters(
         responseUri: responseUri,
         resolveResponseModeByKey: OidcConstants_AuthParameters.state,
       ).responseMode;
-    } on OidcException {
+    } on OidcException catch (e) {
+      if (e.extra['reason'] == 'unreadable_response') {
+        return {OidcConstants_AuthParameters.state: ?state};
+      }
       // Neither location carries `state`/`error`/`response`, so there is
       // nothing to disambiguate. OpenID Connect RP-Initiated Logout 1.0 §3
       // defines the response on the query, so that is the answer.
@@ -647,13 +783,27 @@ class OidcWebCore {
         return;
       }
 
+      final List<String> pathSegments;
+      final Map<String, String> queryParameters;
+      final OidcFrontChannelLogoutIncomingRequest request;
+      try {
+        pathSegments = uri.pathSegments;
+        queryParameters = uri.queryParameters;
+        request = OidcFrontChannelLogoutIncomingRequest.fromJson(
+          queryParameters,
+        );
+      } on Object catch (e) {
+        logger.fine('Ignoring data that can not be read (${e.runtimeType}).');
+        return;
+      }
+
       if (listenOn.pathSegments.isNotEmpty) {
         logger.finer(
           'listenOn has a path segment (${listenOn.path}), checking if it matches the input data.',
         );
         const eq = IterableEquality<String>();
 
-        if (!eq.equals(uri.pathSegments, listenOn.pathSegments)) {
+        if (!eq.equals(pathSegments, listenOn.pathSegments)) {
           logger.finer(
             'listenOn has a different path segment (${listenOn.path}), than data (${_forLog(uri)}), '
             'skipping the event.',
@@ -668,7 +818,7 @@ class OidcWebCore {
         );
         // check if every queryParameter in listenOn is the same in uri
         if (!listenOn.queryParameters.entries.every(
-          (element) => uri.queryParameters[element.key] == element.value,
+          (element) => queryParameters[element.key] == element.value,
         )) {
           logger.finer(
             'listenOn has a different query segment (${listenOn.query}), than data (${_forLog(uri)}), '
@@ -682,7 +832,7 @@ class OidcWebCore {
         );
         //by default, if no query parameter exists, check that
         // requestType=front-channel-logout
-        if (uri.queryParameters[OidcConstants_Store.requestType] !=
+        if (queryParameters[OidcConstants_Store.requestType] !=
             OidcConstants_Store.frontChannelLogout) {
           logger.finer(
             'data has no requestType=front-channel-logout in its query segment (${_forLog(uri)}), '
@@ -692,9 +842,7 @@ class OidcWebCore {
         }
       }
       logger.fine('successfully matched data (${_forLog(uri)})');
-      sc.add(
-        OidcFrontChannelLogoutIncomingRequest.fromJson(uri.queryParameters),
-      );
+      sc.add(request);
     }
 
     streamController = StreamController<OidcFrontChannelLogoutIncomingRequest>(
@@ -717,9 +865,8 @@ class OidcWebCore {
     final logger = Logger('Oidc.OidcWebCore.monitorSessionStatus');
 
     StreamController<OidcMonitorSessionResult>? sc;
-    StreamSubscription<int>? timerSub;
+    Timer? checkTimer;
     StreamSubscription<MessageEvent>? messageSub;
-    // Timer? timer;
 
     // The iframe THIS monitor instance owns. Every monitor used to share the
     // fixed id below, so creating or tearing down one monitor's iframe could
@@ -789,6 +936,41 @@ class OidcWebCore {
       }
     }
 
+    //send message to iframe
+    void sendCheckSession() {
+      final iframe = ownIframe;
+      if (iframe == null || !iframe.isConnected) {
+        return;
+      }
+      try {
+        final cw = iframe.contentWindow;
+        if (cw == null) {
+          return;
+        }
+        const space = ' ';
+        cw.postMessage(
+          '${request.clientId}$space${request.sessionState}'.toJS,
+          checkSessionIframe.origin.toJS,
+        );
+      } catch (e, st) {
+        checkTimer?.cancel();
+        checkTimer = null;
+        logger.severe(
+          "Failed to send postMessage to OP's iframe", // ignore: invalid_use_of_internal_member
+          OidcInternalUtilities.errorForLog(e),
+          st,
+        );
+      }
+    }
+
+    void startChecks() {
+      checkTimer?.cancel();
+      checkTimer = OidcInternalUtilities.startPeriodicTimer(
+        request.interval,
+        sendCheckSession,
+      );
+    }
+
     // Completed by `onCancel` if cancellation happens while `onListen` is
     // still awaiting the iframe's `load`. Without this, removing an iframe
     // that never fired `load` can leave that wait pending forever -- a
@@ -822,46 +1004,16 @@ class OidcWebCore {
         //start the session iframe
         messageSub = window.onMessage.listen(onMessageReceived);
 
-        //send message to iframe
-        await timerSub?.cancel();
         logger.info('Starting periodic stream!');
-        void sendCheckSession() {
-          final iframe = ownIframe;
-          if (iframe == null || !iframe.isConnected) {
-            return;
-          }
-          try {
-            final cw = iframe.contentWindow;
-            if (cw == null) {
-              return;
-            }
-            const space = ' ';
-            cw.postMessage(
-              '${request.clientId}$space${request.sessionState}'.toJS,
-              checkSessionIframe.origin.toJS,
-            );
-          } catch (e, st) {
-            timerSub?.cancel();
-            logger.severe(
-              "Failed to send postMessage to OP's iframe", // ignore: invalid_use_of_internal_member
-              OidcInternalUtilities.errorForLog(e),
-              st,
-            );
-          }
-        }
-
         // Emit once immediately (previously rxdart's startWith(-1)), then on
         // every interval.
+        startChecks();
         sendCheckSession();
-        timerSub = Stream.periodic(
-          request.interval,
-          (computationCount) => computationCount,
-        ).listen((_) => sendCheckSession());
       },
       onCancel: () {
         //stop the session iframe -- only THIS monitor's iframe, never a
         //different monitor's (#474).
-        timerSub?.cancel();
+        checkTimer?.cancel();
         messageSub?.cancel();
         ownIframe?.remove();
         ownIframe = null;
@@ -871,10 +1023,13 @@ class OidcWebCore {
         }
       },
       onPause: () {
-        timerSub?.pause();
+        checkTimer?.cancel();
       },
       onResume: () {
-        timerSub?.resume();
+        // Not before the first check, and not after one that failed.
+        if (checkTimer != null) {
+          startChecks();
+        }
       },
     );
     return sc.stream;

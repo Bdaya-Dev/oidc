@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<!--
+  A sign-in page where the user presses Cancel: it goes straight back to this
+  app's redirect.html with the provider's error. The lifecycle E2E points a
+  manager's authorization_endpoint here, because the conformance suite never
+  answers a sign-in with one. The scenario puts the issuer in `iss`.
+
+  With `when=ended` the user leaves the page open first: it goes back once the
+  app has deleted the request.
+-->
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Cancels the sign-in</title>
+</head>
+<body>
+  <script>
+    const request = new URLSearchParams(location.search);
+    const answer = new URL('redirect.html', location.href);
+    answer.searchParams.set('error', 'access_denied');
+    for (const name of ['state', 'iss']) {
+      if (request.has(name)) {
+        answer.searchParams.set(name, request.get(name));
+      }
+    }
+    const isStored = () =>
+      localStorage.getItem(`oidc.state.${request.get('state')}`) !== null;
+    (function goBack() {
+      if (request.get('when') === 'ended' && isStored()) {
+        setTimeout(goBack, 100);
+      } else {
+        location.replace(answer);
+      }
+    })();
+  </script>
+</body>
+</html>

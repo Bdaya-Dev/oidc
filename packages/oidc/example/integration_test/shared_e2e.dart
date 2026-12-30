@@ -553,13 +553,13 @@ Future<void> runManagerSmokeTest(LaunchApp launchApp) async {
   await launchApp();
   print('App launched');
 
-  if (!app_state.currentManagerRx.$.didInit) {
+  if (!app_state.currentManagerRx.value.didInit) {
     print('Initializing manager...');
-    await app_state.currentManagerRx.$.init();
+    await app_state.currentManagerRx.value.init();
     print('Manager initialization complete');
   }
 
-  expect(app_state.currentManagerRx.$.didInit, true);
+  expect(app_state.currentManagerRx.value.didInit, true);
   print('Verified that manager is initialized');
   print(conformanceSmokeDoneEvent(platform: getPlatformName()));
 }
@@ -1019,8 +1019,8 @@ Future<void> runOidcConformanceTest(
           moduleName,
         ),
       );
-      app_state.managersRx.update((managers) => managers..add(manager));
-      app_state.currentManagerRx.$ = manager;
+      app_state.managersRx.value = [...app_state.managersRx.value, manager];
+      app_state.currentManagerRx.value = manager;
 
       logger.info('Initializing manager for test instance: $testInstanceId');
       // NOTE (merge with #469, test/467-per-module-conformance): this module's
@@ -1067,8 +1067,10 @@ Future<void> runOidcConformanceTest(
             authDescription: 'rejected at discovery (expected)',
           );
           await sub.cancel();
-          app_state.currentManagerRx.$ = app_state.managersRx.$.first;
-          app_state.managersRx.update((managers) => managers..remove(manager));
+          app_state.currentManagerRx.value = app_state.managersRx.value.first;
+          app_state.managersRx.value = [
+            ...app_state.managersRx.value.where((m) => m != manager),
+          ];
           // The audit found the harness never disposed a module's manager, so
           // dispose() and what it tears down were never exercised.
           await manager.dispose();
@@ -1102,8 +1104,10 @@ Future<void> runOidcConformanceTest(
           verdict: verdict,
           authDescription: 'not driven (discovery-only module)',
         );
-        app_state.currentManagerRx.$ = app_state.managersRx.$.first;
-        app_state.managersRx.update((managers) => managers..remove(manager));
+        app_state.currentManagerRx.value = app_state.managersRx.value.first;
+        app_state.managersRx.value = [
+          ...app_state.managersRx.value.where((m) => m != manager),
+        ];
         // The audit found the harness never disposed a module's manager, so
         // dispose() and what it tears down were never exercised.
         await manager.dispose();
@@ -1379,8 +1383,10 @@ Future<void> runOidcConformanceTest(
           }
           await browserEvents.cancel();
           await sub.cancel();
-          app_state.currentManagerRx.$ = app_state.managersRx.$.first;
-          app_state.managersRx.update((managers) => managers..remove(manager));
+          app_state.currentManagerRx.value = app_state.managersRx.value.first;
+          app_state.managersRx.value = [
+            ...app_state.managersRx.value.where((m) => m != manager),
+          ];
           // The audit found the harness never disposed a module's manager, so
           // dispose() and what it tears down were never exercised.
           await manager.dispose();
@@ -1628,8 +1634,10 @@ Future<void> runOidcConformanceTest(
         ..info('Cleaning up manager for test instance: $testInstanceId');
       await browserEvents.cancel();
       await sub.cancel();
-      app_state.currentManagerRx.$ = app_state.managersRx.$.first;
-      app_state.managersRx.update((managers) => managers..remove(manager));
+      app_state.currentManagerRx.value = app_state.managersRx.value.first;
+      app_state.managersRx.value = [
+        ...app_state.managersRx.value.where((m) => m != manager),
+      ];
       // The audit found the harness never disposed a module's manager, so
       // dispose() and what it tears down were never exercised.
       await manager.dispose();

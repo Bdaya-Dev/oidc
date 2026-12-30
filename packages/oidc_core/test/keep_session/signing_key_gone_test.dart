@@ -541,7 +541,7 @@ void main() {
 
           expect(h.manager.currentUser?.uid, 'user-2');
           expect(await h.storedRefreshToken(), 'rt-pw');
-          expect(h.revoked, ['rt-2']);
+          expect(h.revoked, unorderedEquals(['rt', 'at', 'rt-2', 'at-2']));
           await h.manager.dispose();
         });
       });

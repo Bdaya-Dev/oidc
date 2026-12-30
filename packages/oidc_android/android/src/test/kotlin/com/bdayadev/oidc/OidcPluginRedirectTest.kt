@@ -87,6 +87,15 @@ class OidcPluginRedirectTest {
         newIntentListener!!.onNewIntent(intent)
     }
 
+    /**
+     * The next flow's tab covers the host right after the relaunch resumed it,
+     * and stays open for longer than the plugin waits after a resume.
+     */
+    private fun nextTabCoversHost() {
+        host.pause().stop()
+        idleFor(5_000)
+    }
+
     private fun startAuthorize(
         redirectUri: String = "com.example.app://callback",
     ): MutableList<Result<String?>> {
@@ -274,6 +283,7 @@ class OidcPluginRedirectTest {
         val second = startAuthorize()
         deliverRelaunch()
         host.restart().start().resume() // the relaunch lands
+        nextTabCoversHost()
 
         assertTrue(second.isEmpty(), "the next flow must survive the cancel's resume")
         assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b&state=s")))
@@ -304,7 +314,8 @@ class OidcPluginRedirectTest {
     @Test
     fun `a relaunch that resumes late does not cancel the next flow`() {
         // On a slow device the relaunch can reach the host long after the next
-        // flow started. Its resume is still ours, whatever the delay.
+        // flow started. Its resume is still ours, whatever the delay, as long as
+        // the next tab then covers the host.
         val first = startAuthorize()
         host.pause().stop()
         plugin.cancel()
@@ -314,6 +325,7 @@ class OidcPluginRedirectTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(30))
         deliverRelaunch()
         host.restart().start().resume()
+        nextTabCoversHost()
 
         assertTrue(second.isEmpty(), "the late relaunch's resume must not end the next flow")
         assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=b&state=s")))
@@ -352,6 +364,7 @@ class OidcPluginRedirectTest {
         // onNewIntent is never delivered to the plugin.
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(4_999))
         host.restart().start().resume()
+        nextTabCoversHost()
 
         assertTrue(second.isEmpty(), "the relaunch's resume must not end the next flow")
     }
@@ -506,6 +519,7 @@ class OidcPluginRedirectTest {
         val second = startAuthorize() // before the relaunch resumes the host
         deliverRelaunch()
         host.restart().start().resume() // the relaunch lands
+        nextTabCoversHost()
 
         assertTrue(second.isEmpty(), "flow B must survive the dismissal resume")
         assertTrue(
@@ -968,6 +982,99 @@ class OidcPluginRedirectTest {
         idleFor(5000)
 
         assertTrue(results.isEmpty(), "the minimized tab is still open")
+    }
+
+    // Android hands a new intent to a stopped activity only just before that
+    // activity resumes. When the next tab opens before our relaunch could resume
+    // the host, the relaunch waits until the user closes that tab.
+
+    @Test
+    fun `a relaunch held back by the next tab does not hide its close`() {
+        for (hasSession in listOf(false, true)) for (redirected in listOf(false, true)) {
+            val case = "session: $hasSession, first flow redirected: $redirected"
+            plugin.tabSessionFactory = if (hasSession) sessionFactory() else null
+            val first = startAuthorize()
+            host.pause().stop()
+            if (redirected) {
+                assertTrue(OidcPlugin.handleRedirect(Uri.parse("com.example.app://callback?code=a&state=s")), case)
+            } else {
+                plugin.cancel()
+            }
+            assertEquals(1, first.size, case)
+
+            val second = startAuthorize()
+            idleFor(5000)
+            assertTrue(second.isEmpty(), "$case: the second tab is open")
+            deliverRelaunch()
+            host.restart().start().resume() // the user closed the second tab
+            idleFor(5000)
+
+            assertEquals(listOf<String?>("USER_CANCELLED"), second.map(::cancelledCode), case)
+        }
+    }
+
+    @Test
+    fun `a relaunch that lands before the next tab covers the host does not end its flow`() {
+        for (hasSession in listOf(false, true)) {
+            val case = "session: $hasSession"
+            plugin.tabSessionFactory = if (hasSession) sessionFactory() else null
+            startAuthorize()
+            host.pause().stop()
+            plugin.cancel()
+            val second = startAuthorize()
+            deliverRelaunch()
+            host.restart().start().resume() // the relaunch lands
+            host.pause() // the second tab covers the host
+            idleFor(5000)
+            assertTrue(second.isEmpty(), "$case: the second tab is opening")
+            host.stop()
+            idleFor(5000)
+            assertTrue(second.isEmpty(), "$case: the second tab is open")
+
+            host.restart().start().resume() // the user closed it
+            idleFor(5000)
+            assertEquals(listOf<String?>("USER_CANCELLED"), second.map(::cancelledCode), case)
+        }
+    }
+
+    @Test
+    fun `a relaunch that lands before the next tab opens says nothing about that tab`() {
+        plugin.startBind = { _, _ -> true }
+        startAuthorize()
+        idleFor(600) // the browser never connects, so the tab opens without a session
+        host.pause().stop()
+        plugin.cancel()
+        val second = startAuthorize()
+        deliverRelaunch()
+        host.restart().start().resume()
+
+        idleFor(600) // the second tab opens
+        assertTrue(browserLaunched())
+        host.pause() // it covers the host, which stops once the page is drawn
+        idleFor(5000)
+        assertTrue(second.isEmpty(), "the second tab is open")
+
+        host.resume() // for example after a dialog of the system
+        idleFor(5000)
+        assertTrue(second.isEmpty(), "a pause is no sign of a closed full tab")
+    }
+
+    @Test
+    fun `a dialog right after the close does not hide it`() {
+        startAuthorize()
+        host.pause().stop()
+        plugin.cancel()
+        val second = startAuthorize()
+        deliverRelaunch()
+        host.restart().start().resume() // the user closed the second tab
+        host.pause() // a dialog of the system
+        idleFor(5000)
+        assertTrue(second.isEmpty(), "the host is not in front")
+
+        host.resume()
+        idleFor(5000)
+
+        assertEquals(listOf<String?>("USER_CANCELLED"), second.map(::cancelledCode))
     }
 
     @Test

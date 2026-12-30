@@ -83,7 +83,8 @@ class JoseHeader extends JsonObject {
 
   /// Compression algorithm applied to the plaintext before encryption, if any.
   ///
-  /// Only for [JsonWebEncryption] objects
+  /// Only for [JsonWebEncryption] objects. A [JsonWebEncryption] that has this
+  /// parameter is refused, see RFC 8725 section 3.6.
   String? get compressionAlgorithm => getTyped('zip');
 
   /// The ephemeral public key for ECDH key agreement.

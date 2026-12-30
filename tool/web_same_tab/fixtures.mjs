@@ -8,16 +8,18 @@ export { expect, subject };
 
 export const test = base.extend({
   redirectPage: ['', { option: true }],
+  appHeaders: [{}, { option: true }],
   providerOptions: [{}, { option: true }],
   provider: async ({ providerOptions }, use) => {
     const provider = await startProvider(providerOptions);
     await use(provider);
     await provider.close();
   },
-  app: async ({ provider, redirectPage }, use) => {
+  app: async ({ provider, redirectPage, appHeaders }, use) => {
     const app = await startApp({
       redirectPage: new URL(redirectPage, import.meta.url),
       issuer: provider.origin,
+      headers: appHeaders,
     });
     await use(app);
     await app.close();
@@ -34,6 +36,9 @@ export async function expectApp(page, user) {
 
 /** The page of the app the person was on when they left. */
 export const startPage = (app) => `${app.origin}/?page=account`;
+
+/** The same page of an app that signs in in a new tab. */
+export const newTabStartPage = (app) => `${startPage(app)}&mode=newPage`;
 
 export async function openSignIn(page, app) {
   await page.goto(startPage(app));

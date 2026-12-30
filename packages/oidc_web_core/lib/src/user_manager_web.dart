@@ -119,4 +119,8 @@ class OidcUserManagerWeb extends OidcUserManagerBase {
   ) {
     return _coreInstance.prepareForRedirectFlow(options.web);
   }
+
+  @override
+  Future<void> cancelPlatformInteraction(String ownerId) =>
+      _coreInstance.cancelInteraction(ownerId);
 }

@@ -26,9 +26,7 @@ Widget buildScreenshotApp() {
         path: _path,
         // The same step /auth takes once somebody is signed in.
         redirect: (context, state) =>
-            app_state.cachedAuthedUser.of(context) == null
-            ? null
-            : '/secret-route',
+            app_state.cachedAuthedUser.value == null ? null : '/secret-route',
         builder: (context, state) => const _SignInScreen(),
       ),
     ],
@@ -46,7 +44,7 @@ class _SignInScreen extends StatelessWidget {
           // The screenshot workflow sets this on iOS: an ephemeral session
           // shows no consent alert, which nothing in the test would tap.
           const ephemeral = bool.fromEnvironment('OIDC_PREFERS_EPHEMERAL');
-          await app_state.currentManagerRx.$.loginAuthorizationCodeFlow(
+          await app_state.currentManagerRx.value.loginAuthorizationCodeFlow(
             options: const OidcPlatformSpecificOptions(
               ios: OidcNativeOptionsApple(
                 prefersEphemeralWebBrowserSession: ephemeral,

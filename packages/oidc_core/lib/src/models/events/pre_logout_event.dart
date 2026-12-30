@@ -1,9 +1,20 @@
 import 'package:oidc_core/oidc_core.dart';
 
-/// An event raised when a stored session is about to be deleted.
+/// An event raised when a stored session is about to be deleted, or when
+/// somebody else has signed in and is about to replace the user.
 ///
-/// It is not raised when a session is kept, so an app can safely remove the
-/// user's local data when it arrives.
+/// It is not raised when a session is kept, or when the sign-in of somebody else
+/// fails before the new session is saved.
+///
+/// A `logout()`, or a logout by the provider, that arrives while the event of a
+/// new sign-in is delivered can still undo that sign-in, and the earlier user can
+/// then stay signed in. So delete data you can't get back only once
+/// [OidcUserManagerBase.userChanges] has reported somebody else or `null`.
+///
+/// After a sign-in of somebody else, the store already has the new session, and
+/// [OidcUserManagerBase.currentUser] is still the earlier user. The new one is
+/// published right after the event. When this happens in another tab or window,
+/// only that one raises the event.
 ///
 /// {@category Events}
 class OidcPreLogoutEvent extends OidcEvent {
@@ -24,8 +35,8 @@ class OidcPreLogoutEvent extends OidcEvent {
     super.additionalInfo,
   }) : super.now();
 
-  /// The signed-in user that will get logged out, or null when the stored
-  /// session never signed anybody in.
+  /// The signed-in user that will get logged out or replaced, or null when the
+  /// stored session never signed anybody in.
   final OidcUser? currentUser;
 
   /// The `sub` claim of the stored ID token when [currentUser] is null, read
